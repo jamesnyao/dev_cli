@@ -21,6 +21,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
+import checkouts
 import dev
 from test_checkouts import CheckoutTestCase
 
@@ -990,6 +991,15 @@ class TestShellWorkspace(unittest.TestCase):
         uname = tools / 'uname'
         uname.write_text('#!/bin/sh\nprintf "Darwin\\n"\n')
         uname.chmod(0o755)
+        jq = tools / 'jq'
+        jq.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = "--version" ]; then\n'
+            '    printf "jq-1.7.1\\n"\n'
+            'else\n'
+            '    printf "true\\n"\n'
+            'fi\n')
+        jq.chmod(0o755)
         (tools / 'python3').symlink_to(sys.executable)
         self.env = dict(os.environ, HOME=str(self.home), DEVCONFIG='',
                         DEV_PROMPT_USER='',
@@ -1121,7 +1131,7 @@ class TestCmdInit(unittest.TestCase):
     def test_unix_creates_bashrc(self):
         bashrc = self.home / '.bashrc'
         self.assertEqual(dev._init_unix(), 0)
-        self.assertIn('dev_cli/shell/bash.sh', bashrc.read_text())
+        self.assertIn('shell/bash.sh', bashrc.read_text())
 
     @patch.dict(os.environ, {'SHELL': '/bin/bash'})
     def test_unix_appends_to_bashrc(self):
@@ -1130,7 +1140,7 @@ class TestCmdInit(unittest.TestCase):
         self.assertEqual(dev._init_unix(), 0)
         content = bashrc.read_text()
         self.assertIn('# existing', content)
-        self.assertIn('dev_cli/shell/bash.sh', content)
+        self.assertIn('shell/bash.sh', content)
 
     @patch.dict(os.environ, {'SHELL': '/bin/bash'})
     def test_unix_bashrc_idempotent(self):
@@ -1141,13 +1151,47 @@ class TestCmdInit(unittest.TestCase):
         self.assertEqual(bashrc.read_text(), original)
 
     def test_existing_legacy_redirects_are_not_duplicated(self):
-        for source, legacy in dev.LEGACY_PROFILE_SOURCES.items():
-            with self.subTest(source=source):
-                profile = self.home / 'legacy-profile'
-                original = f'# keep custom settings\n{legacy}\n'
-                profile.write_text(original, encoding='utf-8')
-                dev._ensure_profile_source(profile, source)
-                self.assertEqual(profile.read_text(encoding='utf-8'), original)
+        for source, redirects in dev.LEGACY_PROFILE_SOURCES.items():
+            for legacy in redirects:
+                with self.subTest(source=source, legacy=legacy):
+                    profile = self.home / 'legacy-profile'
+                    original = f'# keep custom settings\n{legacy}\n'
+                    profile.write_text(original, encoding='utf-8')
+                    dev._ensure_profile_source(profile, source)
+                    updated = profile.read_text(encoding='utf-8')
+                    self.assertNotIn(legacy, updated)
+                    self.assertIn(source, updated)
+                    self.assertTrue(updated.startswith('# keep custom settings\n'))
+
+    def test_tool_link_targets_selected_primary_checkout(self):
+        self.assertEqual(dev._init_tool_link(), 0)
+        link = self.home / '.dev_cli'
+        self.assertTrue(dev._is_dir_link(link))
+        expected = checkouts.resolve_context(dev.SCRIPT_DIR).primary_root.resolve()
+        self.assertEqual(link.resolve(), expected)
+        self.assertEqual(dev._init_tool_link(), 0)
+
+    def test_tool_link_refuses_unmanaged_directory(self):
+        (self.home / '.dev_cli').mkdir()
+        with patch('dev.emit_error') as error:
+            self.assertEqual(dev._init_tool_link(), 1)
+            error.assert_called_once()
+
+    def test_tool_link_retargets_managed_home_dev_cli_link(self):
+        old_target = self.home / 'dev_cli'
+        old_target.mkdir()
+        (self.home / '.dev_cli').symlink_to(old_target, target_is_directory=True)
+        self.assertEqual(dev._init_tool_link(), 0)
+        expected = checkouts.resolve_context(dev.SCRIPT_DIR).primary_root.resolve()
+        self.assertEqual((self.home / '.dev_cli').resolve(), expected)
+
+    def test_tool_link_repairs_broken_managed_link(self):
+        (self.home / '.dev_cli').symlink_to(
+            self.home / 'missing-old-tool', target_is_directory=True)
+        self.assertEqual(dev._init_tool_link(), 0)
+        self.assertEqual(
+            (self.home / '.dev_cli').resolve(),
+            checkouts.resolve_context(dev.SCRIPT_DIR).primary_root.resolve())
 
     @patch.dict(os.environ, {'SHELL': '/bin/bash'})
     @patch('subprocess.run')

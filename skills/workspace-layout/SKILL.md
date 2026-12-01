@@ -3,7 +3,7 @@ name: workspace-layout
 description: >-
   Workspace and home directory layout for a dev_cli setup. Use when navigating
   the workspace, resolving `<workspace>`, finding configuration or skills, or
-  working with the home repository and its dev_cli submodule.
+  working with private configuration and a dev_cli submodule.
 license: MIT
 ---
 
@@ -12,64 +12,71 @@ license: MIT
 ## Workspace root
 
 Skills refer to the workspace root as `<workspace>`. It differs per machine:
-`workspaceRoots` in `~/dev_config.json` maps machine names to paths, and
+the selected configuration's `workspaceRoots` maps machine names to paths, and
 `DEVCONFIG` selects this machine's entry. Resolve it with `dev repo root` (or
 `$DEV` in a configured shell) before running commands; never assume a drive or
 username. Tracked repositories are cloned under it by their `path`.
 
-## Home repository
+## Private checkout and home state
 
-A common setup keeps the home directory itself as a private Git repository
-that holds dotfiles, private skills, instructions, and `~/dev_config.json`, with
-dev_cli mounted as a submodule at `~/dev_cli`:
+A private configuration repository may own dev_cli as a submodule without
+making the entire home directory a checkout:
 
 ```text
-~/                          # private home repository
-├── dev_config.json         # private configuration override
-├── .dev_temp/              # ignored credentials and caches (never print or commit)
-├── dev_env/                # private shell hooks
-├── dev_ai/default/         # shared private skills/ and .github/instructions/
-├── dev_ai/<profile>/       # other AI profiles: skills/, .github/instructions/, plugins.json
-├── .agents/skills          # link to ~/dev_cli/skills (created by dev init, ignored)
-└── dev_cli/                # dev_cli submodule
-    ├── dev.py, ai.py, ...  # the tool and its tests
-    ├── dev_config.json     # read-only annotated sample
-    ├── shell/              # generic shell profiles
-    └── skills/             # public skills
+<workspace>/rcfiles/          # selected private-root checkout
+├── dev_config.json           # private configuration override
+├── dev_env/                  # private shell hooks
+├── dev_ai/default/           # shared private skills and instructions
+├── dev_ai/<profile>/         # additional AI profiles
+└── dev_cli/                  # dev_cli submodule
+
+~/                            # actual user state
+├── .dev_cli                  # link to the selected dev_cli checkout
+├── .dev_temp/                # credentials and caches
+├── .agents/skills            # installed public-skill link
+└── shell profile redirects   # created or preserved by dev init
 ```
 
-Files are tracked directly in the home repository; there is no mirror copy.
 The two repositories have independent branches, diffs, and commits, so check
-`git status` in both before editing. Commit and publish dev_cli changes before
-the parent's submodule pointer.
+their Git status before editing. Commit and publish dev_cli before updating the
+parent's submodule pointer.
 
-The `repos[]` entry for the home repository uses `pathLinksTo: "~"` and
-`bootstrap: true`: the checkout lives in `$HOME`, `<workspace>/home` is only a
-link to it, and sync updates it (and its submodules) first. On a fresh machine,
-initialize the home repository in `$HOME` and run
-`git -C ~ submodule update --init --recursive` before `dev`; never clone it into
-a separate `<workspace>/home` or overwrite existing home files to make sync pass.
-Do not add dev_cli as a separate entry in `repos[]`.
+Register the private checkout as the normal `bootstrap: true` repository. Do
+not add dev_cli separately; its submodule relationship owns it. Existing home
+repositories and standalone `~/dev_cli` installations remain supported while
+they are migrating.
+
+Use `dev config context` to discover the selected paths instead of assuming that
+private configuration is in home:
+
+```text
+dev config context --field privateRoot
+dev config context --field configFile
+dev config context --field toolRoot
+dev config context --field stateDir
+```
 
 ## Skills
 
 | Location | Contents |
 | --- | --- |
-| `~/dev_ai/default/skills/` | Private skills for normal sessions |
-| `~/dev_ai/<profile>/skills/` | Private skills for that AI profile only (`ai --profile <profile>`) |
-| `~/.agents/skills/` | Link to `~/dev_cli/skills/`, the public bundled skills; they hide same-named profile skills |
+| `<privateRoot>/dev_ai/default/skills/` | Private skills for normal sessions |
+| `<privateRoot>/dev_ai/<profile>/skills/` | Private skills for one AI profile |
+| `~/.agents/skills/` | Installed link to the primary dev_cli public skills |
 
-Edit public skills in `~/dev_cli/skills/` and private ones in the matching
-profile's `skills/`. Keep the names distinct; put private additions to a
-public skill in a separately named skill.
+Edit public skills in the selected dev_cli checkout and private skills in the
+selected private root. Keep names distinct; a public bundled skill hides a
+same-named private skill.
 
 ## Key paths
 
 | What | Path |
 | --- | --- |
 | Workspace root | `dev repo root` |
-| Private configuration | `~/dev_config.json` |
-| Sample configuration | `~/dev_cli/dev_config.json` |
-| Private shell hooks | `~/dev_env/` |
+| Private root | `dev config context --field privateRoot` |
+| Private configuration | `dev config context --field configFile` |
+| Sample configuration | `<toolRoot>/dev_config.json` |
+| Private shell hooks | `<privateRoot>/dev_env/` |
+| Stable home tool link | `~/.dev_cli` |
 | Credentials and caches | `~/.dev_temp/` |
 | Scratch files | `<workspace>/temp/` (see `temp-files`) |

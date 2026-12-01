@@ -15,7 +15,7 @@ by default, so `$DEV`, `$DEVCONFIG`, PATH entries, and shell functions such as
 
 ## Separate enlistment
 
-WSL has its **own** home repository, `~/dev_cli` checkout, and native workspace.
+WSL has its own private-root checkout, dev_cli submodule, and native workspace.
 Resolve the workspace with `dev repo root`; `DEVCONFIG` selects the matching
 `workspaceRoots` entry in `~/dev_config.json`. Never assume a username, drive, or
 the Windows workspace. Windows and WSL checkouts have independent branches,
@@ -28,7 +28,7 @@ edits, and build outputs.
   copies and calling Windows executables are exceptions.
 - `dev repo sync` inside WSL is independent of Windows and can commit and push.
   Run it only when publishing is authorized. For a pull-only update, preserve
-  local work, fast-forward the home repository, then update its submodules.
+  local work, update the selected private-root checkout, then its submodules.
 
 ## Running commands
 
@@ -84,5 +84,5 @@ Use `$HOME` for per-user paths, never another machine's login name.
 Run tests against the native WSL checkout, not the Windows files:
 
 ```powershell
-wsl -e zsh -ilc 'cd ~/dev_cli && dev test'
+wsl -e zsh -ilc 'cd "$(dev config context --field toolRoot)" && dev test'
 ```
