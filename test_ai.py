@@ -282,6 +282,17 @@ class TestAI(unittest.TestCase):
         self.assertTrue(ai._same_path(self.link, other))
         self.assertIn('links elsewhere', self.dev.emit_warn.call_args.args[0])
 
+    def test_legacy_home_tool_link_is_repointed(self):
+        bundled = self.bundles('dev-cli')
+        legacy = self.home / 'dev_cli' / 'skills'
+        legacy.mkdir(parents=True)
+        self.link.parent.mkdir()
+        ai._create_directory_link(self.link, legacy)
+        shutil.rmtree(legacy)
+        self.assertEqual(self.setup_existing(), 0)
+        self.assertTrue(ai._same_path(self.link, bundled))
+        self.assertIn('Repointed bundled skills', self.dev.emit_ok.call_args.args[0])
+
     def test_unedited_copies_are_retired_and_edited_copies_kept(self):
         bundled = self.bundles('dev-cli', 'edited')
         self.records.mkdir(parents=True)
