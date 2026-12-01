@@ -182,6 +182,13 @@ def _link_skills(dev):
     if _is_link(link):
         if _same_path(link, target):
             dev.emit_ok(f"Bundled skills are linked: {link}")
+        elif _same_path(link, Path.home() / 'dev_cli' / 'skills'):
+            try:
+                link.unlink()
+            except OSError:
+                link.rmdir()
+            _create_directory_link(link, target)
+            dev.emit_ok(f"Repointed bundled skills: {link} -> {target}")
         else:
             dev.emit_warn(f"Preserving {link}, which links elsewhere; point it at {target} for bundled skills.")
     elif link.exists():
