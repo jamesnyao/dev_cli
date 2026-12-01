@@ -27,19 +27,26 @@ onboard them through `dev init` so setup stays repeatable across machines.
 
 ## Customize
 
-Edit `~/dev_config.json`. Set `pythonVersion` to an exact version such as
-`3.12.10`, then run `dev init`. This Python becomes the default on PATH;
-dev_cli never falls back to another installed Python.
+Edit the private override shown by `dev config context --field configFile`.
+For a standalone installation this is `~/dev_config.json`. Set
+`pythonVersion` to an exact version such as `3.12.10`, then run `dev init`.
+This Python becomes the default on PATH; dev_cli never falls back to another
+installed Python.
 
 Set `defaultShell` to `"bash"` on Windows to add Git Bash to Windows Terminal,
 make it the default profile, and register the Bash startup hooks. The default
 `"system"` value preserves the existing Windows Terminal default.
 
-Put custom settings in `~/dev_env/env_windows.ps1` for PowerShell,
+Put custom settings in `<privateRoot>/dev_env/env_windows.ps1` for PowerShell,
 `env_windows.sh` for Git Bash, `env_mac.sh` for macOS, or `env_linux.sh` for
 Linux (including WSL). These hooks run **last**, after dev_cli sets up Python
 and PATH, so you can override either. Rerunning `dev init` preserves your
 platform-specific customizations.
+
+`dev init` creates `~/.dev_cli` as a stable hidden link to the checkout that
+ran it. Shell profiles prefer that link and retain `~/dev_cli` as a
+compatibility fallback. A private superproject can therefore own dev_cli under
+the workspace without keeping the source tree in home.
 
 Bash uses the same single-line prompt style as PowerShell: green `user@host`, a
 cyan path, an optional yellow Git branch, and `$` (red after a failed command).
@@ -146,10 +153,10 @@ elsewhere), so Copilot loads every bundled skill and sees updates after
 `~/.agents/skills` directory or link is preserved with a warning. Unedited copies
 installed by earlier releases in `~/.copilot/skills` are removed; a personal
 skill with a bundled skill's name takes precedence and is reported. Keep private
-skills in the default [AI profile](#ai-profiles), `~/dev_ai/default/skills`, so
-they stay separate from profiles that should not load them. A bundled skill
-hides a same-named profile skill (`dev init` reports it), so keep the names
-distinct.
+skills in the default [AI profile](#ai-profiles),
+`<privateRoot>/dev_ai/default/skills`, so they stay separate from profiles that
+should not load them. A bundled skill hides a same-named profile skill
+(`dev init` reports it), so keep the names distinct.
 
 ## AI chat
 
@@ -198,12 +205,13 @@ reports an error rather than falling back to Copilot.
 
 ### AI profiles
 
-A profile is a folder of tracked configuration in `~/dev_ai/<name>`. Copilot
-keeps its sessions, caches, and sign-in in its normal home (`~/.copilot`), so
-the folder holds only files worth committing:
+A profile is a folder of tracked configuration in
+`<privateRoot>/dev_ai/<name>`. Copilot keeps its sessions, caches, and sign-in
+in its normal home (`~/.copilot`), so the folder holds only files worth
+committing:
 
 ```text
-~/dev_ai/<name>/
+<privateRoot>/dev_ai/<name>/
 ├── skills/<skill>/SKILL.md                 # skills for this profile only
 ├── .github/instructions/<topic>.instructions.md
 └── plugins.json                            # optional plugin list
@@ -211,15 +219,15 @@ the folder holds only files worth committing:
 
 `ai --profile <name>` (or `--profile=<name>`, before any model tier) launches a
 profile, as does any flag registered for it; without one, `ai` uses
-`~/dev_ai/default` when that folder exists. The launch sets
+`<privateRoot>/dev_ai/default` when that folder exists. The launch sets
 `COPILOT_SKILLS_DIRS` to the profile's `skills/`,
 `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` to the profile folder, and `DEV_AI_PROFILE`
 to its name. Copilot reads only `.github/instructions/*.instructions.md` from
 that folder, not `AGENTS.md` or `copilot-instructions.md`; give each file
 `applyTo: '**'` frontmatter so it always applies.
 
-`~/dev_ai/default` is the shared place for private skills and instructions. The
-shell profiles that `dev init` installs export its `skills/` and folder as
+`<privateRoot>/dev_ai/default` is the shared place for private skills and
+instructions. The shell profiles that `dev init` installs export its `skills/` and folder as
 `COPILOT_SKILLS_DIRS` and `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` when it exists, so
 they also load when you run `copilot` directly; another profile replaces them
 with its own for that launch. Anything left in `~/.copilot/skills` or
@@ -227,13 +235,14 @@ with its own for that launch. Anything left in `~/.copilot/skills` or
 normal Copilot home, so move private files into a profile instead.
 
 ```text
-ai --add-env review --add-flag -r   # registers --review and -r, creates ~/dev_ai/review
+ai --add-env review --add-flag -r   # registers --review and -r, creates <privateRoot>/dev_ai/review
 ai -r high -p "Review this diff"
 ```
 
 `ai --add-env NAME [--add-flag FLAG]...` registers `--NAME` plus each extra
 flag in `ai.profiles.NAME.flags` of your private `dev_config.json`, creates
-`~/dev_ai/NAME/skills` and `~/dev_ai/NAME/.github/instructions`, and prints the
+`<privateRoot>/dev_ai/NAME/skills` and
+`<privateRoot>/dev_ai/NAME/.github/instructions`, and prints the
 folder. Without a name it prompts for one and an optional extra flag. Rerunning
 it adds flags and keeps existing settings. Flags that `dev ai` or Copilot
 already use (such as `-p`, `--model`, or `--profile`) are rejected, and two

@@ -30,7 +30,9 @@ if [[ "$platform" == "linux" ]]; then
 fi
 
 # Dev CLI
-_dev_cli_root="${${(%):-%N}:A:h:h}"
+if [[ -z "${_dev_cli_root:-}" ]]; then
+  _dev_cli_root="${${(%):-%N}:A:h:h}"
+fi
 export PATH="$_dev_cli_root:$HOME/.local/bin:$PATH"
 _dev_cli() {
   "$_dev_cli_root/dev" "$@"

@@ -6,12 +6,25 @@ $SETUP = Join-Path $DevScripts "setup"
 $env:PATH = "$DevScripts;$env:PATH"
 $DevPrivateRoot = $HOME
 $DevStartupDirectory = "$PWD"
-$DevContextual = $DevScripts -ne (Join-Path $HOME 'dev_cli') -or $env:DEV_CONFIG_OVERRIDE
+$DevSuperproject = $null
+$DevCanonicalRoots = @()
+foreach ($DevCanonical in @((Join-Path $HOME '.dev_cli'), (Join-Path $HOME 'dev_cli'))) {
+  if (Test-Path -LiteralPath $DevCanonical) {
+    $DevCanonicalRoots += (Resolve-Path -LiteralPath $DevCanonical).Path
+  }
+}
+$DevContextual = (Resolve-Path -LiteralPath $DevScripts).Path -notin $DevCanonicalRoots -or
+  $env:DEV_CONFIG_OVERRIDE
 if (-not $DevContextual) {
+  $DevSuperproject = $null | & git -C "$DevScripts" rev-parse --show-superproject-working-tree 2>$null
+  if ($LASTEXITCODE -eq 0 -and $DevSuperproject) {
+    $DevPrivateRoot = (Resolve-Path -LiteralPath $DevSuperproject).Path
+  }
   $DevCwdRoot = $null | & git -C "$PWD" rev-parse --show-toplevel 2>$null
-  if ($DevCwdRoot -and (Resolve-Path -LiteralPath $DevCwdRoot).Path -notin @($HOME, $DevScripts)) {
+  if ($DevCwdRoot -and
+      (Resolve-Path -LiteralPath $DevCwdRoot).Path -notin @($HOME, $DevPrivateRoot, $DevScripts)) {
     $DevCwdCommon = $null | & git -C "$PWD" rev-parse --path-format=absolute --git-common-dir 2>$null
-    foreach ($DevAnchor in @($DevScripts, $HOME)) {
+    foreach ($DevAnchor in @($DevScripts, $DevPrivateRoot, $HOME)) {
       $DevAnchorCommon = $null | & git -C $DevAnchor rev-parse --path-format=absolute --git-common-dir 2>$null
       if ($DevCwdCommon -and $DevCwdCommon -eq $DevAnchorCommon) {
         $DevContextual = $true
@@ -26,6 +39,7 @@ if ($DevContextual) {
     throw 'Could not resolve the private checkout'
   }
 }
+Remove-Variable DevCanonical, DevCanonicalRoots, DevSuperproject
 
 # Startup answers from `dev` are cached until DEVCONFIG or a config file changes,
 # so warm shells start without launching Python.
@@ -47,7 +61,8 @@ function Invoke-DevCached {
     }
     return $Value
   }
-  $Stamp = foreach ($File in @((Join-Path $DevScripts 'dev_config.json'), (Join-Path $HOME 'dev_config.json'))) {
+  $Stamp = foreach ($File in @((Join-Path $DevScripts 'dev_config.json'),
+                               (Join-Path $DevPrivateRoot 'dev_config.json'))) {
     if (Test-Path -LiteralPath $File) { (Get-Item -LiteralPath $File).LastWriteTimeUtc.Ticks }
   }
   $Key = (@($DevScripts, $env:DEVCONFIG) + $Arguments + $Stamp) -join '|'

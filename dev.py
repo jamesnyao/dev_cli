@@ -1941,30 +1941,95 @@ def cmd_repo_old(args):
 # =============================================================================
 
 BASHRC_SOURCE_LINE = (
-    '_dev_rc_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"\n'
-    '[ -f "$_dev_rc_root/dev_cli/shell/bash.sh" ] && source "$_dev_rc_root/dev_cli/shell/bash.sh"\n'
-    'unset _dev_rc_root')
+    '_dev_cli_root="${DEV_CLI_ROOT:-$HOME/.dev_cli}"\n'
+    '[[ -f "$_dev_cli_root/shell/bash.sh" ]] || _dev_cli_root="$HOME/dev_cli"\n'
+    '[ -f "$_dev_cli_root/shell/bash.sh" ] && source "$_dev_cli_root/shell/bash.sh"')
 ZSHRC_SOURCE_LINE = (
-    '_dev_rc_root="${${(%):-%N}:A:h}"\n'
-    '[[ -f "$_dev_rc_root/dev_cli/shell/zsh.sh" ]] && source "$_dev_rc_root/dev_cli/shell/zsh.sh"\n'
-    'unset _dev_rc_root')
-PSRC_SOURCE_LINE = '. "$PSScriptRoot\\dev_cli\\shell\\profile.ps1"'
+    '_dev_cli_root="${DEV_CLI_ROOT:-$HOME/.dev_cli}"\n'
+    '[[ -f "$_dev_cli_root/shell/zsh.sh" ]] || _dev_cli_root="$HOME/dev_cli"\n'
+    '[[ -f "$_dev_cli_root/shell/zsh.sh" ]] && source "$_dev_cli_root/shell/zsh.sh"')
+PSRC_SOURCE_LINE = (
+    '$DevCliRoot = if ($env:DEV_CLI_ROOT) { $env:DEV_CLI_ROOT } else { "$HOME\\.dev_cli" }\n'
+    'if (-not (Test-Path -LiteralPath "$DevCliRoot\\shell\\profile.ps1")) { '
+    '$DevCliRoot = "$HOME\\dev_cli" }\n'
+    '. "$DevCliRoot\\shell\\profile.ps1"\n'
+    'Remove-Variable DevCliRoot')
 PSRC_CONTENT = '. "$HOME\\.psrc.ps1"\n'
 LEGACY_PROFILE_SOURCES = {
-    BASHRC_SOURCE_LINE: '[ -f "$HOME/dev_cli/shell/bash.sh" ] && source "$HOME/dev_cli/shell/bash.sh"',
-    ZSHRC_SOURCE_LINE: '[[ -f "$HOME/dev_cli/shell/zsh.sh" ]] && source "$HOME/dev_cli/shell/zsh.sh"',
-    PSRC_SOURCE_LINE: '. "$HOME\\dev_cli\\shell\\profile.ps1"',
+    BASHRC_SOURCE_LINE: [
+        '_dev_rc_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"\n'
+        '[ -f "$_dev_rc_root/dev_cli/shell/bash.sh" ] && '
+        'source "$_dev_rc_root/dev_cli/shell/bash.sh"\n'
+        'unset _dev_rc_root',
+        '[ -f "$HOME/dev_cli/shell/bash.sh" ] && source "$HOME/dev_cli/shell/bash.sh"',
+    ],
+    ZSHRC_SOURCE_LINE: [
+        '_dev_rc_root="${${(%):-%N}:A:h}"\n'
+        '[[ -f "$_dev_rc_root/dev_cli/shell/zsh.sh" ]] && '
+        'source "$_dev_rc_root/dev_cli/shell/zsh.sh"\n'
+        'unset _dev_rc_root',
+        '[[ -f "$HOME/dev_cli/shell/zsh.sh" ]] && source "$HOME/dev_cli/shell/zsh.sh"',
+    ],
+    PSRC_SOURCE_LINE: [
+        '. "$PSScriptRoot\\dev_cli\\shell\\profile.ps1"',
+        '. "$HOME\\dev_cli\\shell\\profile.ps1"',
+    ],
 }
 
 
 def _ensure_profile_source(path, source):
-    """Append a missing redirect without replacing an existing shell profile."""
+    """Replace the managed legacy redirect or append it without touching user content."""
     content = path.read_text(encoding='utf-8') if path.exists() else ''
-    candidates = (source.strip(), LEGACY_PROFILE_SOURCES.get(source, source).strip())
-    if not any(candidate in content for candidate in candidates):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open('a', encoding='utf-8', newline='\n') as profile:
-            profile.write(f"\n{source.strip()}\n" if content else f"{source.strip()}\n")
+    if source.strip() in content:
+        return
+    for legacy in LEGACY_PROFILE_SOURCES.get(source, ()):
+        if legacy.strip() in content:
+            content = content.replace(legacy.strip(), source.strip())
+            path.write_text(content, encoding='utf-8')
+            return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a', encoding='utf-8', newline='\n') as profile:
+        profile.write(f"\n{source.strip()}\n" if content else f"{source.strip()}\n")
+
+
+def _init_tool_link():
+    """Expose the selected primary tool at one stable, hidden home entry point."""
+    link = Path.home() / '.dev_cli'
+    target = checkouts.resolve_context(SCRIPT_DIR).primary_root
+    if _is_dir_link(link):
+        if link.resolve() == target.resolve():
+            emit_ok(f"dev tool link -> {target}")
+            return 0
+        if not link.exists():
+            try:
+                link.unlink()
+            except OSError:
+                link.rmdir()
+        else:
+            if link.resolve() != (Path.home() / 'dev_cli').resolve():
+                emit_error(f"{link} already links to {link.resolve()}; expected {target}.")
+                return 1
+            try:
+                link.unlink()
+            except OSError:
+                link.rmdir()
+    if link.exists():
+        emit_error(f"Refusing to replace existing {link}; move it aside, then rerun dev init.")
+        return 1
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as error:
+        if os.name != 'nt':
+            emit_error(f"Could not create {link}: {error}")
+            return 1
+        result = subprocess.run(
+            ['cmd', '/c', 'mklink', '/J', str(link), str(target)],
+            capture_output=True, text=True, check=False)
+        if result.returncode != 0:
+            emit_error(f"Could not create {link}: {result.stderr.strip() or result.stdout.strip()}")
+            return 1
+    emit_ok(f"dev tool link -> {target}")
+    return 0
 
 
 def _init_windows():
@@ -2172,6 +2237,9 @@ def _init_ai():
 def cmd_init(args):
     """Bootstrap shared development tools, profiles, and last-running hooks."""
     python = runtime.ensure_python()
+    rc = _init_tool_link()
+    if rc != 0:
+        return rc
     rc = _init_config()
     if rc != 0:
         return rc
@@ -2205,7 +2273,7 @@ def cmd_init(args):
     emit_ok(f"Default Python: {python}")
     hooks = [str(_env_path())]
     if system == 'windows' and config.get('defaultShell', 'system') == 'bash':
-        hooks.append(str(Path.home() / 'dev_env' / 'env_windows.sh'))
+        hooks.append(str(_env_path().with_name('env_windows.sh')))
     print(f"Customize {' or '.join(hooks)}; it runs LAST, after dev_cli sets PATH.")
     print(f"Edit {OVERRIDE_CONFIG_FILE} for Python version, machines, and repositories.")
     print("Open a new terminal to use dev, python, and python3.")
@@ -2350,14 +2418,16 @@ def _ado_credential_helper_value():
     checkout managers like gclient) run git with a sanitized PATH that does
     NOT include dev_cli, so a bare `!dev ...` helper would silently fail
     and git would fall back to prompting for a username. We also prefer the
-    canonical home copy (~/dev_cli/dev.py) over the currently-running
+    stable home-linked copy (~/.dev_cli/dev.py) over the currently-running
     script so the helper hits a fast local file instead of a slow
     Windows-mounted path (/mnt/c/...) when invoked from WSL.
     """
-    home_copy = Path.home() / 'dev_cli' / 'dev.py'
+    home_copy = Path.home() / '.dev_cli' / 'dev.py'
+    legacy_home_copy = Path.home() / 'dev_cli' / 'dev.py'
     running = Path(__file__).resolve()
-    dev_py = (home_copy if home_copy.exists()
-              else checkouts.resolve_context(running.parent).primary_root / 'dev.py')
+    dev_py = next(
+        (path for path in (home_copy, legacy_home_copy) if path.exists()),
+        checkouts.resolve_context(running.parent).primary_root / 'dev.py')
     py = shlex.quote(sys.executable or 'python3')
     script = shlex.quote(str(dev_py))
     return f'!{py} {script} ado credential-helper'

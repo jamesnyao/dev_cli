@@ -8,7 +8,9 @@ esac
 _dev_cli_bash_loaded=1
 
 export platform="$(uname | tr '[:upper:]' '[:lower:]')"
-_dev_cli_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)" || return
+if [[ -z "${_dev_cli_root:-}" ]]; then
+    _dev_cli_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)" || return
+fi
 export PATH="$_dev_cli_root:$HOME/.local/bin:$PATH"
 case "$platform" in
     mingw*|msys*|cygwin*)
@@ -44,7 +46,7 @@ dev_cached() {
     fi
     local key="${_dev_cli_root}_${DEVCONFIG}_$*"
     local cache="$HOME/.dev_temp/dev_cli/profile-cache/${key//[^A-Za-z0-9._-]/_}"
-    if [[ -f "$cache" && ! "$HOME/dev_config.json" -nt "$cache"
+    if [[ -f "$cache" && ! "$_dev_private_root/dev_config.json" -nt "$cache"
           && ! "$_dev_cli_root/dev_config.json" -nt "$cache" ]]; then
         printf '%s\n' "$(<"$cache")"
         return

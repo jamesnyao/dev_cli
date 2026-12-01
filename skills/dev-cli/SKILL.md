@@ -62,11 +62,11 @@ paths; do not infer them from the linked tool's parent. An explicit
   Keep private skill names distinct from bundled ones: a bundled skill hides a
   same-named skill in an AI profile (dev init warns), while one in
   `~/.copilot/skills` wins over the bundled skill.
-- Each `~/dev_ai/<name>` folder is an AI profile holding tracked configuration:
+- Each `<privateRoot>/dev_ai/<name>` folder is an AI profile holding tracked configuration:
   `skills/`, `.github/instructions/*.instructions.md` (with `applyTo: '**'`;
   `AGENTS.md` there is not read), and an optional `plugins.json` of local
   folders or `{"repo", "path"}` Git sources passed as `--plugin-dir`.
-  `~/dev_ai/default` is the shared place for private skills and instructions:
+  `<privateRoot>/dev_ai/default` is the shared place for private skills and instructions:
   the shell profiles export it for every Copilot session, and `ai` uses it.
   `ai --add-env <name> [--add-flag -x]` registers `--<name>` (and `-x`) and
   creates the folder; `ai --profile <name>` or a registered flag launches it
@@ -76,8 +76,9 @@ paths; do not infer them from the linked tool's parent. An explicit
   agent unless the launch explicitly supplies `--agent`; set it on the `default`
   profile to select the agent used by ordinary `ai` launches.
   Authentication remains user-controlled: run `copilot`, then `/login` if needed.
-- Custom settings belong in `~/dev_env/env_windows.ps1` on Windows,
-  `~/dev_env/env_mac.sh` on macOS, or `~/dev_env/env_linux.sh` on Linux, including
+- Custom settings belong in `<privateRoot>/dev_env/env_windows.ps1` on Windows,
+  `<privateRoot>/dev_env/env_mac.sh` on macOS, or
+  `<privateRoot>/dev_env/env_linux.sh` on Linux, including
   WSL. The platform-specific hook runs last and can override Python and PATH.
 
 Shared CLI guidance belongs in this bundled skill, not duplicated private

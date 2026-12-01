@@ -141,6 +141,8 @@ class TestCheckoutShellProfiles(CheckoutTestCase):
             'DEV_TEST_PRIVATE': convert(private),
             'DEV_TEST_BIN': convert(fixture.root / 'inert shell tools'),
         })
+        if rc_file is not None:
+            environment['DEV_CLI_ROOT'] = convert(tool)
         if override is not None:
             environment['DEV_CONFIG_OVERRIDE'] = convert(override)
         if late_override:
