@@ -157,7 +157,7 @@ Launch/manifest errors fail explicitly; inspect the result before requesting app
 ## PR workflows and validation
 
 The `dev pr` commands target Azure DevOps. Inspect `dev pr -h` and the relevant
-subcommand help before using `create`, `desc`, `diff`, `comments`, `policy`, or `tag`. Confirm the
+subcommand help before using `create`, `stack`, `desc`, `diff`, `comments`, `policy`, or `tag`. Confirm the
 repository and branch. Read diffs before describing changes; do not publish,
 push, post comments, or create a PR without the user's authorization.
 
@@ -166,6 +166,12 @@ branch. `dev pr create` opens a draft unless `--draft false` is passed, and
 `dev pr comments --reply <threadId> --resolve "<msg>"` replies and resolves in
 one call. Without `--reply`, `--resolve "<msg>"` resolves the newly created
 thread.
+
+For native ADO stacks, use the bundled `stacked-prs` skill.
+`dev pr create --base-pr <PR_ID>` sets the native parent at creation and keeps the
+base PR's ultimate target. `dev pr stack --id <PR_ID> --json` reads the native
+membership. Parent-branch targets alone are not native stacks, and existing PRs
+are never silently relinked or replaced.
 
 `dev pr comments --hash` prints only sorted `threadId/commentId sha256` rows for
 unresolved, non-deleted comments. Hashes cover canonical comment JSON plus thread

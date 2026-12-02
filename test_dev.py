@@ -18,7 +18,7 @@ import argparse
 from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import checkouts
@@ -2236,6 +2236,156 @@ class TestCmdPrCreate(unittest.TestCase):
         mock_run.assert_not_called()
 
 
+class TestNativePrCreate(unittest.TestCase):
+
+    def setUp(self):
+        self.args = argparse.Namespace(title='Next layer', description_file=None, repo=None,
+                                       branch=None, id=None, draft=True, base_pr=42)
+        self.git = Mock(return_value=(0, 'Commit title'))
+        self.context = self.enterContext(patch('dev._resolve_pr_context', return_value=(
+            'contoso', 'Platform', 'repo', 'feature/child', None, 'az', self.git)))
+        self.fetch = self.enterContext(patch('dev._fetch_pr'))
+        self.post = self.enterContext(patch('dev._ado_post_json', return_value={'pullRequestId': 99}))
+        self.patch = self.enterContext(patch('dev._ado_patch_json'))
+        self.parent = {'pullRequestId': 42, 'status': 'active', 'targetRefName': 'refs/heads/release'}
+        self.child = {
+            'pullRequestId': 99, 'basePullRequestId': 42, 'sourceRefName': 'refs/heads/feature/child',
+            'targetRefName': 'refs/heads/release', 'isDraft': True,
+        }
+        self.fetch.side_effect = [self.parent, self.child]
+
+    def test_creates_native_draft_against_the_base_ultimate_target(self):
+        self.args.description_file = '-'
+        with patch('sys.stdin', StringIO('Layer details')), patch('sys.stdout', new_callable=StringIO) as out:
+            self.assertEqual(dev.cmd_pr_create(self.args), 0)
+        url, body = self.post.call_args.args
+        self.assertIn('supportsIterations=true&api-version=7.2-preview.2', url)
+        self.assertEqual(body, {
+            'sourceRefName': 'refs/heads/feature/child', 'targetRefName': 'refs/heads/release',
+            'basePullRequestId': 42, 'title': 'Next layer', 'description': 'Layer details', 'isDraft': True,
+        })
+        self.assertEqual(self.fetch.call_args.args[-1], 99)
+        self.assertIn('/_git/repo/pullrequest/99', out.getvalue())
+        self.patch.assert_not_called()
+
+    def test_native_creation_respects_explicit_active_and_default_title(self):
+        self.args.draft = False
+        self.args.title = None
+        self.parent['status'] = 'completed'
+        self.child['isDraft'] = False
+        self.assertEqual(dev.cmd_pr_create(self.args), 0)
+        self.assertIs(self.post.call_args.args[1]['isDraft'], False)
+        self.assertEqual(self.post.call_args.args[1]['title'], 'Commit title')
+        self.git.assert_called_once_with('log', '-1', '--format=%s')
+
+    def test_existing_matching_native_pr_is_idempotent(self):
+        self.context.return_value = ('contoso', 'Platform', 'repo', 'feature/child', 99, 'az', None)
+        self.assertEqual(dev.cmd_pr_create(self.args), 0)
+        self.post.assert_not_called()
+        self.patch.assert_not_called()
+
+    def test_existing_ordinary_or_different_native_pr_is_not_relinked(self):
+        self.context.return_value = ('contoso', 'Platform', 'repo', 'feature/child', 99, 'az', None)
+        for label, base_id, target in (
+                ('ordinary-pr', None, 'refs/heads/release'),
+                ('different-base', 41, 'refs/heads/release'),
+                ('different-target', 42, 'refs/heads/other')):
+            with self.subTest(case=label):
+                self.fetch.side_effect = [
+                    self.parent, {'basePullRequestId': base_id, 'targetRefName': target},
+                ]
+                self.assertEqual(dev.cmd_pr_create(self.args), 1)
+        self.post.assert_not_called()
+        self.patch.assert_not_called()
+
+    def test_unavailable_or_abandoned_parent_never_creates(self):
+        for label, parent in (('unavailable', None), ('malformed', []),
+                              ('abandoned', {**self.parent, 'status': 'abandoned'})):
+            with self.subTest(case=label):
+                self.fetch.side_effect = [parent]
+                self.assertEqual(dev.cmd_pr_create(self.args), 1)
+        self.post.assert_not_called()
+
+    def test_invalid_base_id_never_reads_or_creates(self):
+        for base_id in (0, -1):
+            with self.subTest(base_id=base_id):
+                self.args.base_pr = base_id
+                self.assertEqual(dev.cmd_pr_create(self.args), 1)
+        self.fetch.assert_not_called()
+        self.post.assert_not_called()
+
+    def test_failed_creation_is_not_reported_as_success(self):
+        self.post.return_value = None
+        self.assertEqual(dev.cmd_pr_create(self.args), 1)
+        self.assertEqual(self.fetch.call_count, 1)
+        self.assertEqual(self.post.call_count, 1)
+
+    def test_failed_persisted_verification_reports_created_pr_without_replacing_it(self):
+        for label, verified in (('unavailable', None), ('missing-base', {**self.child, 'basePullRequestId': None})):
+            with self.subTest(case=label), patch('sys.stderr', new_callable=StringIO) as error:
+                self.fetch.side_effect = [self.parent, verified]
+                self.assertEqual(dev.cmd_pr_create(self.args), 1)
+                self.assertIn('/pullrequest/99', error.getvalue())
+        self.patch.assert_not_called()
+
+
+class TestCmdPrStack(unittest.TestCase):
+
+    def setUp(self):
+        self.args = argparse.Namespace(id=99, repo=None, branch=None, json=False)
+        self.context = self.enterContext(patch('dev._resolve_pr_context', return_value=(
+            'contoso', 'Platform', 'repo', 'feature/child', 99, 'az', None)))
+        self.stack = {
+            'stackId': 7,
+            'entries': [
+                {'pullRequestId': 42, 'title': 'Parent', 'status': 'completed'},
+                {'pullRequestId': 99, 'basePullRequestId': 42, 'title': 'Child',
+                 'status': 'active', 'isDraft': True},
+            ],
+        }
+        self.get = self.enterContext(patch('dev._ado_get_json', return_value=self.stack))
+        self.post = self.enterContext(patch('dev._ado_post_json'))
+        self.patch = self.enterContext(patch('dev._ado_patch_json'))
+
+    def test_lists_native_members_in_server_order_with_full_urls(self):
+        with patch('sys.stdout', new_callable=StringIO) as out:
+            self.assertEqual(dev.cmd_pr_stack(self.args), 0)
+        text = out.getvalue()
+        self.assertIn('ADO PR stack 7', text)
+        self.assertLess(text.index('Parent'), text.index('Child'))
+        self.assertIn('Child (draft)', text)
+        self.assertIn('https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/99', text)
+        self.assertTrue(self.get.call_args.args[0].endswith('/99/stack?api-version=7.2-preview.1'))
+        self.post.assert_not_called()
+        self.patch.assert_not_called()
+
+    def test_json_preserves_native_stack_metadata(self):
+        self.args.json = True
+        with patch('sys.stdout', new_callable=StringIO) as out:
+            self.assertEqual(dev.cmd_pr_stack(self.args), 0)
+        self.assertEqual(json.loads(out.getvalue()), self.stack)
+
+    def test_standalone_pr_is_explicit(self):
+        self.get.return_value = {'entries': []}
+        with patch('sys.stdout', new_callable=StringIO) as out:
+            self.assertEqual(dev.cmd_pr_stack(self.args), 0)
+        self.assertIn('not in a native ADO stack', out.getvalue())
+
+    def test_failed_or_malformed_reads_are_not_standalone_success(self):
+        for label, data in (
+                ('unavailable', None), ('wrong-entries', {'entries': 'bad'}),
+                ('missing-id', {'entries': [{}]}),
+                ('missing-stack-id', {'entries': [{'pullRequestId': 99}]})):
+            with self.subTest(case=label):
+                self.get.return_value = data
+                self.assertEqual(dev.cmd_pr_stack(self.args), 1)
+
+    def test_missing_pr_selection_never_calls_api(self):
+        self.context.return_value = ('contoso', 'Platform', 'repo', 'feature/child', None, 'az', None)
+        self.assertEqual(dev.cmd_pr_stack(self.args), 1)
+        self.get.assert_not_called()
+
+
 class TestSyncStateHelpers(unittest.TestCase):
 
     def setUp(self):
@@ -3460,6 +3610,7 @@ class TestPrPolicyAndTagWiring(unittest.TestCase):
     def test_cli_dispatch_and_flags(self):
         for command, flags, handler in (
                 ('policy', [], 'cmd_pr_policy'),
+                ('stack', ['--json'], 'cmd_pr_stack'),
                 ('tag', ['--json', '--add', 'done', '--remove', 'working', '--expect', 'working'],
                  'cmd_pr_tag')):
             with self.subTest(command=command), \
@@ -3468,8 +3619,16 @@ class TestPrPolicyAndTagWiring(unittest.TestCase):
                     patch(f'dev.{handler}', return_value=7) as dispatch:
                 self.assertEqual(dev.main(), 7)
                 self.assertEqual(dispatch.call_args.args[0].id, 42)
-                if command == 'tag':
+                if command in ('tag', 'stack'):
                     self.assertTrue(dispatch.call_args.args[0].json)
+
+    def test_native_base_pr_create_flag_reaches_handler(self):
+        with patch('sys.argv', ['dev', 'pr', 'create', '--base-pr', '42', '--title', 'Next layer']), \
+                patch('dev.trust_claude_workspace'), patch('dev.get_base_path', return_value='.'), \
+                patch('dev.cmd_pr_create', return_value=7) as dispatch:
+            self.assertEqual(dev.main(), 7)
+        self.assertEqual(dispatch.call_args.args[0].base_pr, 42)
+        self.assertIs(dispatch.call_args.args[0].draft, True)
 
 
 class TestPrCommentHashes(unittest.TestCase):
