@@ -154,7 +154,9 @@ ADO_PAT_FILE = DEV_TEMP_DIR / 'ado_pat.txt'
 ADO_TOKEN_CACHE_FILE = DEV_TEMP_DIR / 'ado_token_cache.json'
 ADO_TOKEN_CACHE_SECONDS = 2400  # 40 minute fallback when JWT exp can't be parsed
 ADO_TOKEN_EXPIRY_BUFFER = 60  # Treat token as expired this many seconds before its real exp
-ADO_API_VERSION = '7.1'  # ADO REST API version used for all requests
+ADO_API_VERSION = '7.1'
+ADO_STACK_API_VERSION = '7.2-preview.1'
+ADO_STACK_PR_API_VERSION = '7.2-preview.2'
 CLAUDE_CONFIG_FILE = Path.home() / '.claude.json'
 
 def get_os_type():
@@ -2644,10 +2646,10 @@ def _ado_get_json(url, timeout=None):
         return None
 
 
-def _fetch_pr(org, project, repo, pr_id):
+def _fetch_pr(org, project, repo, pr_id, api_version=ADO_API_VERSION):
     """Fetch PR details from ADO REST API. Returns the PR dict or None."""
     base = f'https://dev.azure.com/{org}/{project}/_apis/git/repositories'
-    return _ado_get_json(f'{base}/{repo}/pullrequests/{pr_id}?api-version={ADO_API_VERSION}')
+    return _ado_get_json(f'{base}/{repo}/pullrequests/{pr_id}?api-version={api_version}')
 
 
 def _fetch_pr_threads(org, project, repo, pr_id):
@@ -3035,6 +3037,96 @@ def _parse_bool_arg(value):
         f"expected a boolean value (true/false), got: {value!r}")
 
 
+def _create_stacked_pr(args, ctx, description):
+    """Create and verify an ADO PR with an explicit native base PR."""
+    org, project, repo, branch, pr_id, _, git = ctx
+    base_id = args.base_pr
+    if base_id <= 0:
+        emit_error("--base-pr must be a positive PR ID")
+        return 1
+    parent = _fetch_pr(org, project, repo, base_id, api_version=ADO_STACK_PR_API_VERSION)
+    if not isinstance(parent, dict) or parent.get('status') not in ('active', 'completed'):
+        emit_error(f"Base PR !{base_id} is unavailable or abandoned in this repository")
+        return 1
+    target = parent.get('targetRefName')
+    if not isinstance(target, str) or not target.startswith('refs/heads/'):
+        emit_error(f"Base PR !{base_id} has no valid target branch")
+        return 1
+    if pr_id:
+        existing = _fetch_pr(org, project, repo, pr_id, api_version=ADO_STACK_PR_API_VERSION)
+        if (not existing or existing.get('basePullRequestId') != base_id
+                or existing.get('targetRefName') != target):
+            emit_error(f"PR !{pr_id} already exists without the requested native base !{base_id}; "
+                       "existing PRs are not relinked or replaced automatically")
+            return 1
+        print(f"PR already exists: https://dev.azure.com/{org}/{project}/_git/{repo}/pullrequest/{pr_id}")
+        return 0
+
+    title = args.title
+    if not title:
+        _, title = git('log', '-1', '--format=%s')
+    source = branch if branch.startswith('refs/heads/') else f'refs/heads/{branch}'
+    is_draft = getattr(args, 'draft', True)
+    body = {
+        'sourceRefName': source,
+        'targetRefName': target,
+        'basePullRequestId': base_id,
+        'title': title,
+        'description': description,
+        'isDraft': is_draft,
+    }
+    url = f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}/pullrequests'
+    created = _ado_post_json(
+        f'{url}?supportsIterations=true&api-version={ADO_STACK_PR_API_VERSION}', body)
+    if not isinstance(created, dict) or not created.get('pullRequestId'):
+        emit_error("Failed to create native stacked PR; inspect existing PRs before retrying")
+        return 1
+    created_id = created['pullRequestId']
+    pr_url = f'https://dev.azure.com/{org}/{project}/_git/{repo}/pullrequest/{created_id}'
+    verified = _fetch_pr(org, project, repo, created_id, api_version=ADO_STACK_PR_API_VERSION)
+    expected = {
+        'basePullRequestId': base_id, 'sourceRefName': source,
+        'targetRefName': target, 'isDraft': is_draft,
+    }
+    if not isinstance(verified, dict) or any(verified.get(key) != value for key, value in expected.items()):
+        emit_error(f"Created {pr_url}, but native stack verification failed; inspect it before retrying")
+        return 1
+    print(f"Created {'draft' if is_draft else 'active'} native stacked PR: {pr_url} (base !{base_id})")
+    return 0
+
+
+def cmd_pr_stack(args):
+    """Show the server-native ADO stack containing a pull request."""
+    ctx = _resolve_pr_context(args)
+    if not ctx:
+        return 1
+    org, project, repo, _, pr_id, _, _ = ctx
+    if not pr_id:
+        emit_error("No active PR found; use --id to select a PR")
+        return 1
+    url = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}'
+           f'/pullrequests/{pr_id}/stack?api-version={ADO_STACK_API_VERSION}')
+    stack = _ado_get_json(url)
+    if (not isinstance(stack, dict) or not isinstance(stack.get('entries'), list)
+            or not all(isinstance(entry, dict) and entry.get('pullRequestId') for entry in stack['entries'])
+            or (stack['entries'] and not stack.get('stackId'))):
+        emit_error(f"Failed to read the native ADO stack for PR !{pr_id}")
+        return 1
+    if getattr(args, 'json', False):
+        print(json.dumps(stack, indent=2))
+        return 0
+    if not stack['entries']:
+        print(f"PR !{pr_id} is not in a native ADO stack")
+        return 0
+    print(f"ADO PR stack {stack['stackId']}")
+    for index, entry in enumerate(stack['entries'], 1):
+        entry_id = entry['pullRequestId']
+        state = 'draft' if entry.get('isDraft') else entry.get('status', 'unknown')
+        print(f"{index}. {entry.get('title', '')} ({state}) - "
+              f"https://dev.azure.com/{org}/{project}/_git/{repo}/pullrequest/{entry_id}")
+    return 0
+
+
 def cmd_pr_create(args):
     """Create an ADO pull request from the current branch.
 
@@ -3050,6 +3142,9 @@ def cmd_pr_create(args):
     if not ctx:
         return 1
     org, project, repo, branch, pr_id, az_cmd, git = ctx
+
+    if getattr(args, 'base_pr', None) is not None:
+        return _create_stacked_pr(args, ctx, description)
 
     if pr_id:
         pr_url = f'https://dev.azure.com/{org}/{project}/_git/pullrequest/{pr_id}'
@@ -3627,6 +3722,8 @@ def main():
     pr_create_p.add_argument('--repo', '-r', help='Path to git repository (default: current directory)')
     pr_create_p.add_argument('--branch', '-b', help='Source branch (default: current branch)')
     pr_create_p.add_argument('--id', type=int, help='Existing PR ID (skips creation, prints URL)')
+    pr_create_p.add_argument('--base-pr', type=int, metavar='PR_ID',
+                             help='Create a native stacked PR based on this PR in the same repository')
     pr_create_p.add_argument('--draft', type=_parse_bool_arg, nargs='?', const=True, default=True,
                              metavar='{true,false}',
                              help='Create PR as draft (default: true). Use "--draft false" to create as active.')
@@ -3666,9 +3763,11 @@ def main():
                                help='Show saved comment-read snapshots, newest first (default: last 10)')
     pr_comments_p.add_argument('--last', type=int, metavar='N', help='Number of snapshots to show with --history')
 
+    pr_stack_p = pr_sub.add_parser('stack', help='Show native ADO PR stack membership (read-only)')
+    pr_stack_p.add_argument('--json', action='store_true', help='Output the native stack response as JSON')
     pr_policy_p = pr_sub.add_parser('policy', help='Print links to pending or failed PR policy runs (read-only)')
     pr_tag_p = pr_sub.add_parser('tag', help='List, add, or remove PR tags')
-    for command_parser in (pr_policy_p, pr_tag_p):
+    for command_parser in (pr_stack_p, pr_policy_p, pr_tag_p):
         command_parser.add_argument('--repo', '-r', help='Path to git repository (default: current directory)')
         command_parser.add_argument('--branch', '-b', help='Source branch (default: current branch)')
         command_parser.add_argument('--id', type=int, help='PR ID (alternative to --repo/--branch)')
@@ -3771,6 +3870,7 @@ def main():
     elif args.command == 'pr':
         cmd_map = {
             'create': cmd_pr_create,
+            'stack': cmd_pr_stack,
             'desc': cmd_pr_desc,
             'diff': cmd_pr_diff,
             'comments': cmd_pr_comments,

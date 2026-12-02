@@ -347,6 +347,9 @@ approve changes. Keep review artifacts until the window is no longer needed.
 PR from the current repository and branch (`--repo` and `--branch` override these).
 
 ```text
+dev pr create --base-pr 12345 --title "Next layer"
+dev pr stack --id 12345
+dev pr stack --id 12345 --json
 dev pr comments --id 12345 --hash
 dev pr comments --id 12345 --history --last 10
 dev pr policy --id 12345
@@ -354,6 +357,19 @@ dev pr tag --id 12345 --json
 dev pr tag --id 12345 --add working
 dev pr tag --id 12345 --expect working --add reviewed --remove working
 ```
+
+`create --base-pr` creates a native stacked PR in the same repository, targeting the
+base PR's ultimate target branch rather than its source branch. It sends
+`basePullRequestId` at creation and verifies the persisted parent, branches and
+draft state. Ordinary creation is unchanged; stacked PRs also default to draft.
+An existing PR must already have the requested native base and target to be reused.
+The command never relinks, abandons or recreates existing PRs automatically.
+
+`stack` reads ADO's native stack membership in server order; `--json` preserves the
+native response for automation. A standalone PR is reported explicitly, while an
+unavailable or malformed response returns nonzero. Branch chains and description
+links are not treated as proof of native membership. See the bundled
+[`stacked-prs` skill](skills/stacked-prs/SKILL.md) for the complete workflow.
 
 `comments --hash` prints only `threadId/commentId sha256` rows for live comments
 in unresolved threads, sorted by those IDs. Each hash covers canonical JSON for
