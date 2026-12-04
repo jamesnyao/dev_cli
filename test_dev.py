@@ -1163,6 +1163,23 @@ class TestCmdInit(unittest.TestCase):
                     self.assertIn(source, updated)
                     self.assertTrue(updated.startswith('# keep custom settings\n'))
 
+    def test_windows_preserves_guarded_profile_source(self):
+        profile = self.home / '.psrc.ps1'
+        original = (
+            '$DevCliRoot = "$HOME\\.dev_cli"\n'
+            'if ($Host.Name -ne "ServerRemoteHost") {\n'
+            '  . "$DevCliRoot\\shell\\profile.ps1"\n'
+            '}\n')
+        profile.write_text(original, encoding='utf-8')
+        dev._ensure_profile_source(profile, dev.PSRC_SOURCE_LINE)
+        self.assertEqual(profile.read_text(encoding='utf-8'), original)
+
+    def test_windows_registers_source_when_only_commented(self):
+        profile = self.home / '.psrc.ps1'
+        profile.write_text('# . "$DevCliRoot\\shell\\profile.ps1"\n', encoding='utf-8')
+        dev._ensure_profile_source(profile, dev.PSRC_SOURCE_LINE)
+        self.assertIn(dev.PSRC_SOURCE_LINE, profile.read_text(encoding='utf-8'))
+
     def test_tool_link_targets_selected_primary_checkout(self):
         self.assertEqual(dev._init_tool_link(), 0)
         link = self.home / '.dev_cli'
