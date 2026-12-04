@@ -1984,6 +1984,10 @@ def _ensure_profile_source(path, source):
     content = path.read_text(encoding='utf-8') if path.exists() else ''
     if source.strip() in content:
         return
+    if source == PSRC_SOURCE_LINE and any(
+            line.strip() == '. "$DevCliRoot\\shell\\profile.ps1"'
+            for line in content.splitlines()):
+        return
     for legacy in LEGACY_PROFILE_SOURCES.get(source, ()):
         if legacy.strip() in content:
             content = content.replace(legacy.strip(), source.strip())
