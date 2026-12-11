@@ -547,15 +547,14 @@ class TestAI(unittest.TestCase):
     def test_launch_tells_chat_hooks_which_agent_this_session_is(self):
         self.which.return_value = 'native-copilot'
         config = {'ai': {'profiles': {'default': {'agent': 'oscar'}}}}
-        inherited = {'DEV_AI_AGENT': 'parent', 'DEV_AI_PID': '1', 'DEV_AI_PYTHON': 'parent-python'}
+        inherited = {'DEV_AI_AGENT': 'parent', 'DEV_AI_PYTHON': 'parent-python'}
         with patch.dict(os.environ, inherited):
             for arguments, agent in ((['--agent', 'alpha'], 'alpha'), (['--agent=juliet'], 'juliet')):
                 with self.subTest(arguments=arguments):
                     self.reset_launches()
                     self.assertEqual(ai.run_chat(config, arguments, self.home, self.dev), 0)
                     env = self.launched()[1]['env']
-                    self.assertEqual((env['DEV_AI_AGENT'], env['DEV_AI_PID'], env['DEV_AI_PYTHON']),
-                                     (agent, str(os.getpid()), sys.executable))
+                    self.assertEqual((env['DEV_AI_AGENT'], env['DEV_AI_PYTHON']), (agent, sys.executable))
             # A profile's default agent is not an identity: a second plain terminal must not take its mentions.
             self.reset_launches()
             self.assertEqual(ai.run_chat(config, [], self.home, self.dev), 0)

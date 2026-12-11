@@ -26,7 +26,7 @@ import team_chat
 
 RELAUNCH_PLUGIN = Path(__file__).resolve().parent / 'copilot-plugin'
 RELAUNCH_VARIABLE = 'DEV_AI_RELAUNCH_DIR'
-CHAT_VARIABLES = {'DEV_AI_AGENT', 'DEV_AI_PID', 'DEV_AI_PYTHON'}
+CHAT_VARIABLES = {'DEV_AI_AGENT', 'DEV_AI_PYTHON'}
 MODE_FLAGS = {'--mode', '--autopilot', '--plan'}
 PROMPT_FLAGS = {'-p', '--prompt'}
 NAME_FLAGS = {'-n', '--name'}
@@ -681,7 +681,7 @@ def _chat_env(env, agent, supervised):
     if agent:
         env['DEV_AI_AGENT'] = agent
     if supervised:
-        env.update(DEV_AI_PID=str(os.getpid()), DEV_AI_PYTHON=sys.executable)
+        env['DEV_AI_PYTHON'] = sys.executable
     return env
 
 
