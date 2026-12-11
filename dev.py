@@ -2412,7 +2412,7 @@ def cmd_test(args):
     lint = subprocess.run(
         [sys.executable, '-u', '-m', 'pylint', 'dev.py', 'checkouts.py', 'configuration.py',
          'environments.py', 'runtime.py', 'ai.py', 'terminal.py', 'diff_view.py',
-         'parallel_tests.py', 'team_chat.py', 'app_bridge.py', 'team.py', 'work_check.py'],
+         'parallel_tests.py', 'team_chat.py', 'app_bridge.py', 'team.py', 'work_check.py', 'pipelines.py'],
         cwd=str(SCRIPT_DIR))
     return test_status or lint.returncode
 
@@ -3867,6 +3867,9 @@ def main():
     pr_tag_p.add_argument('--expect', metavar='NAME',
                           help='Fail without writing if this tag is missing (not an atomic lock)')
 
+    pipeline_parser = subparsers.add_parser('pipeline', help='Show an Azure Pipelines definition or preview a run')
+    pipeline_parser.add_argument('pipeline_args', nargs=argparse.REMAINDER, help='show|run ... (see dev pipeline -h)')
+
     # Config subcommand
     config_parser = subparsers.add_parser('config', help='Read values from the dev_config.json file')
     config_sub = config_parser.add_subparsers(dest='config_command')
@@ -3985,6 +3988,9 @@ def main():
             return cmd_map[args.pr_command](args)
         else:
             pr_parser.print_help()
+    elif args.command == 'pipeline':
+        import pipelines  # pylint: disable=import-outside-toplevel
+        return pipelines.main(args.pipeline_args, sys.modules[__name__])
     elif args.command == 'repo':
         cmd_map = {
             'add': cmd_repo_add,
