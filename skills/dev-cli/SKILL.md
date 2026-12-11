@@ -82,6 +82,9 @@ paths; do not infer them from the linked tool's parent. An explicit
   profile to select the agent used by ordinary `ai` launches. An agent whose
   front matter sets `model:` keeps that model: `ai` then skips `defaultModel`
   and `continueModel`, while an explicit tier or `--model` still wins.
+  Resuming (`-c`, `--continue`, `-r`, `--resume`, or a relaunch) without
+  `--agent` passes neither the profile's agent nor a default tier, so Copilot
+  restores the session's own agent and model.
   Authentication remains user-controlled: run `copilot`, then `/login` if needed.
 - Custom settings belong in `<privateRoot>/dev_env/env_windows.ps1` on Windows,
   `<privateRoot>/dev_env/env_mac.sh` on macOS, or

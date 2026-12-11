@@ -187,11 +187,17 @@ A leading tier name picks the model: `ai auto` passes `--model auto` so Copilot
 chooses. Add tiers with `ai.models` (tier name to model name) and set
 `ai.defaultModel` to the tier used when none is given; without it, Copilot's own
 default applies. `ai.continueModel` optionally names a different tier for a
-leading `-c` or `--continue`; it falls back to `ai.defaultModel`. An explicit
-tier or `--model` overrides both; combining a tier name with `--model` is an
-error. When the selected custom agent (`--agent` or the profile's `agent`)
-sets `model:` in its `.agent.md` front matter, `ai` passes neither default, so
-the agent's model applies, including after `ai --relaunch`.
+leading `-c` or `--continue` that also names an `--agent`; it falls back to
+`ai.defaultModel`. An explicit tier or `--model` overrides both; combining a
+tier name with `--model` is an error. When the selected custom agent
+(`--agent` or the profile's `agent`) sets `model:` in its `.agent.md` front
+matter, `ai` passes neither default, so the agent's model applies, including
+after `ai --relaunch`.
+
+Resuming without `--agent` (`-c`, `--continue`, `-r`, or `--resume`, including
+a relaunch of such a session) passes neither the profile's `agent` nor a
+default tier: Copilot restores the session's own agent and model. Name an
+`--agent`, a tier, or `--model` to override them.
 
 ```jsonc
 "ai": {
@@ -213,8 +219,9 @@ its own agent file, a profile, or `dev_config.json`. When the current turn ends,
 `ai` stops Copilot, re-reads the configuration and profile, and starts it again
 in the same terminal with `--resume=<session-id>`, so the conversation
 continues. The relaunch keeps the profile, model tier, and other flags; it
-drops the original session selection, `--name`, and initial prompt, and uses
-`ai.continueModel` when no tier was given.
+drops the original session selection, `--name`, and initial prompt. Without
+an explicit `--agent`, the resumed session keeps its own agent and model, as
+described above.
 
 The resumed session starts working immediately: `ai` passes it an `-i` prompt
 saying it was relaunched to load updated configuration and should continue
