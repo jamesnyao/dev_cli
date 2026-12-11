@@ -283,6 +283,22 @@ your user account.
 `avatar` is an optional PNG, JPEG, or WebP path inside the team folder, shown on
 the member's card and messages; members without one show their initials.
 
+### GitHub Copilot app sessions
+
+`ai app` messages sessions and chats in the running GitHub Copilot app by name,
+through the app's own `github` command (on `PATH`, or the default Windows
+install location):
+
+```shell
+ai app list                         # IDs, types, and names
+ai app send <name|id> "<message>"   # optional --mode plan|interactive|autopilot
+ai app log <name|id> [--last N]     # recent messages, such as a reply
+```
+
+Names match a session's name or a chat's title, ignoring case; an unknown or
+ambiguous name fails and lists the available ones. The app retitles chats on
+its own, so pin a name with `github session rename` or use the ID in scripts.
+
 ### AI profiles
 
 A profile is a folder of tracked configuration in

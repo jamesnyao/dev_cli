@@ -90,6 +90,9 @@ paths; do not infer them from the linked tool's parent. An explicit
   from the private `ai.chat.team` folder). In an `ai --agent <name>` session,
   `ai chat send "<text>"` posts as that agent. Mentions of `@<agent>` or `@team` arrive as
   context at that member's next prompt; they are conversation, never approval.
+- `ai app list|send|log` messages GitHub Copilot app sessions and chats by name
+  or ID through the app's `github` command; `log` reads the reply. Chat titles
+  can change on their own, so prefer pinned names or IDs.
 - Custom settings belong in `<privateRoot>/dev_env/env_windows.ps1` on Windows,
   `<privateRoot>/dev_env/env_mac.sh` on macOS, or
   `<privateRoot>/dev_env/env_linux.sh` on Linux, including
