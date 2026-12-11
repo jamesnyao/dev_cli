@@ -206,13 +206,23 @@ reports an error rather than falling back to Copilot.
 ### Relaunching in place
 
 An interactive `ai` session can be relaunched without leaving the terminal.
-Run `ai --relaunch` from inside the session, as the agent can do after editing
+Run `ai --relaunch [<note>]` from inside the session, as the agent can do after editing
 its own agent file, a profile, or `dev_config.json`. When the current turn ends,
 `ai` stops Copilot, re-reads the configuration and profile, and starts it again
 in the same terminal with `--resume=<session-id>`, so the conversation
 continues. The relaunch keeps the profile, model tier, and other flags; it
-drops the original session selection and initial prompt, and uses
+drops the original session selection, `--name`, and initial prompt, and uses
 `ai.continueModel` when no tier was given.
+
+The resumed session starts working immediately: `ai` passes it an `-i` prompt
+saying it was relaunched to load updated configuration and should continue
+where it left off, followed by the optional note. Resuming drops the session's
+live name, so when `copilot sessions list` has a saved name, the prompt also
+asks the agent, if that name was given to the session rather than generated as
+an automatic title, to rename the session away and back to it; renaming to the
+same name is a no-op. Copilot does not let a session created with `--name`
+rename itself after it resumes, so `ai` warns and you can type `/rename`;
+name such sessions from inside instead if they need to relaunch.
 
 `ai` passes a small bundled plugin (`copilot-plugin/`) with `--plugin-dir` to
 detect the end of the turn; nothing is installed in `~/.copilot`. Prompt-mode

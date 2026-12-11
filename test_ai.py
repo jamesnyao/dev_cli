@@ -485,7 +485,7 @@ class TestAI(unittest.TestCase):
                 self.assertEqual(ai.run_chat(self.config, [], self.home, self.dev), expected)
         self.assertIn('not executable', self.dev.emit_error.call_args.args[0])
 
-    def relaunching_process(self, session):
+    def relaunching_process(self, session, note=None):
         """Simulate Copilot whose agentStop hook marks a requested relaunch ready."""
         process = self.process(1)
 
@@ -493,6 +493,8 @@ class TestAI(unittest.TestCase):
             if timeout is None:
                 return process.returncode
             directory = Path(self.popen.call_args.kwargs['env'][ai.RELAUNCH_VARIABLE])
+            if note is not None:
+                (directory / 'note').write_text(note, encoding='utf-8')
             (directory / 'ready').write_text(session, encoding='utf-8')
             raise subprocess.TimeoutExpired('copilot', timeout)
         process.wait.side_effect = wait
@@ -502,27 +504,64 @@ class TestAI(unittest.TestCase):
         self.which.return_value = 'native-copilot'
         self.popen.side_effect = [self.relaunching_process('session-1'), self.process(0)]
         self.dev.load_config.return_value = {'ai': {'models': {'high': 'strong-model'}, 'continueModel': 'high'}}
+        self.run.return_value = subprocess.CompletedProcess([], 0, json.dumps({'sessions': [
+            {'resumeId': 'other', 'name': 'Other'}, {'resumeId': 'session-1', 'name': 'Member'}]}), '')
 
         with patch.object(ai, '_stop') as stop:
-            self.assertEqual(ai.run_chat(self.config, ['-c', '-i', 'hello', '--add-dir', 'extra'],
+            self.assertEqual(ai.run_chat(self.config, ['-c', '-i', 'hello', '--name', 'Member', '--add-dir', 'extra'],
                                          self.home, self.dev), 0)
 
         stop.assert_called_once()
         first, second = self.popen.call_args_list
-        self.assertEqual(first.args[0][-5:], ['--continue', '-i', 'hello', '--add-dir', 'extra'])
-        self.assertEqual(second.args[0], [
+        self.assertEqual(first.args[0][-7:], ['--continue', '-i', 'hello', '--name', 'Member', '--add-dir', 'extra'])
+        self.assertEqual(second.args[0][:-1], [
             'native-copilot', '--allow-all', '--mode', 'interactive', '--model', 'strong-model',
             '--add-dir', str(self.home), '--plugin-dir', str(ai.RELAUNCH_PLUGIN),
-            '--add-dir', 'extra', '--resume=session-1'])
+            '--add-dir', 'extra', '--resume=session-1', '-i'])
+        prompt = second.args[0][-1]
+        self.assertIn('relaunched with ai --relaunch to load updated configuration', prompt)
+        self.assertIn('If "Member" is a name this session was given (not an automatic title), '
+                      'rename the session to "Member (relaunched)" and then to "Member"', prompt)
+        self.assertIn('continue exactly where you left off', prompt)
+        self.assertNotIn('Note left', prompt)
+        self.run.assert_called_once_with(['native-copilot', 'sessions', 'list', '--json', '--limit', '100'],
+                                         capture_output=True, text=True, encoding='utf-8', timeout=30, check=True)
+        self.assertIn('created with --name', self.dev.emit_warn.call_args.args[0])
         self.assertEqual(second.kwargs['cwd'], self.home)
         self.assertEqual(list((self.home / '.dev_temp' / 'dev_cli' / 'ai-relaunch').iterdir()), [])
+
+    def test_relaunch_carries_the_note_and_still_resumes_when_the_name_is_unknown(self):
+        self.which.return_value = 'native-copilot'
+        self.dev.load_config.return_value = self.config
+        for listing, warnings in ((subprocess.CompletedProcess([], 0, 'not json', ''), 1),
+                                  (subprocess.CalledProcessError(2, 'copilot'), 1),
+                                  (subprocess.CompletedProcess([], 0, json.dumps({'sessions': [
+                                      {'resumeId': 'session-1', 'name': 'session-1'}]}), ''), 0)):
+            with self.subTest(listing=listing):
+                self.reset_launches()
+                self.dev.emit_warn.reset_mock()
+                self.popen.side_effect = [self.relaunching_process('session-1', note='finish the review'),
+                                          self.process(0)]
+                self.run.side_effect = listing if isinstance(listing, Exception) else None
+                self.run.return_value = listing
+                with patch.object(ai, '_stop'):
+                    self.assertEqual(ai.run_chat(self.config, [], self.home, self.dev), 0)
+                command = self.popen.call_args.args[0]
+                self.assertEqual(command[-3:-1], ['--resume=session-1', '-i'])
+                self.assertNotIn('rename', command[-1])
+                self.assertIn('continue exactly where you left off', command[-1])
+                self.assertTrue(command[-1].endswith('Note left before the relaunch: finish the review'))
+                self.assertEqual(self.dev.emit_warn.call_count, warnings)
 
     def test_relaunch_request_requires_a_session_started_by_ai(self):
         directory = self.home / 'relaunch'
         directory.mkdir()
         with patch.dict(os.environ, {ai.RELAUNCH_VARIABLE: str(directory), 'COPILOT_AGENT_SESSION_ID': 'session-1'}):
-            self.assertEqual(ai.run_chat(self.config, ['--relaunch'], self.home, self.dev), 0)
+            self.assertEqual(ai.run_chat(self.config, ['--relaunch', 'finish', 'the review'], self.home, self.dev), 0)
             self.assertEqual((directory / 'request').read_text(encoding='utf-8'), 'session-1')
+            self.assertEqual((directory / 'note').read_text(encoding='utf-8'), 'finish the review')
+            self.assertEqual(ai.run_chat(self.config, ['--relaunch'], self.home, self.dev), 0)
+            self.assertFalse((directory / 'note').exists())
             del os.environ[ai.RELAUNCH_VARIABLE]
             self.assertEqual(ai.run_chat(self.config, ['--relaunch'], self.home, self.dev), 1)
         self.assertIn('only inside a Copilot session started by ai', self.dev.emit_error.call_args.args[0])
