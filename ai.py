@@ -1,7 +1,6 @@
 """Provider-specific AI setup and the link to bundled, public skills."""
 
 import ctypes
-import hashlib
 import http.client
 import json
 import os
@@ -113,9 +112,6 @@ def _skills_enabled(options):
     value = options.get('skills', True)
     if isinstance(value, bool):
         return value
-    if isinstance(value, list):
-        # Earlier releases selected bundled skills by name; an empty list meant none.
-        return bool(value)
     raise ValueError("ai.skills must be true or false.")
 
 
@@ -136,70 +132,12 @@ def _create_directory_link(link, target):
         os.symlink(target, link, target_is_directory=True)
 
 
-def _skill_digest(directory):
-    digest = hashlib.sha256()
-    root = directory.resolve()
-    for path in sorted(directory.rglob('*')):
-        relative = path.relative_to(directory)
-        if path.is_symlink() or path.resolve() != root / relative:
-            raise ValueError(f"Linked skill resources are not supported: {path}")
-        if path.is_file():
-            content = hashlib.sha256(path.read_bytes()).hexdigest()
-            executable = bool(path.stat().st_mode & 0o111) if os.name != 'nt' else False
-        elif path.is_dir():
-            content, executable = None, False
-        else:
-            raise ValueError(f"Unsupported skill resource: {path}")
-        record = json.dumps([relative.as_posix(), content, executable]) + '\n'
-        digest.update(record.encode('utf-8'))
-    return digest.hexdigest()
-
-
-def _retire_copied_skills(dev):
-    """Remove unedited skill copies installed by earlier releases; the link replaces them."""
-    home = Path.home()
-    personal = home / '.copilot' / 'skills'
-    records = home / '.dev_temp' / 'dev_cli' / 'copilot-skills'
-    if not records.is_dir() or _is_link(records):
-        return
-    for metadata in sorted(records.glob('*.json')):
-        directory = personal / metadata.stem
-        try:
-            record = json.loads(metadata.read_text(encoding='utf-8'))
-        except (ValueError, UnicodeError):
-            continue
-        if not isinstance(record, dict) or record.get('owner') != 'dev_cli':
-            continue
-        if _is_link(directory):
-            continue
-        if directory.is_dir():
-            try:
-                if _skill_digest(directory) != record.get('sha256'):
-                    continue
-            except ValueError:
-                continue
-            shutil.rmtree(directory)
-            dev.emit_ok(f"Removed copied {metadata.stem} skill; it now loads from {skills_link()}")
-        elif directory.exists():
-            continue
-        metadata.unlink()
-    if not any(records.iterdir()):
-        records.rmdir()
-
-
 def _link_skills(dev):
     link = skills_link()
     target = bundled_skills().resolve()
     if _is_link(link):
         if _same_path(link, target):
             dev.emit_ok(f"Bundled skills are linked: {link}")
-        elif _same_path(link, Path.home() / 'dev_cli' / 'skills'):
-            try:
-                link.unlink()
-            except OSError:
-                link.rmdir()
-            _create_directory_link(link, target)
-            dev.emit_ok(f"Repointed bundled skills: {link} -> {target}")
         else:
             dev.emit_warn(f"Preserving {link}, which links elsewhere; point it at {target} for bundled skills.")
     elif link.exists():
@@ -369,7 +307,6 @@ def _setup_ghcopilot(skills, dev):
         command = _install_copilot()
     dev.emit_ok(f"Copilot CLI is runnable: {command}")
     if skills:
-        _retire_copied_skills(dev)
         _link_skills(dev)
     dev.emit_info(
         "Authentication was not changed or checked. Run copilot and use /login if sign-in is required.")
