@@ -472,26 +472,24 @@ class TestAI(unittest.TestCase):
         process.wait.side_effect = wait
         return process
 
-    def test_relaunch_resumes_the_session_in_place_with_reloaded_configuration(self):
+    def test_relaunch_reexecs_ai_to_resume_the_session_in_place(self):
         self.which.return_value = 'native-copilot'
-        self.popen.side_effect = [self.relaunching_process('session-1'), self.process(0)]
-        self.dev.load_config.return_value = {'ai': {'models': {'high': 'strong-model'}, 'continueModel': 'high'}}
+        self.popen.side_effect = [self.relaunching_process('session-1')]
         self.run.return_value = subprocess.CompletedProcess([], 0, json.dumps({'sessions': [
             {'resumeId': 'other', 'name': 'Other'}, {'resumeId': 'session-1', 'name': 'Member'}]}), '')
+        config = {'ai': {'provider': 'ghcopilot', 'profiles': {'work': {}}}}
 
-        with patch.object(ai, '_stop') as stop:
-            self.assertEqual(ai.run_chat(self.config, ['-c', '-i', 'hello', '--name', 'Member', '--add-dir', 'extra',
-                                                       '--agent', 'helper'], self.home, self.dev), 0)
+        with patch.object(ai, '_stop') as stop, patch.object(ai, '_reexec', return_value=7) as reexec:
+            self.assertEqual(ai.run_chat(config, ['--profile', 'work', '-c', '-i', 'hello', '--name', 'Member',
+                                                  '--add-dir', 'extra', '--agent', 'helper'], self.home, self.dev), 7)
 
         stop.assert_called_once()
-        first, second = self.popen.call_args_list
-        self.assertEqual(first.args[0][-9:], ['--continue', '-i', 'hello', '--name', 'Member', '--add-dir', 'extra',
-                                              '--agent', 'helper'])
-        self.assertEqual(second.args[0][:-1], [
-            'native-copilot', '--allow-all', '--mode', 'interactive', '--model', 'strong-model',
-            '--add-dir', str(self.home), '--plugin-dir', str(ai.RELAUNCH_PLUGIN),
-            '--add-dir', 'extra', '--agent', 'helper', '--resume=session-1', '-i'])
-        prompt = second.args[0][-1]
+        self.assertEqual(self.popen.call_args.args[0][-9:], [
+            '--continue', '-i', 'hello', '--name', 'Member', '--add-dir', 'extra', '--agent', 'helper'])
+        arguments = reexec.call_args.args[1]
+        self.assertEqual(arguments[:-1], ['--profile', 'work', '--add-dir', 'extra', '--agent', 'helper',
+                                          '--resume=session-1', '-i'])
+        prompt = arguments[-1]
         self.assertIn('relaunched with ai --relaunch to load updated configuration', prompt)
         self.assertIn('If "Member" is a name this session was given (not an automatic title), '
                       'rename the session to "Member (relaunched)" and then to "Member"', prompt)
@@ -500,8 +498,23 @@ class TestAI(unittest.TestCase):
         self.run.assert_called_once_with(['native-copilot', 'sessions', 'list', '--json', '--limit', '100'],
                                          capture_output=True, text=True, encoding='utf-8', timeout=30, check=True)
         self.assertIn('created with --name', self.dev.emit_warn.call_args.args[0])
-        self.assertEqual(second.kwargs['cwd'], self.home)
         self.assertEqual(list((self.home / '.dev_temp' / 'dev_cli' / 'ai-relaunch').iterdir()), [])
+
+    def test_reexec_starts_a_fresh_dev_ai_process(self):
+        dev = SimpleNamespace(__file__=str(self.home / 'dev.py'))
+        expected = [sys.executable, str((self.home / 'dev.py').resolve()), 'ai', '--', '--resume=s', '-i', 'go']
+        with patch.object(ai.sys, 'platform', 'linux'), patch.object(ai.os, 'execv') as execv:
+            ai._reexec(dev, ['--resume=s', '-i', 'go'])
+        execv.assert_called_once_with(sys.executable, expected)
+        self.popen.assert_not_called()
+        # Windows waits for the new process, ignoring Ctrl+C as the running supervisor does.
+        process = self.process(5)
+        process.wait.side_effect = [KeyboardInterrupt(), 5]
+        self.popen.return_value = process
+        with patch.object(ai.sys, 'platform', 'win32'), patch.object(ai.os, 'execv') as execv:
+            self.assertEqual(ai._reexec(dev, ['--resume=s', '-i', 'go']), 5)
+        execv.assert_not_called()
+        self.popen.assert_called_once_with(expected)
 
     def test_relaunch_carries_the_note_and_still_resumes_when_the_name_is_unknown(self):
         self.which.return_value = 'native-copilot'
@@ -513,14 +526,13 @@ class TestAI(unittest.TestCase):
             with self.subTest(listing=listing):
                 self.reset_launches()
                 self.dev.emit_warn.reset_mock()
-                self.popen.side_effect = [self.relaunching_process('session-1', note='finish the review'),
-                                          self.process(0)]
+                self.popen.side_effect = [self.relaunching_process('session-1', note='finish the review')]
                 self.run.side_effect = listing if isinstance(listing, Exception) else None
                 self.run.return_value = listing
-                with patch.object(ai, '_stop'):
+                with patch.object(ai, '_stop'), patch.object(ai, '_reexec', return_value=0) as reexec:
                     self.assertEqual(ai.run_chat(self.config, [], self.home, self.dev), 0)
-                command = self.popen.call_args.args[0]
-                self.assertEqual(command[-3:-1], ['--resume=session-1', '-i'])
+                command = reexec.call_args.args[1]
+                self.assertEqual(command[:-1], ['--resume=session-1', '-i'])
                 self.assertNotIn('rename', command[-1])
                 self.assertIn('continue exactly where you left off', command[-1])
                 self.assertTrue(command[-1].endswith('Note left before the relaunch: finish the review'))
@@ -684,13 +696,13 @@ class TestAI(unittest.TestCase):
         self.which.return_value = 'native-copilot'
         config = {'ai': {'models': {'fast': 'fast-model', 'high': 'strong-model'}, 'defaultModel': 'fast',
                          'continueModel': 'high', 'profiles': {'default': {'agent': 'pinned'}}}}
-        for arguments, resuming, expected in (
-                ([], False, None), (['-c'], False, None), ([], True, None),
-                (['--agent=personal'], False, None),
-                (['--agent', 'unpinned'], False, 'fast-model'), (['--agent', 'unpinned'], True, 'strong-model'),
-                (['high'], False, 'strong-model'), (['--model', 'chosen'], False, 'chosen')):
-            with self.subTest(arguments=arguments, resuming=resuming):
-                command = ai._launch_command(config, None, arguments, self.home, self.dev, resuming)[0]
+        for arguments, expected in (
+                ([], None), (['-c'], None), (['--resume=s'], None),
+                (['--agent=personal'], None),
+                (['--agent', 'unpinned'], 'fast-model'), (['--resume=s', '--agent', 'unpinned'], 'strong-model'),
+                (['high'], 'strong-model'), (['--model', 'chosen'], 'chosen')):
+            with self.subTest(arguments=arguments):
+                command = ai._launch_command(config, None, arguments, self.home, self.dev)[0]
                 models = [command[index + 1] for index, value in enumerate(command) if value == '--model']
                 self.assertEqual(models, [] if expected is None else [expected])
 
@@ -703,12 +715,12 @@ class TestAI(unittest.TestCase):
                 (['-r', 'session-1'], [], []),
                 (['-c'], [], []),
                 (['high', '--continue'], ['strong-model'], []),
-                (['--resume=session-1', '--agent', 'other'], ['fast-model'], ['other']),
+                (['--resume=session-1', '--agent', 'other'], ['strong-model'], ['other']),
                 (['-p', '-c'], ['fast-model'], ['primary-agent']),
                 (['--', '--resume'], ['fast-model'], ['primary-agent']),
                 ([], ['fast-model'], ['primary-agent'])):
             with self.subTest(arguments=arguments):
-                command = ai._launch_command(config, None, arguments, self.home, self.dev, False)[0]
+                command = ai._launch_command(config, None, arguments, self.home, self.dev)[0]
                 self.assertEqual([command[i + 1] for i, value in enumerate(command) if value == '--model'], models)
                 self.assertEqual([command[i + 1] for i, value in enumerate(command) if value == '--agent'], agents)
 

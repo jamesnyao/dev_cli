@@ -363,7 +363,7 @@ def _model_tiers(options):
     return tiers, default, options.get('continueModel', default)
 
 
-def _model_arguments(options, arguments, resuming=False, defaults=True):
+def _model_arguments(options, arguments, defaults=True):
     """Replace a leading tier name with --model, falling back to ai.continueModel or ai.defaultModel."""
     tiers, tier, resume = _model_tiers(options)
     explicit = any(arg == '--model' or arg.startswith('--model=') for arg in arguments)
@@ -373,7 +373,7 @@ def _model_arguments(options, arguments, resuming=False, defaults=True):
         tier, arguments = arguments[0], arguments[1:]
     elif explicit or not defaults:
         tier = None
-    elif resuming or (arguments and arguments[0] in CONTINUE_FLAGS):
+    elif _resumes(arguments, tiers):
         tier = resume
     return ([] if tier is None else ['--model', tiers[tier]]), arguments
 
@@ -605,7 +605,21 @@ def _supervise(command, workspace, env):
         shutil.rmtree(directory, ignore_errors=True)
 
 
-def _launch_command(config, requested, arguments, workspace, dev, resuming):
+def _reexec(dev, arguments):
+    """Relaunch through a fresh `dev ai` process so updated dev_cli code applies, not just configuration."""
+    command = [sys.executable, str(Path(dev.__file__).resolve()), 'ai', '--', *arguments]
+    if sys.platform == 'win32':
+        # Windows has no in-place exec: os.execv would return the shell prompt mid-session, so wait instead.
+        with subprocess.Popen(command) as process:
+            while True:
+                try:
+                    return process.wait()
+                except KeyboardInterrupt:
+                    continue
+    return os.execv(command[0], command)
+
+
+def _launch_command(config, requested, arguments, workspace, dev):
     """Resolve the profile's launch; return (command, run options, whether ai supervises relaunches)."""
     options = config.get('ai', {})
     profiles = _profiles(options)
@@ -630,7 +644,7 @@ def _launch_command(config, requested, arguments, workspace, dev, resuming):
     # Search in Copilot's precedence order: a personal agent overrides profile and workspace agents.
     pinned = bool(selected) and _agent_pins_model(selected, [
         Path.home() / '.copilot' / 'agents', directory / '.github' / 'agents', workspace / '.github' / 'agents'])
-    model, arguments = _model_arguments(options, arguments, resuming, defaults=not (resumed or pinned))
+    model, arguments = _model_arguments(options, arguments, defaults=not (resumed or pinned))
     if arguments and arguments[0] == '-c':
         arguments = ['--continue', *arguments[1:]]
     if 'command' in profile:
@@ -685,21 +699,20 @@ def run_chat(config, arguments, workspace, dev):
         if arguments[:1] == ['--relaunch']:
             return request_relaunch(dev, ' '.join(arguments[1:]))
         requested, arguments = _profile_argument(list(arguments), profiles)
-        resuming = False
-        while True:
-            command, launch, supervised = _launch_command(config, requested, arguments, workspace, dev, resuming)
-            if not supervised:
-                return subprocess.run(command, cwd=workspace, check=False, **launch).returncode
-            status, session, note = _supervise(command, workspace, launch.get('env', os.environ))
-            if not session:
-                return status
-            dev.emit_info(f"Relaunching Copilot session {session} with the current configuration.")
-            if any(argument.split('=', 1)[0] in NAME_FLAGS for argument in arguments):
-                dev.emit_warn("Copilot cannot rename a session created with --name after it resumes; "
-                              "type /rename in the relaunched session if its name is missing.")
-            name = _session_name(command[0], session, dev)
-            config, resuming = dev.load_config(), True
-            arguments = [*_without_session(arguments), f'--resume={session}', '-i', _relaunch_prompt(name, note)]
+        command, launch, supervised = _launch_command(config, requested, arguments, workspace, dev)
+        if not supervised:
+            return subprocess.run(command, cwd=workspace, check=False, **launch).returncode
+        status, session, note = _supervise(command, workspace, launch.get('env', os.environ))
+        if not session:
+            return status
+        dev.emit_info(f"Relaunching Copilot session {session} with the current configuration.")
+        if any(argument.split('=', 1)[0] in NAME_FLAGS for argument in arguments):
+            dev.emit_warn("Copilot cannot rename a session created with --name after it resumes; "
+                          "type /rename in the relaunched session if its name is missing.")
+        name = _session_name(command[0], session, dev)
+        profile = [] if requested is None else ['--profile', requested]
+        return _reexec(dev, [*profile, *_without_session(arguments), f'--resume={session}',
+                             '-i', _relaunch_prompt(name, note)])
     except (OSError, ValueError, RuntimeError, http.client.HTTPException, subprocess.SubprocessError) as error:
         dev.emit_error(f"AI chat failed: {error}")
         return 1
