@@ -392,7 +392,7 @@ class TestAI(unittest.TestCase):
                 ({}, ['auto', '-p', 'x'], ['--model', 'auto'], ['-p', 'x']),
                 ({}, ['high'], [], ['high']),
                 (tiered, [], ['--model', 'strong-model'], []),
-                (tiered, ['-c'], ['--model', 'strong-model'], ['--continue']),
+                (tiered, ['-c'], [], ['--continue']),
                 (tiered, ['high', '-c'], ['--model', 'strong-model'], ['--continue']),
                 (tiered, ['-c', '--model', 'other'], [], ['--continue', '--model', 'other']),
                 (tiered, ['-p', '-c'], ['--model', 'strong-model'], ['-p', '-c']),
@@ -404,12 +404,13 @@ class TestAI(unittest.TestCase):
                 ({'models': {'auto': 'pinned'}}, ['auto'], ['--model', 'pinned'], []),
                 (split, [], ['--model', 'fast-model'], []),
                 (split, ['-p', 'x'], ['--model', 'fast-model'], ['-p', 'x']),
-                (split, ['-c'], ['--model', 'strong-model'], ['--continue']),
-                (split, ['--continue'], ['--model', 'strong-model'], ['--continue']),
+                (split, ['-c'], [], ['--continue']),
+                (split, ['--continue'], [], ['--continue']),
+                (split, ['-c', '--agent', 'helper'], ['--model', 'strong-model'], ['--continue', '--agent', 'helper']),
                 (split, ['fast', '-c'], ['--model', 'fast-model'], ['--continue']),
                 (split, ['-c', '--model', 'other'], [], ['--continue', '--model', 'other']),
                 ({'continueModel': 'auto'}, [], [], []),
-                ({'continueModel': 'auto'}, ['-c'], ['--model', 'auto'], ['--continue'])):
+                ({'continueModel': 'auto'}, ['-c'], [], ['--continue'])):
             with self.subTest(options=options, arguments=arguments):
                 self.reset_launches()
                 self.assertEqual(ai.run_chat({'ai': options}, arguments, self.home, self.dev), 0)
@@ -508,16 +509,17 @@ class TestAI(unittest.TestCase):
             {'resumeId': 'other', 'name': 'Other'}, {'resumeId': 'session-1', 'name': 'Member'}]}), '')
 
         with patch.object(ai, '_stop') as stop:
-            self.assertEqual(ai.run_chat(self.config, ['-c', '-i', 'hello', '--name', 'Member', '--add-dir', 'extra'],
-                                         self.home, self.dev), 0)
+            self.assertEqual(ai.run_chat(self.config, ['-c', '-i', 'hello', '--name', 'Member', '--add-dir', 'extra',
+                                                       '--agent', 'helper'], self.home, self.dev), 0)
 
         stop.assert_called_once()
         first, second = self.popen.call_args_list
-        self.assertEqual(first.args[0][-7:], ['--continue', '-i', 'hello', '--name', 'Member', '--add-dir', 'extra'])
+        self.assertEqual(first.args[0][-9:], ['--continue', '-i', 'hello', '--name', 'Member', '--add-dir', 'extra',
+                                              '--agent', 'helper'])
         self.assertEqual(second.args[0][:-1], [
             'native-copilot', '--allow-all', '--mode', 'interactive', '--model', 'strong-model',
             '--add-dir', str(self.home), '--plugin-dir', str(ai.RELAUNCH_PLUGIN),
-            '--add-dir', 'extra', '--resume=session-1', '-i'])
+            '--add-dir', 'extra', '--agent', 'helper', '--resume=session-1', '-i'])
         prompt = second.args[0][-1]
         self.assertIn('relaunched with ai --relaunch to load updated configuration', prompt)
         self.assertIn('If "Member" is a name this session was given (not an automatic title), '
@@ -693,6 +695,24 @@ class TestAI(unittest.TestCase):
                 command = ai._launch_command(config, None, arguments, self.home, self.dev, resuming)[0]
                 models = [command[index + 1] for index, value in enumerate(command) if value == '--model']
                 self.assertEqual(models, [] if expected is None else [expected])
+
+    def test_resume_keeps_the_sessions_own_agent_and_model(self):
+        self.which.return_value = 'native-copilot'
+        config = {'ai': {'models': {'fast': 'fast-model', 'high': 'strong-model'}, 'defaultModel': 'fast',
+                         'continueModel': 'high', 'profiles': {'default': {'agent': 'primary-agent'}}}}
+        for arguments, models, agents in (
+                (['--resume=session-1'], [], []),
+                (['-r', 'session-1'], [], []),
+                (['-c'], [], []),
+                (['high', '--continue'], ['strong-model'], []),
+                (['--resume=session-1', '--agent', 'other'], ['fast-model'], ['other']),
+                (['-p', '-c'], ['fast-model'], ['primary-agent']),
+                (['--', '--resume'], ['fast-model'], ['primary-agent']),
+                ([], ['fast-model'], ['primary-agent'])):
+            with self.subTest(arguments=arguments):
+                command = ai._launch_command(config, None, arguments, self.home, self.dev, False)[0]
+                self.assertEqual([command[i + 1] for i, value in enumerate(command) if value == '--model'], models)
+                self.assertEqual([command[i + 1] for i, value in enumerate(command) if value == '--agent'], agents)
 
     def test_agent_selection_belongs_to_the_selected_profile(self):
         self.which.return_value = 'native-copilot'

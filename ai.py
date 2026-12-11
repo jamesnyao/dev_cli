@@ -438,6 +438,15 @@ def _model_arguments(options, arguments, resuming=False, defaults=True):
     return ([] if tier is None else ['--model', tiers[tier]]), arguments
 
 
+def _resumes(arguments, tiers):
+    """Whether a launch resumes a session: a leading -c/--continue after any tier, or -r/--resume before `--`."""
+    head = arguments[:arguments.index('--')] if '--' in arguments else arguments
+    if head and head[0] in tiers:
+        head = head[1:]
+    return bool(head) and (head[0] in CONTINUE_FLAGS or any(
+        arg.split('=', 1)[0] in ('-r', '--resume') for arg in head))
+
+
 def _selected_agent(profile, arguments):
     """Return the custom agent a launch selects: an explicit --agent, else the profile's agent."""
     for index, argument in enumerate(arguments):
@@ -673,12 +682,15 @@ def _launch_command(config, requested, arguments, workspace, dev, resuming):
             plugins += ['--plugin-dir', str(folder)]
     if 'defaultModel' in profile:
         options = {**options, 'defaultModel': profile['defaultModel']}
+    explicit_agent = any(arg == '--agent' or arg.startswith('--agent=') for arg in arguments)
+    # Copilot restores a resumed session's own agent and model, so ai adds neither unless the launch names one.
+    resumed = not explicit_agent and _resumes(arguments, _model_tiers(options)[0])
     selected = _selected_agent(profile, arguments)
     # A model in the agent's front matter beats ai's default tier; an explicit tier or --model still wins.
     # Search in Copilot's precedence order: a personal agent overrides profile and workspace agents.
     pinned = bool(selected) and _agent_pins_model(selected, [
         Path.home() / '.copilot' / 'agents', directory / '.github' / 'agents', workspace / '.github' / 'agents'])
-    model, arguments = _model_arguments(options, arguments, resuming, defaults=not pinned)
+    model, arguments = _model_arguments(options, arguments, resuming, defaults=not (resumed or pinned))
     if arguments and arguments[0] == '-c':
         arguments = ['--continue', *arguments[1:]]
     if 'command' in profile:
@@ -689,8 +701,7 @@ def _launch_command(config, requested, arguments, workspace, dev, resuming):
             command = _setup_ghcopilot(_skills_enabled(options), dev)
     mode = [] if any(arg in MODE_FLAGS or arg.startswith('--mode=') for arg in arguments) \
         else ['--mode', 'interactive']
-    agent = [] if not profile.get('agent') or any(
-        arg == '--agent' or arg.startswith('--agent=') for arg in arguments) else ['--agent', profile['agent']]
+    agent = [] if not profile.get('agent') or explicit_agent or resumed else ['--agent', profile['agent']]
     add_dir = ['--add-dir', str(workspace)] if profile.get('addWorkspace', True) else []
     if (directory / '.github' / 'agents').is_dir():
         add_dir += ['--add-dir', str(directory)]
