@@ -217,7 +217,9 @@ the ignored `~/.dev_temp/`; never print or commit them.
 Git flags before the Git subcommand do not need an extra `--`; an explicit
 separator remains supported. A leading `-h` or `--help` shows the wrapper's help.
 
-After modifying dev_cli, run `dev test` from that checkout. It runs the existing
-unit tests and pylint. Validate Windows and Linux (including WSL) independently
-when changing shared launchers or shell integration. Never use real repository
+After modifying dev_cli, run `dev test` from that checkout. It runs the unit test
+classes in parallel processes and then pylint, reporting failed classes and
+aggregate counts. Use `dev test --serial` for single-process unittest discovery
+when debugging. Validate Windows and Linux (including WSL) independently when
+changing shared launchers or shell integration. Never use real repository
 synchronization, AI installation, or authentication as an automated test fixture.

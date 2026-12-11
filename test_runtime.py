@@ -691,7 +691,7 @@ class LauncherTests(unittest.TestCase):
             reader = threading.Thread(target=read_console, daemon=True)
             reader.start()
             output = b''
-            deadline = time.monotonic() + 15
+            deadline = time.monotonic() + 60
             while b'Prompt without newline:' not in output:
                 self.assertLess(time.monotonic(), deadline, output)
                 try:
@@ -701,7 +701,7 @@ class LauncherTests(unittest.TestCase):
             answer = b'answer input\r'
             written = wintypes.DWORD()
             self.assertTrue(kernel.WriteFile(input_write, answer, len(answer), ctypes.byref(written), None))
-            self.assertEqual(kernel.WaitForSingleObject(process.process, 15000), 0)
+            self.assertEqual(kernel.WaitForSingleObject(process.process, 60000), 0)
             code = wintypes.DWORD()
             self.assertTrue(kernel.GetExitCodeProcess(process.process, ctypes.byref(code)))
             self.assertEqual(code.value, 0, output)
