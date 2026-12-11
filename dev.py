@@ -2317,18 +2317,22 @@ def cmd_test(args):
         return 1
 
     print(f"{Colors.BLUE}Running tests...{Colors.NC}", flush=True)
-    result = subprocess.run(
-        [sys.executable, '-u', '-m', 'unittest', 'discover', '-p', 'test_*.py', '-b'],
-        cwd=str(SCRIPT_DIR))
-    if result.returncode != 0:
-        return result.returncode
+    if args.serial:
+        result = subprocess.run(
+            [sys.executable, '-u', '-m', 'unittest', 'discover', '-p', 'test_*.py', '-b'],
+            cwd=str(SCRIPT_DIR))
+        test_status = result.returncode
+    else:
+        import parallel_tests  # pylint: disable=import-outside-toplevel
+        test_status = parallel_tests.run(SCRIPT_DIR)
 
     print(f"\n{Colors.BLUE}Running pylint...{Colors.NC}", flush=True)
     lint = subprocess.run(
         [sys.executable, '-u', '-m', 'pylint', 'dev.py', 'checkouts.py', 'configuration.py',
-         'environments.py', 'runtime.py', 'ai.py', 'terminal.py', 'diff_view.py'],
+         'environments.py', 'runtime.py', 'ai.py', 'terminal.py', 'diff_view.py',
+         'parallel_tests.py'],
         cwd=str(SCRIPT_DIR))
-    return lint.returncode
+    return test_status or lint.returncode
 
 
 def cmd_diff(args):
@@ -3808,7 +3812,9 @@ def main():
     python_sub.add_parser('update', help='Install the exact pythonVersion in dev_config.json')
 
     # Test command
-    subparsers.add_parser('test', help='Run dev.py unit tests')
+    test_parser = subparsers.add_parser('test', help='Run unit tests and pylint')
+    test_parser.add_argument('--serial', action='store_true',
+                             help='Run unittest discovery in a single process')
 
     # Hidden subcommand: invoked by _spawn_background_sync for detached child
     bg_p = subparsers.add_parser('__bg_sync__', help=argparse.SUPPRESS)

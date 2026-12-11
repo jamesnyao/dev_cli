@@ -87,7 +87,7 @@ class TestAI(unittest.TestCase):
             directory = bundled / name
             directory.mkdir(parents=True)
             (directory / 'SKILL.md').write_text(f'# {name}\n', encoding='utf-8')
-        self.enterContext(patch.object(ai, 'BUNDLED_SKILLS', bundled))
+        self.enterContext(patch.object(ai, 'bundled_skills', return_value=bundled))
         return bundled
 
     def test_opt_out_does_not_touch_ai_files_or_download(self):
@@ -109,9 +109,9 @@ class TestAI(unittest.TestCase):
                 providers['ghcopilot'].assert_called_once_with(skills, self.dev)
 
     def test_claude_reaches_unimplemented_handler_without_copilot_side_effects(self):
-        with patch.object(ai, 'BUNDLED_SKILLS') as bundled, patch.object(ai.Path, 'home') as home:
+        with patch.object(ai, 'bundled_skills') as bundled, patch.object(ai.Path, 'home') as home:
             self.assertEqual(self.setup_ai({'ai': {'provider': 'claude'}}), 1)
-            bundled.__truediv__.assert_not_called()
+            bundled.assert_not_called()
             home.assert_not_called()
         self.assertIn('Claude setup is not implemented', self.dev.emit_error.call_args.args[0])
         self.run.assert_not_called()
@@ -120,9 +120,9 @@ class TestAI(unittest.TestCase):
 
     def test_disabled_skills_verify_copilot_without_touching_skill_files(self):
         self.config['ai']['skills'] = False
-        with patch.object(ai, 'BUNDLED_SKILLS') as bundled, patch.object(ai.Path, 'home') as home:
+        with patch.object(ai, 'bundled_skills') as bundled, patch.object(ai.Path, 'home') as home:
             self.assertEqual(self.setup_existing(), 0)
-            bundled.resolve.assert_not_called()
+            bundled.assert_not_called()
             home.assert_not_called()
         self.run.assert_called_once()
         self.assertEqual(list(self.home.iterdir()), [])
@@ -166,7 +166,7 @@ class TestAI(unittest.TestCase):
         self.run.assert_called_once_with(
             ['copilot', '--version'], capture_output=True, text=True, timeout=30)
         self.download.assert_not_called()
-        self.assertTrue(ai._same_path(self.link, ai.BUNDLED_SKILLS))
+        self.assertTrue(ai._same_path(self.link, ai.bundled_skills()))
         self.assertIn('Authentication was not changed', self.dev.emit_info.call_args.args[0])
 
     def test_non_runnable_existing_command_is_an_error(self):

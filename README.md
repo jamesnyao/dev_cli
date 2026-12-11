@@ -451,10 +451,13 @@ a nonzero exit code; they must never be interpreted as permission to continue.
 ## Develop
 
 Install pylint with `python -m pip install pylint`, then run `dev test`.
-This discovers all `test_*.py` suites and lints the production Python modules,
-including Windows Terminal integration. The tests cover onboarding, launchers,
-and sync using local Git repositories. Run them natively on Windows and Unix
-after changing shell behavior.
+This discovers all `test_*.py` suites, runs each test class in its own process
+(up to eight at a time), and lints the production Python modules, including
+Windows Terminal integration. Failed classes print their full output, and the
+final summary counts passed, failed, and skipped cases. Use `dev test --serial`
+for single-process unittest discovery when debugging. The tests cover
+onboarding, launchers, and sync using local Git repositories. Run them natively
+on Windows and Unix after changing shell behavior.
 
 Tests that need repository-local temporary files use ignored `.dev_temp/`
 subdirectories and clean up on completion, so an interrupted run does not add

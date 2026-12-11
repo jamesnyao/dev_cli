@@ -24,7 +24,6 @@ import checkouts
 from configuration import load_jsonc
 
 
-BUNDLED_SKILLS = checkouts.resolve_context(Path(__file__).parent).primary_root / 'skills'
 RELAUNCH_PLUGIN = Path(__file__).resolve().parent / 'copilot-plugin'
 RELAUNCH_VARIABLE = 'DEV_AI_RELAUNCH_DIR'
 MODE_FLAGS = {'--mode', '--autopilot', '--plan'}
@@ -189,7 +188,7 @@ def _retire_copied_skills(dev):
 
 def _link_skills(dev):
     link = skills_link()
-    target = BUNDLED_SKILLS.resolve()
+    target = bundled_skills().resolve()
     if _is_link(link):
         if _same_path(link, target):
             dev.emit_ok(f"Bundled skills are linked: {link}")
@@ -216,6 +215,11 @@ def _link_skills(dev):
     for skill in sorted(profiles_root().glob('*/skills/*/SKILL.md')):
         if (target / skill.parent.name / 'SKILL.md').is_file():
             dev.emit_warn(f"Bundled {skill.parent.name} skill hides {skill.parent}; rename the profile skill.")
+
+
+def bundled_skills():
+    """Skills shipped in the stable primary tool checkout."""
+    return checkouts.resolve_context(Path(__file__).parent).primary_root / 'skills'
 
 
 def profiles_root():
@@ -538,7 +542,7 @@ def _terminal_restorer():
         kernel = ctypes.windll.kernel32
         modes = []
         for number in (-10, -11):
-            handle, mode = kernel.GetStdHandle(number), ctypes.c_uint32()
+            handle, mode = kernel.GetStdHandle(number), ctypes.c_uint32(0)
             if kernel.GetConsoleMode(handle, ctypes.byref(mode)):
                 modes.append((handle, mode.value))
         return lambda: [kernel.SetConsoleMode(handle, mode) for handle, mode in modes]
