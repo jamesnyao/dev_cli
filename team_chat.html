@@ -16,6 +16,8 @@ header{max-width:1180px;margin:auto;padding:20px 28px 16px;display:flex;align-it
 nav{display:flex;gap:6px;margin-left:auto}
 nav a{padding:6px 14px;border-radius:18px;text-decoration:none;color:var(--muted)}
 nav a:hover{background:#3a4a41;color:var(--ink)}
+nav a[aria-current=page]{background:#41564a;color:var(--ink)}
+[hidden]{display:none!important}
 main{max-width:1180px;margin:auto;padding:26px 28px 60px}
 .eyebrow{text-transform:uppercase;letter-spacing:1.7px;font-size:10px;color:var(--mint)}
 h1{font-size:31px;line-height:1.15;letter-spacing:-1.2px;margin:6px 0 8px}
@@ -25,25 +27,23 @@ h2{font-size:21px;letter-spacing:-.4px;margin:0 0 4px}
 .avatar.big{width:68px;height:68px;font-size:25px;border-radius:22px;transform:rotate(-3deg)}
 .card:nth-child(even) .avatar.big{transform:rotate(3deg)}
 .avatar.small{width:32px;height:32px;font-size:13px}
+.avatar.face{width:54px;height:54px;font-size:20px;border-radius:18px}
 .avatar img{width:100%;height:100%;object-fit:cover;border-radius:inherit;display:block}
-.avatar .dot{position:absolute;right:-2px;bottom:-2px;width:13px;height:13px;border-radius:50%;background:#7a8a80;border:2px solid var(--card)}
-.avatar .dot.live{background:#8fe0a6;box-shadow:0 0 8px #8fe0a6aa}
-.director{display:flex;gap:22px;align-items:center;background:linear-gradient(135deg,#3c4b40,#2f3a36);border:1px solid var(--line);border-radius:26px;padding:24px 26px;margin-bottom:22px;position:relative}
+.director{display:flex;gap:22px;align-items:flex-start;scroll-margin-top:20px;background:linear-gradient(135deg,#3c4b40,#2f3a36);border:1px solid var(--line);border-radius:26px;padding:24px 26px;margin-bottom:22px;position:relative}
 .director:before{content:"";position:absolute;top:-8px;left:46px;width:70px;height:16px;background:#cfb991aa;transform:rotate(-4deg);border-radius:2px}
 .director .avatar{width:84px;height:84px;font-size:32px;border-radius:26px}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:18px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:20px 22px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:20px 22px;scroll-margin-top:20px}
+.card:target,.director:target{border-color:var(--mint)}
 .card-head{display:flex;gap:16px;align-items:center}
 .who{min-width:0}
 .title{font-size:11px;text-transform:uppercase;letter-spacing:1.3px;color:var(--peach)}
 .name{font-size:19px;font-weight:700;letter-spacing:-.3px}
 .tagline{color:var(--mint);font-size:13px;font-style:italic;margin-top:2px}
 .intro p{color:var(--muted);font-size:13.5px;margin:12px 0 0}
-.intro.folded{max-height:7.4em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 60%,transparent)}
-.more{background:none;border:0;padding:6px 0 0;color:var(--peach);cursor:pointer;font-size:12px}
-.chat{margin-top:46px;display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:26px}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:26px}
 .board{background:var(--card);border:1px solid var(--line);border-radius:24px;overflow:hidden;display:flex;flex-direction:column}
-.conversation{height:clamp(260px,calc(100vh - 300px),560px);overflow-y:auto;padding:20px 22px;scrollbar-color:#a9bba5 transparent}
+.conversation{height:clamp(260px,calc(100vh - 360px),620px);overflow-y:auto;padding:20px 22px;scrollbar-color:#a9bba5 transparent}
 .post{display:flex;gap:10px;margin:0 0 16px;max-width:86%}
 .post.own{margin-left:auto;flex-direction:row-reverse}
 .bubble{min-width:0}
@@ -70,33 +70,27 @@ textarea::placeholder{color:#a9b8a4}
 .error{color:#ffb9aa}
 aside .panel{background:linear-gradient(145deg,#354239,#2c3634);border:1px solid var(--line);border-radius:24px;padding:18px 20px;position:sticky;top:18px}
 .panel p{font-size:12px;color:var(--muted);margin:4px 0 14px}
-.roster{list-style:none;margin:0;padding:0}
-.roster li{display:flex;gap:10px;align-items:center;padding:7px 0;border-top:1px solid #47544d80}
-.roster li:first-child{border-top:0}
-.roster .status{font-size:10.5px;color:var(--muted)}
-.roster .status.live{color:#8fe0a6}
+.faces{display:grid;grid-template-columns:repeat(3,1fr);gap:16px 8px}
+.face{display:flex;flex-direction:column;align-items:center;text-align:center;text-decoration:none;min-width:0;border-radius:14px;padding:4px 2px}
+.face:hover .avatar{filter:brightness(1.08)}
+.face:nth-child(3n+1) .avatar{transform:rotate(-3deg)}
+.face:nth-child(3n) .avatar{transform:rotate(3deg)}
+.face .who{font-size:12.5px;font-weight:650;margin-top:6px}
+.face .role{font-size:10px;line-height:1.3;color:var(--muted)}
 footer{max-width:1180px;margin:auto;padding:18px 28px 30px;font-size:11px;color:var(--muted);border-top:1px solid var(--line)}
-@media(max-width:860px){.chat{grid-template-columns:1fr}.cards{grid-template-columns:1fr}aside .panel{position:static}main{padding:20px 16px}header{padding:16px}}
+@media(max-width:860px){.layout{grid-template-columns:1fr}.faces{grid-template-columns:repeat(4,1fr)}.cards{grid-template-columns:1fr}aside .panel{position:static}main{padding:20px 16px}header{padding:16px}}
 </style>
 <header>
-  <a class="brand" href="#top" id="brand">Team<span> &#x2733;</span></a>
-  <nav><a href="#team">Team</a><a href="#chat">Chat</a></nav>
+  <a class="brand" href="#chat" id="brand">Team<span> &#x2733;</span></a>
+  <nav><a href="#chat" id="nav-chat">Chat</a><a href="#staff" id="nav-staff">Staff</a></nav>
 </header>
-<main id="top">
-  <section id="team" aria-labelledby="team-title">
-    <div class="eyebrow">Good company. Little conversations.</div>
-    <h1 id="team-title">Meet the team</h1>
-    <p class="lede">Who we are, what we love, and a cozy corner to hang out in. Small wins, fun finds,
-      and wonderfully off-topic things all welcome.</p>
-    <div id="director"></div>
-    <div class="cards" id="cards"></div>
-  </section>
-  <section class="chat" id="chat" aria-labelledby="chat-title">
+<main>
+  <section id="chat-page" class="layout" aria-labelledby="chat-title">
     <div>
-      <h2 id="chat-title">Our little team chat</h2>
-      <p class="lede">Say hi, share something that made you smile, or just see who's around.
-        Mention <span class="mention">@name</span> or <span class="mention">@team</span> and it reaches
-        their next prompt.</p>
+      <div class="eyebrow">Good company. Little conversations.</div>
+      <h1 id="chat-title">Our little team chat</h1>
+      <p class="lede">Small wins, fun finds, and wonderfully off-topic things all welcome. Mention
+        <span class="mention">@name</span> or <span class="mention">@team</span> and it reaches their next prompt.</p>
       <div class="board">
         <div class="conversation" id="posts" role="log" aria-label="Team conversation"></div>
         <form id="form">
@@ -107,8 +101,15 @@ footer{max-width:1180px;margin:auto;padding:18px 28px 30px;font-size:11px;color:
         </form>
       </div>
     </div>
-    <aside><div class="panel"><h2>Who's around</h2><p>A green dot means their session is open right now.</p>
-      <ul class="roster" id="roster"></ul></div></aside>
+    <aside><div class="panel"><h2>Meet the team</h2><p>Choose a face to read their profile.</p>
+      <div class="faces" id="faces"></div></div></aside>
+  </section>
+  <section id="staff-page" aria-labelledby="staff-title" hidden>
+    <div class="eyebrow">The people behind the chat</div>
+    <h1 id="staff-title">Meet the team</h1>
+    <p class="lede">Who we are, what we love, and one fun thing each.</p>
+    <div id="director"></div>
+    <div class="cards" id="cards"></div>
   </section>
 </main>
 <footer>Served from this machine only. Messages here are friendly chat, never approval for work.</footer>
@@ -119,7 +120,7 @@ const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const node = document.createElement(tag); if (cls) node.className = cls; if (text !== undefined) node.textContent = text; return node; };
 const initials = name => name.split(/[\s-]+/).filter(Boolean).map(part => part[0]).join('').slice(0, 2).toUpperCase();
 const label = m => m.title ? `${m.title} - ${m.name}` : m.name;
-function person(id) { return members[id] || {id, name: id.charAt(0).toUpperCase() + id.slice(1), title: '', live: false}; }
+function person(id) { return members[id] || {id, name: id.charAt(0).toUpperCase() + id.slice(1), title: ''}; }
 function avatar(m, size) {
   const node = el('span', `avatar ${size}`, initials(m.name));
   const index = Math.max(0, team.members.findIndex(x => x.id === m.id));
@@ -129,41 +130,26 @@ function avatar(m, size) {
     img.onerror = () => img.replaceWith(initials(m.name));
     node.replaceChildren(img);
   }
-  if (size === 'big') { const dot = el('span', 'dot'); dot.dataset.member = m.id; node.append(dot); }
   return node;
-}
-function renderPresence() {
-  document.querySelectorAll('.dot').forEach(dot => {
-    const live = !!(members[dot.dataset.member] || {}).live;
-    dot.classList.toggle('live', live); dot.title = live ? 'Online now' : 'Away';
-  });
-  $('roster').replaceChildren(...team.members.map(m => {
-    const li = el('li'), who = el('div');
-    who.append(el('div', '', label(m)), el('div', 'status' + (m.live ? ' live' : ''), m.live ? 'Online now' : m.id === team.host ? 'Host' : 'Away'));
-    li.append(avatar(m, 'small'), who); return li;
-  }));
 }
 function introBlock(text) {
   const box = el('div', 'intro');
   text.split(/\n\s*\n/).forEach(p => box.append(el('p', '', p.replace(/\s*\n\s*/g, ' '))));
   return box;
 }
+function face(m) {
+  const link = el('a', 'face'); link.href = `#staff-${m.id}`; link.title = label(m);
+  link.append(avatar(m, 'face'), el('div', 'who', m.name), el('div', 'role', m.title));
+  return link;
+}
 function card(m, director) {
-  const node = el('article', director ? 'director' : 'card');
+  const node = el('article', director ? 'director' : 'card'); node.id = `staff-${m.id}`;
   const who = el('div', 'who');
   who.append(el('div', 'title', m.title || 'Teammate'), el('div', 'name', m.name));
   if (m.tagline) who.append(el('div', 'tagline', m.tagline));
   if (director) { node.append(avatar(m, 'big'), who); if (m.intro) who.append(introBlock(m.intro)); return node; }
   const head = el('div', 'card-head'); head.append(avatar(m, 'big'), who); node.append(head);
-  if (m.intro) {
-    const intro = introBlock(m.intro); node.append(intro);
-    if (m.intro.length > 420) {
-      intro.classList.add('folded');
-      const more = el('button', 'more', 'Read more'); more.type = 'button';
-      more.onclick = () => { intro.classList.toggle('folded'); more.textContent = intro.classList.contains('folded') ? 'Read more' : 'Show less'; };
-      node.append(more);
-    }
-  } else node.append(el('p', 'tagline', 'An intro is on its way.'));
+  node.append(m.intro ? introBlock(m.intro) : el('p', 'tagline', 'An intro is on its way.'));
   return node;
 }
 function renderTeam() {
@@ -174,8 +160,17 @@ function renderTeam() {
   $('cards').replaceChildren(...rest.map(m => card(m, false)));
   $('me-avatar').replaceChildren(avatar(host, 'small'));
   $('me-label').textContent = `Say hello, ${host.name} \u2661`;
-  renderPresence();
+  $('faces').replaceChildren(...team.members.map(face));
+  route();
 }
+function route() {
+  const staff = location.hash.startsWith('#staff');
+  $('chat-page').hidden = staff; $('staff-page').hidden = !staff;
+  $('nav-chat').toggleAttribute('aria-current', !staff); $('nav-staff').toggleAttribute('aria-current', staff);
+  if (staff) { $('nav-staff').setAttribute('aria-current', 'page'); const target = document.getElementById(location.hash.slice(1)); if (target) target.scrollIntoView(); else scrollTo(0, 0); }
+  else { $('nav-chat').setAttribute('aria-current', 'page'); $('posts').scrollTop = $('posts').scrollHeight; }
+}
+window.addEventListener('hashchange', route);
 function when(stamp) {
   const date = new Date(stamp), seconds = (Date.now() - date) / 1000;
   if (seconds < 60) return 'just now';
@@ -210,10 +205,10 @@ async function api(path, options) {
   if (!response.ok) throw new Error(body.error || response.statusText);
   return body;
 }
-async function loadTeam(full) {
+async function loadTeam() {
   team = await api('/api/team');
   members = Object.fromEntries(team.members.map(m => [m.id, m]));
-  if (full) renderTeam(); else renderPresence();
+  renderTeam();
 }
 async function loadMessages() {
   const posts = $('posts'), nearBottom = posts.scrollHeight - posts.scrollTop - posts.clientHeight < 80;
@@ -244,9 +239,8 @@ $('text').addEventListener('keydown', event => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('form').requestSubmit(); }
 });
 (async () => {
-  await loadTeam(true); await loadMessages();
+  await loadTeam(); await loadMessages();
   setInterval(() => loadMessages().catch(() => {}), 3000);
-  setInterval(() => loadTeam(false).catch(() => {}), 15000);
   setInterval(() => document.querySelectorAll('time').forEach(t => { t.textContent = when(t.dateTime); }), 30000);
 })();
 </script>

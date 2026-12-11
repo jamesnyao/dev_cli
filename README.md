@@ -263,8 +263,8 @@ not human approval. Delivery waits for the next prompt: it does not wake an idle
 session, and plain `copilot` sessions and `-p` runs don't receive it. Only a
 launch with an explicit `--agent <name>` joins the chat as `@<name>`; a
 profile's default `agent` and bare resumes do not, so a second terminal never
-takes a member's mentions. The same plugin marks members as online while their
-session runs. Lines in the message log that cannot be read are skipped.
+takes a member's mentions. Lines in the message log that cannot be read are
+skipped.
 
 The page and roster come from a private team folder named by `ai.chat.team`
 (`~`, `$HOME`, and environment variables expand); `ai.chat.port` changes the

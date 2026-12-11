@@ -140,41 +140,11 @@ def deliver(root, member, stream):
         _write_json(cursor, {'offset': end})
 
 
-def register(root, member, pid):
-    _write_json(root / 'sessions' / f'{pid}.json', {'agent': member, 'pid': pid, 'since': _now()})
-
-
-def unregister(root, pid):
-    (root / 'sessions' / f'{pid}.json').unlink(missing_ok=True)
-
-
-def live_members(root, alive):
-    """Members with a registered session whose ai process still runs; stale records are removed."""
-    members = set()
-    for path in (root / 'sessions').glob('*.json'):
-        try:
-            record = json.loads(path.read_text(encoding='utf-8'))
-            agent, pid = record['agent'], record['pid']
-        except (OSError, ValueError, TypeError, KeyError):
-            continue
-        if alive(pid):
-            members.add(agent)
-        else:
-            path.unlink(missing_ok=True)
-    return members
-
-
 def hook(event, root=None, stream=None):
     """Plugin hook entry point; it never fails or prints anything but delivered context."""
     try:
-        member = member_id(os.environ.get('DEV_AI_AGENT', ''))
-        root = root or state_dir()
         if event == 'prompt':
-            deliver(root, member, stream or sys.stdout)
-        elif event == 'start':
-            register(root, member, int(os.environ['DEV_AI_PID']))
-        elif event == 'end':
-            unregister(root, int(os.environ['DEV_AI_PID']))
+            deliver(root or state_dir(), member_id(os.environ.get('DEV_AI_AGENT', '')), stream or sys.stdout)
     except Exception:
         pass
     return 0
@@ -244,8 +214,7 @@ def _avatar(folder, value):
     return path
 
 
-def _handler(root, team, port, alive):
-    allowed = {f'127.0.0.1:{port}', f'localhost:{port}'}
+def _handler(root, team):
     page = PAGE.read_bytes()
 
     class Handler(BaseHTTPRequestHandler):
@@ -265,6 +234,8 @@ def _handler(root, team, port, alive):
         def _trusted(self):
             """Only this page may call the API, not another site or a rebound DNS name."""
             origin = self.headers.get('Origin')
+            port = self.server.server_port
+            allowed = {f'127.0.0.1:{port}', f'localhost:{port}'}
             return self.headers.get('Host') in allowed and (
                 origin is None or urlsplit(origin).netloc in allowed)
 
@@ -275,9 +246,8 @@ def _handler(root, team, port, alive):
             if url.path == '/':
                 return self._send(200, page, 'text/html; charset=utf-8')
             if url.path == '/api/team':
-                live = live_members(root, alive)
-                return self._send(200, {'team': team['team'], 'host': team['members'][0]['id'], 'members': [
-                    {**member, 'live': member['id'] in live} for member in team['members']]})
+                return self._send(200, {'team': team['team'], 'host': team['members'][0]['id'],
+                                        'members': team['members']})
             if url.path == '/api/messages':
                 after = int(parse_qs(url.query).get('after', ['0'])[0])
                 found, end = messages(root, after)
@@ -290,22 +260,23 @@ def _handler(root, team, port, alive):
             return self._send(404, {'error': 'not found'})
 
         def do_POST(self):  # pylint: disable=invalid-name
+            # Read the body before any reply: closing with unread data resets the connection on Windows.
+            length = self.headers.get('Content-Length', '0')
+            data = self.rfile.read(min(int(length), MAX_TEXT * 8)) if length.isdigit() else b''
             if not self._trusted() or self.headers.get_content_type() != 'application/json':
                 return self._send(403, {'error': 'forbidden'})
             if urlsplit(self.path).path != '/api/messages':
                 return self._send(404, {'error': 'not found'})
             try:
-                length = int(self.headers.get('Content-Length', '0'))
-                text = json.loads(self.rfile.read(min(length, MAX_TEXT * 8)))['text']
-                return self._send(201, post(root, team['members'][0]['id'], text))
+                return self._send(201, post(root, team['members'][0]['id'], json.loads(data)['text']))
             except (KeyError, TypeError, ValueError) as error:
                 return self._send(400, {'error': str(error)})
 
     return Handler
 
 
-def server(root, team, port, alive):
-    return ThreadingHTTPServer(('127.0.0.1', port), _handler(root, team, port, alive))
+def server(root, team, port):
+    return ThreadingHTTPServer(('127.0.0.1', port), _handler(root, team))
 
 
 def _since(value):
@@ -353,7 +324,7 @@ def main(options, arguments, dev):
             print(f"[{_local(message['time'])}] {names.get(message['from'], message['from'])}: {message['text']}")
         return 0
     port = args.port or options.get('port', DEFAULT_PORT)
-    httpd = server(root, team, port, dev._is_pid_alive)  # pylint: disable=protected-access
+    httpd = server(root, team, port)
     dev.emit_ok(f"Team chat for {team['team']} at http://127.0.0.1:{port}/ (Ctrl+C to stop)")
     try:
         httpd.serve_forever()

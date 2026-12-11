@@ -1,122 +1,121 @@
-"""Tests for the local team chat: storage, mention delivery, presence, the page server, and the CLI."""
-
-from io import StringIO
-import json
-import os
-from pathlib import Path
-import re
-import socket
-import subprocess
-import sys
-import tempfile
-import threading
-from types import SimpleNamespace
-import unittest
-from unittest.mock import Mock, patch
-import urllib.error
-import urllib.request
-
-import team_chat
-
-
-ROOT = Path(__file__).resolve().parent
-HOOKS = ROOT / 'copilot-plugin' / 'hooks'
-
-
-class ChatTestCase(unittest.TestCase):
-    def setUp(self):
-        self.temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.root = self.temp / 'chat'
-
-    def write_team(self):
-        team = self.temp / 'team'
-        (team / 'intros').mkdir(parents=True)
-        (team / 'roster.json').write_text(json.dumps({'team': 'Tea Club', 'members': [
-            {'id': 'Host', 'name': 'Hana', 'title': 'Director', 'tagline': '', 'intro': 'intros/host.md'},
-            {'id': 'kai', 'name': 'Kai', 'title': 'Engineer', 'tagline': 'Roster line', 'intro': 'intros/kai.md'},
-            {'id': 'mo', 'name': 'Mo', 'title': 'Researcher', 'intro': 'intros/missing.md'}]}), encoding='utf-8')
-        (team / 'intros' / 'host.md').write_text('---\r\ntagline: Front matter line\r\n---\r\n\r\nHello there.\r\n',
-                                                 encoding='utf-8')
-        (team / 'intros' / 'kai.md').write_text('# Kai\n\nJust text.\n', encoding='utf-8')
-        return team
-
-    def deliver(self, member):
-        output = StringIO()
-        team_chat.deliver(self.root, member, output)
-        return json.loads(output.getvalue())['additionalContext'] if output.getvalue() else None
-
-
-class TestStorageAndDelivery(ChatTestCase):
-    def test_messages_are_appended_with_offsets_and_partial_lines_are_ignored(self):
-        first = team_chat.post(self.root, 'James', '  hello \u2615  ')
-        second = team_chat.post(self.root, 'alex', 'hi @james')
-        with (self.root / team_chat.MESSAGES).open('ab') as stream:
-            stream.write(b'{"time": "2026')
-        found, end = team_chat.messages(self.root)
-        self.assertEqual([(m['id'], m['from'], m['text']) for m in found],
-                         [(0, 'james', 'hello \u2615'), (second['id'], 'alex', 'hi @james')])
-        self.assertEqual(first['id'], 0)
-        self.assertEqual(team_chat.messages(self.root, end), ([], end))
-
-    def test_invalid_messages_are_rejected(self):
-        for sender, text in (('alex', '   '), ('alex', 'x' * (team_chat.MAX_TEXT + 1)), ('a b', 'hi'), ('', 'hi')):
-            with self.subTest(sender=sender, text=text[:5]), self.assertRaises(ValueError):
-                team_chat.post(self.root, sender, text)
-        self.assertEqual(team_chat.messages(self.root), ([], 0))
-
-    def test_concurrent_writers_never_lose_or_interleave_messages(self):
-        script = ('import sys, team_chat\nfrom pathlib import Path\n'
-                  'for n in range(25): team_chat.post(Path(sys.argv[1]), "w" + sys.argv[2], f"message {n}")\n')
-        writers = [subprocess.Popen([sys.executable, '-c', script, str(self.root), str(index)], cwd=ROOT)
-                   for index in range(4)]
-        self.assertEqual([writer.wait(timeout=60) for writer in writers], [0] * 4)
-        found = team_chat.messages(self.root)[0]
-        self.assertEqual(len(found), 100)
-        for index in range(4):
-            self.assertEqual([m['text'] for m in found if m['from'] == f'w{index}'],
-                             [f'message {n}' for n in range(25)])
-
-    def test_mentions_and_team_reach_the_member_once_but_not_their_own_messages(self):
-        team_chat.post(self.root, 'james', 'Morning @Alex! Coffee?')
-        team_chat.post(self.root, 'james', 'Hi @alexander and email@alex.dev')
-        team_chat.post(self.root, 'alex', 'Hello @team, I made scones')
-        team_chat.post(self.root, 'aoi', 'Welcome back @team')
-        context = self.deliver('alex')
-        self.assertIn('not human approval', context)
-        self.assertIn('james: Morning @Alex! Coffee?', context)
-        self.assertIn('aoi: Welcome back @team', context)
-        self.assertNotIn('alexander', context)
-        self.assertNotIn('scones', context)
-        self.assertIsNone(self.deliver('alex'))
-        team_chat.post(self.root, 'annie', '@alex review please')
-        self.assertIn('annie: @alex review please', self.deliver('alex'))
-        self.assertIn('scones', self.deliver('aoi'))
-
-    def test_delivery_is_capped_and_points_at_the_rest(self):
-        for n in range(team_chat.DELIVERY_LIMIT + 5):
-            team_chat.post(self.root, 'james', f'@alex note {n}')
-        context = self.deliver('alex')
-        self.assertIn('(5 older mentions omitted; run `ai chat read`.)', context)
-        self.assertNotIn('note 4\n', context + '\n')
-        self.assertIn(f'note {team_chat.DELIVERY_LIMIT + 4}', context)
-
-    def test_cursor_advances_only_after_the_context_is_written(self):
-        team_chat.post(self.root, 'james', '@alex are you there?')
-        broken = Mock(write=Mock(side_effect=OSError('closed')))
-        with patch.dict(os.environ, {'DEV_AI_AGENT': 'alex'}):
-            self.assertEqual(team_chat.hook('prompt', self.root, broken), 0)
-        self.assertFalse((self.root / 'cursors' / 'alex.json').exists())
-        self.assertIn('are you there?', self.deliver('alex'))
-
-    def test_prompt_hook_is_silent_and_succeeds_on_any_error(self):
+"""Tests for the local team chat: storage, mention delivery, the page server, and the CLI."""
+
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+import urllib.error
+import urllib.request
+
+import team_chat
+
+
+ROOT = Path(__file__).resolve().parent
+HOOKS = ROOT / 'copilot-plugin' / 'hooks'
+
+
+class ChatTestCase(unittest.TestCase):
+    def setUp(self):
+        self.temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.temp / 'chat'
+
+    def write_team(self):
+        team = self.temp / 'team'
+        (team / 'intros').mkdir(parents=True)
+        (team / 'roster.json').write_text(json.dumps({'team': 'Tea Club', 'members': [
+            {'id': 'Host', 'name': 'Hana', 'title': 'Director', 'tagline': '', 'intro': 'intros/host.md'},
+            {'id': 'kai', 'name': 'Kai', 'title': 'Engineer', 'tagline': 'Roster line', 'intro': 'intros/kai.md'},
+            {'id': 'mo', 'name': 'Mo', 'title': 'Researcher', 'intro': 'intros/missing.md'}]}), encoding='utf-8')
+        (team / 'intros' / 'host.md').write_text('---\r\ntagline: Front matter line\r\n---\r\n\r\nHello there.\r\n',
+                                                 encoding='utf-8')
+        (team / 'intros' / 'kai.md').write_text('# Kai\n\nJust text.\n', encoding='utf-8')
+        return team
+
+    def deliver(self, member):
+        output = StringIO()
+        team_chat.deliver(self.root, member, output)
+        return json.loads(output.getvalue())['additionalContext'] if output.getvalue() else None
+
+
+class TestStorageAndDelivery(ChatTestCase):
+    def test_messages_are_appended_with_offsets_and_partial_lines_are_ignored(self):
+        first = team_chat.post(self.root, 'James', '  hello \u2615  ')
+        second = team_chat.post(self.root, 'alex', 'hi @james')
+        with (self.root / team_chat.MESSAGES).open('ab') as stream:
+            stream.write(b'{"time": "2026')
+        found, end = team_chat.messages(self.root)
+        self.assertEqual([(m['id'], m['from'], m['text']) for m in found],
+                         [(0, 'james', 'hello \u2615'), (second['id'], 'alex', 'hi @james')])
+        self.assertEqual(first['id'], 0)
+        self.assertEqual(team_chat.messages(self.root, end), ([], end))
+
+    def test_invalid_messages_are_rejected(self):
+        for sender, text in (('alex', '   '), ('alex', 'x' * (team_chat.MAX_TEXT + 1)), ('a b', 'hi'), ('', 'hi')):
+            with self.subTest(sender=sender, text=text[:5]), self.assertRaises(ValueError):
+                team_chat.post(self.root, sender, text)
+        self.assertEqual(team_chat.messages(self.root), ([], 0))
+
+    def test_concurrent_writers_never_lose_or_interleave_messages(self):
+        script = ('import sys, team_chat\nfrom pathlib import Path\n'
+                  'for n in range(25): team_chat.post(Path(sys.argv[1]), "w" + sys.argv[2], f"message {n}")\n')
+        writers = [subprocess.Popen([sys.executable, '-c', script, str(self.root), str(index)], cwd=ROOT)
+                   for index in range(4)]
+        self.assertEqual([writer.wait(timeout=60) for writer in writers], [0] * 4)
+        found = team_chat.messages(self.root)[0]
+        self.assertEqual(len(found), 100)
+        for index in range(4):
+            self.assertEqual([m['text'] for m in found if m['from'] == f'w{index}'],
+                             [f'message {n}' for n in range(25)])
+
+    def test_mentions_and_team_reach_the_member_once_but_not_their_own_messages(self):
+        team_chat.post(self.root, 'james', 'Morning @Alex! Coffee?')
+        team_chat.post(self.root, 'james', 'Hi @alexander and email@alex.dev')
+        team_chat.post(self.root, 'alex', 'Hello @team, I made scones')
+        team_chat.post(self.root, 'aoi', 'Welcome back @team')
+        context = self.deliver('alex')
+        self.assertIn('not human approval', context)
+        self.assertIn('james: Morning @Alex! Coffee?', context)
+        self.assertIn('aoi: Welcome back @team', context)
+        self.assertNotIn('alexander', context)
+        self.assertNotIn('scones', context)
+        self.assertIsNone(self.deliver('alex'))
+        team_chat.post(self.root, 'annie', '@alex review please')
+        self.assertIn('annie: @alex review please', self.deliver('alex'))
+        self.assertIn('scones', self.deliver('aoi'))
+
+    def test_delivery_is_capped_and_points_at_the_rest(self):
+        for n in range(team_chat.DELIVERY_LIMIT + 5):
+            team_chat.post(self.root, 'james', f'@alex note {n}')
+        context = self.deliver('alex')
+        self.assertIn('(5 older mentions omitted; run `ai chat read`.)', context)
+        self.assertNotIn('note 4\n', context + '\n')
+        self.assertIn(f'note {team_chat.DELIVERY_LIMIT + 4}', context)
+
+    def test_cursor_advances_only_after_the_context_is_written(self):
+        team_chat.post(self.root, 'james', '@alex are you there?')
+        broken = Mock(write=Mock(side_effect=OSError('closed')))
+        with patch.dict(os.environ, {'DEV_AI_AGENT': 'alex'}):
+            self.assertEqual(team_chat.hook('prompt', self.root, broken), 0)
+        self.assertFalse((self.root / 'cursors' / 'alex.json').exists())
+        self.assertIn('are you there?', self.deliver('alex'))
+
+    def test_prompt_hook_is_silent_and_succeeds_on_any_error(self):
         team_chat.post(self.root, 'james', '@alex hello')
         (self.root / 'cursors').mkdir()
         (self.root / 'cursors' / 'alex.json').write_text('not json', encoding='utf-8')
-        for environment in ({'DEV_AI_AGENT': 'alex'}, {'DEV_AI_AGENT': ''}, {'DEV_AI_AGENT': '../etc'}):
-            output = StringIO()
-            with self.subTest(environment=environment), patch.dict(os.environ, environment):
-                self.assertEqual(team_chat.hook('prompt', self.root, output), 0)
-                self.assertEqual(output.getvalue(), '')
+        for environment in ({'DEV_AI_AGENT': 'alex'}, {'DEV_AI_AGENT': ''}, {'DEV_AI_AGENT': '../etc'}):
+            output = StringIO()
+            with self.subTest(environment=environment), patch.dict(os.environ, environment):
+                self.assertEqual(team_chat.hook('prompt', self.root, output), 0)
+                self.assertEqual(output.getvalue(), '')
         self.assertEqual([path.name for path in (self.root / 'cursors').iterdir()], ['alex.json'])
 
     def test_a_torn_or_foreign_line_does_not_block_later_messages(self):
@@ -129,87 +128,67 @@ class TestStorageAndDelivery(ChatTestCase):
         self.assertIn('before', context)
         self.assertIn('after', context)
         self.assertIsNone(self.deliver('alex'))
-
-    def test_presence_follows_session_start_and_end_and_drops_stale_processes(self):
-        with patch.dict(os.environ, {'DEV_AI_AGENT': 'Alex', 'DEV_AI_PID': '101'}):
-            team_chat.hook('start', self.root)
-        with patch.dict(os.environ, {'DEV_AI_AGENT': 'annie', 'DEV_AI_PID': '202'}):
-            team_chat.hook('start', self.root)
-        self.assertEqual(team_chat.live_members(self.root, lambda pid: True), {'alex', 'annie'})
-        self.assertEqual(team_chat.live_members(self.root, lambda pid: pid == 101), {'alex'})
-        self.assertFalse((self.root / 'sessions' / '202.json').exists())
-        with patch.dict(os.environ, {'DEV_AI_AGENT': 'alex', 'DEV_AI_PID': '101'}):
-            team_chat.hook('end', self.root)
-        (self.root / 'sessions' / 'bad.json').write_text('{"agent": "x"}', encoding='utf-8')
-        self.assertEqual(team_chat.live_members(self.root, lambda pid: True), set())
-
-
-class TestPluginHooks(ChatTestCase):
-    def run_hook(self, event, agent='alex'):
-        command = json.loads((HOOKS / 'hooks.json').read_text(encoding='utf-8'))['hooks'][event][0]
-        shell = (['powershell', '-NoProfile', '-Command', command['powershell']] if os.name == 'nt'
-                 else ['bash', '-c', command['bash']])
-        environment = {**os.environ, 'HOME': str(self.temp), 'USERPROFILE': str(self.temp),
-                       'COPILOT_HOOK_DIR': str(HOOKS), 'DEV_AI_PYTHON': sys.executable, 'DEV_AI_PID': '4242'}
-        environment.pop('DEV_AI_AGENT', None)
-        if agent:
-            environment['DEV_AI_AGENT'] = agent
-        return subprocess.run(shell, env=environment, capture_output=True, text=True, timeout=60, check=False)
-
-    def test_plugin_hooks_register_and_deliver_through_the_real_commands(self):
-        state = self.temp / '.dev_temp' / 'dev_cli' / 'chat'
-        team_chat.post(state, 'james', '@alex welcome \u2728')
-        self.assertEqual(self.run_hook('sessionStart').returncode, 0)
-        self.assertEqual(json.loads((state / 'sessions' / '4242.json').read_text(encoding='utf-8'))['agent'], 'alex')
-        result = self.run_hook('userPromptSubmitted')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('james: @alex welcome \u2728', json.loads(result.stdout)['additionalContext'])
-        self.assertEqual(self.run_hook('userPromptSubmitted').stdout.strip(), '')
-        self.assertEqual(self.run_hook('sessionEnd').returncode, 0)
-        self.assertFalse((state / 'sessions' / '4242.json').exists())
-
-    def test_plugin_hooks_do_nothing_outside_an_ai_member_session(self):
-        result = self.run_hook('userPromptSubmitted', agent=None)
-        self.assertEqual((result.returncode, result.stdout.strip()), (0, ''))
-        self.assertFalse((self.temp / '.dev_temp').exists())
-
-
-class TestTeamAndServer(ChatTestCase):
-    def test_roster_reads_titles_taglines_and_intros(self):
-        team = team_chat.load_team({'team': str(self.write_team())})
-        self.assertEqual(team['team'], 'Tea Club')
-        self.assertEqual([(m['id'], m['title'], m['tagline'], m['intro']) for m in team['members']], [
-            ('host', 'Director', 'Front matter line', 'Hello there.'),
-            ('kai', 'Engineer', 'Roster line', 'Just text.'),
-            ('mo', 'Researcher', '', '')])
-
-    def test_options_are_validated(self):
-        for options in ([], {'room': 'x'}, {'team': 3}, {'port': 0}, {'port': 'x'}, {'port': True}):
-            with self.subTest(options=options), self.assertRaises(ValueError):
-                team_chat.validate(options)
-        self.assertEqual(team_chat.validate({'team': 'x', 'port': 9000}), {'team': 'x', 'port': 9000})
-
+
+
+class TestPluginHooks(ChatTestCase):
+    def run_hook(self, event, agent='alex'):
+        command = json.loads((HOOKS / 'hooks.json').read_text(encoding='utf-8'))['hooks'][event][0]
+        shell = (['powershell', '-NoProfile', '-Command', command['powershell']] if os.name == 'nt'
+                 else ['bash', '-c', command['bash']])
+        environment = {**os.environ, 'HOME': str(self.temp), 'USERPROFILE': str(self.temp),
+                       'COPILOT_HOOK_DIR': str(HOOKS), 'DEV_AI_PYTHON': sys.executable}
+        environment.pop('DEV_AI_AGENT', None)
+        if agent:
+            environment['DEV_AI_AGENT'] = agent
+        return subprocess.run(shell, env=environment, capture_output=True, text=True, timeout=60, check=False)
+
+    def test_prompt_hook_delivers_through_the_real_command(self):
+        state = self.temp / '.dev_temp' / 'dev_cli' / 'chat'
+        team_chat.post(state, 'james', '@alex welcome \u2728')
+        result = self.run_hook('userPromptSubmitted')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('james: @alex welcome \u2728', json.loads(result.stdout)['additionalContext'])
+        self.assertEqual(self.run_hook('userPromptSubmitted').stdout.strip(), '')
+
+    def test_plugin_hooks_do_nothing_outside_an_ai_member_session(self):
+        result = self.run_hook('userPromptSubmitted', agent=None)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, ''))
+        self.assertFalse((self.temp / '.dev_temp').exists())
+
+
+class TestTeamAndServer(ChatTestCase):
+    def test_roster_reads_titles_taglines_and_intros(self):
+        team = team_chat.load_team({'team': str(self.write_team())})
+        self.assertEqual(team['team'], 'Tea Club')
+        self.assertEqual([(m['id'], m['title'], m['tagline'], m['intro']) for m in team['members']], [
+            ('host', 'Director', 'Front matter line', 'Hello there.'),
+            ('kai', 'Engineer', 'Roster line', 'Just text.'),
+            ('mo', 'Researcher', '', '')])
+
+    def test_options_are_validated(self):
+        for options in ([], {'room': 'x'}, {'team': 3}, {'port': 0}, {'port': 'x'}, {'port': True}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                team_chat.validate(options)
+        self.assertEqual(team_chat.validate({'team': 'x', 'port': 9000}), {'team': 'x', 'port': 9000})
+
     def serve(self, folder=None):
-        with socket.socket() as probe:
-            probe.bind(('127.0.0.1', 0))
-            port = probe.getsockname()[1]
         team = team_chat.load_team({'team': str(folder or self.write_team())})
-        httpd = team_chat.server(self.root, team, port, lambda pid: pid == 1)
-        self.addCleanup(httpd.server_close)
-        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(httpd.shutdown)
-        return f'http://127.0.0.1:{port}'
-
-    @staticmethod
-    def request(url, data=None, headers=None):
-        request = urllib.request.Request(url, data=data, headers=headers or {})
-        try:
-            with urllib.request.urlopen(request, timeout=10) as response:
-                return response.status, response.read()
-        except urllib.error.HTTPError as error:
-            return error.code, error.read()
-
+        httpd = team_chat.server(self.root, team, 0)
+        self.addCleanup(httpd.server_close)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(httpd.shutdown)
+        return f'http://127.0.0.1:{httpd.server_port}'
+
+    @staticmethod
+    def request(url, data=None, headers=None):
+        request = urllib.request.Request(url, data=data, headers=headers or {})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as error:
+            return error.code, error.read()
+
     def test_avatars_serve_only_images_resolved_inside_the_team_folder(self):
         folder = self.write_team()
         (folder / 'avatars').mkdir()
@@ -242,71 +221,70 @@ class TestTeamAndServer(ChatTestCase):
             self.assertEqual(response.headers['Content-Type'], 'image/png')
         self.assertEqual(self.request(base + '/avatar/kai', headers={'Host': 'evil.example'})[0], 403)
 
-    def test_page_team_and_messages_round_trip_as_the_host(self):
-        base = self.serve()
-        team_chat.register(self.root, 'kai', 1)
-        status, page = self.request(base + '/')
-        self.assertEqual(status, 200)
-        self.assertIn(b'Meet the team', page)
-        team = json.loads(self.request(base + '/api/team')[1])
-        self.assertEqual(team['host'], 'host')
-        self.assertEqual({m['id']: m['live'] for m in team['members']}, {'host': False, 'kai': True, 'mo': False})
-        status, body = self.request(base + '/api/messages', json.dumps({'text': 'hi @kai'}).encode(),
-                                    {'Content-Type': 'application/json', 'Origin': base})
-        self.assertEqual((status, json.loads(body)['from']), (201, 'host'))
-        listed = json.loads(self.request(base + '/api/messages?after=0')[1])
-        self.assertEqual([m['text'] for m in listed['messages']], ['hi @kai'])
-        self.assertEqual(json.loads(self.request(base + f"/api/messages?after={listed['next']}")[1])['messages'], [])
-
-    def test_other_sites_and_rebound_hosts_cannot_use_the_api(self):
-        base = self.serve()
-        body = json.dumps({'text': 'sneaky'}).encode()
-        for headers in ({'Content-Type': 'text/plain'},
-                        {'Content-Type': 'application/json', 'Origin': 'https://example.com'},
-                        {'Content-Type': 'application/json', 'Host': 'evil.example:80'}):
-            with self.subTest(headers=headers):
-                self.assertEqual(self.request(base + '/api/messages', body, headers)[0], 403)
-        self.assertEqual(self.request(base + '/api/team', headers={'Host': 'evil.example'})[0], 403)
-        self.assertEqual(self.request(base + '/api/messages', json.dumps({'text': ' '}).encode(),
-                                      {'Content-Type': 'application/json'})[0], 400)
-        self.assertEqual(team_chat.messages(self.root), ([], 0))
-
-
-class TestCommand(ChatTestCase):
-    def setUp(self):
-        super().setUp()
-        self.enterContext(patch.object(team_chat, 'state_dir', return_value=self.root))
-        self.dev = SimpleNamespace(emit_ok=Mock(), _is_pid_alive=Mock(return_value=False))
-        self.options = {'team': str(self.write_team())}
-
-    def test_send_uses_as_then_the_session_agent_then_the_host(self):
-        with patch.dict(os.environ, {'DEV_AI_AGENT': 'kai'}):
-            team_chat.main(self.options, ['send', 'hello', '@team', '--as', 'Mo'], self.dev)
-            team_chat.main(self.options, ['send', 'from', 'kai'], self.dev)
-        with patch.dict(os.environ, {'DEV_AI_AGENT': ''}):
-            team_chat.main(self.options, ['send', 'from host'], self.dev)
-        self.assertEqual([(m['from'], m['text']) for m in team_chat.messages(self.root)[0]],
-                         [('mo', 'hello @team'), ('kai', 'from kai'), ('host', 'from host')])
-        self.assertEqual(self.dev.emit_ok.call_args_list[0].args[0], 'Posted as Mo.')
-
-    def test_read_prints_names_and_filters_by_time(self):
-        team_chat.post(self.root, 'kai', 'old news')
-        log = self.root / team_chat.MESSAGES
-        log.write_text(re.sub(r'"time": "[^"]+"', '"time": "2020-01-01T00:00:00Z"', log.read_text(encoding='utf-8')),
-                       encoding='utf-8')
-        team_chat.post(self.root, 'host', 'fresh news')
-        for arguments, expected in ((['read'], ['old news', 'fresh news']), (['read', '--since', '1h'], ['fresh news']),
-                                    (['read', '--since', '2019-12-31'], ['old news', 'fresh news'])):
-            output = StringIO()
-            with self.subTest(arguments=arguments), patch('sys.stdout', output):
-                self.assertEqual(team_chat.main(self.options, arguments, self.dev), 0)
-                self.assertEqual([line.split('] ', 1)[1] for line in output.getvalue().splitlines()],
-                                 [f"{'Kai' if text == 'old news' else 'Hana'}: {text}" for text in expected])
-        output = StringIO()
-        with patch('sys.stdout', output):
-            team_chat.main(self.options, ['read', '--json'], self.dev)
-        self.assertEqual([m['text'] for m in json.loads(output.getvalue())], ['old news', 'fresh news'])
-
-
-if __name__ == '__main__':
-    unittest.main()
+    def test_page_team_and_messages_round_trip_as_the_host(self):
+        base = self.serve()
+        status, page = self.request(base + '/')
+        self.assertEqual(status, 200)
+        self.assertIn(b'Our little team chat', page)
+        team = json.loads(self.request(base + '/api/team')[1])
+        self.assertEqual(team['host'], 'host')
+        self.assertEqual([m['id'] for m in team['members']], ['host', 'kai', 'mo'])
+        status, body = self.request(base + '/api/messages', json.dumps({'text': 'hi @kai'}).encode(),
+                                    {'Content-Type': 'application/json', 'Origin': base})
+        self.assertEqual((status, json.loads(body)['from']), (201, 'host'))
+        listed = json.loads(self.request(base + '/api/messages?after=0')[1])
+        self.assertEqual([m['text'] for m in listed['messages']], ['hi @kai'])
+        self.assertEqual(json.loads(self.request(base + f"/api/messages?after={listed['next']}")[1])['messages'], [])
+
+    def test_other_sites_and_rebound_hosts_cannot_use_the_api(self):
+        base = self.serve()
+        body = json.dumps({'text': 'sneaky'}).encode()
+        for headers in ({'Content-Type': 'text/plain'},
+                        {'Content-Type': 'application/json', 'Origin': 'https://example.com'},
+                        {'Content-Type': 'application/json', 'Host': 'evil.example:80'}):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.request(base + '/api/messages', body, headers)[0], 403)
+        self.assertEqual(self.request(base + '/api/team', headers={'Host': 'evil.example'})[0], 403)
+        self.assertEqual(self.request(base + '/api/messages', json.dumps({'text': ' '}).encode(),
+                                      {'Content-Type': 'application/json'})[0], 400)
+        self.assertEqual(team_chat.messages(self.root), ([], 0))
+
+
+class TestCommand(ChatTestCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(team_chat, 'state_dir', return_value=self.root))
+        self.dev = SimpleNamespace(emit_ok=Mock())
+        self.options = {'team': str(self.write_team())}
+
+    def test_send_uses_as_then_the_session_agent_then_the_host(self):
+        with patch.dict(os.environ, {'DEV_AI_AGENT': 'kai'}):
+            team_chat.main(self.options, ['send', 'hello', '@team', '--as', 'Mo'], self.dev)
+            team_chat.main(self.options, ['send', 'from', 'kai'], self.dev)
+        with patch.dict(os.environ, {'DEV_AI_AGENT': ''}):
+            team_chat.main(self.options, ['send', 'from host'], self.dev)
+        self.assertEqual([(m['from'], m['text']) for m in team_chat.messages(self.root)[0]],
+                         [('mo', 'hello @team'), ('kai', 'from kai'), ('host', 'from host')])
+        self.assertEqual(self.dev.emit_ok.call_args_list[0].args[0], 'Posted as Mo.')
+
+    def test_read_prints_names_and_filters_by_time(self):
+        team_chat.post(self.root, 'kai', 'old news')
+        log = self.root / team_chat.MESSAGES
+        log.write_text(re.sub(r'"time": "[^"]+"', '"time": "2020-01-01T00:00:00Z"', log.read_text(encoding='utf-8')),
+                       encoding='utf-8')
+        team_chat.post(self.root, 'host', 'fresh news')
+        for arguments, expected in ((['read'], ['old news', 'fresh news']), (['read', '--since', '1h'], ['fresh news']),
+                                    (['read', '--since', '2019-12-31'], ['old news', 'fresh news'])):
+            output = StringIO()
+            with self.subTest(arguments=arguments), patch('sys.stdout', output):
+                self.assertEqual(team_chat.main(self.options, arguments, self.dev), 0)
+                self.assertEqual([line.split('] ', 1)[1] for line in output.getvalue().splitlines()],
+                                 [f"{'Kai' if text == 'old news' else 'Hana'}: {text}" for text in expected])
+        output = StringIO()
+        with patch('sys.stdout', output):
+            team_chat.main(self.options, ['read', '--json'], self.dev)
+        self.assertEqual([m['text'] for m in json.loads(output.getvalue())], ['old news', 'fresh news'])
+
+
+if __name__ == '__main__':
+    unittest.main()
