@@ -36,11 +36,16 @@ def _label(entry):
 
 
 def resolve(github, target):
-    """Return the ID of the session or chat whose ID, name, or title is `target` (case-insensitive)."""
+    """Return the ID of the session or chat whose ID, name, or title is `target` (case-insensitive).
+
+    Without an exact match, a "Title - Name" label also matches its Name.
+    """
     sessions = _sessions(github)
     if any(entry['id'] == target for entry in sessions):
         return target
-    matches = [entry for entry in sessions if _label(entry).casefold() == target.casefold()]
+    wanted = target.casefold()
+    matches = [entry for entry in sessions if _label(entry).casefold() == wanted] or [
+        entry for entry in sessions if _label(entry).rpartition(' - ')[2].casefold() == wanted]
     if len(matches) == 1:
         return matches[0]['id']
     names = ', '.join(sorted({_label(entry) for entry in (matches or sessions) if _label(entry)}))

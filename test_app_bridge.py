@@ -40,6 +40,18 @@ class TestAppBridge(unittest.TestCase):
                 self.assertEqual(self.last_command(), ['github', 'session', 'send', session, 'hello there'])
         self.assertIn('Sent to', self.dev.emit_ok.call_args.args[0])
 
+    def test_titled_labels_match_their_name_after_an_exact_match(self):
+        rows = [{'id': 'p-mike', 'name': 'Researcher - Mike'}, {'id': 'p-alpha', 'name': 'Infra Engineer - Alpha'},
+                {'id': 'c-alpha', 'title': 'Alpha'}]
+        with patch.object(app_bridge, '_sessions', return_value=rows):
+            for target, session in (('mike', 'p-mike'), ('researcher - mike', 'p-mike'), ('ALPHA', 'c-alpha')):
+                with self.subTest(target=target):
+                    self.assertEqual(app_bridge.resolve('github', target), session)
+        twins = [{'id': 'a', 'name': 'Researcher - Mike'}, {'id': 'b', 'title': 'Reviewer - Mike'}]
+        with patch.object(app_bridge, '_sessions', return_value=twins):
+            with self.assertRaisesRegex(ValueError, 'Several app sessions are named'):
+                app_bridge.resolve('github', 'mike')
+
     def test_send_and_log_pass_their_options_through(self):
         app_bridge.main(['send', 'Anna', '--mode', 'plan', 'hi'], self.dev)
         self.assertEqual(self.last_command(), ['github', 'session', 'send', '--mode', 'plan', 'chat-1', 'hi'])

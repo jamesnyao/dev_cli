@@ -295,9 +295,11 @@ ai app send <name|id> "<message>"   # optional --mode plan|interactive|autopilot
 ai app log <name|id> [--last N]     # recent messages, such as a reply
 ```
 
-Names match a session's name or a chat's title, ignoring case; an unknown or
-ambiguous name fails and lists the available ones. The app retitles chats on
-its own, so pin a name with `github session rename` or use the ID in scripts.
+Names match a session's name or a chat's title, ignoring case; without an exact
+match, a "Title - Name" label also matches its Name, so `ai app send mike` reaches
+"Researcher - Mike". An unknown or ambiguous name fails and lists the available
+ones. The app retitles chats on its own, so pin a name with
+`github session rename` or use the ID in scripts.
 
 ### AI profiles
 
