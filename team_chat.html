@@ -25,6 +25,7 @@ h2{font-size:21px;letter-spacing:-.4px;margin:0 0 4px}
 .avatar.big{width:68px;height:68px;font-size:25px;border-radius:22px;transform:rotate(-3deg)}
 .card:nth-child(even) .avatar.big{transform:rotate(3deg)}
 .avatar.small{width:32px;height:32px;font-size:13px}
+.avatar img{width:100%;height:100%;object-fit:cover;border-radius:inherit;display:block}
 .avatar .dot{position:absolute;right:-2px;bottom:-2px;width:13px;height:13px;border-radius:50%;background:#7a8a80;border:2px solid var(--card)}
 .avatar .dot.live{background:#8fe0a6;box-shadow:0 0 8px #8fe0a6aa}
 .director{display:flex;gap:22px;align-items:center;background:linear-gradient(135deg,#3c4b40,#2f3a36);border:1px solid var(--line);border-radius:26px;padding:24px 26px;margin-bottom:22px;position:relative}
@@ -123,6 +124,11 @@ function avatar(m, size) {
   const node = el('span', `avatar ${size}`, initials(m.name));
   const index = Math.max(0, team.members.findIndex(x => x.id === m.id));
   node.style.background = palette[index % palette.length];
+  if (m.avatar) {
+    const img = el('img'); img.alt = ''; img.src = `/avatar/${encodeURIComponent(m.id)}`;
+    img.onerror = () => img.replaceWith(initials(m.name));
+    node.replaceChildren(img);
+  }
   if (size === 'big') { const dot = el('span', 'dot'); dot.dataset.member = m.id; node.append(dot); }
   return node;
 }
