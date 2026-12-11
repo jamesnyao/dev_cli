@@ -229,10 +229,11 @@ that folder, not `AGENTS.md` or `copilot-instructions.md`; give each file
 
 When the profile has `.github/agents`, the launch also passes the folder as
 `--add-dir`, so its custom agents load from the selected checkout, including a
-worktree. Copilot reads agent files when a session starts or resumes, so after
-editing one, resume the conversation with `ai --resume=<session-id>` (or
-`ai -c`) to apply it. A same-named agent in `~/.copilot/agents` takes
-precedence, so keep profile agents out of that folder.
+worktree. Copilot reads agent files when a session starts, so after editing
+one, type `/restart` in the running session to apply it; resuming with
+`ai --resume=<session-id>` from the same checkout also works. A same-named
+agent in `~/.copilot/agents` takes precedence, so keep profile agents out of
+that folder.
 
 `<privateRoot>/dev_ai/default` is the shared place for private skills and
 instructions. The shell profiles that `dev init` installs export its `skills/` and folder as

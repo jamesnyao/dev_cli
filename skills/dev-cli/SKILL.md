@@ -65,8 +65,8 @@ paths; do not infer them from the linked tool's parent. An explicit
 - Each `<privateRoot>/dev_ai/<name>` folder is an AI profile holding tracked configuration:
   `skills/`, `.github/instructions/*.instructions.md` (with `applyTo: '**'`;
   `AGENTS.md` there is not read), `.github/agents/*.agent.md` custom agents
-  (loaded by `ai` through `--add-dir`; resume with `ai --resume=<id>` after
-  editing one, and keep same-named copies out of `~/.copilot/agents`), and an
+  (loaded by `ai` through `--add-dir`; type `/restart` after editing one, and
+  keep same-named copies out of `~/.copilot/agents`), and an
   optional `plugins.json` of local folders or `{"repo", "path"}` Git sources
   passed as `--plugin-dir`.
   `<privateRoot>/dev_ai/default` is the shared place for private skills and instructions:
