@@ -668,6 +668,32 @@ class TestAI(unittest.TestCase):
                     'native-copilot', '--allow-all', '--mode', 'interactive',
                     '--add-dir', str(self.home), *arguments])
 
+    @staticmethod
+    def write_agent(agents, name, front_matter):
+        agents.mkdir(parents=True, exist_ok=True)
+        (agents / f'{name}.agent.md').write_text(
+            f'---\nname: {name}\n{front_matter}---\n\nmodel: body text is not front matter\n', encoding='utf-8')
+
+    def test_agent_front_matter_model_replaces_the_default_tier(self):
+        directory = self.profile('default')
+        self.write_agent(directory / '.github' / 'agents', 'pinned', 'model: agent-model\n')
+        self.write_agent(directory / '.github' / 'agents', 'unpinned', 'reasoning-effort: high\n')
+        self.write_agent(self.home / '.copilot' / 'agents', 'personal', 'model: agent-model\n')
+        # A personal agent takes precedence over a same-named profile agent, as in Copilot.
+        self.write_agent(directory / '.github' / 'agents', 'personal', '')
+        self.which.return_value = 'native-copilot'
+        config = {'ai': {'models': {'fast': 'fast-model', 'high': 'strong-model'}, 'defaultModel': 'fast',
+                         'continueModel': 'high', 'profiles': {'default': {'agent': 'pinned'}}}}
+        for arguments, resuming, expected in (
+                ([], False, None), (['-c'], False, None), ([], True, None),
+                (['--agent=personal'], False, None),
+                (['--agent', 'unpinned'], False, 'fast-model'), (['--agent', 'unpinned'], True, 'strong-model'),
+                (['high'], False, 'strong-model'), (['--model', 'chosen'], False, 'chosen')):
+            with self.subTest(arguments=arguments, resuming=resuming):
+                command = ai._launch_command(config, None, arguments, self.home, self.dev, resuming)[0]
+                models = [command[index + 1] for index, value in enumerate(command) if value == '--model']
+                self.assertEqual(models, [] if expected is None else [expected])
+
     def test_agent_selection_belongs_to_the_selected_profile(self):
         self.which.return_value = 'native-copilot'
         config = {'ai': {'profiles': {'default': {'agent': 'primary-agent'},
