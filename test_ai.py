@@ -520,6 +520,18 @@ class TestAI(unittest.TestCase):
                          ['native-copilot', '--allow-all', '--mode', 'interactive', '--add-dir', str(self.home)])
         self.assert_profile_env(self.run.call_args.kwargs['env'], 'default')
 
+    def test_profile_agents_load_from_the_profile_folder(self):
+        directory = self.profile('default')
+        (directory / '.github' / 'agents').mkdir(parents=True)
+        self.which.return_value = 'native-copilot'
+        config = {'ai': {'profiles': {'default': {'agent': 'primary-agent'}}}}
+
+        self.assertEqual(ai.run_chat(config, [], self.home, self.dev), 0)
+
+        self.assertEqual(self.run.call_args.args[0], [
+            'native-copilot', '--allow-all', '--mode', 'interactive', '--agent', 'primary-agent',
+            '--add-dir', str(self.home), '--add-dir', str(directory)])
+
     def test_chat_profile_from_folder_without_configuration(self):
         self.profile('scratch')
         self.which.return_value = 'native-copilot'

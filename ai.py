@@ -542,6 +542,8 @@ def run_chat(config, arguments, workspace, dev):
         agent = [] if not profile.get('agent') or any(
             arg == '--agent' or arg.startswith('--agent=') for arg in arguments) else ['--agent', profile['agent']]
         add_dir = ['--add-dir', str(workspace)] if profile.get('addWorkspace', True) else []
+        if (directory / '.github' / 'agents').is_dir():
+            add_dir += ['--add-dir', str(directory)]
         return subprocess.run(
             [command, '--allow-all', *mode, *model, *agent, *add_dir, *plugins, *arguments],
             cwd=workspace, check=False, **launch).returncode
