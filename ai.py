@@ -28,7 +28,8 @@ RELAUNCH_PLUGIN = Path(__file__).resolve().parent / 'copilot-plugin'
 RELAUNCH_VARIABLE = 'DEV_AI_RELAUNCH_DIR'
 MODE_FLAGS = {'--mode', '--autopilot', '--plan'}
 PROMPT_FLAGS = {'-p', '--prompt'}
-SESSION_FLAGS = {'-c', '--continue', '-r', '--resume', '--session-id', '-i', '--interactive'}
+NAME_FLAGS = {'-n', '--name'}
+SESSION_FLAGS = {'-c', '--continue', '-r', '--resume', '--session-id', '-i', '--interactive', *NAME_FLAGS}
 MODEL_TIERS = {'auto': 'auto'}
 AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles'}
 PROFILE_OPTIONS = {'command', 'addWorkspace', 'defaultModel', 'agent', 'env', 'flags'}
@@ -514,18 +515,24 @@ def add_profile(config, arguments, dev):
     return 0
 
 
-def request_relaunch(dev):
+def request_relaunch(dev, note=''):
     """Ask the ai launcher that owns this Copilot session to resume it in place after the current turn."""
     directory, session = os.environ.get(RELAUNCH_VARIABLE), os.environ.get('COPILOT_AGENT_SESSION_ID')
     if not directory or not session or not Path(directory).is_dir():
         raise ValueError('ai --relaunch works only inside a Copilot session started by ai.')
+    # The request file stays just the session ID so launchers already running older code still resume it.
+    note_file = Path(directory) / 'note'
+    if note:
+        note_file.write_text(note, encoding='utf-8')
+    else:
+        note_file.unlink(missing_ok=True)
     (Path(directory) / 'request').write_text(session, encoding='utf-8')
     dev.emit_ok('This session will relaunch in place when the current turn ends.')
     return 0
 
 
 def _without_session(arguments):
-    """Drop session-selection and initial-prompt flags so a relaunch only resumes its own session."""
+    """Drop session-selection, naming, and initial-prompt flags so a relaunch only resumes its own session."""
     kept, rest = [], list(arguments)
     while rest:
         argument = rest.pop(0)
@@ -534,6 +541,37 @@ def _without_session(arguments):
         elif '=' not in argument and argument not in CONTINUE_FLAGS and rest and not rest[0].startswith('-'):
             rest.pop(0)
     return kept
+
+
+def _session_name(copilot, session, dev):
+    """Return the session's saved name from Copilot's session list, or None when it has none."""
+    try:
+        listing = subprocess.run([copilot, 'sessions', 'list', '--json', '--limit', '100'], capture_output=True,
+                                 text=True, encoding='utf-8', timeout=30, check=True)
+        sessions = json.loads(listing.stdout).get('sessions')
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError) as error:
+        dev.emit_warn(f"Could not read the session name; the relaunch will not restore it: {error}")
+        return None
+    for entry in sessions if isinstance(sessions, list) else []:
+        if isinstance(entry, dict) and entry.get('resumeId') == session:
+            name = entry.get('name')
+            return name if isinstance(name, str) and name and name != session else None
+    return None
+
+
+def _relaunch_prompt(name, note):
+    """Tell a resumed session why it restarted, how to restore its name, and to keep working."""
+    parts = ['This session was relaunched with ai --relaunch to load updated configuration.']
+    if name:
+        # Resuming drops the live name, and renaming to the same name is a no-op, so rename away and back.
+        # Copilot also lists automatic titles as names, so only a name the session chose is restored.
+        parts.append(f'Resuming dropped its live session name. If "{name}" is a name this session was given '
+                     f'(not an automatic title), rename the session to "{name} (relaunched)" and then to '
+                     f'"{name}"; if a rename is not applied, tell the user to run /rename {name}.')
+    parts.append('Then continue exactly where you left off, without restarting or repeating finished work.')
+    if note:
+        parts.append(f'Note left before the relaunch: {note}')
+    return ' '.join(parts)
 
 
 def _terminal_restorer():
@@ -568,22 +606,23 @@ def _stop(process):
 
 
 def _supervise(command, workspace, env):
-    """Run Copilot in this terminal; return (status, session) where session is set when a relaunch is ready."""
+    """Run Copilot in this terminal; return (status, session, note), with session set when a relaunch is ready."""
     root = plugin_cache().parent / 'ai-relaunch'
     root.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(dir=root))
-    ready = directory / 'ready'
+    ready, note = directory / 'ready', directory / 'note'
     restore = _terminal_restorer()
     try:
         with subprocess.Popen(command, cwd=workspace, env={**env, RELAUNCH_VARIABLE: str(directory)}) as process:
             while True:
                 try:
-                    return process.wait(timeout=0.5), None
+                    return process.wait(timeout=0.5), None, ''
                 except subprocess.TimeoutExpired:
                     if ready.is_file():
                         _stop(process)
                         restore()
-                        return process.returncode, ready.read_text(encoding='utf-8').strip()
+                        return (process.returncode, ready.read_text(encoding='utf-8').strip(),
+                                note.read_text(encoding='utf-8').strip() if note.is_file() else '')
                 except KeyboardInterrupt:
                     continue
     finally:
@@ -645,19 +684,23 @@ def run_chat(config, arguments, workspace, dev):
         if arguments[:1] == ['--add-env']:
             return add_profile(config, list(arguments), dev)
         if arguments[:1] == ['--relaunch']:
-            return request_relaunch(dev)
+            return request_relaunch(dev, ' '.join(arguments[1:]))
         requested, arguments = _profile_argument(list(arguments), profiles)
         resuming = False
         while True:
             command, launch, supervised = _launch_command(config, requested, arguments, workspace, dev, resuming)
             if not supervised:
                 return subprocess.run(command, cwd=workspace, check=False, **launch).returncode
-            status, session = _supervise(command, workspace, launch.get('env', os.environ))
+            status, session, note = _supervise(command, workspace, launch.get('env', os.environ))
             if not session:
                 return status
             dev.emit_info(f"Relaunching Copilot session {session} with the current configuration.")
+            if any(argument.split('=', 1)[0] in NAME_FLAGS for argument in arguments):
+                dev.emit_warn("Copilot cannot rename a session created with --name after it resumes; "
+                              "type /rename in the relaunched session if its name is missing.")
+            name = _session_name(command[0], session, dev)
             config, resuming = dev.load_config(), True
-            arguments = [*_without_session(arguments), f'--resume={session}']
+            arguments = [*_without_session(arguments), f'--resume={session}', '-i', _relaunch_prompt(name, note)]
     except (OSError, ValueError, RuntimeError, http.client.HTTPException, subprocess.SubprocessError) as error:
         dev.emit_error(f"AI chat failed: {error}")
         return 1
