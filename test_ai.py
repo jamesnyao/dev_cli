@@ -29,7 +29,7 @@ class TestAI(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
         self.dev = SimpleNamespace(
-            load_config=Mock(return_value={'ai': {'provider': 'none'}}), get_base_path=Mock(return_value=self.home),
+            get_base_path=Mock(return_value=self.home),
             emit_ok=Mock(), emit_info=Mock(), emit_warn=Mock(), emit_error=Mock())
         self.enterContext(patch.object(ai.Path, 'home', return_value=self.home))
         self.enterContext(patch.object(ai.checkouts, '_git', return_value=None))
@@ -518,7 +518,6 @@ class TestAI(unittest.TestCase):
 
     def test_relaunch_carries_the_note_and_still_resumes_when_the_name_is_unknown(self):
         self.which.return_value = 'native-copilot'
-        self.dev.load_config.return_value = self.config
         for listing, warnings in ((subprocess.CompletedProcess([], 0, 'not json', ''), 1),
                                   (subprocess.CalledProcessError(2, 'copilot'), 1),
                                   (subprocess.CompletedProcess([], 0, json.dumps({'sessions': [

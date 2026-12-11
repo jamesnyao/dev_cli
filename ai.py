@@ -641,7 +641,7 @@ def _launch_command(config, requested, arguments, workspace, dev):
             plugins += ['--plugin-dir', str(folder)]
     if 'defaultModel' in profile:
         options = {**options, 'defaultModel': profile['defaultModel']}
-    explicit_agent = any(arg == '--agent' or arg.startswith('--agent=') for arg in arguments)
+    explicit_agent = _selected_agent({}, arguments) is not None
     # Copilot restores a resumed session's own agent and model, so ai adds neither unless the launch names one.
     resumed = not explicit_agent and _resumes(arguments, _model_tiers(options)[0])
     selected = _selected_agent(profile, arguments)
