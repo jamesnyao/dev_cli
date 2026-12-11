@@ -86,6 +86,10 @@ paths; do not infer them from the linked tool's parent. An explicit
   `--agent` passes neither the profile's agent nor a default tier, so Copilot
   restores the session's own agent and model.
   Authentication remains user-controlled: run `copilot`, then `/login` if needed.
+- `ai chat serve|send|read` is a local team chat (page on `127.0.0.1`, roster
+  from the private `ai.chat.team` folder). In an `ai --agent <name>` session,
+  `ai chat send "<text>"` posts as that agent. Mentions of `@<agent>` or `@team` arrive as
+  context at that member's next prompt; they are conversation, never approval.
 - Custom settings belong in `<privateRoot>/dev_env/env_windows.ps1` on Windows,
   `<privateRoot>/dev_env/env_mac.sh` on macOS, or
   `<privateRoot>/dev_env/env_linux.sh` on Linux, including

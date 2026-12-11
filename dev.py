@@ -2330,7 +2330,7 @@ def cmd_test(args):
     lint = subprocess.run(
         [sys.executable, '-u', '-m', 'pylint', 'dev.py', 'checkouts.py', 'configuration.py',
          'environments.py', 'runtime.py', 'ai.py', 'terminal.py', 'diff_view.py',
-         'parallel_tests.py'],
+         'parallel_tests.py', 'team_chat.py'],
         cwd=str(SCRIPT_DIR))
     return test_status or lint.returncode
 
