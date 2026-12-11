@@ -46,7 +46,6 @@ class TestAI(unittest.TestCase):
         self.download.return_value.__enter__.return_value.read.return_value = b'echo native installer'
         self.link = self.home / '.agents' / 'skills'
         self.personal = self.home / '.copilot' / 'skills'
-        self.records = self.home / '.dev_temp' / 'dev_cli' / 'copilot-skills'
         self.config = {'ai': {'provider': 'ghcopilot'}}
 
     def setup_existing(self):
@@ -101,8 +100,7 @@ class TestAI(unittest.TestCase):
         self.assertEqual(list(self.home.iterdir()), [])
 
     def test_missing_provider_defaults_to_copilot(self):
-        for config, skills in (({}, True), ({'ai': {}}, True), ({'ai': {'skills': False}}, False),
-                               ({'ai': {'skills': ['dev-cli']}}, True), ({'ai': {'skills': []}}, False)):
+        for config, skills in (({}, True), ({'ai': {}}, True), ({'ai': {'skills': False}}, False)):
             with self.subTest(config=config), patch.dict(
                     ai.PROVIDERS, {'ghcopilot': Mock()}) as providers:
                 self.assertEqual(self.setup_ai(config), 0)
@@ -136,7 +134,7 @@ class TestAI(unittest.TestCase):
 
     def test_invalid_skills_values_fail_before_commands_or_file_writes(self):
         for provider in ('none', 'ghcopilot'):
-            for value in (None, 'yes', 1, {}, 'dev-cli'):
+            for value in (None, 'yes', 1, {}, 'dev-cli', ['dev-cli'], []):
                 with self.subTest(provider=provider, value=value):
                     self.assertEqual(self.setup_ai({'ai': {'provider': provider, 'skills': value}}), 1)
                     self.assertIn('ai.skills must be', self.dev.emit_error.call_args.args[0])
@@ -305,35 +303,6 @@ class TestAI(unittest.TestCase):
         self.assertEqual(self.setup_existing(), 0)
         self.assertTrue(ai._same_path(self.link, other))
         self.assertIn('links elsewhere', self.dev.emit_warn.call_args.args[0])
-
-    def test_legacy_home_tool_link_is_repointed(self):
-        bundled = self.bundles('dev-cli')
-        legacy = self.home / 'dev_cli' / 'skills'
-        legacy.mkdir(parents=True)
-        self.link.parent.mkdir()
-        ai._create_directory_link(self.link, legacy)
-        shutil.rmtree(legacy)
-        self.assertEqual(self.setup_existing(), 0)
-        self.assertTrue(ai._same_path(self.link, bundled))
-        self.assertIn('Repointed bundled skills', self.dev.emit_ok.call_args.args[0])
-
-    def test_unedited_copies_are_retired_and_edited_copies_kept(self):
-        bundled = self.bundles('dev-cli', 'edited')
-        self.records.mkdir(parents=True)
-        for name in ('dev-cli', 'edited', 'gone'):
-            if name != 'gone':
-                (self.personal / name).mkdir(parents=True)
-                (self.personal / name / 'SKILL.md').write_bytes((bundled / name / 'SKILL.md').read_bytes())
-            digest = ai._skill_digest(self.personal / name) if name != 'gone' else 'missing'
-            (self.records / f'{name}.json').write_text(
-                json.dumps({'owner': 'dev_cli', 'sha256': digest}), encoding='utf-8')
-        (self.personal / 'edited' / 'SKILL.md').write_text('user edits', encoding='utf-8')
-        self.assertEqual(self.setup_existing(), 0)
-        self.assertFalse((self.personal / 'dev-cli').exists())
-        self.assertEqual((self.personal / 'edited' / 'SKILL.md').read_text(), 'user edits')
-        self.assertEqual(sorted(path.name for path in self.records.iterdir()), ['edited.json'])
-        self.assertEqual(self.dev.emit_warn.call_count, 1)
-        self.assertIn('takes precedence over the bundled edited skill', self.dev.emit_warn.call_args.args[0])
 
     def test_personal_skill_with_bundled_name_is_untouched(self):
         self.bundles('dev-cli')
