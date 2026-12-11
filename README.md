@@ -214,6 +214,7 @@ committing:
 <privateRoot>/dev_ai/<name>/
 ├── skills/<skill>/SKILL.md                 # skills for this profile only
 ├── .github/instructions/<topic>.instructions.md
+├── .github/agents/<name>.agent.md          # custom agents for this profile
 └── plugins.json                            # optional plugin list
 ```
 
@@ -225,6 +226,13 @@ profile, as does any flag registered for it; without one, `ai` uses
 to its name. Copilot reads only `.github/instructions/*.instructions.md` from
 that folder, not `AGENTS.md` or `copilot-instructions.md`; give each file
 `applyTo: '**'` frontmatter so it always applies.
+
+When the profile has `.github/agents`, the launch also passes the folder as
+`--add-dir`, so its custom agents load from the selected checkout, including a
+worktree. Copilot reads agent files when a session starts or resumes, so after
+editing one, resume the conversation with `ai --resume=<session-id>` (or
+`ai -c`) to apply it. A same-named agent in `~/.copilot/agents` takes
+precedence, so keep profile agents out of that folder.
 
 `<privateRoot>/dev_ai/default` is the shared place for private skills and
 instructions. The shell profiles that `dev init` installs export its `skills/` and folder as

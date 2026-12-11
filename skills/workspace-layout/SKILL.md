@@ -62,6 +62,7 @@ dev config context --field stateDir
 | --- | --- |
 | `<privateRoot>/dev_ai/default/skills/` | Private skills for normal sessions |
 | `<privateRoot>/dev_ai/<profile>/skills/` | Private skills for one AI profile |
+| `<privateRoot>/dev_ai/<profile>/.github/agents/` | Custom agents loaded by `ai` for that profile |
 | `~/.agents/skills/` | Installed link to the primary dev_cli public skills |
 
 Edit public skills in the selected dev_cli checkout and private skills in the
