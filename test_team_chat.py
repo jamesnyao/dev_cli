@@ -189,11 +189,11 @@ class TestTeamAndServer(ChatTestCase):
                 team_chat.validate(options)
         self.assertEqual(team_chat.validate({'team': 'x', 'port': 9000}), {'team': 'x', 'port': 9000})
 
-    def serve(self):
+    def serve(self, folder=None):
         with socket.socket() as probe:
             probe.bind(('127.0.0.1', 0))
             port = probe.getsockname()[1]
-        team = team_chat.load_team({'team': str(self.write_team())})
+        team = team_chat.load_team({'team': str(folder or self.write_team())})
         httpd = team_chat.server(self.root, team, port, lambda pid: pid == 1)
         self.addCleanup(httpd.server_close)
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -210,6 +210,38 @@ class TestTeamAndServer(ChatTestCase):
         except urllib.error.HTTPError as error:
             return error.code, error.read()
 
+    def test_avatars_serve_only_images_resolved_inside_the_team_folder(self):
+        folder = self.write_team()
+        (folder / 'avatars').mkdir()
+        (folder / 'avatars' / 'kilo.png').write_bytes(b'\x89PNG kilo')
+        (folder / 'avatars' / 'host.webp').write_bytes(b'RIFF host')
+        (folder / 'avatars' / 'vector.svg').write_text('<svg/>', encoding='utf-8')
+        (self.temp / 'secret.png').write_bytes(b'secret')
+        roster = json.loads((folder / 'roster.json').read_text(encoding='utf-8'))
+        roster['members'][0]['avatar'] = 'avatars/host.webp'
+        roster['members'][1]['avatar'] = 'avatars/kilo.png'
+        roster['members'][2]['avatar'] = '../secret.png'
+        roster['members'] += [{'id': 'abs', 'name': 'Abs', 'avatar': str(folder / 'avatars' / 'kilo.png')},
+                              {'id': 'svg', 'name': 'Svg', 'avatar': 'avatars/vector.svg'},
+                              {'id': 'gone', 'name': 'Gone', 'avatar': 'avatars/gone.png'}]
+        (folder / 'roster.json').write_text(json.dumps(roster), encoding='utf-8')
+        base = self.serve(folder)
+        team = json.loads(self.request(base + '/api/team')[1])
+        self.assertEqual({m['id']: m['avatar'] for m in team['members']}, {
+            'host': True, 'kilo': True, 'mo': False, 'abs': True, 'svg': False, 'gone': False})
+        self.assertNotIn(str(folder), json.dumps(team))
+        for path, expected in (('kilo', (200, b'\x89PNG kilo')), ('host', (200, b'RIFF host')),
+                               ('mo', (404, None)), ('svg', (404, None)), ('gone', (404, None)),
+                               ('..%2Fsecret.png', (404, None)), ('../secret.png', (404, None))):
+            with self.subTest(path=path):
+                status, body = self.request(f'{base}/avatar/{path}')
+                self.assertEqual(status, expected[0])
+                if expected[1]:
+                    self.assertEqual(body, expected[1])
+        with urllib.request.urlopen(base + '/avatar/kilo', timeout=10) as response:
+            self.assertEqual(response.headers['Content-Type'], 'image/png')
+        self.assertEqual(self.request(base + '/avatar/kilo', headers={'Host': 'evil.example'})[0], 403)
+
     def test_page_team_and_messages_round_trip_as_the_host(self):
         base = self.serve()
         team_chat.register(self.root, 'kilo', 1)

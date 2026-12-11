@@ -276,9 +276,12 @@ your user account.
 ```
 
 ```text
-<team>/roster.json      # {"team": "...", "members": [{"id", "name", "title", "tagline", "intro"}]}
+<team>/roster.json      # {"team": "...", "members": [{"id", "name", "title", "tagline", "intro", "avatar"}]}
 <team>/intros/<id>.md   # optional "---\ntagline: ...\n---" front matter and "# Title" line, then the intro
 ```
+
+`avatar` is an optional PNG, JPEG, or WebP path inside the team folder, shown on
+the member's card and messages; members without one show their initials.
 
 ### AI profiles
 

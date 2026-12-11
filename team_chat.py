@@ -25,6 +25,7 @@ CHAT_OPTIONS = {'team', 'port'}
 MEMBER = re.compile(r'^[a-z0-9_-]{1,40}$')
 MENTION = re.compile(r'(?<![\w@])@([A-Za-z0-9_-]+)')
 PAGE = Path(__file__).resolve().parent / 'team_chat.html'
+IMAGE_TYPES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp'}
 
 
 def state_dir():
@@ -212,20 +213,35 @@ def load_team(options):
     if not folder:
         user = member_id(re.sub(r'[^a-z0-9_-]', '', getpass.getuser().lower()) or 'me')
         return {'team': 'Team chat', 'members': [{'id': user, 'name': user, 'title': '', 'tagline': '',
-                                                  'intro': ''}]}
+                                                  'intro': '', 'avatar': False}], 'avatars': {}}
     folder = Path(expand_config_path(folder))
     roster = json.loads((folder / 'roster.json').read_text(encoding='utf-8'))
-    members = []
+    members, avatars = [], {}
     for entry in roster.get('members', []):
         tagline, intro = '', ''
         if entry.get('intro') and (folder / entry['intro']).is_file():
             tagline, intro = _intro(folder / entry['intro'])
-        members.append({'id': member_id(entry['id']), 'name': entry.get('name') or entry['id'],
+        member = member_id(entry['id'])
+        avatar = _avatar(folder, entry.get('avatar'))
+        if avatar:
+            avatars[member] = avatar
+        members.append({'id': member, 'name': entry.get('name') or entry['id'],
                         'title': entry.get('title', ''), 'tagline': entry.get('tagline') or tagline,
-                        'intro': intro})
+                        'intro': intro, 'avatar': bool(avatar)})
     if not members:
         raise ValueError(f'{folder / "roster.json"} lists no members.')
-    return {'team': roster.get('team') or 'Team chat', 'members': members}
+    return {'team': roster.get('team') or 'Team chat', 'members': members, 'avatars': avatars}
+
+
+def _avatar(folder, value):
+    """Resolve a roster avatar to an image file inside the team folder, or None to show initials."""
+    if not isinstance(value, str) or not value:
+        return None
+    path = (folder / value).resolve()
+    if (path.suffix.lower() not in IMAGE_TYPES or not path.is_relative_to(folder.resolve())
+            or not path.is_file()):
+        return None
+    return path
 
 
 def _handler(root, team, port, alive):
@@ -236,13 +252,13 @@ def _handler(root, team, port, alive):
         def log_message(self, format, *args):  # pylint: disable=redefined-builtin
             pass
 
-        def _send(self, status, body, content_type='application/json; charset=utf-8'):
+        def _send(self, status, body, content_type='application/json; charset=utf-8', cache='no-store'):
             if not isinstance(body, bytes):
                 body = json.dumps(body).encode('utf-8')
             self.send_response(status)
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(body)))
-            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Cache-Control', cache)
             self.end_headers()
             self.wfile.write(body)
 
@@ -266,6 +282,11 @@ def _handler(root, team, port, alive):
                 after = int(parse_qs(url.query).get('after', ['0'])[0])
                 found, end = messages(root, after)
                 return self._send(200, {'messages': found, 'next': end})
+            if url.path.startswith('/avatar/'):
+                # Only files the roster resolved inside the team folder; the URL names a member, not a path.
+                path = team['avatars'].get(url.path[len('/avatar/'):])
+                if path and path.is_file():
+                    return self._send(200, path.read_bytes(), IMAGE_TYPES[path.suffix.lower()], 'max-age=300')
             return self._send(404, {'error': 'not found'})
 
         def do_POST(self):  # pylint: disable=invalid-name
