@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "hooks": {
+    "agentStop": [
+      {
+        "type": "command",
+        "bash": "if [ -n \"${DEV_AI_RELAUNCH_DIR:-}\" ] && [ -f \"$DEV_AI_RELAUNCH_DIR/request\" ]; then mv -f \"$DEV_AI_RELAUNCH_DIR/request\" \"$DEV_AI_RELAUNCH_DIR/ready\"; fi",
+        "powershell": "if ($env:DEV_AI_RELAUNCH_DIR -and (Test-Path -LiteralPath \"$env:DEV_AI_RELAUNCH_DIR/request\")) { Move-Item -Force -LiteralPath \"$env:DEV_AI_RELAUNCH_DIR/request\" -Destination \"$env:DEV_AI_RELAUNCH_DIR/ready\" }"
+      }
+    ]
+  }
+}

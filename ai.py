@@ -1,5 +1,6 @@
 """Provider-specific AI setup and the link to bundled, public skills."""
 
+import ctypes
 import hashlib
 import http.client
 import json
@@ -10,7 +11,13 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.request
+
+try:
+    import termios
+except ImportError:
+    termios = None
 
 import environments
 import checkouts
@@ -18,7 +25,11 @@ from configuration import load_jsonc
 
 
 BUNDLED_SKILLS = checkouts.resolve_context(Path(__file__).parent).primary_root / 'skills'
+RELAUNCH_PLUGIN = Path(__file__).resolve().parent / 'copilot-plugin'
+RELAUNCH_VARIABLE = 'DEV_AI_RELAUNCH_DIR'
 MODE_FLAGS = {'--mode', '--autopilot', '--plan'}
+PROMPT_FLAGS = {'-p', '--prompt'}
+SESSION_FLAGS = {'-c', '--continue', '-r', '--resume', '--session-id', '-i', '--interactive'}
 MODEL_TIERS = {'auto': 'auto'}
 AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles'}
 PROFILE_OPTIONS = {'command', 'addWorkspace', 'defaultModel', 'agent', 'env', 'flags'}
@@ -27,8 +38,8 @@ PROFILE_NAME = re.compile(r'^[A-Za-z0-9_-]+$')
 GITHUB_SHORTHAND = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
 FLAG = re.compile(r'^(-[A-Za-z0-9]|--[A-Za-z0-9][A-Za-z0-9_-]*)$')
 # Leading flags that dev ai or common Copilot usage already gives a meaning.
-RESERVED_FLAGS = {'--profile', '--add-env', '--add-flag', '--model', '--mode', '--plan', '--autopilot', '--continue',
-                  '--resume', '-p', '--prompt', '-i', '--interactive', '-h', '--help', '-v', '--version',
+RESERVED_FLAGS = {'--profile', '--add-env', '--add-flag', '--relaunch', '--model', '--mode', '--plan', '--autopilot',
+                  '--continue', '--resume', '-p', '--prompt', '-i', '--interactive', '-h', '--help', '-v', '--version',
                   '--allow-all', '--add-dir', '--agent'}
 CONTINUE_FLAGS = {'-c', '--continue'}
 COPILOT_INSTALL_URL = 'https://gh.io/copilot-install'
@@ -407,7 +418,7 @@ def _model_tiers(options):
     return tiers, default, options.get('continueModel', default)
 
 
-def _model_arguments(options, arguments):
+def _model_arguments(options, arguments, resuming=False):
     """Replace a leading tier name with --model, falling back to ai.continueModel or ai.defaultModel."""
     tiers, tier, resume = _model_tiers(options)
     explicit = any(arg == '--model' or arg.startswith('--model=') for arg in arguments)
@@ -417,7 +428,7 @@ def _model_arguments(options, arguments):
         tier, arguments = arguments[0], arguments[1:]
     elif explicit:
         tier = None
-    elif arguments and arguments[0] in CONTINUE_FLAGS:
+    elif resuming or (arguments and arguments[0] in CONTINUE_FLAGS):
         tier = resume
     return ([] if tier is None else ['--model', tiers[tier]]), arguments
 
@@ -499,8 +510,124 @@ def add_profile(config, arguments, dev):
     return 0
 
 
+def request_relaunch(dev):
+    """Ask the ai launcher that owns this Copilot session to resume it in place after the current turn."""
+    directory, session = os.environ.get(RELAUNCH_VARIABLE), os.environ.get('COPILOT_AGENT_SESSION_ID')
+    if not directory or not session or not Path(directory).is_dir():
+        raise ValueError('ai --relaunch works only inside a Copilot session started by ai.')
+    (Path(directory) / 'request').write_text(session, encoding='utf-8')
+    dev.emit_ok('This session will relaunch in place when the current turn ends.')
+    return 0
+
+
+def _without_session(arguments):
+    """Drop session-selection and initial-prompt flags so a relaunch only resumes its own session."""
+    kept, rest = [], list(arguments)
+    while rest:
+        argument = rest.pop(0)
+        if argument.split('=', 1)[0] not in SESSION_FLAGS:
+            kept.append(argument)
+        elif '=' not in argument and argument not in CONTINUE_FLAGS and rest and not rest[0].startswith('-'):
+            rest.pop(0)
+    return kept
+
+
+def _terminal_restorer():
+    """Capture the terminal mode so a stopped Copilot cannot leave the shell in raw mode."""
+    if os.name == 'nt':
+        kernel = ctypes.windll.kernel32
+        modes = []
+        for number in (-10, -11):
+            handle, mode = kernel.GetStdHandle(number), ctypes.c_uint32()
+            if kernel.GetConsoleMode(handle, ctypes.byref(mode)):
+                modes.append((handle, mode.value))
+        return lambda: [kernel.SetConsoleMode(handle, mode) for handle, mode in modes]
+    try:
+        descriptor = sys.stdin.fileno()
+        attributes = termios.tcgetattr(descriptor)
+    except (AttributeError, OSError, ValueError, termios.error):
+        return lambda: None
+    return lambda: termios.tcsetattr(descriptor, termios.TCSADRAIN, attributes)
+
+
+def _stop(process):
+    """Stop Copilot and its helper processes; its session is already saved when the turn ends."""
+    if os.name == 'nt':
+        subprocess.run(['taskkill', '/T', '/F', '/PID', str(process.pid)], capture_output=True, check=False)
+    else:
+        process.terminate()
+    try:
+        process.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def _supervise(command, workspace, env):
+    """Run Copilot in this terminal; return (status, session) where session is set when a relaunch is ready."""
+    root = plugin_cache().parent / 'ai-relaunch'
+    root.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(dir=root))
+    ready = directory / 'ready'
+    restore = _terminal_restorer()
+    try:
+        with subprocess.Popen(command, cwd=workspace, env={**env, RELAUNCH_VARIABLE: str(directory)}) as process:
+            while True:
+                try:
+                    return process.wait(timeout=0.5), None
+                except subprocess.TimeoutExpired:
+                    if ready.is_file():
+                        _stop(process)
+                        restore()
+                        return process.returncode, ready.read_text(encoding='utf-8').strip()
+                except KeyboardInterrupt:
+                    continue
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def _launch_command(config, requested, arguments, workspace, dev, resuming):
+    """Resolve the profile's launch; return (command, run options, whether ai supervises relaunches)."""
+    options = config.get('ai', {})
+    profiles = _profiles(options)
+    name = DEFAULT_PROFILE if requested is None else requested
+    directory = profiles_root() / name
+    if requested is not None and (not PROFILE_NAME.match(name)
+                                  or (name not in profiles and not directory.is_dir())):
+        raise ValueError(f"Unknown AI profile {name!r}; add it with ai --add-env {name}.")
+    profile = profiles.get(name, {})
+    launch, plugins = {}, []
+    if directory.is_dir() or name in profiles:
+        launch['env'] = _profile_env(name, directory, profile, workspace)
+        for folder in plugin_dirs(directory, workspace, dev):
+            plugins += ['--plugin-dir', str(folder)]
+    if 'defaultModel' in profile:
+        options = {**options, 'defaultModel': profile['defaultModel']}
+    model, arguments = _model_arguments(options, arguments, resuming)
+    if arguments and arguments[0] == '-c':
+        arguments = ['--continue', *arguments[1:]]
+    if 'command' in profile:
+        command = _expand(profile['command'], workspace)
+    else:
+        command = _copilot_command()
+        if not command:
+            command = _setup_ghcopilot(_skills_enabled(options), dev)
+    mode = [] if any(arg in MODE_FLAGS or arg.startswith('--mode=') for arg in arguments) \
+        else ['--mode', 'interactive']
+    agent = [] if not profile.get('agent') or any(
+        arg == '--agent' or arg.startswith('--agent=') for arg in arguments) else ['--agent', profile['agent']]
+    add_dir = ['--add-dir', str(workspace)] if profile.get('addWorkspace', True) else []
+    if (directory / '.github' / 'agents').is_dir():
+        add_dir += ['--add-dir', str(directory)]
+    supervised = 'command' not in profile and not any(
+        arg in PROMPT_FLAGS or arg.startswith('--prompt=') for arg in arguments)
+    if supervised:
+        plugins += ['--plugin-dir', str(RELAUNCH_PLUGIN)]
+    return [command, '--allow-all', *mode, *model, *agent, *add_dir, *plugins, *arguments], launch, supervised
+
+
 def run_chat(config, arguments, workspace, dev):
-    """Bootstrap the configured chat CLI and launch it from the workspace root."""
+    """Bootstrap the configured chat CLI, launch it from the workspace root, and resume it on request."""
     try:
         provider = provider_name(config)
         if provider == 'none':
@@ -510,43 +637,23 @@ def run_chat(config, arguments, workspace, dev):
         workspace = Path(workspace)
         if not workspace.is_dir():
             raise ValueError(f"Workspace root does not exist or is not a directory: {workspace}")
-        options = config.get('ai', {})
-        profiles = _profiles(options)
+        profiles = _profiles(config.get('ai', {}))
         if arguments[:1] == ['--add-env']:
             return add_profile(config, list(arguments), dev)
+        if arguments[:1] == ['--relaunch']:
+            return request_relaunch(dev)
         requested, arguments = _profile_argument(list(arguments), profiles)
-        name = DEFAULT_PROFILE if requested is None else requested
-        directory = profiles_root() / name
-        if requested is not None and (not PROFILE_NAME.match(name)
-                                      or (name not in profiles and not directory.is_dir())):
-            raise ValueError(f"Unknown AI profile {name!r}; add it with ai --add-env {name}.")
-        profile = profiles.get(name, {})
-        launch, plugins = {}, []
-        if directory.is_dir() or name in profiles:
-            launch['env'] = _profile_env(name, directory, profile, workspace)
-            for folder in plugin_dirs(directory, workspace, dev):
-                plugins += ['--plugin-dir', str(folder)]
-        if 'defaultModel' in profile:
-            options = {**options, 'defaultModel': profile['defaultModel']}
-        model, arguments = _model_arguments(options, arguments)
-        if arguments and arguments[0] == '-c':
-            arguments[0] = '--continue'
-        if 'command' in profile:
-            command = _expand(profile['command'], workspace)
-        else:
-            command = _copilot_command()
-            if not command:
-                command = _setup_ghcopilot(_skills_enabled(options), dev)
-        mode = [] if any(arg in MODE_FLAGS or arg.startswith('--mode=') for arg in arguments) \
-            else ['--mode', 'interactive']
-        agent = [] if not profile.get('agent') or any(
-            arg == '--agent' or arg.startswith('--agent=') for arg in arguments) else ['--agent', profile['agent']]
-        add_dir = ['--add-dir', str(workspace)] if profile.get('addWorkspace', True) else []
-        if (directory / '.github' / 'agents').is_dir():
-            add_dir += ['--add-dir', str(directory)]
-        return subprocess.run(
-            [command, '--allow-all', *mode, *model, *agent, *add_dir, *plugins, *arguments],
-            cwd=workspace, check=False, **launch).returncode
+        resuming = False
+        while True:
+            command, launch, supervised = _launch_command(config, requested, arguments, workspace, dev, resuming)
+            if not supervised:
+                return subprocess.run(command, cwd=workspace, check=False, **launch).returncode
+            status, session = _supervise(command, workspace, launch.get('env', os.environ))
+            if not session:
+                return status
+            dev.emit_info(f"Relaunching Copilot session {session} with the current configuration.")
+            config, resuming = dev.load_config(), True
+            arguments = [*_without_session(arguments), f'--resume={session}']
     except (OSError, ValueError, RuntimeError, http.client.HTTPException, subprocess.SubprocessError) as error:
         dev.emit_error(f"AI chat failed: {error}")
         return 1
