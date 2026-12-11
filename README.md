@@ -659,6 +659,28 @@ line, and the exit status is 1 when there are any:
 | `OPENING` | A WIP opens with `## Design and goals`, holding a problem statement, a brief description, and `### Invariants` |
 | `ORPHAN` | With `--orphans`, a WIP has no list entry |
 
+## Pipelines
+
+`dev pipeline` reads Azure Pipelines definitions and validates run requests,
+using `dev ado token`. It never queues a build.
+
+```shell
+dev pipeline show <id> [--branch B] [--json]
+dev pipeline run <id> --preview --branch B [--commit SHA] [--param NAME=VALUE ...] [--yaml]
+```
+
+`show` prints the definition's name, repository, default branch, YAML path,
+variables (secret values masked), and the YAML's top-level `parameters:` block
+as written (not validated), read at `--branch` (a branch, or a tag as `refs/tags/<name>`) or the default branch. `run --preview` sends the
+request to the Runs API with `previewRun`, so Azure DevOps expands the
+templates and validates the branch and parameters without creating a run;
+unknown parameter names, disallowed values, and bad branches fail with Azure
+DevOps' own message, so the preview is the way to validate parameters. `--yaml` also prints the expanded YAML. A branch without
+`refs/` gets `refs/heads/`. The project comes from `--project ORG/PROJECT`,
+else this repository's `origin`, else the only Azure DevOps project in the
+configured repositories. Deciding whether a run is authorized stays with the
+caller.
+
 ## Develop
 
 Install pylint with `python -m pip install pylint`, then run `dev test`.

@@ -178,6 +178,14 @@ Launch/manifest errors fail explicitly; inspect the result before requesting app
 after editing a list or WIP and fix each `<file>:<line>: <RULE>` finding; add
 `--orphans` to list WIPs that no entry references. The README lists the rules.
 
+## Pipelines
+
+`dev pipeline show <id>` prints a pipeline's repository, variables, and raw
+`parameters:` block. `dev pipeline run <id> --preview -b <branch> --param N=V`
+asks Azure DevOps to validate a run (previewRun) without creating one; use it
+to check parameter names and values before queueing. It never queues; whether
+a run is authorized stays with the caller.
+
 ## PR workflows and validation
 
 The `dev pr` commands target Azure DevOps. Inspect `dev pr -h` and the relevant
