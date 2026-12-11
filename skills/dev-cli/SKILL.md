@@ -79,7 +79,9 @@ paths; do not infer them from the linked tool's parent. An explicit
   `~/.copilot`. Optional `ai.profiles.<name>` also sets `command`,
   `addWorkspace`, `defaultModel`, `agent`, and `env`. `agent` selects a native custom
   agent unless the launch explicitly supplies `--agent`; set it on the `default`
-  profile to select the agent used by ordinary `ai` launches.
+  profile to select the agent used by ordinary `ai` launches. An agent whose
+  front matter sets `model:` keeps that model: `ai` then skips `defaultModel`
+  and `continueModel`, while an explicit tier or `--model` still wins.
   Authentication remains user-controlled: run `copilot`, then `/login` if needed.
 - Custom settings belong in `<privateRoot>/dev_env/env_windows.ps1` on Windows,
   `<privateRoot>/dev_env/env_mac.sh` on macOS, or

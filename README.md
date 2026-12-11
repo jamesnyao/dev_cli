@@ -189,7 +189,9 @@ chooses. Add tiers with `ai.models` (tier name to model name) and set
 default applies. `ai.continueModel` optionally names a different tier for a
 leading `-c` or `--continue`; it falls back to `ai.defaultModel`. An explicit
 tier or `--model` overrides both; combining a tier name with `--model` is an
-error.
+error. When the selected custom agent (`--agent` or the profile's `agent`)
+sets `model:` in its `.agent.md` front matter, `ai` passes neither default, so
+the agent's model applies, including after `ai --relaunch`.
 
 ```jsonc
 "ai": {

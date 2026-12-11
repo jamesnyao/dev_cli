@@ -423,7 +423,7 @@ def _model_tiers(options):
     return tiers, default, options.get('continueModel', default)
 
 
-def _model_arguments(options, arguments, resuming=False):
+def _model_arguments(options, arguments, resuming=False, defaults=True):
     """Replace a leading tier name with --model, falling back to ai.continueModel or ai.defaultModel."""
     tiers, tier, resume = _model_tiers(options)
     explicit = any(arg == '--model' or arg.startswith('--model=') for arg in arguments)
@@ -431,11 +431,38 @@ def _model_arguments(options, arguments, resuming=False):
         if explicit:
             raise ValueError(f"Choose either the '{arguments[0]}' tier or --model, not both.")
         tier, arguments = arguments[0], arguments[1:]
-    elif explicit:
+    elif explicit or not defaults:
         tier = None
     elif resuming or (arguments and arguments[0] in CONTINUE_FLAGS):
         tier = resume
     return ([] if tier is None else ['--model', tiers[tier]]), arguments
+
+
+def _selected_agent(profile, arguments):
+    """Return the custom agent a launch selects: an explicit --agent, else the profile's agent."""
+    for index, argument in enumerate(arguments):
+        if argument.startswith('--agent='):
+            return argument.split('=', 1)[1]
+        if argument == '--agent' and index + 1 < len(arguments):
+            return arguments[index + 1]
+    return profile.get('agent')
+
+
+def _agent_pins_model(agent, directories):
+    """Whether the agent's file sets `model:` in its front matter, which Copilot then uses."""
+    for directory in directories:
+        path = directory / f'{agent}.agent.md'
+        if not path.is_file():
+            continue
+        lines = path.read_text(encoding='utf-8-sig').splitlines()
+        for line in lines[1:] if lines[:1] == ['---'] else []:
+            if line.strip() == '---':
+                break
+            key, separator, value = line.partition(':')
+            if separator and key.strip() == 'model' and value.strip():
+                return True
+        return False
+    return False
 
 
 def setup_ai(config, dev):
@@ -646,7 +673,12 @@ def _launch_command(config, requested, arguments, workspace, dev, resuming):
             plugins += ['--plugin-dir', str(folder)]
     if 'defaultModel' in profile:
         options = {**options, 'defaultModel': profile['defaultModel']}
-    model, arguments = _model_arguments(options, arguments, resuming)
+    selected = _selected_agent(profile, arguments)
+    # A model in the agent's front matter beats ai's default tier; an explicit tier or --model still wins.
+    # Search in Copilot's precedence order: a personal agent overrides profile and workspace agents.
+    pinned = bool(selected) and _agent_pins_model(selected, [
+        Path.home() / '.copilot' / 'agents', directory / '.github' / 'agents', workspace / '.github' / 'agents'])
+    model, arguments = _model_arguments(options, arguments, resuming, defaults=not pinned)
     if arguments and arguments[0] == '-c':
         arguments = ['--continue', *arguments[1:]]
     if 'command' in profile:
