@@ -37,6 +37,9 @@ class TestAI(unittest.TestCase):
             'LOCALAPPDATA': str(self.home / 'local'),
             'ProgramFiles': str(self.home / 'programs'),
         }))
+        # Tests may run inside an `ai --agent` session; its chat identity must not leak into launches.
+        for variable in ai.CHAT_VARIABLES:
+            os.environ.pop(variable, None)
         self.enterContext(patch.object(ai.platform, 'system', return_value=ai.platform.system()))
         self.run = self.enterContext(patch.object(
             ai.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'Copilot 1.0', '')))
