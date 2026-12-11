@@ -379,12 +379,17 @@ def _model_arguments(options, arguments, defaults=True):
 
 
 def _resumes(arguments, tiers):
-    """Whether a launch resumes a session: a leading -c/--continue after any tier, or -r/--resume before `--`."""
+    """Whether a launch resumes a session: a leading -c/--continue after any tier, or -r/--resume before `--`.
+
+    A prompt value such as `-p -r` is text, not a flag.
+    """
     head = arguments[:arguments.index('--')] if '--' in arguments else arguments
     if head and head[0] in tiers:
         head = head[1:]
+    prompts = {*PROMPT_FLAGS, '-i', '--interactive'}
     return bool(head) and (head[0] in CONTINUE_FLAGS or any(
-        arg.split('=', 1)[0] in ('-r', '--resume') for arg in head))
+        arg.split('=', 1)[0] in ('-r', '--resume') and (index == 0 or head[index - 1] not in prompts)
+        for index, arg in enumerate(head)))
 
 
 def _selected_agent(profile, arguments):
