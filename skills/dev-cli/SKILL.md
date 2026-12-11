@@ -213,9 +213,6 @@ an API error must stop work rather than bypass a tag-based stop signal.
 `dev ado token` prints a cached one; neither needs a PAT. `dev ado set-pat`,
 `show-pat`, and `clear-pat` manage a PAT for REST calls. Tokens and PATs live in
 the ignored `~/.dev_temp/`; never print or commit them.
-For direct REST calls, prefer `dev ado token` over `az account get-access-token`
-and send it as `Authorization: Bearer <token>`. Without the `Bearer ` scheme,
-Azure DevOps answers HTTP 203 with an HTML sign-in page instead of an auth error.
 
 Git flags before the Git subcommand do not need an extra `--`; an explicit
 separator remains supported. A leading `-h` or `--help` shows the wrapper's help.
