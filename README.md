@@ -237,6 +237,48 @@ detect the end of the turn; nothing is installed in `~/.copilot`. Prompt-mode
 (`-p`) launches and profiles with a custom `command` run as before, without
 relaunch support. Changes to dev_cli itself apply when `ai` is next started.
 
+### Team chat
+
+`ai chat` is a small local chat for you and your agent sessions: a cozy page
+with your team's introductions and a shared message board, plus commands for
+agents and scripts.
+
+```text
+ai chat serve [--port N]               # page at http://127.0.0.1:8765/
+ai chat send "Nice work @alex" [--as NAME]
+ai chat read [--since 2h | --since 2026-01-31T09:00] [--json]
+```
+
+`ai chat serve` binds to `127.0.0.1` only. Its page accepts posts only from
+itself, not from other sites, and posts as the roster's first member, the host.
+Messages are appended to `~/.dev_temp/dev_cli/chat/messages.jsonl`.
+`ai chat send` posts as `--as`, else the `--agent` of the `ai` session it runs
+in, else the host. `ai chat read` prints the last 20 messages, or those since a time
+or a duration (`30m`, `2h`, `1d`).
+
+A message that mentions `@<agent>` or `@team` reaches that member's `ai` session
+at its next prompt. The bundled plugin adds it as context labeled as team chat,
+not human approval. Delivery waits for the next prompt: it does not wake an idle
+session, and plain `copilot` sessions and `-p` runs don't receive it. Only a
+launch with an explicit `--agent <name>` joins the chat as `@<name>`; a
+profile's default `agent` and bare resumes do not, so a second terminal never
+takes a member's mentions. The same plugin marks members as online while their
+session runs. Lines in the message log that cannot be read are skipped.
+
+The page and roster come from a private team folder named by `ai.chat.team`
+(`~`, `$HOME`, and environment variables expand); `ai.chat.port` changes the
+default port. Without a team folder, the page shows a single host named after
+your user account.
+
+```jsonc
+"ai": {"chat": {"team": "$DEV/docs/team", "port": 8765}}
+```
+
+```text
+<team>/roster.json      # {"team": "...", "members": [{"id", "name", "title", "tagline", "intro"}]}
+<team>/intros/<id>.md   # optional "---\ntagline: ...\n---" front matter and "# Title" line, then the intro
+```
+
 ### AI profiles
 
 A profile is a folder of tracked configuration in

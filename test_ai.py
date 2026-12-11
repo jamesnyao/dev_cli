@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -150,7 +151,8 @@ class TestAI(unittest.TestCase):
             {'ai': {'provider': []}}, {'ai': {'provider': 'none', 'unexpected': True}},
             {'ai': {'models': []}}, {'ai': {'models': {'high': ''}}}, {'ai': {'models': {'high': None}}},
             {'ai': {'defaultModel': 'missing'}}, {'ai': {'models': {'high': 'm'}, 'defaultModel': 'low'}},
-            {'ai': {'continueModel': 'missing'}},
+            {'ai': {'continueModel': 'missing'}}, {'ai': {'chat': []}}, {'ai': {'chat': {'port': 0}}},
+            {'ai': {'chat': {'room': 'x'}}},
         ]
         for config in choices:
             with self.subTest(config=config):
@@ -523,6 +525,33 @@ class TestAI(unittest.TestCase):
                 self.assertIn('continue exactly where you left off', command[-1])
                 self.assertTrue(command[-1].endswith('Note left before the relaunch: finish the review'))
                 self.assertEqual(self.dev.emit_warn.call_count, warnings)
+
+    def test_chat_subcommand_runs_the_team_chat_without_launching(self):
+        with patch.object(ai.team_chat, 'main', return_value=0) as main:
+            self.assertEqual(ai.run_chat({'ai': {'chat': {'port': 9000}}}, ['chat', 'read'], self.home, self.dev), 0)
+        main.assert_called_once_with({'port': 9000}, ['read'], self.dev)
+        self.popen.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_launch_tells_chat_hooks_which_agent_this_session_is(self):
+        self.which.return_value = 'native-copilot'
+        config = {'ai': {'profiles': {'default': {'agent': 'aoi'}}}}
+        inherited = {'DEV_AI_AGENT': 'parent', 'DEV_AI_PID': '1', 'DEV_AI_PYTHON': 'parent-python'}
+        with patch.dict(os.environ, inherited):
+            for arguments, agent in ((['--agent', 'alex'], 'alex'), (['--agent=annie'], 'annie')):
+                with self.subTest(arguments=arguments):
+                    self.reset_launches()
+                    self.assertEqual(ai.run_chat(config, arguments, self.home, self.dev), 0)
+                    env = self.launched()[1]['env']
+                    self.assertEqual((env['DEV_AI_AGENT'], env['DEV_AI_PID'], env['DEV_AI_PYTHON']),
+                                     (agent, str(os.getpid()), sys.executable))
+            # A profile's default agent is not an identity: a second plain terminal must not take its mentions.
+            self.reset_launches()
+            self.assertEqual(ai.run_chat(config, [], self.home, self.dev), 0)
+            self.assertNotIn('DEV_AI_AGENT', self.launched()[1]['env'])
+            self.reset_launches()
+            self.assertEqual(ai.run_chat({}, ['-p', 'x'], self.home, self.dev), 0)
+            self.assertFalse(ai.CHAT_VARIABLES & set(self.run.call_args.kwargs['env']))
 
     def test_relaunch_request_requires_a_session_started_by_ai(self):
         directory = self.home / 'relaunch'

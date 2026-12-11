@@ -7,6 +7,30 @@
         "bash": "if [ -n \"${DEV_AI_RELAUNCH_DIR:-}\" ] && [ -f \"$DEV_AI_RELAUNCH_DIR/request\" ]; then mv -f \"$DEV_AI_RELAUNCH_DIR/request\" \"$DEV_AI_RELAUNCH_DIR/ready\"; fi",
         "powershell": "if ($env:DEV_AI_RELAUNCH_DIR -and (Test-Path -LiteralPath \"$env:DEV_AI_RELAUNCH_DIR/request\")) { Move-Item -Force -LiteralPath \"$env:DEV_AI_RELAUNCH_DIR/request\" -Destination \"$env:DEV_AI_RELAUNCH_DIR/ready\" }"
       }
+    ],
+    "sessionStart": [
+      {
+        "type": "command",
+        "bash": "if [ -n \"${DEV_AI_AGENT:-}\" ] && [ -n \"${DEV_AI_PYTHON:-}\" ]; then \"$DEV_AI_PYTHON\" \"$COPILOT_HOOK_DIR/../../team_chat.py\" hook start || true; fi",
+        "powershell": "if ($env:DEV_AI_AGENT -and $env:DEV_AI_PYTHON) { & $env:DEV_AI_PYTHON (Join-Path $env:COPILOT_HOOK_DIR '..\\..\\team_chat.py') hook start }; exit 0",
+        "timeoutSec": 10
+      }
+    ],
+    "userPromptSubmitted": [
+      {
+        "type": "command",
+        "bash": "if [ -n \"${DEV_AI_AGENT:-}\" ] && [ -n \"${DEV_AI_PYTHON:-}\" ]; then \"$DEV_AI_PYTHON\" \"$COPILOT_HOOK_DIR/../../team_chat.py\" hook prompt || true; fi",
+        "powershell": "if ($env:DEV_AI_AGENT -and $env:DEV_AI_PYTHON) { & $env:DEV_AI_PYTHON (Join-Path $env:COPILOT_HOOK_DIR '..\\..\\team_chat.py') hook prompt }; exit 0",
+        "timeoutSec": 10
+      }
+    ],
+    "sessionEnd": [
+      {
+        "type": "command",
+        "bash": "if [ -n \"${DEV_AI_AGENT:-}\" ] && [ -n \"${DEV_AI_PYTHON:-}\" ]; then \"$DEV_AI_PYTHON\" \"$COPILOT_HOOK_DIR/../../team_chat.py\" hook end || true; fi",
+        "powershell": "if ($env:DEV_AI_AGENT -and $env:DEV_AI_PYTHON) { & $env:DEV_AI_PYTHON (Join-Path $env:COPILOT_HOOK_DIR '..\\..\\team_chat.py') hook end }; exit 0",
+        "timeoutSec": 10
+      }
     ]
   }
 }

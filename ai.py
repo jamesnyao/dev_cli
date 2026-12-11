@@ -21,16 +21,18 @@ except ImportError:
 import environments
 import checkouts
 from configuration import load_jsonc
+import team_chat
 
 
 RELAUNCH_PLUGIN = Path(__file__).resolve().parent / 'copilot-plugin'
 RELAUNCH_VARIABLE = 'DEV_AI_RELAUNCH_DIR'
+CHAT_VARIABLES = {'DEV_AI_AGENT', 'DEV_AI_PID', 'DEV_AI_PYTHON'}
 MODE_FLAGS = {'--mode', '--autopilot', '--plan'}
 PROMPT_FLAGS = {'-p', '--prompt'}
 NAME_FLAGS = {'-n', '--name'}
 SESSION_FLAGS = {'-c', '--continue', '-r', '--resume', '--session-id', '-i', '--interactive', *NAME_FLAGS}
 MODEL_TIERS = {'auto': 'auto'}
-AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles'}
+AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles', 'chat'}
 PROFILE_OPTIONS = {'command', 'addWorkspace', 'defaultModel', 'agent', 'env', 'flags'}
 DEFAULT_PROFILE = 'default'
 PROFILE_NAME = re.compile(r'^[A-Za-z0-9_-]+$')
@@ -342,6 +344,7 @@ def provider_name(config):
     _skills_enabled(options)
     _model_tiers(options)
     _profiles(options)
+    team_chat.validate(options.get('chat', {}))
     return provider
 
 
@@ -646,7 +649,21 @@ def _launch_command(config, requested, arguments, workspace, dev, resuming):
         arg in PROMPT_FLAGS or arg.startswith('--prompt=') for arg in arguments)
     if supervised:
         plugins += ['--plugin-dir', str(RELAUNCH_PLUGIN)]
+    # Only an explicit --agent names the member: plain launches and bare resumes can run any agent.
+    env = _chat_env(launch.get('env', os.environ), _selected_agent({}, arguments), supervised)
+    if env != launch.get('env', os.environ):
+        launch['env'] = env
     return [command, '--allow-all', *mode, *model, *agent, *add_dir, *plugins, *arguments], launch, supervised
+
+
+def _chat_env(env, agent, supervised):
+    """Tell the team chat hooks who this session is; never inherit a parent session's identity."""
+    env = {key: value for key, value in env.items() if key not in CHAT_VARIABLES}
+    if agent:
+        env['DEV_AI_AGENT'] = agent
+    if supervised:
+        env.update(DEV_AI_PID=str(os.getpid()), DEV_AI_PYTHON=sys.executable)
+    return env
 
 
 def run_chat(config, arguments, workspace, dev):
@@ -661,6 +678,8 @@ def run_chat(config, arguments, workspace, dev):
         if not workspace.is_dir():
             raise ValueError(f"Workspace root does not exist or is not a directory: {workspace}")
         profiles = _profiles(config.get('ai', {}))
+        if arguments[:1] == ['chat']:
+            return team_chat.main(config.get('ai', {}).get('chat', {}), list(arguments[1:]), dev)
         if arguments[:1] == ['--add-env']:
             return add_profile(config, list(arguments), dev)
         if arguments[:1] == ['--relaunch']:

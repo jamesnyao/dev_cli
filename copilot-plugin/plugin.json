@@ -1,5 +1,5 @@
 {
   "name": "dev-cli",
   "version": "1.0.0",
-  "description": "Lets ai resume a Copilot session in place after ai --relaunch."
+  "description": "Lets ai resume a Copilot session in place after ai --relaunch and delivers team chat mentions."
 }

@@ -75,7 +75,7 @@ class CheckoutFixture:
 
     def copy_modules(self, target):
         for name in ('dev.py', 'ai.py', 'checkouts.py', 'configuration.py', 'runtime.py',
-                     'diff_view.py', 'environments.py', 'terminal.py', 'dev_config.json'):
+                     'diff_view.py', 'environments.py', 'terminal.py', 'team_chat.py', 'dev_config.json'):
             shutil.copyfile(ROOT / name, target / name)
 
     def standalone_pair(self):
