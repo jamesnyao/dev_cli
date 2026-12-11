@@ -717,6 +717,9 @@ class TestAI(unittest.TestCase):
                 (['high', '--continue'], ['strong-model'], []),
                 (['--resume=session-1', '--agent', 'other'], ['strong-model'], ['other']),
                 (['-p', '-c'], ['fast-model'], ['primary-agent']),
+                (['-p', '-r'], ['fast-model'], ['primary-agent']),
+                (['-i', '--resume'], ['fast-model'], ['primary-agent']),
+                (['-p', 'x', '--resume=session-1'], [], []),
                 (['--', '--resume'], ['fast-model'], ['primary-agent']),
                 ([], ['fast-model'], ['primary-agent'])):
             with self.subTest(arguments=arguments):
