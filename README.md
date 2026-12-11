@@ -203,6 +203,22 @@ Use `copilot` directly when you want its normal permission prompts.
 `ai.provider: none` disables chat; Claude chat is not implemented yet and
 reports an error rather than falling back to Copilot.
 
+### Relaunching in place
+
+An interactive `ai` session can be relaunched without leaving the terminal.
+Run `ai --relaunch` from inside the session, as the agent can do after editing
+its own agent file, a profile, or `dev_config.json`. When the current turn ends,
+`ai` stops Copilot, re-reads the configuration and profile, and starts it again
+in the same terminal with `--resume=<session-id>`, so the conversation
+continues. The relaunch keeps the profile, model tier, and other flags; it
+drops the original session selection and initial prompt, and uses
+`ai.continueModel` when no tier was given.
+
+`ai` passes a small bundled plugin (`copilot-plugin/`) with `--plugin-dir` to
+detect the end of the turn; nothing is installed in `~/.copilot`. Prompt-mode
+(`-p`) launches and profiles with a custom `command` run as before, without
+relaunch support. Changes to dev_cli itself apply when `ai` is next started.
+
 ### AI profiles
 
 A profile is a folder of tracked configuration in
@@ -230,10 +246,9 @@ that folder, not `AGENTS.md` or `copilot-instructions.md`; give each file
 When the profile has `.github/agents`, the launch also passes the folder as
 `--add-dir`, so its custom agents load from the selected checkout, including a
 worktree. Copilot reads agent files when a session starts, so after editing
-one, type `/restart` in the running session to apply it; resuming with
-`ai --resume=<session-id>` from the same checkout also works. A same-named
-agent in `~/.copilot/agents` takes precedence, so keep profile agents out of
-that folder.
+one, run `ai --relaunch` (or type `/restart`) in the running session to apply
+it. A same-named agent in `~/.copilot/agents` takes precedence, so keep profile
+agents out of that folder.
 
 `<privateRoot>/dev_ai/default` is the shared place for private skills and
 instructions. The shell profiles that `dev init` installs export its `skills/` and folder as

@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 import urllib.error
 
 import ai
@@ -39,6 +39,8 @@ class TestAI(unittest.TestCase):
         self.enterContext(patch.object(ai.platform, 'system', return_value=ai.platform.system()))
         self.run = self.enterContext(patch.object(
             ai.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'Copilot 1.0', '')))
+        self.popen = self.enterContext(patch.object(ai.subprocess, 'Popen'))
+        self.popen.return_value = self.process(0)
         self.which = self.enterContext(patch.object(ai.shutil, 'which', return_value=None))
         self.download = self.enterContext(patch.object(ai.urllib.request, 'urlopen'))
         self.download.return_value.__enter__.return_value.read.return_value = b'echo native installer'
@@ -50,6 +52,28 @@ class TestAI(unittest.TestCase):
     def setup_existing(self):
         self.which.side_effect = lambda name: 'copilot' if name == 'copilot' else None
         return self.setup_ai(self.config)
+
+    @staticmethod
+    def process(status):
+        """Return a fake Copilot process usable as a context manager."""
+        process = MagicMock(returncode=status)
+        process.__enter__.return_value = process
+        process.wait.return_value = status
+        return process
+
+    def launched(self):
+        """Return the last Copilot launch, without the relaunch plugin that supervised launches add."""
+        if not self.popen.called:
+            return self.run.call_args.args[0], self.run.call_args.kwargs
+        command = list(self.popen.call_args.args[0])
+        index = command.index(str(ai.RELAUNCH_PLUGIN))
+        self.assertEqual(command[index - 1], '--plugin-dir')
+        del command[index - 1:index + 1]
+        return command, self.popen.call_args.kwargs
+
+    def reset_launches(self):
+        self.run.reset_mock()
+        self.popen.reset_mock()
 
     def setup_ai(self, config):
         return ai.setup_ai(config, self.dev)
@@ -387,12 +411,12 @@ class TestAI(unittest.TestCase):
                 ({'continueModel': 'auto'}, [], [], []),
                 ({'continueModel': 'auto'}, ['-c'], ['--model', 'auto'], ['--continue'])):
             with self.subTest(options=options, arguments=arguments):
-                self.run.reset_mock()
+                self.reset_launches()
                 self.assertEqual(ai.run_chat({'ai': options}, arguments, self.home, self.dev), 0)
-                self.run.assert_called_once_with(
-                    ['native-copilot', '--allow-all', '--mode', 'interactive', *model,
-                     '--add-dir', str(self.home), *rest],
-                    cwd=self.home, check=False)
+                command, launch = self.launched()
+                self.assertEqual(command, ['native-copilot', '--allow-all', '--mode', 'interactive', *model,
+                                           '--add-dir', str(self.home), *rest])
+                self.assertEqual(launch['cwd'], self.home)
 
     def test_chat_rejects_a_tier_with_an_explicit_model(self):
         self.which.return_value = 'native-copilot'
@@ -407,11 +431,10 @@ class TestAI(unittest.TestCase):
                 ['--mode', 'plan'], ['--mode=interactive'], ['--mode=autopilot'],
                 ['--autopilot'], ['--plan']):
             with self.subTest(arguments=arguments):
-                self.run.reset_mock()
+                self.reset_launches()
                 self.assertEqual(ai.run_chat({}, arguments, self.home, self.dev), 0)
-                self.run.assert_called_once_with(
-                    ['native-copilot', '--allow-all', '--add-dir', str(self.home), *arguments],
-                    cwd=self.home, check=False)
+                self.assertEqual(self.launched()[0],
+                                 ['native-copilot', '--allow-all', '--add-dir', str(self.home), *arguments])
         self.dev.emit_ok.assert_not_called()
         self.assertFalse(self.linked())
 
@@ -420,9 +443,9 @@ class TestAI(unittest.TestCase):
             self.assertEqual(ai.run_chat(self.config, [], self.home, self.dev), 0)
         install.assert_called_once_with()
         self.assertTrue((self.link / 'dev-cli' / 'SKILL.md').is_file())
-        self.run.assert_called_once_with(
-            ['installed-copilot', '--allow-all', '--mode', 'interactive', '--add-dir', str(self.home)],
-            cwd=self.home, check=False)
+        self.run.assert_not_called()
+        self.assertEqual(self.launched()[0],
+                         ['installed-copilot', '--allow-all', '--mode', 'interactive', '--add-dir', str(self.home)])
 
     def test_chat_does_not_launch_after_failed_bootstrap(self):
         for error in (OSError('offline'), RuntimeError('installer failed'),
@@ -430,6 +453,7 @@ class TestAI(unittest.TestCase):
             with self.subTest(error=error), patch.object(ai, '_install_copilot', side_effect=error):
                 self.assertEqual(ai.run_chat(self.config, [], self.home, self.dev), 1)
         self.run.assert_not_called()
+        self.popen.assert_not_called()
         self.assertEqual(self.dev.emit_error.call_count, 3)
 
     def test_chat_does_not_launch_after_failed_skill_setup(self):
@@ -437,6 +461,7 @@ class TestAI(unittest.TestCase):
                 patch.object(ai, '_link_skills', side_effect=OSError('skill write failed')):
             self.assertEqual(ai.run_chat(self.config, [], self.home, self.dev), 1)
         self.run.assert_not_called()
+        self.popen.assert_not_called()
         self.assertIn('skill write failed', self.dev.emit_error.call_args.args[0])
 
     def test_chat_disabled_invalid_and_unimplemented_providers_do_not_fall_back(self):
@@ -456,9 +481,52 @@ class TestAI(unittest.TestCase):
         self.which.return_value = 'native-copilot'
         for error, expected in ((OSError('not executable'), 1), (KeyboardInterrupt(), 130)):
             with self.subTest(error=error):
-                self.run.side_effect = error
+                self.popen.side_effect = error
                 self.assertEqual(ai.run_chat(self.config, [], self.home, self.dev), expected)
         self.assertIn('not executable', self.dev.emit_error.call_args.args[0])
+
+    def relaunching_process(self, session):
+        """Simulate Copilot whose agentStop hook marks a requested relaunch ready."""
+        process = self.process(1)
+
+        def wait(timeout=None):
+            if timeout is None:
+                return process.returncode
+            directory = Path(self.popen.call_args.kwargs['env'][ai.RELAUNCH_VARIABLE])
+            (directory / 'ready').write_text(session, encoding='utf-8')
+            raise subprocess.TimeoutExpired('copilot', timeout)
+        process.wait.side_effect = wait
+        return process
+
+    def test_relaunch_resumes_the_session_in_place_with_reloaded_configuration(self):
+        self.which.return_value = 'native-copilot'
+        self.popen.side_effect = [self.relaunching_process('session-1'), self.process(0)]
+        self.dev.load_config.return_value = {'ai': {'models': {'high': 'strong-model'}, 'continueModel': 'high'}}
+
+        with patch.object(ai, '_stop') as stop:
+            self.assertEqual(ai.run_chat(self.config, ['-c', '-i', 'hello', '--add-dir', 'extra'],
+                                         self.home, self.dev), 0)
+
+        stop.assert_called_once()
+        first, second = self.popen.call_args_list
+        self.assertEqual(first.args[0][-5:], ['--continue', '-i', 'hello', '--add-dir', 'extra'])
+        self.assertEqual(second.args[0], [
+            'native-copilot', '--allow-all', '--mode', 'interactive', '--model', 'strong-model',
+            '--add-dir', str(self.home), '--plugin-dir', str(ai.RELAUNCH_PLUGIN),
+            '--add-dir', 'extra', '--resume=session-1'])
+        self.assertEqual(second.kwargs['cwd'], self.home)
+        self.assertEqual(list((self.home / '.dev_temp' / 'dev_cli' / 'ai-relaunch').iterdir()), [])
+
+    def test_relaunch_request_requires_a_session_started_by_ai(self):
+        directory = self.home / 'relaunch'
+        directory.mkdir()
+        with patch.dict(os.environ, {ai.RELAUNCH_VARIABLE: str(directory), 'COPILOT_AGENT_SESSION_ID': 'session-1'}):
+            self.assertEqual(ai.run_chat(self.config, ['--relaunch'], self.home, self.dev), 0)
+            self.assertEqual((directory / 'request').read_text(encoding='utf-8'), 'session-1')
+            del os.environ[ai.RELAUNCH_VARIABLE]
+            self.assertEqual(ai.run_chat(self.config, ['--relaunch'], self.home, self.dev), 1)
+        self.assertIn('only inside a Copilot session started by ai', self.dev.emit_error.call_args.args[0])
+        self.popen.assert_not_called()
 
     def test_chat_rejects_missing_workspace_before_bootstrap(self):
         missing = self.home / 'missing workspace'
@@ -499,26 +567,26 @@ class TestAI(unittest.TestCase):
                 (['-c', '--work-alt'], 'work', 'base', ['--work-alt']),
                 (['-c', '--continue'], 'work', 'base', ['--continue'])):
             with self.subTest(arguments=arguments):
-                self.run.reset_mock()
+                self.reset_launches()
                 self.assertEqual(ai.run_chat(self.flagged_config(), arguments, self.home, self.dev), 0)
-                launched = self.run.call_args
-                self.assertEqual(launched.args[0], ['native-copilot', '--allow-all', '--mode', 'interactive', *rest])
-                self.assert_profile_env(launched.kwargs['env'], profile)
-                self.assertEqual(launched.kwargs['env']['MODE'], mode)
+                command, launch = self.launched()
+                self.assertEqual(command, ['native-copilot', '--allow-all', '--mode', 'interactive', *rest])
+                self.assert_profile_env(launch['env'], profile)
+                self.assertEqual(launch['env']['MODE'], mode)
         self.assertFalse((self.home / 'dev_ai').exists())
 
     def test_continue_shorthand_without_profile_flags_is_unchanged(self):
         self.which.return_value = 'native-copilot'
         self.assertEqual(ai.run_chat(self.config, ['-c'], self.home, self.dev), 0)
-        self.assertEqual(self.run.call_args.args[0][-1], '--continue')
+        self.assertEqual(self.launched()[0][-1], '--continue')
 
     def test_chat_uses_the_default_profile_folder_when_present(self):
         self.profile('default', skills=['mine'])
         self.which.return_value = 'native-copilot'
         self.assertEqual(ai.run_chat(self.config, [], self.home, self.dev), 0)
-        self.assertEqual(self.run.call_args.args[0],
+        self.assertEqual(self.launched()[0],
                          ['native-copilot', '--allow-all', '--mode', 'interactive', '--add-dir', str(self.home)])
-        self.assert_profile_env(self.run.call_args.kwargs['env'], 'default')
+        self.assert_profile_env(self.launched()[1]['env'], 'default')
 
     def test_profile_agents_load_from_the_profile_folder(self):
         directory = self.profile('default')
@@ -528,7 +596,7 @@ class TestAI(unittest.TestCase):
 
         self.assertEqual(ai.run_chat(config, [], self.home, self.dev), 0)
 
-        self.assertEqual(self.run.call_args.args[0], [
+        self.assertEqual(self.launched()[0], [
             'native-copilot', '--allow-all', '--mode', 'interactive', '--agent', 'primary-agent',
             '--add-dir', str(self.home), '--add-dir', str(directory)])
 
@@ -538,7 +606,7 @@ class TestAI(unittest.TestCase):
         for arguments in (['--profile', 'scratch'], ['--profile=scratch']):
             with self.subTest(arguments=arguments):
                 self.assertEqual(ai.run_chat(self.config, arguments, self.home, self.dev), 0)
-                self.assert_profile_env(self.run.call_args.kwargs['env'], 'scratch')
+                self.assert_profile_env(self.launched()[1]['env'], 'scratch')
 
     def test_default_profile_selects_its_native_agent(self):
         self.which.return_value = 'native-copilot'
@@ -546,10 +614,10 @@ class TestAI(unittest.TestCase):
 
         self.assertEqual(ai.run_chat(config, [], self.home, self.dev), 0)
 
-        self.assertEqual(self.run.call_args.args[0], [
+        self.assertEqual(self.launched()[0], [
             'native-copilot', '--allow-all', '--mode', 'interactive',
             '--agent', 'primary-agent', '--add-dir', str(self.home)])
-        self.assert_profile_env(self.run.call_args.kwargs['env'], 'default')
+        self.assert_profile_env(self.launched()[1]['env'], 'default')
 
     def test_explicit_agent_overrides_the_profile_default(self):
         self.which.return_value = 'native-copilot'
@@ -557,7 +625,7 @@ class TestAI(unittest.TestCase):
         for arguments in (['--agent', 'selected-agent'], ['--agent=selected-agent']):
             with self.subTest(arguments=arguments):
                 self.assertEqual(ai.run_chat(config, arguments, self.home, self.dev), 0)
-                self.assertEqual(self.run.call_args.args[0], [
+                self.assertEqual(self.launched()[0], [
                     'native-copilot', '--allow-all', '--mode', 'interactive',
                     '--add-dir', str(self.home), *arguments])
 
@@ -568,7 +636,7 @@ class TestAI(unittest.TestCase):
         for name, agent in (('review', ['--agent', 'review-agent']), ('plain', [])):
             with self.subTest(profile=name):
                 self.assertEqual(ai.run_chat(config, ['--profile', name], self.home, self.dev), 0)
-                self.assertEqual(self.run.call_args.args[0], [
+                self.assertEqual(self.launched()[0], [
                     'native-copilot', '--allow-all', '--mode', 'interactive',
                     *agent, '--add-dir', str(self.home)])
 
@@ -623,7 +691,8 @@ class TestAI(unittest.TestCase):
             '--plugin-dir', str(self.cache('example.com', 'a', 'b')), '-p', 'x'])
         self.run.reset_mock()
         self.assertEqual(ai.run_chat(self.config, [], self.home, self.dev), 0)
-        self.assertEqual(self.run.call_count, 1)
+        self.run.assert_not_called()
+        self.popen.assert_called_once()
 
     def test_update_plugins_refreshes_existing_checkouts_once_per_repository(self):
         self.profile('default', plugins=[{'repo': 'owner/repo', 'path': 'a'}, {'repo': 'owner/repo', 'path': 'b'}])
@@ -759,6 +828,23 @@ class TestAI(unittest.TestCase):
                 self.assertEqual(self.setup_ai({'ai': {'provider': 'none', 'profiles': profiles}}), 1)
                 self.dev.emit_error.assert_called_once()
         self.run.assert_not_called()
+
+
+class TestRelaunchHook(unittest.TestCase):
+    def test_agent_stop_hook_marks_only_a_requested_relaunch_ready(self):
+        hook = json.loads((ai.RELAUNCH_PLUGIN / 'hooks' / 'hooks.json').read_text(encoding='utf-8'))
+        command = hook['hooks']['agentStop'][0]
+        shell = (['powershell', '-NoProfile', '-Command', command['powershell']] if os.name == 'nt'
+                 else ['bash', '-c', command['bash']])
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            environment = {**os.environ, ai.RELAUNCH_VARIABLE: str(directory)}
+            subprocess.run(shell, env=environment, check=True, timeout=60)
+            self.assertFalse((directory / 'ready').exists())
+            (directory / 'request').write_text('session-1', encoding='utf-8')
+            subprocess.run(shell, env=environment, check=True, timeout=60)
+            self.assertEqual((directory / 'ready').read_text(encoding='utf-8'), 'session-1')
+            self.assertFalse((directory / 'request').exists())
 
 
 class TestCheckoutAI(CheckoutTestCase):
