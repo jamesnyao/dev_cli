@@ -21,6 +21,7 @@ except ImportError:
 import environments
 import checkouts
 from configuration import load_jsonc
+import app_bridge
 import team_chat
 
 
@@ -699,6 +700,8 @@ def run_chat(config, arguments, workspace, dev):
         profiles = _profiles(config.get('ai', {}))
         if arguments[:1] == ['chat']:
             return team_chat.main(config.get('ai', {}).get('chat', {}), list(arguments[1:]), dev)
+        if arguments[:1] == ['app']:
+            return app_bridge.main(list(arguments[1:]), dev)
         if arguments[:1] == ['--add-env']:
             return add_profile(config, list(arguments), dev)
         if arguments[:1] == ['--relaunch']:
