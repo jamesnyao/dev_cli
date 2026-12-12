@@ -306,6 +306,44 @@ match, a "Title - Name" label also matches its Name, so `ai app send sam` reache
 ones. The app retitles chats on its own, so pin a name with
 `github session rename` or use the ID in scripts.
 
+### Team roster
+
+`ai.team` maps each team member's agent ID (her `.agent.md` file name) to the
+launch settings her agent file cannot hold: her context tier and first prompt.
+Her display name ("Title - Name"), model, and reasoning effort come from the
+agent file's front matter (`name`, `model`, `reasoning-effort`), found in
+Copilot's order: `~/.copilot/agents`, the default profile, then the workspace.
+Both fields are required text:
+
+```jsonc
+"ai": {
+  "team": {
+    "alex": {"contextTier": "long_context", "kickoff": "Hi Alex, ..."}
+  }
+}
+```
+
+```shell
+ai team specs [--json]                       # each member's spec; JSON adds her "id"
+ai team start <id> [--resume] [--dry-run]    # run her in this terminal
+ai team up [<id>...] [--resume] [--dry-run]  # a Windows Terminal tab per member
+```
+
+`ai team start` runs `ai --agent <id> --context <tier>`, so her agent file's
+model and effort apply, starting a session with her `kickoff`
+prompt. With `--resume` it instead resumes the most recently used Copilot
+session named after the member (her `name` or `agent`, ignoring case), when she
+has one. Resuming is opt-in because Copilot's session list does not tell CLI
+sessions from GitHub Copilot app sessions, including live and archived ones.
+`ai team up` opens one window named `team` with a tab per
+member (everyone by default), each running `ai team start <id>` from the
+workspace root, so prompts never pass through `wt`, which splits on `;` and
+drops quotes. `ai team specs` prints the combined spec (`-` for an unpinned
+model or effort); its `--json` output suits creating app sessions, where `agent`,
+`model`, `reasoningEffort`, `contextTier`, and `kickoff` fill a session's agent,
+model, reasoning effort, context tier, and first prompt. Pass the effort
+explicitly there: the app does not apply an agent's `reasoning-effort`.
+
 ### AI profiles
 
 A profile is a folder of tracked configuration in

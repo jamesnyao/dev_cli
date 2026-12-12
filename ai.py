@@ -22,6 +22,7 @@ import environments
 import checkouts
 from configuration import load_jsonc
 import app_bridge
+import team
 import team_chat
 
 
@@ -33,7 +34,7 @@ PROMPT_FLAGS = {'-p', '--prompt'}
 NAME_FLAGS = {'-n', '--name'}
 SESSION_FLAGS = {'-c', '--continue', '-r', '--resume', '--session-id', '-i', '--interactive', *NAME_FLAGS}
 MODEL_TIERS = {'auto': 'auto'}
-AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles', 'chat'}
+AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles', 'chat', 'team'}
 PROFILE_OPTIONS = {'command', 'addWorkspace', 'defaultModel', 'agent', 'env', 'flags'}
 DEFAULT_PROFILE = 'default'
 PROFILE_NAME = re.compile(r'^[A-Za-z0-9_-]+$')
@@ -346,6 +347,7 @@ def provider_name(config):
     _model_tiers(options)
     _profiles(options)
     team_chat.validate(options.get('chat', {}))
+    team.roster(options.get('team', {}))
     return provider
 
 
@@ -403,21 +405,14 @@ def _selected_agent(profile, arguments):
     return profile.get('agent')
 
 
+def _agent_directories(directory, workspace):
+    """Agent folders in Copilot's precedence order: a personal agent overrides profile and workspace agents."""
+    return [Path.home() / '.copilot' / 'agents', directory / '.github' / 'agents', workspace / '.github' / 'agents']
+
+
 def _agent_pins_model(agent, directories):
     """Whether the agent's file sets `model:` in its front matter, which Copilot then uses."""
-    for directory in directories:
-        path = directory / f'{agent}.agent.md'
-        if not path.is_file():
-            continue
-        lines = path.read_text(encoding='utf-8-sig').splitlines()
-        for line in lines[1:] if lines[:1] == ['---'] else []:
-            if line.strip() == '---':
-                break
-            key, separator, value = line.partition(':')
-            if separator and key.strip() == 'model' and value.strip():
-                return True
-        return False
-    return False
+    return 'model' in team.front_matter(agent, directories)
 
 
 def setup_ai(config, dev):
@@ -525,17 +520,23 @@ def _without_session(arguments):
     return kept
 
 
+def _copilot_sessions(copilot):
+    """Copilot's 100 most recent saved sessions, from the CLI and the GitHub Copilot app alike."""
+    listing = subprocess.run([copilot, 'sessions', 'list', '--json', '--limit', '100'], capture_output=True,
+                             text=True, encoding='utf-8', timeout=30, check=True)
+    sessions = json.loads(listing.stdout).get('sessions')
+    return [entry for entry in sessions if isinstance(entry, dict)] if isinstance(sessions, list) else []
+
+
 def _session_name(copilot, session, dev):
     """Return the session's saved name from Copilot's session list, or None when it has none."""
     try:
-        listing = subprocess.run([copilot, 'sessions', 'list', '--json', '--limit', '100'], capture_output=True,
-                                 text=True, encoding='utf-8', timeout=30, check=True)
-        sessions = json.loads(listing.stdout).get('sessions')
+        sessions = _copilot_sessions(copilot)
     except (OSError, subprocess.SubprocessError, ValueError, AttributeError) as error:
         dev.emit_warn(f"Could not read the session name; the relaunch will not restore it: {error}")
         return None
-    for entry in sessions if isinstance(sessions, list) else []:
-        if isinstance(entry, dict) and entry.get('resumeId') == session:
+    for entry in sessions:
+        if entry.get('resumeId') == session:
             name = entry.get('name')
             return name if isinstance(name, str) and name and name != session else None
     return None
@@ -647,9 +648,7 @@ def _launch_command(config, requested, arguments, workspace, dev):
     resumed = not explicit_agent and _resumes(arguments, _model_tiers(options)[0])
     selected = _selected_agent(profile, arguments)
     # A model in the agent's front matter beats ai's default tier; an explicit tier or --model still wins.
-    # Search in Copilot's precedence order: a personal agent overrides profile and workspace agents.
-    pinned = bool(selected) and _agent_pins_model(selected, [
-        Path.home() / '.copilot' / 'agents', directory / '.github' / 'agents', workspace / '.github' / 'agents'])
+    pinned = bool(selected) and _agent_pins_model(selected, _agent_directories(directory, workspace))
     model, arguments = _model_arguments(options, arguments, defaults=not (resumed or pinned))
     if arguments and arguments[0] == '-c':
         arguments = ['--continue', *arguments[1:]]
@@ -702,6 +701,11 @@ def run_chat(config, arguments, workspace, dev):
             return team_chat.main(config.get('ai', {}).get('chat', {}), list(arguments[1:]), dev)
         if arguments[:1] == ['app']:
             return app_bridge.main(list(arguments[1:]), dev)
+        if arguments[:1] == ['team']:
+            return team.main(config.get('ai', {}).get('team', {}), list(arguments[1:]), workspace, dev,
+                             _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
+                             lambda: _copilot_sessions(_copilot_command() or 'copilot'),
+                             lambda launch: run_chat(config, launch, workspace, dev))
         if arguments[:1] == ['--add-env']:
             return add_profile(config, list(arguments), dev)
         if arguments[:1] == ['--relaunch']:
