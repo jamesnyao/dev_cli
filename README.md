@@ -48,6 +48,11 @@ ran it. Shell profiles prefer that link and retain `~/dev_cli` as a
 compatibility fallback. A private superproject can therefore own dev_cli under
 the workspace without keeping the source tree in home.
 
+On Windows, `dev init` also appends `~\.dev_cli` to the user PATH, so `dev`
+and `ai` resolve in processes that skip shell profiles, such as agent shells
+and GitHub Copilot app sessions. The entry goes last, so existing tools keep
+precedence; restart running apps to pick it up.
+
 Bash uses the same single-line prompt style as PowerShell: green `user@host`, a
 cyan path, an optional yellow Git branch, and `$` (red after a failed command).
 Git Bash uses forward slashes and omits the drive prefix: `D:\work\project`

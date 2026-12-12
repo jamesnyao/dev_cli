@@ -1113,6 +1113,18 @@ class TestCmdInit(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmpdir)
 
+    def test_user_path_entry_is_appended_once(self):
+        link = r'C:\Users\me\.dev_cli'
+        with patch.dict(os.environ, {'USERPROFILE': r'C:\Users\me'}):
+            for current, expected in (
+                    ('', link),
+                    (r'C:\tools;', rf'C:\tools;{link}'),
+                    (r'C:\tools;C:\py', rf'C:\tools;C:\py;{link}'),
+                    (r'C:\tools;c:\users\ME\.DEV_CLI\ ', None),
+                    (r'%USERPROFILE%\.dev_cli;C:\tools', None)):
+                with self.subTest(current=current):
+                    self.assertEqual(dev._path_with_entry(current, link), expected)
+
     @patch.dict(os.environ, {'SHELL': '/bin/zsh'})
     def test_unix_zsh_already_default(self):
         self.assertEqual(dev._init_unix(), 0)
@@ -1570,6 +1582,7 @@ class TestCmdInitSelfHealing(unittest.TestCase):
         self.bash_tools = tools_patch.start()
         self.addCleanup(tools_patch.stop)
         self.jq_setup = self.enterContext(patch('dev._init_jq', return_value=0))
+        self.user_path = self.enterContext(patch('dev._init_user_path', return_value=0))
 
         self.orig_script_dir = dev.SCRIPT_DIR
         self.orig_config_dir = dev.CONFIG_DIR
@@ -1652,8 +1665,10 @@ class TestCmdInitSelfHealing(unittest.TestCase):
                     patch('dev.get_os_type', return_value=system), \
                     patch('dev.load_config', return_value={'defaultShell': shell}):
                 self.bash_tools.reset_mock()
+                self.user_path.reset_mock()
                 self.assertEqual(dev.cmd_init(None), 0)
                 self.assertEqual(self.bash_tools.call_count, expected)
+                self.assertEqual(self.user_path.call_count, int(system == 'windows'))
 
     @patch('dev._init_ai')
     @patch('dev.get_os_type', return_value='linux')

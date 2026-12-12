@@ -9,6 +9,7 @@ import fnmatch
 import getpass
 import hashlib
 import json
+import ntpath
 import os
 import platform
 import re
@@ -2063,6 +2064,42 @@ def _init_windows():
     return 0
 
 
+def _path_with_entry(path_value, entry):
+    """Return a Windows PATH value with entry appended, or None if an equivalent entry is present."""
+    wanted = ntpath.normcase(ntpath.normpath(entry))
+    parts = [part.strip() for part in path_value.split(';') if part.strip()]
+    if any(ntpath.normcase(ntpath.normpath(ntpath.expandvars(part))) == wanted for part in parts):
+        return None
+    return f"{path_value.rstrip(';')};{entry}" if parts else entry
+
+
+def _init_user_path():
+    """Append the tool link to the user PATH for processes that skip shell profiles (agents, apps)."""
+    import ctypes  # pylint: disable=import-outside-toplevel
+    import winreg  # pylint: disable=import-outside-toplevel,import-error
+
+    link = str(Path.home() / '.dev_cli')
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Environment', 0,
+                            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
+            try:
+                current, kind = winreg.QueryValueEx(key, 'Path')
+            except FileNotFoundError:
+                current, kind = '', winreg.REG_EXPAND_SZ
+            updated = _path_with_entry(current, link)
+            if updated is None:
+                emit_ok(f"user PATH includes {link}")
+                return 0
+            winreg.SetValueEx(key, 'Path', 0, kind, updated)
+    except OSError as error:
+        emit_error(f"Could not add {link} to the user PATH: {error}")
+        return 1
+    # Explorer rereads the environment on this broadcast, so apps it starts from now on get the entry.
+    ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x001A, 0, 'Environment', 0x0002, 5000, None)
+    emit_ok(f"user PATH includes {link}; restart running apps to pick it up")
+    return 0
+
+
 def _init_unix():
     """Register native bash and zsh setup without changing the user's shell."""
     _init_bash()
@@ -2258,6 +2295,9 @@ def cmd_init(args):
     if rc != 0:
         return rc
     if system == 'windows':
+        rc = _init_user_path()
+        if rc != 0:
+            return rc
         rc = terminal.setup_windows_terminal(config, sys.modules[__name__])
         if rc != 0:
             return rc
