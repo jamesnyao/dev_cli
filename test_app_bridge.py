@@ -1,8 +1,10 @@
 """Network-free tests for messaging GitHub Copilot app sessions by name."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 import io
 import json
+from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 from types import SimpleNamespace
@@ -45,15 +47,27 @@ class TestAppBridge(unittest.TestCase):
     def test_titled_labels_match_their_name_after_an_exact_match(self):
         rows = [{'id': 'p-sam', 'name': 'Researcher - Sam'}, {'id': 'p-alex', 'name': 'Infra Engineer - Alex'},
                 {'id': 'c-alex', 'title': 'Alex'}]
-        with patch.object(app_bridge, '_sessions', return_value=rows):
+        with patch.object(app_bridge, 'list_sessions', return_value=rows):
             for target, session in (('sam', 'p-sam'), ('researcher - sam', 'p-sam'), ('ALEX', 'c-alex')):
                 with self.subTest(target=target):
                     self.assertEqual(app_bridge.resolve('github', target), session)
         twins = [{'id': 'a', 'name': 'Researcher - Sam'}, {'id': 'b', 'title': 'Reviewer - Sam'}]
-        with patch.object(app_bridge, '_sessions', return_value=twins):
+        with patch.object(app_bridge, 'list_sessions', return_value=twins):
             with self.assertRaisesRegex(ValueError, 'Several app sessions are named'):
                 app_bridge.resolve('github', 'sam')
 
+    def test_team_members_resolve_to_their_agent_or_title_through_the_roster(self):
+        rows = [{'id': 'c-alex', 'title': 'Infra Engineer'}, {'id': 'p-alex', 'name': 'Infra Engineer'},
+                {'id': 'p-sam', 'name': 'Renamed'}, {'id': 'p-zed', 'name': 'Other'}]
+        members = {'alex': ('alex', 'Infra Engineer'), 'sam': ('sam', 'Researcher'), 'zed': ('zed', 'Other')}
+        stored = {'p-alex': {'agent': 'alex'}, 'p-sam': {'agent': 'sam'}}
+        with patch.object(app_bridge, 'list_sessions', return_value=rows), \
+                patch.object(app_bridge, 'settings', return_value=stored):
+            for target, session in (('Alex', 'p-alex'), ('sam', 'p-sam'), ('zed', 'p-zed')):
+                with self.subTest(target=target):
+                    self.assertEqual(app_bridge.resolve('github', target, members), session)
+            with self.assertRaisesRegex(ValueError, 'No app session is named'):
+                app_bridge.resolve('github', 'alex')
     def test_send_and_log_pass_their_options_through(self):
         app_bridge.main(['send', 'Anna', '--mode', 'plan', 'hi'], self.dev)
         self.assertEqual(self.last_command(), ['github', 'session', 'send', '--mode', 'plan', 'chat-1', 'hi'])
@@ -99,6 +113,26 @@ class TestAppBridge(unittest.TestCase):
         self.run.side_effect = failing_send
         self.assertEqual(app_bridge.main(['send', 'Anna', 'hi'], self.dev), 1)
         self.dev.emit_ok.assert_not_called()
+
+    def test_settings_read_a_copy_of_the_app_database(self):
+        database = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'data.db'
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.executescript(
+                'CREATE TABLE sessions (id, agent, model, reasoning_effort, context_tier, auto_approve,'
+                ' remote_control_enabled, is_running);'
+                'CREATE TABLE session_automations (session_id, interval, every_minutes, schedule_hour,'
+                ' schedule_minute, schedule_day, cron_expression, paused_at, updated_at);'
+                "INSERT INTO sessions VALUES ('s1', 'sam', 'm', 'high', 'default', 1, 1, 0), ('s2', 'x', 'm', 'low',"
+                " 'default', 0, 0, 1);"
+                "INSERT INTO session_automations VALUES ('s1', 'minutes', 5, 9, 0, 1, NULL, NULL, '1'),"
+                " ('s1', 'weekly', NULL, 9, 30, 1, NULL, 'now', '2');")
+        self.assertEqual(app_bridge.settings(['s1', 'gone'], database), {'s1': {
+            'agent': 'sam', 'model': 'm', 'reasoning_effort': 'high', 'context_tier': 'default', 'auto_approve': 1,
+            'remote_control_enabled': 1, 'is_running': 0, 'schedules': ['every 5m', 'weekly mon 09:30 paused']}})
+        self.assertEqual(app_bridge.settings(['s1'], database.with_name('missing.db')), {})
+        database.with_name('torn.db').write_bytes(b'not a database')
+        with self.assertRaisesRegex(ValueError, 'Could not read app settings'):
+            app_bridge.settings(['s1'], database.with_name('torn.db'))
 
 
 if __name__ == '__main__':

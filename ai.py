@@ -700,7 +700,8 @@ def run_chat(config, arguments, workspace, dev):
         if arguments[:1] == ['chat']:
             return team_chat.main(config.get('ai', {}).get('chat', {}), list(arguments[1:]), dev)
         if arguments[:1] == ['app']:
-            return app_bridge.main(list(arguments[1:]), dev)
+            return app_bridge.main(list(arguments[1:]), dev, team.aliases(
+                config.get('ai', {}).get('team', {}), _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace)))
         if arguments[:1] == ['team']:
             return team.main(config.get('ai', {}).get('team', {}), list(arguments[1:]), workspace, dev,
                              _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),

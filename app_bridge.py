@@ -5,11 +5,13 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
+import tempfile
 
 
-def _github():
+def github_command():
     """The app's command-line tool: `github` on PATH, else the Windows install location."""
     found = shutil.which('github')
     if found:
@@ -20,7 +22,7 @@ def _github():
     raise ValueError('The GitHub Copilot app command `github` was not found; install or start the app.')
 
 
-def _sessions(github):
+def list_sessions(github):
     listing = subprocess.run([github, 'session', 'list', '--json'], capture_output=True, text=True,
                              encoding='utf-8', timeout=60, check=False)
     if listing.returncode:
@@ -31,31 +33,97 @@ def _sessions(github):
     return [entry for entry in sessions if isinstance(entry, dict) and entry.get('id')]
 
 
-def _label(entry):
+def label(entry):
     """Sessions carry a `name`; chats carry a `title`."""
     return entry.get('name') or entry.get('title') or ''
 
 
-def resolve(github, target):
+def session_status(github, session):
+    """The app's `session status --json` for one session: activity, awaiting input, and interruption."""
+    result = subprocess.run([github, 'session', 'status', session, '--json'], capture_output=True, text=True,
+                            encoding='utf-8', timeout=60, check=False)
+    if result.returncode:
+        raise ValueError(f"github session status {session} failed: {(result.stderr or result.stdout).strip()}")
+    return json.loads(result.stdout)
+
+
+def _schedule(row):
+    """A session automation as short text, such as `every 5m`, `daily 09:00`, or `cron 0 9 * * 1`."""
+    interval, hour, minute = row['interval'], row['schedule_hour'], row['schedule_minute'] or 0
+    text = {'minutes': f"every {row['every_minutes']}m", 'daily': f'daily {hour:02}:{minute:02}',
+            'weekly': f"weekly {'sun mon tue wed thu fri sat'.split()[row['schedule_day'] % 7]} {hour:02}:{minute:02}",
+            'cron': f"cron {row['cron_expression']}"}.get(interval, interval)
+    return text + (' paused' if row['paused_at'] else '')
+
+
+def settings(sessions, database=None):
+    """Read the app's per-session settings the `github` command does not print, from a copy of its database.
+
+    Returns {session ID: {agent, model, reasoning_effort, context_tier, auto_approve, remote_control_enabled,
+    is_running, schedules}}.
+    The app owns data.db, so it is copied (with its WAL files) and only the copy is opened.
+    """
+    database = Path(database or Path.home() / '.copilot' / 'data.db')
+    if not database.is_file() or not sessions:
+        return {}
+    with tempfile.TemporaryDirectory() as folder:
+        for suffix in ('', '-wal', '-shm'):
+            if database.with_name(database.name + suffix).is_file():
+                shutil.copyfile(database.with_name(database.name + suffix), Path(folder) / f'data.db{suffix}')
+        connection = sqlite3.connect(Path(folder) / 'data.db')
+        try:
+            connection.row_factory = sqlite3.Row
+            marks = ','.join('?' * len(sessions))
+            found = {row['id']: {**dict(row), 'schedules': []} for row in connection.execute(
+                'SELECT id, agent, model, reasoning_effort, context_tier, auto_approve, remote_control_enabled, '
+                'is_running FROM sessions '
+                f'WHERE id IN ({marks})', list(sessions))}
+            for row in connection.execute(f'SELECT * FROM session_automations WHERE session_id IN ({marks}) '
+                                          'ORDER BY session_id, updated_at', list(sessions)):
+                found[row['session_id']]['schedules'].append(_schedule(row))
+        except sqlite3.Error as error:
+            # The app's schema is private, and a copy taken mid-write can be torn; the next run reads it again.
+            raise ValueError(f"Could not read app settings from {database}: {error}") from error
+        finally:
+            connection.close()
+    for entry in found.values():
+        del entry['id']
+    return found
+
+
+def archive(github, session):
+    return subprocess.run([github, 'session', 'archive', session], capture_output=True, text=True,
+                          encoding='utf-8', timeout=60, check=False)
+
+
+def resolve(github, target, members=None):
     """Return the ID of the session or chat whose ID, name, or title is `target` (case-insensitive).
 
-    Without an exact match, a "Title - Name" label also matches its Name.
+    Without an exact match, a "Title - Name" label also matches its Name. Failing that, `members` maps a team
+    member's ID or first name to (agent ID, title), and her session is the one running her agent, else the one
+    titled with her title.
     """
-    sessions = _sessions(github)
+    sessions = list_sessions(github)
     if any(entry['id'] == target for entry in sessions):
         return target
     wanted = target.casefold()
-    matches = [entry for entry in sessions if _label(entry).casefold() == wanted] or [
-        entry for entry in sessions if _label(entry).rpartition(' - ')[2].casefold() == wanted]
+    matches = [entry for entry in sessions if label(entry).casefold() == wanted] or [
+        entry for entry in sessions if label(entry).rpartition(' - ')[2].casefold() == wanted]
+    if not matches and wanted in (members or {}):
+        agent, title = members[wanted]
+        stored = settings([entry['id'] for entry in sessions])
+        # Titles such as "Admin" are generic and the app titles chats itself, so her agent wins over her title.
+        matches = [entry for entry in sessions if stored.get(entry['id'], {}).get('agent') == agent] or [
+            entry for entry in sessions if label(entry).casefold() == title.casefold()]
     if len(matches) == 1:
         return matches[0]['id']
-    names = ', '.join(sorted({_label(entry) for entry in (matches or sessions) if _label(entry)}))
+    names = ', '.join(sorted({label(entry) for entry in (matches or sessions) if label(entry)}))
     problem = 'Several app sessions are' if matches else 'No app session is'
     raise ValueError(f"{problem} named {target!r}. Use a session ID or one of: {names or 'none'}.")
 
 
-def main(arguments, dev):
-    """Run `ai app list|send|log`."""
+def main(arguments, dev, members=None):
+    """Run `ai app list|send|log`; `members` lets a team member's ID or first name name her session."""
     parser = argparse.ArgumentParser(prog='ai app', description='Message GitHub Copilot app sessions by name.')
     actions = parser.add_subparsers(dest='action', required=True)
     listing = actions.add_parser('list', help='List app sessions and chats with their names')
@@ -68,15 +136,15 @@ def main(arguments, dev):
     log.add_argument('target', help='Session or chat name, title, or ID')
     log.add_argument('--last', type=int, help='How many messages to print (the app allows up to 100)')
     args = parser.parse_args(arguments)
-    github = _github()
+    github = github_command()
     if args.action == 'list':
-        sessions = _sessions(github)
+        sessions = list_sessions(github)
         if args.json:
             print(json.dumps(sessions, indent=2))
         for entry in [] if args.json else sessions:
-            print(f"{entry['id']}  {entry.get('type', '')}  {_label(entry)}")
+            print(f"{entry['id']}  {entry.get('type', '')}  {label(entry)}")
         return 0
-    session = resolve(github, args.target)
+    session = resolve(github, args.target, members)
     if args.action == 'send':
         command = [github, 'session', 'send', *(['--mode', args.mode] if args.mode else []),
                    session, ' '.join(args.message)]
