@@ -2,9 +2,10 @@
 
 import argparse
 from contextlib import redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -195,19 +196,19 @@ class TestDevTestCommand(unittest.TestCase):
     def test_parallel_failure_still_runs_pylint(self):
         with patch('parallel_tests.run', return_value=1) as run, \
              patch('dev.subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as lint:
-            self.assertEqual(dev.cmd_test(argparse.Namespace(serial=False)), 1)
+            self.assertEqual(dev.cmd_test(argparse.Namespace(serial=False, wsl=False)), 1)
         run.assert_called_once_with(dev.SCRIPT_DIR)
         self.assertIn('pylint', lint.call_args.args[0])
 
     def test_lint_failure_is_reported_after_successful_parallel_suite(self):
         with patch('parallel_tests.run', return_value=0), \
              patch('dev.subprocess.run', return_value=subprocess.CompletedProcess([], 7)):
-            self.assertEqual(dev.cmd_test(argparse.Namespace(serial=False)), 7)
+            self.assertEqual(dev.cmd_test(argparse.Namespace(serial=False, wsl=False)), 7)
 
     def test_serial_uses_existing_discovery_and_still_runs_lint(self):
         with patch('dev.subprocess.run', side_effect=[
                 subprocess.CompletedProcess([], 3), subprocess.CompletedProcess([], 0)]) as run:
-            self.assertEqual(dev.cmd_test(argparse.Namespace(serial=True)), 3)
+            self.assertEqual(dev.cmd_test(argparse.Namespace(serial=True, wsl=False)), 3)
         self.assertEqual(run.call_args_list[0].args[0][1:],
                          ['-u', '-m', 'unittest', 'discover', '-p', 'test_*.py', '-b'])
         self.assertIn('pylint', run.call_args_list[1].args[0])
@@ -218,3 +219,30 @@ class TestDevTestCommand(unittest.TestCase):
              patch('dev.cmd_test', return_value=0) as command:
             self.assertEqual(dev.main(), 0)
         self.assertTrue(command.call_args.args[0].serial)
+
+    def test_wsl_runs_after_a_windows_failure_and_lint_still_runs(self):
+        with patch('parallel_tests.run', return_value=1), patch('dev._test_wsl', return_value=2) as wsl, \
+             patch('dev.subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as lint:
+            self.assertEqual(dev.cmd_test(argparse.Namespace(serial=False, wsl=True)), 1)
+        wsl.assert_called_once_with()
+        self.assertIn('pylint', lint.call_args.args[0])
+        with patch('parallel_tests.run', return_value=0), patch('dev._test_wsl', return_value=2), \
+             patch('dev.subprocess.run', return_value=subprocess.CompletedProcess([], 0)):
+            self.assertEqual(dev.cmd_test(argparse.Namespace(serial=False, wsl=True)), 2)
+
+    def test_wsl_copy_is_the_working_tree_with_git_modes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(['git', 'init', '-q', str(root)], check=True)
+            (root / '.gitignore').write_text('ignored.txt\n')
+            (root / 'tool').write_text('old\n')
+            subprocess.run(['git', '-C', str(root), 'add', '.'], check=True)
+            subprocess.run(['git', '-C', str(root), 'update-index', '--chmod=+x', 'tool'], check=True)
+            (root / 'tool').write_bytes(b'edited\n')
+            (root / 'new.py').write_text('new\n')
+            (root / 'ignored.txt').write_text('scratch\n')
+            with tarfile.open(fileobj=BytesIO(dev._working_tree_tar(root))) as archive:
+                members = {member.name: member for member in archive.getmembers()}
+                self.assertEqual(sorted(members), ['.gitignore', 'new.py', 'tool'])
+                self.assertEqual((members['tool'].mode, members['new.py'].mode), (0o755, 0o644))
+                self.assertEqual(archive.extractfile('tool').read(), b'edited\n')

@@ -86,3 +86,6 @@ Run tests against the native WSL checkout, not the Windows files:
 ```powershell
 wsl -e zsh -ilc 'cd "$(dev config context --field toolRoot)" && dev test'
 ```
+
+To check a Windows dev_cli checkout's unpublished changes on Linux, run
+`dev test --wsl` from it on Windows; it tests a copy of the working tree in WSL.
