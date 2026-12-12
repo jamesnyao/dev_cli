@@ -1,5 +1,7 @@
 """Network-free tests for messaging GitHub Copilot app sessions by name."""
 
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
 import subprocess
 import tempfile
@@ -59,6 +61,18 @@ class TestAppBridge(unittest.TestCase):
         self.assertEqual(self.last_command(), ['github', 'session', 'log', '--last', '5', 'session-1'])
         app_bridge.main(['log', 'Sam'], self.dev)
         self.assertEqual(self.last_command(), ['github', 'session', 'log', 'session-1'])
+
+    def test_send_and_log_relay_the_app_output(self):
+        def chatty(command, **_):
+            if command[1] == 'session' and command[2] in ('send', 'log'):
+                return subprocess.CompletedProcess(command, 1, f'{command[2]} out\n', f'{command[2]} err\n')
+            return self.fake_run(command)
+        self.run.side_effect = chatty
+        for action in (['send', 'Anna', 'hi'], ['log', 'Anna']):
+            with self.subTest(action=action[0]), redirect_stdout(io.StringIO()) as out, \
+                    redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(app_bridge.main(action, self.dev), 1)
+                self.assertEqual((out.getvalue(), err.getvalue()), (f'{action[0]} out\n', f'{action[0]} err\n'))
 
     def test_unknown_and_ambiguous_names_fail_without_sending(self):
         for target, message in (('nobody', 'No app session is named'), ('TWIN', 'Several app sessions are named')):
