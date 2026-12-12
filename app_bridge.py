@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 
 def _github():
@@ -81,7 +82,11 @@ def main(arguments, dev):
                    session, ' '.join(args.message)]
     else:
         command = [github, 'session', 'log', *(['--last', str(args.last)] if args.last else []), session]
-    status = subprocess.run(command, check=False).returncode
+    # github.exe is a GUI-subsystem binary: it gets no std handles unless they are redirected, so relay its output.
+    result = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', errors='replace', check=False)
+    print(result.stdout, end='')
+    print(result.stderr, end='', file=sys.stderr)
+    status = result.returncode
     if args.action == 'send' and status == 0:
         dev.emit_ok(f'Sent to {args.target} ({session}).')
     return status
