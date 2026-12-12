@@ -302,7 +302,10 @@ ai app log <name|id> [--last N]     # recent messages, such as a reply
 
 Names match a session's name or a chat's title, ignoring case; without an exact
 match, a "Title - Name" label also matches its Name, so `ai app send mike` reaches
-"Researcher - Mike". An unknown or ambiguous name fails and lists the available
+"Researcher - Mike". Failing that, a team member's agent ID or first name from
+the `ai.team` roster reaches the session running her agent or titled with her
+title, so `ai app send alpha` reaches a session titled "Infra Engineer". An
+unknown or ambiguous name fails and lists the available
 ones. The app retitles chats on its own, so pin a name with
 `github session rename` or use the ID in scripts.
 
@@ -313,7 +316,8 @@ launch settings her agent file cannot hold: her context tier and first prompt.
 Her display name ("Title - Name"), model, and reasoning effort come from the
 agent file's front matter (`name`, `model`, `reasoning-effort`), found in
 Copilot's order: `~/.copilot/agents`, the default profile, then the workspace.
-Both fields are required text:
+Both fields are required text. Optional `"scheduled": true` marks a member whose
+app session must keep an active automation, such as a recurring check:
 
 ```jsonc
 "ai": {
@@ -324,15 +328,16 @@ Both fields are required text:
 ```
 
 ```shell
-ai team specs [--json]                       # each member's spec; JSON adds her "id"
+ai team specs [--json]                       # each member's spec; JSON adds her "id" and "title"
 ai team start <id> [--resume] [--dry-run]    # run her in this terminal
 ai team up [<id>...] [--resume] [--dry-run]  # a Windows Terminal tab per member
+ai team check [--archive-stale]              # app sessions versus the roster
 ```
 
 `ai team start` runs `ai --agent <id> --context <tier>`, so her agent file's
 model and effort apply, starting a session with her `kickoff`
 prompt. With `--resume` it instead resumes the most recently used Copilot
-session named after the member (her `name` or `agent`, ignoring case), when she
+session named after the member (her title, `name`, or `agent`, ignoring case), when she
 has one. Resuming is opt-in because Copilot's session list does not tell CLI
 sessions from GitHub Copilot app sessions, including live and archived ones.
 `ai team up` opens one window named `team` with a tab per
@@ -343,6 +348,35 @@ model or effort); its `--json` output suits creating app sessions, where `agent`
 `model`, `reasoningEffort`, `contextTier`, and `kickoff` fill a session's agent,
 model, reasoning effort, context tier, and first prompt. Pass the effort
 explicitly there: the app does not apply an agent's `reasoning-effort`.
+
+`ai team check` compares each member's GitHub Copilot app session with her
+spec, one line per member, for scheduled checks:
+
+```text
+mike  ok  2f3ebf89  busy  <model>  xhigh  long_context  auto-approve on  remote on  schedule -  Researcher
+  title 'Mike R' (want 'Researcher')                    # each drift, under its member
+zulu  missing
+stale  <id>  stopped  Zulu                              # her older, extra session
+extra  <id>  idle  Scratch chat                        # not a roster member's
+```
+
+The app's `github session list` decides which sessions exist, and `github
+session status` gives their activity (`busy`, `idle`, `waiting` for input, or
+`stopped`). The `github` command does not print a session's agent, model,
+reasoning effort, context tier, auto-approval, remote control, running state, or
+automations, so those come from a copy of the app's `~/.copilot/data.db`; the
+original is never opened, and an unreadable copy fails the command. A member's
+title is her display name before " - ". A session belongs to her when its agent
+is hers or its label is her title, display name, or name. Her session is the
+running one, else the newest; it drifts when its agent, model, effort, or
+context tier differs from her spec, its remote control (`/remote`) or
+auto-approval is off, a `scheduled` member has no unpaused automation, or its
+label is not exactly her title. Other members' automations are reported, not
+compared. The exit status is 1 when anything is missing, drifted, stale, or
+extra. `--archive-stale` archives a stale session only when it is a stopped
+folder session in the workspace root that no other session created or
+coordinates, since archiving removes a session's worktree; it prints `archived`
+for each, and reports every other stale or extra session unchanged.
 
 ### AI profiles
 
