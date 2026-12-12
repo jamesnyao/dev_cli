@@ -8,6 +8,7 @@ import base64
 import fnmatch
 import getpass
 import hashlib
+import io
 import json
 import ntpath
 import os
@@ -17,6 +18,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.error
 import urllib.parse
@@ -2349,6 +2351,43 @@ def cmd_config_context(args):
     return 0
 
 
+def _working_tree_tar(root):
+    """Tar the checkout as tests see it: tracked files with git's modes, plus untracked unignored files."""
+    def git_paths(*arguments):
+        listing = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', *arguments],
+                                 capture_output=True, check=True).stdout
+        return [entry.decode('utf-8') for entry in listing.split(b'\0') if entry]
+
+    modes = {}
+    for entry in git_paths('-s'):
+        info, path = entry.split('\t', 1)
+        modes[path] = int(info.split()[0], 8) & 0o777
+    for path in git_paths('-o', '--exclude-standard'):
+        modes.setdefault(path, 0o644)
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode='w') as archive:
+        for path, mode in sorted(modes.items()):
+            source = root / path
+            if source.is_file():
+                member = archive.gettarinfo(str(source), arcname=path)
+                member.mode = mode
+                with source.open('rb') as content:
+                    archive.addfile(member, content)
+    return buffer.getvalue()
+
+
+def _test_wsl():
+    """Run the unit suite in WSL against a throwaway copy of this checkout's working tree."""
+    if get_os_type() != 'windows' or not shutil.which('wsl'):
+        emit_error("dev test --wsl needs Windows with WSL installed")
+        return 1
+    print(f"\n{Colors.BLUE}Running tests in WSL...{Colors.NC}", flush=True)
+    script = ('dir=$(mktemp -d) && trap \'rm -rf "$dir"\' EXIT && cd "$dir" && tar -x && '
+              'python3 -u -m unittest discover -p "test_*.py" -b')
+    return subprocess.run(['wsl', '-e', 'bash', '-c', script],
+                          input=_working_tree_tar(SCRIPT_DIR), check=False).returncode
+
+
 def cmd_test(args):
     """Run the full unit suite and lint the production Python modules."""
     test_file = SCRIPT_DIR / 'test_dev.py'
@@ -2365,6 +2404,9 @@ def cmd_test(args):
     else:
         import parallel_tests  # pylint: disable=import-outside-toplevel
         test_status = parallel_tests.run(SCRIPT_DIR)
+    if args.wsl:
+        wsl_status = _test_wsl()
+        test_status = test_status or wsl_status
 
     print(f"\n{Colors.BLUE}Running pylint...{Colors.NC}", flush=True)
     lint = subprocess.run(
@@ -3855,6 +3897,8 @@ def main():
     test_parser = subparsers.add_parser('test', help='Run unit tests and pylint')
     test_parser.add_argument('--serial', action='store_true',
                              help='Run unittest discovery in a single process')
+    test_parser.add_argument('--wsl', action='store_true',
+                             help='Also run the unit suite in WSL on a copy of this working tree (Windows)')
 
     # Hidden subcommand: invoked by _spawn_background_sync for detached child
     bg_p = subparsers.add_parser('__bg_sync__', help=argparse.SUPPRESS)

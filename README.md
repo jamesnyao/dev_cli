@@ -580,9 +580,12 @@ This discovers all `test_*.py` suites, runs each test class in its own process
 (up to eight at a time), and lints the production Python modules, including
 Windows Terminal integration. Failed classes print their full output, and the
 final summary counts passed, failed, and skipped cases. Use `dev test --serial`
-for single-process unittest discovery when debugging. The tests cover
-onboarding, launchers, and sync using local Git repositories. Run them natively
-on Windows and Unix after changing shell behavior.
+for single-process unittest discovery when debugging. On Windows, `dev test --wsl`
+also runs the unit suite in WSL on a temporary copy of the working tree (tracked
+files with their Git modes plus untracked, unignored files); pylint runs only on
+Windows. The tests cover onboarding, launchers, and sync using local Git
+repositories. Run them natively on Windows and Unix after changing shell
+behavior.
 
 Tests that need repository-local temporary files use ignored `.dev_temp/`
 subdirectories and clean up on completion, so an interrupted run does not add

@@ -235,5 +235,6 @@ After modifying dev_cli, run `dev test` from that checkout. It runs the unit tes
 classes in parallel processes and then pylint, reporting failed classes and
 aggregate counts. Use `dev test --serial` for single-process unittest discovery
 when debugging. Validate Windows and Linux (including WSL) independently when
-changing shared launchers or shell integration. Never use real repository
+changing shared launchers or shell integration; on Windows, `dev test --wsl` adds
+a WSL run of the unit suite on a copy of the working tree. Never use real repository
 synchronization, AI installation, or authentication as an automated test fixture.
