@@ -24,7 +24,8 @@ from urllib.parse import parse_qs, urlsplit
 
 MESSAGES = 'messages.jsonl'
 WAKES = 'wakes.jsonl'
-LOGON_TASK = 'dev_cli team chat'
+AUTOSTART = 'dev_cli team chat'
+RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
 MAX_TEXT = 4000
 DELIVERY_LIMIT = 20
 DEFAULT_PORT = 8765
@@ -329,45 +330,59 @@ def server(root, team, port, on_post=None):
     return _Server(('127.0.0.1', port), _handler(root, team, on_post))
 
 
-def launcher(tool, environment):
-    """Python source that runs `dev.py ai -- chat serve [extra arguments]` with the given environment."""
-    return (f'import os, runpy, sys\n'
-            f'os.environ.update({environment!r})\n'
-            f'sys.path.insert(0, {str(Path(tool).parent)!r})\n'
-            f"sys.argv = [{str(tool)!r}, 'ai', '--', 'chat', 'serve', *sys.argv[1:]]\n"
-            f'runpy.run_path({str(tool)!r}, run_name="__main__")\n')
+def launcher(python, tool, environment, log):
+    """Python source that starts `dev.py ai -- chat serve [extra arguments]` with the environment and returns.
+
+    It runs under pythonw, which has no console, so every console child of the host (dev runs git often) would get
+    a console of its own, several times slower. The host itself therefore runs as python.exe with a hidden console
+    that its children share, writing its output to `log`.
+    """
+    return (f'import os, subprocess, sys\n'
+            f'log = open({str(log)!r}, "ab")\n'
+            f"subprocess.Popen([{str(python)!r}, {str(tool)!r}, 'ai', '--', 'chat', 'serve', *sys.argv[1:]],\n"
+            f'                 env={{**os.environ, **{environment!r}}}, stdin=subprocess.DEVNULL, stdout=log,\n'
+            f'                 stderr=log, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))\n')
 
 
-def _logon_task(dev, install, root):
-    """Register or remove a per-user Windows logon task that runs `ai chat serve` without a window.
+def _set_autostart(command):
+    """Set, or with None remove, this user's Windows logon command for the chat (HKCU Run; no admin needed)."""
+    import winreg  # pylint: disable=import-error
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        if command is not None:
+            winreg.SetValueEx(key, AUTOSTART, 0, winreg.REG_SZ, command)
+            return
+        try:
+            winreg.DeleteValue(key, AUTOSTART)
+        except FileNotFoundError:
+            pass
 
-    A logon has no shell profile, so the task's launcher carries this shell's DEVCONFIG and DEV; schtasks itself
-    cannot set variables. Run --install again after either changes.
+
+def _autostart(dev, install, root):
+    """Start `ai chat serve` at this user's Windows logon, without a window, or stop doing so.
+
+    A logon has no shell profile, so the launcher carries this shell's DEVCONFIG and DEV. Run --install again
+    after either changes.
     """
     if os.name != 'nt':
-        raise ValueError('--install and --uninstall manage a Windows logon task; use your init system elsewhere.')
+        raise ValueError('--install and --uninstall manage a Windows logon start; use your init system elsewhere.')
     script = root / 'serve.pyw'
     if not install:
-        command = ['schtasks', '/Delete', '/TN', LOGON_TASK, '/F']
-    else:
-        environment = {name: os.environ.get(name, '') for name in ('DEVCONFIG', 'DEV')}
-        missing = [name for name, value in environment.items() if not value]
-        if missing:
-            raise ValueError(f"--install needs {' and '.join(missing)} set; run it from a dev shell.")
-        tool = Path.home() / '.dev_cli' / 'dev.py'
-        tool = tool if tool.is_file() else Path(dev.__file__).resolve()
-        root.mkdir(parents=True, exist_ok=True)
-        script.write_text(launcher(tool, environment), encoding='utf-8')
-        python = Path(sys.executable).with_name('pythonw.exe')
-        python = python if python.is_file() else Path(sys.executable)
-        command = ['schtasks', '/Create', '/SC', 'ONLOGON', '/TN', LOGON_TASK, '/RL', 'LIMITED', '/F',
-                   '/TR', subprocess.list2cmdline([str(python), str(script)])]
-    result = subprocess.run(command, capture_output=True, text=True, check=False)
-    if not install:
+        _set_autostart(None)
         script.unlink(missing_ok=True)
-    if result.returncode:
-        raise ValueError(f"schtasks failed: {(result.stderr or result.stdout).strip()}")
-    return f"{'Registered' if install else 'Removed'} the logon task {LOGON_TASK!r}."
+        return f'Removed the {AUTOSTART!r} logon start.'
+    environment = {name: os.environ.get(name, '') for name in ('DEVCONFIG', 'DEV')}
+    missing = [name for name, value in environment.items() if not value]
+    if missing:
+        raise ValueError(f"--install needs {' and '.join(missing)} set; run it from a dev shell.")
+    tool = Path.home() / '.dev_cli' / 'dev.py'
+    tool = tool if tool.is_file() else Path(dev.__file__).resolve()
+    python, windowless = (Path(sys.executable).with_name(name) for name in ('python.exe', 'pythonw.exe'))
+    root.mkdir(parents=True, exist_ok=True)
+    script.write_text(launcher(python if python.is_file() else Path(sys.executable), tool, environment,
+                               root / 'host.log'), encoding='utf-8')
+    _set_autostart(subprocess.list2cmdline([str(windowless if windowless.is_file() else sys.executable),
+                                            str(script)]))
+    return f'The team chat now starts at logon ({AUTOSTART!r}); its output goes to {root / "host.log"}.'
 
 
 def _since(value):
@@ -418,7 +433,7 @@ def main(options, arguments, dev, wake_member=None):
             print(f"[{_local(message['time'])}] {names.get(message['from'], message['from'])}: {message['text']}")
         return 0
     if args.install or args.uninstall:
-        dev.emit_ok(_logon_task(dev, args.install, root))
+        dev.emit_ok(_autostart(dev, args.install, root))
         return 0
     port = args.port or options.get('port', DEFAULT_PORT)
     host, relay = team['members'][0], options.get('relay')

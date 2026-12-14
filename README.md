@@ -251,7 +251,7 @@ agents and scripts.
 
 ```text
 ai chat serve [--port N]               # page at http://127.0.0.1:8765/
-ai chat serve --install | --uninstall  # start it at every Windows logon, without a window
+ai chat serve --install | --uninstall  # start it at every Windows logon (HKCU Run), without a window
 ai chat send "Nice work @alpha" [--as NAME]
 ai chat read [--since 2h | --since 2026-01-31T09:00] [--json]
 ```
@@ -287,9 +287,13 @@ auto-approve tools, note that any local process can post as the host through
 
 `ai chat serve --install` writes a small launcher, `serve.pyw` beside the chat
 log, that carries the installing shell's `DEVCONFIG` and `DEV` (a logon runs no
-shell profile), and registers a Windows logon task that runs it with
-`pythonw`. It refuses to install when either variable is unset; run it again
-after either changes. `--uninstall` removes the task and the launcher.
+shell profile), and sets this user's `HKCU\...\CurrentVersion\Run` value
+`dev_cli team chat` to run it with `pythonw` at logon; no admin rights are
+needed. The launcher starts the host as `python` with a hidden console, since
+under `pythonw` every `git` call would open a console of its own and start up
+several times slower, and the host's output goes to `host.log` beside it. It
+refuses to install when either variable is unset; run it again after either
+changes. `--uninstall` removes the Run value and the launcher.
 
 The page and roster come from a private team folder named by `ai.chat.team`
 (`~`, `$HOME`, and environment variables expand); `ai.chat.port` changes the

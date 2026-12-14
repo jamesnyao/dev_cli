@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -321,39 +322,40 @@ class TestCommand(ChatTestCase):
         self.assertTrue(text.startswith('Hotel posted in the team chat (message 5): hello all'))
         self.assertIn('ai chat send --as mo', text)
 
-    @unittest.skipUnless(os.name == 'nt', 'the logon task is Windows-only')
-    def test_install_bakes_devconfig_and_dev_into_the_task_and_refuses_without_them(self):
-        run = self.enterContext(patch.object(team_chat.subprocess, 'run',
-                                             return_value=subprocess.CompletedProcess([], 0, '', '')))
+    @unittest.skipUnless(os.name == 'nt', 'the logon start is Windows-only')
+    def test_install_bakes_devconfig_and_dev_into_the_logon_start_and_refuses_without_them(self):
+        autostart = self.enterContext(patch.object(team_chat, '_set_autostart'))
         self.dev.__file__ = str(ROOT / 'dev.py')
         with patch.dict(os.environ, {'DEVCONFIG': 'box', 'DEV': ''}), \
                 self.assertRaisesRegex(ValueError, 'needs DEV set'):
             team_chat.main(self.options, ['serve', '--install'], self.dev)
-        run.assert_not_called()
+        autostart.assert_not_called()
         with patch.dict(os.environ, {'DEVCONFIG': 'box', 'DEV': str(self.temp)}):
             self.assertEqual(team_chat.main(self.options, ['serve', '--install'], self.dev), 0)
         script = self.root / 'serve.pyw'
         self.assertIn(repr({'DEVCONFIG': 'box', 'DEV': str(self.temp)}), script.read_text(encoding='utf-8'))
-        command = run.call_args.args[0]
-        self.assertEqual(command[:3] + command[-2:-1], ['schtasks', '/Create', '/SC', '/TR'])
-        self.assertTrue(command[-1].endswith(f'"{script}"') or command[-1].endswith(str(script)))
+        self.assertTrue(autostart.call_args.args[0].endswith(str(script)))
         team_chat.main(self.options, ['serve', '--uninstall'], self.dev)
-        self.assertEqual(run.call_args.args[0][:2], ['schtasks', '/Delete'])
+        autostart.assert_called_with(None)
         self.assertFalse(script.exists())
 
-    def test_the_launcher_runs_the_tool_with_its_environment_even_from_an_empty_one(self):
+    def test_the_launcher_starts_the_tool_with_its_environment_and_logs_its_output(self):
         tool = self.temp / 'tool' / 'tool.py'
         tool.parent.mkdir()
         (tool.parent / 'sibling.py').write_text('', encoding='utf-8')
         tool.write_text('import json, os, sys\nimport sibling\n'
                         'print(json.dumps([sys.argv[1:], os.environ.get("DEVCONFIG"), os.environ.get("DEV")]))\n',
                         encoding='utf-8')
-        script = self.temp / 'serve.pyw'
-        script.write_text(team_chat.launcher(tool, {'DEVCONFIG': 'box', 'DEV': 'D:\\work'}), encoding='utf-8')
+        script, log = self.temp / 'serve.pyw', self.temp / 'host.log'
+        script.write_text(team_chat.launcher(sys.executable, tool, {'DEVCONFIG': 'box', 'DEV': 'D:\\work'}, log),
+                          encoding='utf-8')
         bare = {key: value for key, value in os.environ.items() if key.upper() in ('SYSTEMROOT', 'PATH')}
-        result = subprocess.run([sys.executable, str(script), '--port', '9'], capture_output=True, text=True,
-                                env=bare, check=True)
-        self.assertEqual(json.loads(result.stdout),
+        subprocess.run([sys.executable, str(script), '--port', '9'], env=bare, check=True, timeout=30)
+        for _ in range(100):
+            if log.is_file() and log.read_text(encoding='utf-8').strip():
+                break
+            time.sleep(0.1)
+        self.assertEqual(json.loads(log.read_text(encoding='utf-8')),
                          [['ai', '--', 'chat', 'serve', '--port', '9'], 'box', 'D:\\work'])
 
     def test_serve_exits_quietly_when_another_host_holds_the_port(self):
