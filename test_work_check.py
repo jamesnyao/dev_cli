@@ -1,12 +1,13 @@
 """Tests for `dev work check`: work.txt, team ledger, and WIP rules on temporary folders."""
 
 from contextlib import redirect_stdout
+from datetime import date, datetime, timedelta, timezone
 import io
 from pathlib import Path
 import re
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import work_check
 
@@ -22,7 +23,7 @@ WORK = '''# Work In Progress
 
 # Work Done since > Last Connect 11-30
 
-Shipped the old thing - id: old-thing
+Shipped the old thing. Impact: unproven - id: old-thing
 '''
 LEDGER = '''# Team ledger
 
@@ -254,6 +255,102 @@ class TestWorkCheck(unittest.TestCase):
         self.assertIn('changed during sync; not written', findings[0])
         self.assertEqual(path.read_bytes(), original)
         self.assertCountEqual(self.root.iterdir(), [path, self.root / 'wip', self.root / 'old-thing.md', self.root / 'team'])
+
+    def promote(self, entry_id, closed, *, impact='12 fewer retries', area='Build'):
+        self.write(f'{entry_id}.md', '# A promoted effort\n\n## Work tracking\n\n'
+                   '- Priority: P1\n- Owner: Emily\n- State: closed\n'
+                   f'- Impact: {impact}\n- Area: {area}\n\n## Closeout\n\n'
+                   f'- Closed: {closed}\n- Outcome: Reduced retries on the build.\n\n'
+                   '## Evidence\n\nThe evidence stays here.\n')
+
+    def test_sync_projects_dated_closeout_once_without_rewriting_legacy_done(self):
+        path = self.root / 'work.txt'
+        connect = date.today() - timedelta(days=1)
+        work = WORK.replace('Last Connect 11-30', f'Last Connect {connect}')
+        work = work.replace('  - Milestone reached; waiting on review.', '  - shipped')
+        self.write('work.txt', work)
+        (self.root / 'wip' / 'wip-ship-thing.md').unlink()
+        self.promote('ship-thing', date.today())
+        self.promote('archived-item', connect)
+        (self.root / 'work').mkdir()
+        self.write(f'work/work_{connect:%Y_%m_%d}.txt', work + 'Prior row. Impact: unproven - id: archived-item\n')
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(work_check.sync({path: 'work'}), [])
+            first = path.read_text(encoding='utf-8')
+            self.assertEqual(work_check.sync({path: 'work'}), [])
+        self.assertEqual(path.read_text(encoding='utf-8'), first)
+        self.assertNotIn('owner: Emily', first)
+        self.assertNotIn('archived-item', first)
+        self.assertIn('Shipped the old thing. Impact: unproven - id: old-thing\n', first)
+        self.assertEqual(first.count('id: ship-thing'), 1)
+        self.assertIn(f'{date.today()} Reduced retries on the build. Impact: 12 fewer retries - id: ship-thing', first)
+        self.assertEqual(work_check.check({path: 'work'}), [])
+
+    def test_sync_will_not_drop_legacy_milestones_or_move_an_unpromoted_wip(self):
+        path = self.root / 'work.txt'
+        before = path.read_bytes()
+        self.track('ship-thing', state='closed')
+        self.promote('ship-thing', date.today())
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(rules(work_check.sync({path: 'work'})), ['CLOSEOUT', 'RETAINED'])
+        (self.root / 'wip' / 'wip-ship-thing.md').unlink()
+        with redirect_stdout(io.StringIO()):
+            self.assertIn('active notes; closeout not projected', work_check.sync({path: 'work'})[0])
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_done_impact_and_live_age_checks_distinguish_unavailable_and_unmerged_prs(self):
+        path = self.root / 'work.txt'
+        self.write('work.txt', WORK.replace('Impact: unproven', 'Impact: not measured'))
+        self.track('ship-thing', title='Ship the thing', priority='P1', owner='Emily', state='shipped')
+        document = self.root / 'wip' / 'wip-ship-thing.md'
+        text = document.read_text(encoding='utf-8')
+        document.write_text(text + '\n#### Work items and PRs\n\n- [PR 11][pr]\n'
+                            '- [PR 12](https://contoso.visualstudio.com/Platform/_git/repo/pullrequest/12)\n'
+                            '\n#### Flow\n\n- [Prior art](https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/99)\n'
+                            '\n[pr]: https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/11\n',
+                            encoding='utf-8')
+        self.assertIn('IMPACT', rules(work_check.check({path: 'work'})))
+        recent = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+        old = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
+        for label, second, diagnostic in (
+                ('both old', {'pullRequestId': 12, 'status': 'completed', 'closedDate': old}, 'merged over seven days'),
+                ('abandoned predecessor', {'pullRequestId': 12, 'status': 'abandoned'}, 'merged over seven days'),
+                ('recent', {'pullRequestId': 12, 'status': 'completed', 'closedDate': recent}, ''),
+                ('still open', {'pullRequestId': 12, 'status': 'active'}, ''),
+                ('unavailable', None, 'could not verify PR 12')):
+            with self.subTest(label=label):
+                fetch = Mock(side_effect=[{'pullRequestId': 11, 'status': 'completed', 'closedDate': old}, second])
+                lines = work_check.check({path: 'work'}, fetch_pr=fetch)
+                self.assertEqual([call.args[-1] for call in fetch.call_args_list], [11, 12])
+                closeout = [line for line in lines if ': CLOSEOUT ' in line]
+                if diagnostic:
+                    self.assertEqual(len(closeout), 1)
+                    self.assertIn(diagnostic, closeout[0])
+                else:
+                    self.assertEqual(closeout, [])
+
+    def test_unproven_impact_can_explain_why_without_an_invented_metric(self):
+        path = self.root / 'work.txt'
+        self.write('work.txt', WORK.replace('Impact: unproven', 'Impact: unproven; no verified read route'))
+        self.assertEqual(work_check.check({path: 'work'}), [])
+
+    def test_live_reads_are_opt_in(self):
+        import dev  # pylint: disable=import-outside-toplevel
+        self.track('ship-thing', state='shipped')
+        document = self.root / 'wip' / 'wip-ship-thing.md'
+        text = document.read_text(encoding='utf-8')
+        document.write_text(text + '\n#### Work items and PRs\n\n'
+                            '- https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/11\n', encoding='utf-8')
+        options = {'workLists': {str(self.root / 'work.txt'): 'work'}}
+        with patch('dev.trust_claude_workspace'), patch('dev.load_config', return_value=options), \
+                patch('dev._fetch_pr', return_value={'pullRequestId': 11, 'status': 'active'}) as fetch, \
+                redirect_stdout(io.StringIO()):
+            with patch('sys.argv', ['dev', 'work', 'check']):
+                dev.main()
+            fetch.assert_not_called()
+            with patch('sys.argv', ['dev', 'work', 'check', '--live']):
+                dev.main()
+            fetch.assert_called_once_with('contoso', 'Platform', 'repo', 11)
 
     def test_main_reads_configured_lists_and_exits_1_on_findings(self):
         options = {'$WORK_ROOT/work.txt': 'work', '$WORK_ROOT/missing.txt': 'ledger'}

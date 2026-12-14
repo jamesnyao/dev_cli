@@ -2,10 +2,12 @@
 
 import argparse
 from collections import Counter
+from datetime import date, datetime, timedelta, timezone
 from itertools import groupby
 from pathlib import Path
 import re
 import tempfile
+import urllib.parse
 
 FORMATS = ('work', 'ledger')
 WORK_HEADINGS = ('Work In Progress', 'Work Done since')
@@ -26,6 +28,12 @@ LEDGER_ENTRY = re.compile(r'^- (.+?) - id: (\S+)(?: - owner: (\S.*))?$')
 TRACKING_HEADING = 'Work tracking'
 TRACKING_FIELDS = ('Priority', 'Owner', 'State', 'Impact')
 TRACKING_STATES = ('active', 'waiting', 'review', 'shipped', 'closed')
+DONE_HEADING = re.compile(r'^# Work Done since[^\r\n]*', re.MULTILINE)
+DATED_DONE = re.compile(r'^\d{4}-\d{2}-\d{2} .+ Impact: .+ - id: [a-z0-9-]+$')
+PR_SECTION = re.compile(r'^#{3,5} Work items and PRs[ \t]*\n(.*?)(?=^#{1,6} |\Z)', re.MULTILINE | re.DOTALL)
+ADO_PR_LINK = re.compile(r'https://(?:dev\.azure\.com/([^/\s]+)/'
+                         r'|([a-z0-9-]+)\.visualstudio\.com/(?:DefaultCollection/)?)'
+                         r'([^/\s]+)/_git/([^/\s]+)/pullrequests?/(\d+)\b', re.IGNORECASE)
 
 
 class Report:
@@ -73,6 +81,10 @@ def check_work(report, path):
             continue
         if URL.search(line) or LONG_NUMBER.search(line):
             report.add(path, number, 'LINK', 'links and PR, item, or build numbers belong in the WIP')
+        if section == 'done' and line.strip() and not line[0].isspace():
+            impact = line.partition('Impact:')[2].split(' - id: ', 1)[0].strip()
+            if not _has_impact(impact):
+                report.add(path, number, 'IMPACT', 'Work Done needs Impact: with an observed number or unproven')
         found = ENTRY_ID.search(line)
         priority = PRIORITY.match(line)
         if section == 'active' and priority:
@@ -143,6 +155,27 @@ def _wip_sections(text):
     return re.split(r'^## ', text, flags=re.MULTILINE)[1:]
 
 
+def _has_impact(value):
+    return bool(re.match(r'^unproven\b', value) or re.search(r'\d', value))
+
+
+def _fields(section, name, required, optional=()):
+    fields = {}
+    for line in section.splitlines()[1:]:
+        if not line.strip():
+            continue
+        key, separator, value = line.removeprefix('- ').partition(': ')
+        if not line.startswith('- ') or not separator or key not in (*required, *optional) or not value.strip():
+            raise ValueError(f'{name} accepts only nonempty `- Field: value` lines')
+        if key in fields:
+            raise ValueError(f'{name} has duplicate {key}')
+        fields[key] = value.strip()
+    missing = [key for key in required if key not in fields]
+    if missing:
+        raise ValueError(f"{name} lacks {', '.join(missing)}")
+    return fields
+
+
 def _tracking_header(text):
     sections = _wip_sections(text)
     if not sections or sections[0].partition('\n')[0].strip() != TRACKING_HEADING:
@@ -150,29 +183,99 @@ def _tracking_header(text):
     title = text.splitlines()[0].removeprefix('# ').strip()
     if not text.startswith('# ') or not title:
         raise ValueError('Work tracking needs a document title')
-    fields = {}
-    for line in sections[0].splitlines()[1:]:
-        if not line.strip():
-            continue
-        key, separator, value = line.removeprefix('- ').partition(': ')
-        if not line.startswith('- ') or not separator or key not in TRACKING_FIELDS or not value.strip():
-            raise ValueError('Work tracking accepts only nonempty `- Field: value` lines')
-        if key in fields:
-            raise ValueError(f'Work tracking has duplicate {key}')
-        fields[key] = value.strip()
-    missing = [key for key in TRACKING_FIELDS if key not in fields]
-    if missing:
-        raise ValueError(f"Work tracking lacks {', '.join(missing)}")
+    fields = _fields(sections[0], TRACKING_HEADING, TRACKING_FIELDS, ('Area',))
     if fields['Priority'] not in ('P1', 'P2', 'P3'):
         raise ValueError('Work tracking Priority must be P1, P2, or P3')
     if fields['State'] not in TRACKING_STATES:
         raise ValueError(f"Work tracking State must be one of {', '.join(TRACKING_STATES)}")
-    if fields['Impact'] != 'unproven' and not re.search(r'\d', fields['Impact']):
+    if not _has_impact(fields['Impact']):
         raise ValueError('Work tracking Impact needs an observed number or unproven')
     for value in (title, fields['Owner']):
         if URL.search(value) or LONG_NUMBER.search(value) or ' - id: ' in value or ' - owner: ' in value:
             raise ValueError('Work tracking title and owner must be plain text suitable for work.txt')
     return {'Title': title, **fields}
+
+
+def _closeout(text):
+    header = _tracking_header(text)
+    if not header or header['State'] != 'closed':
+        return None
+    sections = [section for section in _wip_sections(text) if section.partition('\n')[0].strip() == 'Closeout']
+    if len(sections) != 1:
+        raise ValueError('Closed document needs exactly one Closeout section')
+    fields = _fields(sections[0], 'Closeout', ('Closed', 'Outcome'))
+    try:
+        closed = date.fromisoformat(fields['Closed'])
+        if closed.isoformat() != fields['Closed'] or closed > date.today():
+            raise ValueError('date outside the permitted range')
+    except ValueError as error:
+        raise ValueError('Closeout Closed must be a non-future YYYY-MM-DD date') from error
+    for value in (fields['Outcome'], header['Impact']):
+        if URL.search(value) or LONG_NUMBER.search(value) or ' - id: ' in value or 'Impact:' in value:
+            raise ValueError('Closeout Outcome and Impact must be plain text suitable for work.txt')
+    return {**header, 'Closed': closed, 'Outcome': fields['Outcome']}
+
+
+def _read_closeouts(report, work_path, wip_ids):
+    closeouts = {}
+    for path in sorted(work_path.parent.glob('*.md')):
+        if not KEBAB.fullmatch(path.stem):
+            continue
+        try:
+            record = _closeout(path.read_text(encoding='utf-8-sig'))
+            if record:
+                if path.stem in wip_ids:
+                    raise ValueError('promoted closeout still has a WIP; not an authoritative Done record')
+                closeouts[path.stem] = record
+        except (OSError, ValueError) as error:
+            report.add(path, 0, 'CLOSEOUT', str(error))
+    return closeouts
+
+
+def _linked_prs(text):
+    section = PR_SECTION.search(text)
+    if not section:
+        return []
+    body = section.group(1)
+    definitions = dict(re.findall(r'^\[([^]\n]+)\]:[ \t]*(\S+)', text, re.MULTILINE))
+
+    def resolve(match):
+        label = match[1]
+        if label not in definitions:
+            raise ValueError(f'unresolved link [{label}] in Work items and PRs')
+        return definitions[label]
+
+    body = re.sub(r'\[[^]\n]*\]\[([^]\n]+)\]', resolve, body)
+    return list(dict.fromkeys((org or legacy, project, repo, int(pr_id))
+                              for org, legacy, project, repo, pr_id in ADO_PR_LINK.findall(body)))
+
+
+def _check_closeout_age(report, path, text, fetch_pr):
+    try:
+        links = _linked_prs(text)
+        merged_dates = []
+        for org, project, repo, pr_id in links:
+            parts = (urllib.parse.quote(urllib.parse.unquote(part), safe='') for part in (org, project, repo))
+            pr = fetch_pr(*parts, pr_id)
+            if (not isinstance(pr, dict) or pr.get('pullRequestId') != pr_id
+                    or pr.get('status') not in ('active', 'abandoned', 'completed')):
+                raise ValueError(f'could not verify PR {pr_id}')
+            if pr['status'] == 'active':
+                return
+            if pr['status'] == 'abandoned':
+                continue
+            closed = pr.get('closedDate')
+            if not isinstance(closed, str):
+                raise ValueError(f'PR {pr_id} has no verified close date')
+            merged = datetime.fromisoformat(closed.replace('Z', '+00:00'))
+            if merged.tzinfo is None:
+                raise ValueError(f'PR {pr_id} has no timezone for its close date')
+            merged_dates.append(merged)
+    except (OSError, ValueError) as error:
+        report.add(path, 0, 'CLOSEOUT', f'could not verify merged-PR age: {error}')
+        return
+    if merged_dates and max(merged_dates) < datetime.now(timezone.utc) - timedelta(days=7):
+        report.add(path, 0, 'CLOSEOUT', 'all non-abandoned listed PRs merged over seven days ago; closeout is pending')
 
 
 def check_wip(report, path, text=None):
@@ -198,7 +301,7 @@ def check_wip(report, path, text=None):
         report.add(path, 0, 'OPENING', f"Design and goals lacks {', '.join(missing)}")
 
 
-def _read_wip_headers(report, work_path, *, validate=False):
+def _read_wip_headers(report, work_path, *, validate=False, fetch_pr=None):
     headers, ids = {}, []
     for path in sorted((work_path.parent / 'wip').glob('wip-*.md')):
         if '-review-' in path.name:
@@ -220,6 +323,8 @@ def _read_wip_headers(report, work_path, *, validate=False):
         if header:
             if KEBAB.fullmatch(entry_id):
                 headers[entry_id] = header
+                if fetch_pr and header['State'] == 'shipped':
+                    _check_closeout_age(report, path, text, fetch_pr)
             else:
                 report.add(path, 0, 'HEADER', 'tracked WIP file name must have a kebab-case ID')
     return headers, ids
@@ -257,6 +362,11 @@ def _priority_order(rows):
     return result
 
 
+def _preserve_work_body(body):
+    state_line = body.strip()
+    return bool(state_line) and state_line not in {f'- {state}' for state in TRACKING_STATES}
+
+
 def _project_work(report, path, text, headers, *, syncing=False):
     prefix, blocks, tail = _work_parts(text)
     newline = '\r\n' if prefix.endswith('\r\n') else '\n'
@@ -272,9 +382,7 @@ def _project_work(report, path, text, headers, *, syncing=False):
         if (header and priority and header['State'] != 'closed'
                 and counts[entry_id] == 1 and len(ENTRY_ID.findall(block)) == 1):
             body = block.partition('\n')[2]
-            state_line = body.strip()
-            preserve = bool(state_line) and state_line not in {f'- {state}' for state in TRACKING_STATES}
-            rendered = _render_work_entry(entry_id, header, newline, body if preserve else '')
+            rendered = _render_work_entry(entry_id, header, newline, body if _preserve_work_body(body) else '')
             if not syncing and rendered.strip() != block.strip():
                 report.add(path, number, 'VIEW', f'{entry_id} differs from its WIP header; run dev work sync')
             rows.append((int(header['Priority'][1]), rendered))
@@ -298,11 +406,79 @@ def _project_work(report, path, text, headers, *, syncing=False):
     return prefix + ''.join(block for _, block in ordered) + tail
 
 
+def _connect_date(heading):
+    value = heading.rpartition(' ')[2]
+    today = date.today()
+    if re.fullmatch(r'\d{2}-\d{2}', value):
+        month, day = map(int, value.split('-'))
+        for year in range(today.year, today.year - 5, -1):
+            try:
+                candidate = date(year, month, day)
+            except ValueError:
+                continue
+            if candidate <= today:
+                return candidate
+        raise ValueError('Work Done heading has no valid connect date')
+    result = date.fromisoformat(value)
+    if result.isoformat() != value or result > today:
+        raise ValueError('Work Done heading needs a non-future connect date')
+    return result
+
+
+def _project_done(report, path, text, closeouts):
+    if not closeouts:
+        return text
+    prefix, blocks, tail = _work_parts(text)
+    heading = DONE_HEADING.search(tail)
+    if not heading:
+        raise ValueError('work.txt has no Work Done heading')
+    connect = _connect_date(heading.group())
+    snapshot = path.parent / 'work' / f'work_{connect:%Y_%m_%d}.txt'
+    archived = set()
+    if snapshot.exists():
+        history = snapshot.read_text(encoding='utf-8-sig')
+        begin = DONE_HEADING.search(history)
+        if begin:
+            archived = set(ENTRY_ID.findall(history[begin.end():]))
+    newline = '\r\n' if prefix.endswith('\r\n') else '\n'
+    counts = Counter(ENTRY_ID.findall(text))
+    rows = tail[heading.end():].splitlines(keepends=True)
+    for entry_id, record in sorted(closeouts.items(), key=lambda pair: (pair[1]['Closed'], pair[0])):
+        if record['Closed'] < connect or entry_id in archived:
+            continue
+        rendered = (f"{record['Closed']} {record['Outcome']} Impact: {record['Impact']}"
+                    f" - id: {entry_id}{newline}")
+        active = [i for i, (_, block) in enumerate(blocks)
+                  if ENTRY_ID.findall(block.splitlines()[0]) == [entry_id]]
+        done = [i for i, row in enumerate(rows) if ENTRY_ID.findall(row) == [entry_id]]
+        if counts[entry_id] > 1 or counts[entry_id] != len(active) + len(done):
+            report.add(path, 0, 'RETAINED', f'{entry_id} has duplicate or nested tracking; closeout not projected')
+            continue
+        if done:
+            if DATED_DONE.fullmatch(rows[done[0]].rstrip('\r\n')):
+                rows[done[0]] = rendered
+            continue
+        if active:
+            block = blocks[active[0]][1]
+            if (not PRIORITY.match(block.splitlines()[0]) or len(ENTRY_ID.findall(block)) != 1
+                    or _preserve_work_body(block.partition('\n')[2])):
+                report.add(path, 0, 'RETAINED', f'{entry_id} has active notes; closeout not projected')
+                continue
+            del blocks[active[0]]
+        if not rows:
+            rows.append(newline * 2)
+        elif not rows[-1].endswith('\n'):
+            rows[-1] += newline
+        rows.append(rendered)
+    return prefix + ''.join(block for _, block in blocks) + tail[:heading.end()] + ''.join(rows)
+
+
 def _sync_work(report, path):
     original = path.read_bytes()
     text = original.decode('utf-8-sig')
-    headers, _ = _read_wip_headers(report, path)
-    revised = _project_work(report, path, text, headers, syncing=True)
+    headers, wips = _read_wip_headers(report, path)
+    closeouts = _read_closeouts(report, path, {entry_id for entry_id, _ in wips})
+    revised = _project_work(report, path, _project_done(report, path, text, closeouts), headers, syncing=True)
     if revised == text:
         return False
     encoding = 'utf-8-sig' if original.startswith(b'\xef\xbb\xbf') else 'utf-8'
@@ -356,7 +532,7 @@ def configured(options, expand):
     return {expand(path): list_format for path, list_format in options.items()}
 
 
-def check(lists, orphans=False):
+def check(lists, orphans=False, *, fetch_pr=None):
     """Check each configured list, and the WIPs beside each `work` list; return the report's lines."""
     report = Report()
     for path, list_format in lists.items():
@@ -368,7 +544,7 @@ def check(lists, orphans=False):
             check_ledger(report, path)
             continue
         ids = check_work(report, path)
-        headers, wips = _read_wip_headers(report, path, validate=True)
+        headers, wips = _read_wip_headers(report, path, validate=True, fetch_pr=fetch_pr)
         for entry_id, wip in wips:
             if orphans and entry_id not in ids:
                 report.add(wip, 0, 'ORPHAN', f'no entry in {path.name}')
@@ -396,16 +572,22 @@ def sync(lists):
     return report.lines
 
 
-def main(options, arguments, expand):
+def main(options, arguments, expand, *, fetch_pr=None):
     """Check work lists or sync work.txt from WIPs using the configured list paths."""
     parser = argparse.ArgumentParser(prog='dev work', description='Check work lists and sync the active work view.')
     actions = parser.add_subparsers(dest='action', required=True)
     checking = actions.add_parser('check', help='Report entries and WIPs that break the tracking rules')
     checking.add_argument('--orphans', action='store_true', help='Also report WIPs with no list entry')
+    checking.add_argument('--live', action='store_true', help='Verify merged PR age for shipped WIPs with ADO reads')
     actions.add_parser('sync', help='Regenerate active work.txt rows from WIP headers without dropping legacy rows')
     args = parser.parse_args(arguments)
     lists = configured(options, expand)
-    findings = check(lists, args.orphans) if args.action == 'check' else sync(lists)
+    if args.action == 'check':
+        if args.live and fetch_pr is None:
+            raise ValueError('Live PR checks are unavailable')
+        findings = check(lists, args.orphans, fetch_pr=fetch_pr if args.live else None)
+    else:
+        findings = sync(lists)
     for finding in findings:
         print(finding)
     print(f"{len(findings)} finding{'s' if len(findings) != 1 else ''}")

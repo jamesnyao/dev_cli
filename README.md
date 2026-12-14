@@ -602,10 +602,29 @@ States are `active`, `waiting`, `review`, `shipped`, or `closed`. Impact is
 the title, stable WIP ID, owner, and one state line into the In Progress
 view. Matched milestone and status text stays in place, even when
 its title line changes. Entries are ordered by priority within runs
-separated by non-entry blocks. Unmatched, grouped, and closed rows are
-kept and reported; Backlog, Work Done and the ledger are not rewritten.
+separated by non-entry blocks. Unmatched and grouped rows are kept and
+reported; Backlog and the ledger are not rewritten.
 Owners can migrate WIPs individually without deleting old text.
 `dev work check` validates headers and flags generated rows that are stale.
+
+After an approved closeout, the owner sets `State: closed`, records Impact,
+and promotes the WIP with a separate record under `## Closeout`:
+
+```markdown
+## Closeout
+
+- Closed: 2026-01-15
+- Outcome: Reduced retries on the build.
+```
+
+`dev work sync` projects a dated Done line from that record for the current
+connect period. It does not close or move documents, invent dates, overwrite
+legacy Done text, or drop active notes. `Area` is an optional header override.
+`dev work check` requires Impact on each Done line. `--live` additionally
+reads the ADO links listed under **Work items and PRs** for `shipped` WIPs and
+reports a missed closeout when all non-abandoned listed PRs merged over
+seven days ago.
+Unavailable PR reads are reported as unverified; normal checks stay offline.
 
 `dev work check` checks plain-text work lists against the tracking format, and
 the WIP docs beside each `work` list, without changing them. List each file and
@@ -634,6 +653,7 @@ line, and the exit status is 1 when there are any:
 | `LINK` | No URLs, and in `work` no 7+ digit PR, item, or build numbers; they belong in the WIP |
 | `OPENING` | `## Design and goals` follows the optional Work tracking header and holds a problem statement, brief description, and `### Invariants` |
 | `HEADER`, `VIEW` | WIP tracking fields are valid and the active work.txt view matches them |
+| `IMPACT`, `CLOSEOUT` | Done lines name Impact; live checks flag overdue closeout or failed PR verification |
 | `ORPHAN` | With `--orphans`, a `work` WIP has no list entry |
 | `COVERAGE` | A `work` WIP that says it was handed to someone for the final look ("Handed to <name> for her final look") has every check cell in its `## Review coverage` (or `###`) table start with `Pass` or `N/A` |
 
