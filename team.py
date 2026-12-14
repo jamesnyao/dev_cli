@@ -116,12 +116,13 @@ def _same_path(first, second):
 
 
 def _archivable(row, workspace):
-    """A stale session is safe to archive only when it is a folder session in the workspace that is neither busy nor
-    waiting for input and that no session created or coordinates: archiving removes a session's worktree, and a
-    child may hold another's work.
+    """A stale session is safe to archive only when the app reports it idle, its automations are known and none is
+    active, and it is a folder session in the workspace that no session created or coordinates: archiving removes a
+    session's worktree and automations, and a child may hold another's work. Missing data never allows it.
     """
     status = row.get('status', {})
-    return (_activity(row) not in ('busy', 'waiting') and not _scheduled(row) and status.get('session_type') == 'folder'
+    return (_activity(row) == 'idle' and 'schedules' in row and not _scheduled(row)
+            and status.get('session_type') == 'folder'
             and _same_path(row.get('path') or '', workspace)
             and not any(row.get(key) or status.get(key) for key in (
                 'creator_session_id', 'coordinating_creator_session_id', 'parent_session_id')))
