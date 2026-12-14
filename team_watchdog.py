@@ -3,7 +3,8 @@ keeps that run in Windows Task Scheduler. Each repair is logged where `ai team c
 
 A scheduled run sees three failures: the app is not running, a member's session is offline or its state unknown, and
 a member whose last turn was interrupted sitting idle. A failed turn is not visible from the app's command line, so
-the team's scheduled checks own that case.
+the team's scheduled checks own that case. It also confirms the credentials unattended work needs: an ADO token from
+`az`, and `gh`'s sign-in.
 """
 
 from datetime import datetime, timedelta
@@ -11,6 +12,7 @@ import html
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,6 +26,7 @@ TASK = 'dev_cli team watchdog'
 WAKE = 'Watchdog: your last turn was interrupted and you are idle; resume your queue where you left off.'
 SW_SHOWMINNOACTIVE = 7
 WINDOWS = os.name == 'nt'
+ADO_RESOURCE = '499b84ac-1321-427f-aa17-267ca6975798'
 
 
 def state_dir():
@@ -128,6 +131,42 @@ def repair(github, primaries, escalate, now):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / 'state.json').write_text(json.dumps(state, indent=2), encoding='utf-8')
     return attention
+
+
+def _credential_failures():
+    """The credentials that fail: `ado` when `az` cannot mint an Azure DevOps token, `github` when `gh` is not
+    signed in to github.com (other hosts' accounts do not decide it). Each runs with no console window, so a
+    windowless scheduled run stays invisible."""
+    checks = {'ado': [shutil.which('az') or 'az', 'account', 'get-access-token', '--resource', ADO_RESOURCE,
+                      '--query', 'expiresOn', '--output', 'tsv'],
+              'github': [shutil.which('gh') or 'gh', 'auth', 'status', '--hostname', 'github.com']}
+    failed = []
+    for name, command in checks.items():
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, errors='replace', timeout=60,
+                                    check=False, creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
+        except (OSError, subprocess.SubprocessError):
+            failed.append(name)
+            continue
+        if result.returncode:
+            failed.append(name)
+    return failed
+
+
+def credentials(now):
+    """Log each failing credential at most once per GAP and clear it once it works; return how many fail."""
+    state, failed = _load(), _credential_failures()
+    for name in ('ado', 'github'):
+        key = f'credential:{name}'
+        if name not in failed:
+            state.pop(key, None)
+        elif _due(state.get(key) if isinstance(state.get(key), dict) else {}, 'loggedAt', now):
+            _log(now, 'credentials', name, '-', 'failed')
+            state[key] = {'loggedAt': now.isoformat()}
+    folder = state_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / 'state.json').write_text(json.dumps(state, indent=2), encoding='utf-8')
+    return len(failed)
 
 
 def _task_xml(command, arguments, workspace, user):

@@ -289,6 +289,7 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
         problems += not archived
     if repair:
         problems += team_watchdog.repair(github, primaries, escalate, now)
+        problems += team_watchdog.credentials(now)
     for line in team_watchdog.recent(now):
         print(line)
     return 1 if problems else 0

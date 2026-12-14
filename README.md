@@ -317,7 +317,9 @@ without focus, and stops there. A member whose session is offline or whose
 state is unknown gets `github session resume`; a member whose last turn was
 interrupted and who sits idle gets a wake message. Each happens at most once
 per 30 minutes per member; after two wakes that did not take, `--escalate`'s
-member gets one message naming her. A failed turn is not visible from the app's
+member gets one message naming her. It also checks that `az` can mint an Azure
+DevOps token and that `gh` is signed in, logging a failing credential at most
+once per 30 minutes. A failed turn is not visible from the app's
 command line, so the team's own scheduled checks cover that. Each repair is
 appended to `~/.dev_temp/dev_cli/team-watchdog/repairs.log`, and every
 `ai team check` lists the last day's as `repaired` lines. `ai team watchdog

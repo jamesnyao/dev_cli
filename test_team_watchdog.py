@@ -85,6 +85,24 @@ class TestRepair(unittest.TestCase):
             self.assertTrue(options['start_new_session'])
         self.assertIn('\tapp\tlaunch\t-\tstarted', (self.folder / 'repairs.log').read_text(encoding='utf-8'))
 
+    def test_a_failing_credential_is_logged_once_per_half_hour_and_cleared_when_it_works(self):
+        results = {'az': 1, 'gh': 0}
+
+        def run(command, **_):
+            return subprocess.CompletedProcess(command, results[Path(command[0]).stem.lower()], '', '')
+
+        with patch.object(team_watchdog.shutil, 'which', side_effect=lambda tool: tool), \
+                patch.object(team_watchdog.subprocess, 'run', side_effect=run), redirect_stdout(io.StringIO()):
+            self.assertEqual(team_watchdog.credentials(NOW), 1)
+            self.assertEqual(team_watchdog.credentials(NOW + timedelta(minutes=10)), 1)
+            results['az'] = 0
+            self.assertEqual(team_watchdog.credentials(NOW + timedelta(minutes=20)), 0)
+            results['az'] = 1
+            team_watchdog.credentials(NOW + timedelta(minutes=21))
+        log = (self.folder / 'repairs.log').read_text(encoding='utf-8')
+        self.assertEqual(log.count('\tcredentials\tado\t-\tfailed'), 2)
+        self.assertNotIn('\tgithub\t', log)
+
     def test_check_starts_the_app_only_with_repair(self):
         with patch.object(team.app_bridge, 'github_command', return_value='github'), \
                 patch.object(team.app_bridge, 'list_sessions', side_effect=ValueError('app not running')), \
