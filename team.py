@@ -236,7 +236,7 @@ def _minutes(span):
 
 
 def _since(value, now):
-    """A duration such as 90m, 2h, or 1d before now, or an ISO time (local unless it names a zone)."""
+    """A duration such as 90m, 2h, or 1d before now, or a past ISO time (local unless it names a zone)."""
     match = re.fullmatch(r'(\d+)([mhd])', value)
     if match:
         unit = {'m': 'minutes', 'h': 'hours', 'd': 'days'}[match.group(2)]
@@ -245,7 +245,10 @@ def _since(value, now):
         moment = datetime.fromisoformat(value.replace('Z', '+00:00'))
     except ValueError:
         raise ValueError(f'--since takes a duration such as 90m, 2h, or 1d, or an ISO time, not {value!r}.') from None
-    return moment if moment.tzinfo else moment.astimezone()
+    moment = moment if moment.tzinfo else moment.astimezone()
+    if moment > now:
+        raise ValueError(f'--since must be in the past, not {value!r}.')
+    return moment
 
 
 def stats(team, root, since=None, now=None, owners=None, unread=()):

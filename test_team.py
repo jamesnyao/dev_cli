@@ -217,6 +217,8 @@ class TestTeamStats(unittest.TestCase):
                          datetime(2026, 12, 14, 9, 30, tzinfo=timezone.utc))
         with self.assertRaisesRegex(ValueError, 'duration such as 90m, 2h, or 1d'):
             team._since('bogus', self.NOW)  # pylint: disable=protected-access
+        with self.assertRaisesRegex(ValueError, 'must be in the past'):
+            team._since('2026-12-15T09:30:00Z', self.NOW)  # pylint: disable=protected-access
 
 
 if __name__ == '__main__':
