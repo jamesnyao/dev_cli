@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from io import BytesIO, StringIO
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).parent))
 import checkouts
@@ -3557,13 +3558,13 @@ class TestCmdPrPolicy(unittest.TestCase):
         self.post.assert_not_called()
 
     def test_evaluation_pagination_uses_project_artifact(self):
-        with patch('dev._ado_get_json') as get:
+        with patch('dev._ado_request') as get:
             page = [self._policy(i) for i in range(100)]
             get.side_effect = [{'value': page}, {'value': [self._policy(100)]}]
             records = self._real_fetch('contoso', 'project-id', 42)
         self.assertEqual(len(records), 101)
-        from urllib.parse import parse_qs, urlsplit
-        query = parse_qs(urlsplit(get.call_args_list[1].args[0]).query)
+        self.assertEqual(get.call_count, 2)
+        query = parse_qs(urlsplit(get.call_args_list[1].args[1]).query)
         self.assertEqual(query['artifactId'], ['vstfs:///CodeReview/CodeReviewId/project-id/42'])
         self.assertEqual(query['$skip'], ['100'])
         self.assertEqual(query['api-version'], ['7.1-preview.1'])
@@ -3572,10 +3573,124 @@ class TestCmdPrPolicy(unittest.TestCase):
 
     def test_malformed_evaluation_response_fails(self):
         for response in (None, {}, {'value': None}, {'value': [None]}):
-            with self.subTest(response=response):
-                self.get.return_value = response
+            with self.subTest(response=response), patch('dev._ado_request', return_value=response):
                 with self.assertRaises(ValueError):
                     self._real_fetch('contoso', 'project-id', 42)
+
+
+class TestCmdPrList(unittest.TestCase):
+
+    def setUp(self):
+        self.args = argparse.Namespace(project='contoso/Platform', json=True)
+        self.request = self.enterContext(patch('dev._ado_request'))
+        self.enterContext(patch('dev.load_config', return_value={'pr': {'policyExclude': ['legacy-*']}}))
+        self.output = self.enterContext(patch('sys.stdout', new_callable=StringIO))
+        self.errors = self.enterContext(patch('sys.stderr', new_callable=StringIO))
+        self.identity = {'authenticatedUser': {'id': 'current-user'}, 'authorizedUser': {'id': 'different-user'}}
+
+    @staticmethod
+    def _pr(pr_id, repo, draft):
+        return {
+            'pullRequestId': pr_id, 'repository': {'name': repo, 'project': {'id': 'project-id'}},
+            'title': f'Change {pr_id}', 'status': 'active', 'isDraft': draft,
+            'sourceRefName': 'refs/heads/feature', 'targetRefName': 'refs/heads/main',
+            'createdBy': {'id': 'current-user'},
+        }
+
+    @staticmethod
+    def _policy(evaluation, status, name, **configuration):
+        return {'evaluationId': evaluation, 'status': status,
+                'configuration': {'settings': {'displayName': name}, **configuration}}
+
+    def test_lists_authenticated_active_prs_across_repos_and_pages_with_policy_counts(self):
+        self.request.side_effect = [
+            self.identity, {'value': [self._pr(42, 'Client', True)]}, {'value': [self._pr(41, 'Server', False)]},
+            {'value': []},
+            {'value': [self._policy('a', 'approved', 'lint'), self._policy('b', 'rejected', 'legacy-check'),
+                       self._policy('c', 'queued', 'tests'), self._policy('d', 'broken', 'disabled', isEnabled=False)]},
+            {'value': [self._policy('e', 'notApplicable', 'other-branch')]},
+        ]
+        self.assertEqual(dev.cmd_pr_list(self.args), 0)
+        self.assertEqual(json.loads(self.output.getvalue()), [
+            {'id': 42, 'repository': 'Client', 'title': 'Change 42', 'draft': True,
+             'source': 'refs/heads/feature', 'target': 'refs/heads/main',
+             'url': 'https://dev.azure.com/contoso/Platform/_git/Client/pullrequest/42',
+             'policies': {'approved': 1, 'queued': 1}},
+            {'id': 41, 'repository': 'Server', 'title': 'Change 41', 'draft': False,
+             'source': 'refs/heads/feature', 'target': 'refs/heads/main',
+             'url': 'https://dev.azure.com/contoso/Platform/_git/Server/pullrequest/41', 'policies': {}},
+        ])
+        calls = self.request.call_args_list
+        self.assertTrue(all(call.args[0] == 'GET' for call in calls))
+        self.assertEqual(urlsplit(calls[0].args[1]).path, '/contoso/_apis/connectionData')
+        for offset, index in enumerate((1, 2, 3)):
+            url = urlsplit(calls[index].args[1])
+            self.assertEqual(url.path, '/contoso/Platform/_apis/git/pullrequests')
+            self.assertEqual(parse_qs(url.query), {
+                '$skip': [str(offset)], '$top': ['100'], 'api-version': ['7.1'],
+                'searchCriteria.creatorId': ['current-user'], 'searchCriteria.status': ['active'],
+            })
+        policy = parse_qs(urlsplit(calls[4].args[1]).query)
+        self.assertEqual(policy['artifactId'], ['vstfs:///CodeReview/CodeReviewId/project-id/42'])
+        self.assertEqual(policy['$skip'], ['0'])
+
+    def test_unavailable_or_overlapping_discovery_page_never_prints_a_complete_list(self):
+        page = {'value': [self._pr(42, 'Client', True)]}
+        for label, second, diagnostic in (
+                ('timeout', TimeoutError('page read timed out'), 'page read timed out'),
+                ('overlap', page, 'pagination did not advance'),
+                ('missing values', {}, 'Invalid Azure DevOps list')):
+            with self.subTest(label=label):
+                self.request.side_effect = [self.identity, page, second]
+                self.assertEqual(dev.cmd_pr_list(self.args), 1)
+                self.assertEqual(self.output.getvalue(), '')
+                self.assertIn('Incomplete PR discovery:', self.errors.getvalue())
+                self.assertIn(diagnostic, self.errors.getvalue())
+                self.errors.seek(0)
+                self.errors.truncate()
+
+    def test_rejects_missing_identity_or_unverified_pr_metadata(self):
+        pr = self._pr(42, 'Client', True)
+        pr.pop('isDraft')
+        for label, replies, diagnostic in (
+                ('no identity', [dict(self.identity, authenticatedUser={})], 'authenticated Azure DevOps user'),
+                ('unknown draft', [self.identity, {'value': [pr]}, {'value': []}], 'Incomplete metadata'),
+                ('wrong author', [self.identity, {'value': [dict(pr, isDraft=True, createdBy={'id': 'other'})]},
+                                  {'value': []}], 'did not match the active-author query')):
+            with self.subTest(label=label):
+                self.request.side_effect = replies
+                self.assertEqual(dev.cmd_pr_list(self.args), 1)
+                self.assertEqual(self.output.getvalue(), '')
+                self.assertIn(diagnostic, self.errors.getvalue())
+                self.errors.seek(0)
+                self.errors.truncate()
+
+    def test_incomplete_policy_lookup_keeps_prs_but_never_reports_partial_counts(self):
+        self.request.side_effect = [
+            self.identity, {'value': [self._pr(42, 'Client', True), self._pr(41, 'Server', False)]}, {'value': []},
+            {'value': [self._policy(f'check-{i}', 'approved', 'lint') for i in range(100)]},
+            TimeoutError('policy page timed out'), {'value': [self._policy('running', 'running', 'tests')]},
+        ]
+        self.assertEqual(dev.cmd_pr_list(self.args), 1)
+        self.assertEqual([(row['id'], row['policies']) for row in json.loads(self.output.getvalue())],
+                         [(42, None), (41, {'running': 1})])
+        self.assertIn('PR 42 policy summary unavailable: policy page timed out', self.errors.getvalue())
+
+    def test_empty_list_distinguishes_verified_no_owned_prs(self):
+        self.request.side_effect = [self.identity, {'value': []}]
+        self.assertEqual(dev.cmd_pr_list(self.args), 0)
+        self.assertEqual(json.loads(self.output.getvalue()), [])
+        self.assertEqual(self.errors.getvalue(), '')
+
+    def test_text_reports_draft_state_and_no_policy_evaluations(self):
+        self.args.json = False
+        self.request.side_effect = [
+            self.identity, {'value': [self._pr(42, 'Client', True)]}, {'value': []}, {'value': []},
+        ]
+        self.assertEqual(dev.cmd_pr_list(self.args), 0)
+        line = self.output.getvalue()
+        self.assertIn('Client PR 42 [draft]', line)
+        self.assertIn('policies: no evaluations', line)
 
 
 class TestCmdPrTag(unittest.TestCase):
@@ -3654,6 +3769,14 @@ class TestCmdPrTag(unittest.TestCase):
 
 
 class TestPrPolicyAndTagWiring(unittest.TestCase):
+
+    def test_pr_list_accepts_project_and_json_without_a_pr_id(self):
+        with patch('sys.argv', ['dev', 'pr', 'list', '--project', 'contoso/Platform', '--json']), \
+                patch('dev.trust_claude_workspace'), patch('dev.get_base_path', return_value='.'), \
+                patch('dev.cmd_pr_list', return_value=7) as dispatch:
+            self.assertEqual(dev.main(), 7)
+        self.assertEqual(dispatch.call_args.args[0].project, 'contoso/Platform')
+        self.assertTrue(dispatch.call_args.args[0].json)
 
     def test_cli_dispatch_and_flags(self):
         for command, flags, handler in (

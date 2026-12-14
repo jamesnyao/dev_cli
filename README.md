@@ -460,10 +460,12 @@ approve changes. Keep review artifacts until the window is no longer needed.
 
 ## Pull requests
 
-`dev pr` targets Azure DevOps. Commands accept `--id <PR_ID>`, or infer the
-PR from the current repository and branch (`--repo` and `--branch` override these).
+`dev pr` targets Azure DevOps. Commands for a specific PR accept `--id <PR_ID>`,
+or infer the PR from the current repository and branch (`--repo` and `--branch`
+override these).
 
 ```text
+dev pr list --project contoso/platform --json
 dev pr create --base-pr 12345 --title "Next layer"
 dev pr stack --id 12345
 dev pr stack --id 12345 --json
@@ -474,6 +476,20 @@ dev pr tag --id 12345 --json
 dev pr tag --id 12345 --add working
 dev pr tag --id 12345 --expect working --add reviewed --remove working
 ```
+
+`list` discovers active PRs (including drafts) authored by the authenticated
+user across all repositories in one project. It defaults to the current ADO
+repository's project or the only configured ADO project. Use `--project
+ORG/PROJECT` to select a project explicitly. Each entry includes the draft
+state, source and target refs, link, and counts of policy evaluations by
+status, honoring `pr.policyExclude`. The counts are not a readiness verdict.
+
+`--json` outputs an array with `id`, `repository`, `title`, `draft`, `source`,
+`target`, `url`, and `policies`. Incomplete discovery returns nonzero without
+printing a list. If only an evaluation lookup fails, the command reports it,
+keeps the discovered PRs with `policies: null` for the affected PR, and returns
+nonzero. An empty policy count means no included evaluations, not policy
+success.
 
 `create --base-pr` creates a native stacked PR in the same repository, targeting the
 base PR's ultimate target branch rather than its source branch. It sends
