@@ -626,6 +626,15 @@ reports a missed closeout when all non-abandoned listed PRs merged over
 seven days ago.
 Unavailable PR reads are reported as unverified; normal checks stay offline.
 
+`dev work review --since YYYY-MM-DD` reads Work Done in the current list and
+dated `work/work_YYYY_MM_DD.txt` connect snapshots. It writes one draft in
+`reviews/` beside the list, without replacing an existing draft. It
+deduplicates effort IDs, groups dated closeouts by the owner's `ai.team`
+area (or the document's optional `Area`), and links to the promoted
+document and its first three evidence URLs.
+Legacy entries without a verified date or area are listed separately,
+with `Impact: unproven` when no impact was recorded.
+
 `dev work check` checks plain-text work lists against the tracking format, and
 the WIP docs beside each `work` list, without changing them. List each file and
 its format under `workLists` in your private `dev_config.json`:

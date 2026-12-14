@@ -179,6 +179,10 @@ from promoted Closeout records. It preserves entries it cannot project.
 `dev work check --live` verifies merge age for shipped WIPs; the default
 check is offline.
 
+`dev work review --since YYYY-MM-DD` writes a draft from dated Done records
+and connect snapshots. It groups by the owner's `ai.team` area or the WIP's
+explicit Area and keeps unverified history separate.
+
 ## Pipelines
 
 `dev build show <build-id> [--json]` reads build status, result, and failed
