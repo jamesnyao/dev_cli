@@ -191,6 +191,14 @@ class TestQueue(PipelineTestCase):
         self.assertIn('could not be re-read', message)
         self.assertIn('CANCEL FAILED', message)
 
+    def test_a_lost_cancel_response_is_loud(self):
+        self.build = None
+        self.dev._ado_patch_json.side_effect = TimeoutError('timed out')  # pylint: disable=protected-access
+        self.assertEqual(self.queue(), 1)
+        message = self.dev.emit_error.call_args.args[0]
+        self.assertIn('CANCEL FAILED', message)
+        self.assertIn('Build 7', message)
+
     def test_a_failed_queue_cancels_nothing_and_cancel_cancels_a_build(self):
         self.dev._ado_post_json.side_effect = [{'finalYaml': ''}, None]  # pylint: disable=protected-access
         self.assertEqual(self.queue(), 1)
