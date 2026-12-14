@@ -4204,8 +4204,8 @@ def main():
     test_parser.add_argument('--wsl', action='store_true',
                              help='Also run the unit suite in WSL on a copy of this working tree (Windows)')
 
-    work_parser = subparsers.add_parser('work', help='Check work lists and WIPs against the tracking rules')
-    work_parser.add_argument('work_args', nargs=argparse.REMAINDER, help='check [--orphans]')
+    work_parser = subparsers.add_parser('work', help='Check work lists and sync the active work view')
+    work_parser.add_argument('work_args', nargs=argparse.REMAINDER, help='check [--orphans]|sync')
 
     # Hidden subcommand: invoked by _spawn_background_sync for detached child
     bg_p = subparsers.add_parser('__bg_sync__', help=argparse.SUPPRESS)

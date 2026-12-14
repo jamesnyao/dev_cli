@@ -63,6 +63,11 @@ class TestWorkCheck(unittest.TestCase):
     def write(self, name, text):
         (self.root / name).write_text(text, encoding='utf-8')
 
+    def track(self, entry_id, title='New title', priority='P2', owner='Alpha', state='waiting', impact='unproven'):
+        header = (f'# {title}\n\n## Work tracking\n\n- Priority: {priority}\n- Owner: {owner}\n'
+                  f'- State: {state}\n- Impact: {impact}\n\n')
+        self.write(f'wip/wip-{entry_id}.md', header + WIP.split('\n\n', 1)[1])
+
     def test_lists_that_follow_the_rules_have_no_findings(self):
         self.assertEqual(work_check.check({self.root / 'work.txt': 'work',
                                            self.root / 'team' / 'ledger.txt': 'ledger'}), [])
@@ -150,6 +155,105 @@ class TestWorkCheck(unittest.TestCase):
         ledger = {self.root / 'team' / 'ledger.txt': 'ledger'}
         self.assertEqual(rules(work_check.check(ledger)), ['ENTRY'])
         self.assertEqual(work_check.active_owners(ledger), ({}, []))
+
+    def test_sync_projects_priority_title_owner_and_state_without_rewriting_history(self):
+        path = self.root / 'work.txt'
+        ledger = self.root / 'team' / 'ledger.txt'
+        lists = {path: 'work', ledger: 'ledger'}
+        prefix = b'\xef\xbb\xbf'
+        work = WORK.replace('  - Milestone reached; waiting on review.', '  - active')
+        path.write_bytes(prefix + work.replace('\n', '\r\n').encode())
+        self.track('ship-thing', title='Ship the renamed thing')
+        self.track('new-item', title='New work', priority='P1', owner='Sierra', state='active', impact='12 fewer retries')
+        expected = work.replace('(1) Ship the thing - id: ship-thing - owner: Echo\n'
+                                '  - active',
+                                '(1) New work - id: new-item - owner: Sierra\n  - active\n\n'
+                                '(2) Ship the renamed thing - id: ship-thing - owner: Alpha\n  - waiting')
+        self.assertIn('VIEW', rules(work_check.check(lists)))
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(work_check.sync(lists), [])
+            self.assertEqual(work_check.sync(lists), [])
+        self.assertEqual(path.read_bytes(), prefix + expected.replace('\n', '\r\n').encode())
+        self.assertEqual(ledger.read_text(encoding='utf-8'), LEDGER)
+        self.assertIn('Synced:', output.getvalue())
+        self.assertIn('Unchanged:', output.getvalue())
+        self.assertEqual(work_check.check(lists), [])
+
+    def test_sync_updates_matched_title_preserving_milestones_and_a_clean_check(self):
+        path = self.root / 'work.txt'
+        original = WORK.replace('  - Milestone reached; waiting on review.',
+                                '  - Milestone reached; waiting on review.\n'
+                                '  - Verified both live consumers.\n'
+                                '  - Rollout remains pending.')
+        self.write('work.txt', original)
+        self.track('ship-thing', title='Ship the renamed thing')
+        with redirect_stdout(io.StringIO()):
+            findings = work_check.sync({path: 'work'})
+        expected = original.replace('(1) Ship the thing - id: ship-thing - owner: Echo',
+                                    '(2) Ship the renamed thing - id: ship-thing - owner: Alpha')
+        self.assertEqual(path.read_text(encoding='utf-8'), expected)
+        self.assertEqual(findings, [])
+        self.assertEqual(work_check.check({path: 'work'}), [])
+
+    def test_sync_sorts_each_entry_run_without_moving_a_manager_note(self):
+        path = self.root / 'work.txt'
+        self.write('work.txt', '# Work In Progress\n\n'
+                   '(3) First - id: first - owner: Echo\n  - active\n\n'
+                   '(3) Second - id: second - owner: Echo\n  - active\n\n'
+                   'Manager talking points\n  - Keep this note.\n\n'
+                   '(1) Third - id: third - owner: Echo\n  - active\n\n'
+                   '# Work Done since > Last Connect 11-30\n')
+        self.track('first', title='First', priority='P3', owner='Echo', state='active')
+        self.track('second', title='Second', priority='P2', owner='Echo', state='active')
+        self.track('third', title='Third', priority='P1', owner='Echo', state='active')
+        with redirect_stdout(io.StringIO()):
+            findings = work_check.sync({path: 'work'})
+        self.assertEqual(rules(findings), ['RETAINED'])
+        self.assertEqual(path.read_text(encoding='utf-8'), '# Work In Progress\n\n'
+                         '(2) Second - id: second - owner: Echo\n  - active\n\n'
+                         '(3) First - id: first - owner: Echo\n  - active\n\n'
+                         'Manager talking points\n  - Keep this note.\n\n'
+                         '(1) Third - id: third - owner: Echo\n  - active\n\n'
+                         '# Work Done since > Last Connect 11-30\n')
+
+    def test_sync_keeps_grouped_and_unmatched_legacy_blocks(self):
+        path = self.root / 'work.txt'
+        work = WORK.replace('  - Milestone reached; waiting on review.',
+                            '  - Milestone reached; waiting on review.\n'
+                            '  - Still tracked as a child - id: later-idea')
+        work = work.replace('(2) Backlog', '(2) Handwritten item - id: no-wip - owner: Mike\n'
+                            '  - Keep this note.\n\n(2) Backlog')
+        self.write('work.txt', work)
+        self.track('ship-thing')
+        self.track('later-idea', title='Do not duplicate child')
+        self.track('fresh', title='Fresh', priority='P3', state='active')
+        with redirect_stdout(io.StringIO()):
+            findings = work_check.sync({path: 'work'})
+        expected = work.replace('(2) Backlog', '(3) Fresh - id: fresh - owner: Alpha\n  - active\n\n(2) Backlog')
+        self.assertEqual(path.read_text(encoding='utf-8'), expected)
+        self.assertEqual(rules(findings), ['RETAINED', 'RETAINED'])
+        self.assertNotIn('Do not duplicate child', path.read_text(encoding='utf-8'))
+
+    def test_invalid_header_does_not_replace_the_existing_entry(self):
+        path = self.root / 'work.txt'
+        before = path.read_bytes()
+        self.track('ship-thing', state='blocked')
+        self.assertEqual(rules(work_check.check({path: 'work'})), ['HEADER'])
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(rules(work_check.sync({path: 'work'})), ['HEADER', 'RETAINED'])
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_sync_refuses_to_overwrite_an_edit_arriving_during_sync(self):
+        path = self.root / 'work.txt'
+        self.write('work.txt', WORK.replace('  - Milestone reached; waiting on review.', '  - active'))
+        original = path.read_bytes()
+        self.track('ship-thing')
+        with patch.object(Path, 'read_bytes', side_effect=[original, original + b'concurrent edit']), \
+                redirect_stdout(io.StringIO()):
+            findings = work_check.sync({path: 'work'})
+        self.assertIn('changed during sync; not written', findings[0])
+        self.assertEqual(path.read_bytes(), original)
+        self.assertCountEqual(self.root.iterdir(), [path, self.root / 'wip', self.root / 'old-thing.md', self.root / 'team'])
 
     def test_main_reads_configured_lists_and_exits_1_on_findings(self):
         options = {'$WORK_ROOT/work.txt': 'work', '$WORK_ROOT/missing.txt': 'ledger'}

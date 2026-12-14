@@ -1,8 +1,11 @@
-"""Check work lists (work.txt with its WIPs, and a team ledger) against the tracking rules, without editing them."""
+"""Check work lists and synchronize work.txt's active view from WIP headers."""
 
 import argparse
+from collections import Counter
+from itertools import groupby
 from pathlib import Path
 import re
+import tempfile
 
 FORMATS = ('work', 'ledger')
 WORK_HEADINGS = ('Work In Progress', 'Work Done since')
@@ -20,6 +23,9 @@ WORK_OWNER = re.compile(r' - owner: (\S+)')
 COVERAGE_HEADING = re.compile(r'^#{2,3} Review coverage\s*$', re.MULTILINE)
 HANDED_OFF = re.compile(r'\bhanded to \w+ for (?:\w+ )?final look', re.IGNORECASE)
 LEDGER_ENTRY = re.compile(r'^- (.+?) - id: (\S+)(?: - owner: (\S.*))?$')
+TRACKING_HEADING = 'Work tracking'
+TRACKING_FIELDS = ('Priority', 'Owner', 'State', 'Impact')
+TRACKING_STATES = ('active', 'waiting', 'review', 'shipped', 'closed')
 
 
 class Report:
@@ -133,16 +139,54 @@ def _unreviewed_coverage(text):
                for cells in body)
 
 
-def check_wip(report, path):
-    """A WIP opens with `## Design and goals`: a problem statement, a brief description, and Invariants. Once it says
-    it was handed to someone for the final look, every check cell in its Review coverage table starts with Pass or N/A.
+def _wip_sections(text):
+    return re.split(r'^## ', text, flags=re.MULTILINE)[1:]
+
+
+def _tracking_header(text):
+    sections = _wip_sections(text)
+    if not sections or sections[0].partition('\n')[0].strip() != TRACKING_HEADING:
+        return None
+    title = text.splitlines()[0].removeprefix('# ').strip()
+    if not text.startswith('# ') or not title:
+        raise ValueError('Work tracking needs a document title')
+    fields = {}
+    for line in sections[0].splitlines()[1:]:
+        if not line.strip():
+            continue
+        key, separator, value = line.removeprefix('- ').partition(': ')
+        if not line.startswith('- ') or not separator or key not in TRACKING_FIELDS or not value.strip():
+            raise ValueError('Work tracking accepts only nonempty `- Field: value` lines')
+        if key in fields:
+            raise ValueError(f'Work tracking has duplicate {key}')
+        fields[key] = value.strip()
+    missing = [key for key in TRACKING_FIELDS if key not in fields]
+    if missing:
+        raise ValueError(f"Work tracking lacks {', '.join(missing)}")
+    if fields['Priority'] not in ('P1', 'P2', 'P3'):
+        raise ValueError('Work tracking Priority must be P1, P2, or P3')
+    if fields['State'] not in TRACKING_STATES:
+        raise ValueError(f"Work tracking State must be one of {', '.join(TRACKING_STATES)}")
+    if fields['Impact'] != 'unproven' and not re.search(r'\d', fields['Impact']):
+        raise ValueError('Work tracking Impact needs an observed number or unproven')
+    for value in (title, fields['Owner']):
+        if URL.search(value) or LONG_NUMBER.search(value) or ' - id: ' in value or ' - owner: ' in value:
+            raise ValueError('Work tracking title and owner must be plain text suitable for work.txt')
+    return {'Title': title, **fields}
+
+
+def check_wip(report, path, text=None):
+    """Check the design opening after any tracking header and the coverage at final-look handoff.
     """
-    text = path.read_text(encoding='utf-8-sig', errors='replace')
+    if text is None:
+        text = path.read_text(encoding='utf-8-sig')
     if HANDED_OFF.search(text) and _unreviewed_coverage(text):
         report.add(path, 0, 'COVERAGE',
                    'handed off for the final look, but Review coverage is missing, short a cell, '
                    'or not all Pass or N/A')
-    sections = re.split(r'^## ', text, flags=re.MULTILINE)[1:]
+    sections = _wip_sections(text)
+    if sections and sections[0].partition('\n')[0].strip() == TRACKING_HEADING:
+        sections = sections[1:]
     if not sections or not sections[0].startswith('Design and goals'):
         report.add(path, 0, 'OPENING', 'the first section must be "## Design and goals"')
         return
@@ -152,6 +196,128 @@ def check_wip(report, path):
         missing.append('### Invariants')
     if missing:
         report.add(path, 0, 'OPENING', f"Design and goals lacks {', '.join(missing)}")
+
+
+def _read_wip_headers(report, work_path, *, validate=False):
+    headers, ids = {}, []
+    for path in sorted((work_path.parent / 'wip').glob('wip-*.md')):
+        if '-review-' in path.name:
+            continue
+        entry_id = path.stem[len('wip-'):]
+        ids.append((entry_id, path))
+        try:
+            text = path.read_text(encoding='utf-8-sig')
+        except (OSError, UnicodeDecodeError) as error:
+            report.add(path, 0, 'HEADER', f'could not read WIP: {error}')
+            continue
+        if validate:
+            check_wip(report, path, text)
+        try:
+            header = _tracking_header(text)
+        except ValueError as error:
+            report.add(path, 0, 'HEADER', str(error))
+            continue
+        if header:
+            if KEBAB.fullmatch(entry_id):
+                headers[entry_id] = header
+            else:
+                report.add(path, 0, 'HEADER', 'tracked WIP file name must have a kebab-case ID')
+    return headers, ids
+
+
+def _work_parts(text):
+    lines = text.splitlines(keepends=True)
+    headings = [i for i, line in enumerate(lines) if line.startswith('# ')]
+    if (len(headings) != 2 or headings[0] != 0
+            or not lines[0].startswith('# Work In Progress')
+            or not lines[headings[1]].startswith('# Work Done since')):
+        raise ValueError('work.txt needs exactly Work In Progress and Work Done since headings')
+    end = headings[1]
+    starts = [i for i in range(1, end) if lines[i] and not lines[i][0].isspace()]
+    for i, start in enumerate(starts):
+        is_priority = PRIORITY.match(lines[start].rstrip('\r\n'))
+        if is_priority and is_priority.group(2).strip() == 'Backlog':
+            end, starts = start, starts[:i]
+            break
+    prefix = ''.join(lines[:starts[0] if starts else end])
+    blocks = [(i + 1, ''.join(lines[i:j])) for i, j in zip(starts, [*starts[1:], end])]
+    return prefix, blocks, ''.join(lines[end:])
+
+
+def _render_work_entry(entry_id, header, newline, body=''):
+    title, owner, state = (header[field] for field in ('Title', 'Owner', 'State'))
+    return (f"({header['Priority'][1]}) {title} - id: {entry_id} - owner: {owner}{newline}"
+            + (body or f'  - {state}{newline}{newline}'))
+
+
+def _priority_order(rows):
+    result = []
+    for entries, group in groupby(rows, key=lambda row: row[0] is not None):
+        result.extend(sorted(group, key=lambda row: row[0]) if entries else group)
+    return result
+
+
+def _project_work(report, path, text, headers, *, syncing=False):
+    prefix, blocks, tail = _work_parts(text)
+    newline = '\r\n' if prefix.endswith('\r\n') else '\n'
+    counts = Counter(ENTRY_ID.findall(text))
+    rows = []
+    generated = False
+    for number, block in blocks:
+        first = block.splitlines()[0]
+        priority = PRIORITY.match(first)
+        entry = ENTRY_ID.search(first)
+        entry_id = entry.group(1) if entry else None
+        header = headers.get(entry_id)
+        if (header and priority and header['State'] != 'closed'
+                and counts[entry_id] == 1 and len(ENTRY_ID.findall(block)) == 1):
+            body = block.partition('\n')[2]
+            state_line = body.strip()
+            preserve = bool(state_line) and state_line not in {f'- {state}' for state in TRACKING_STATES}
+            rendered = _render_work_entry(entry_id, header, newline, body if preserve else '')
+            if not syncing and rendered.strip() != block.strip():
+                report.add(path, number, 'VIEW', f'{entry_id} differs from its WIP header; run dev work sync')
+            rows.append((int(header['Priority'][1]), rendered))
+            generated = True
+        else:
+            if syncing or header:
+                report.add(path, number, 'RETAINED',
+                           'legacy, duplicate, grouped, or closed entry kept unchanged')
+            rows.append((int(priority.group(1)) if priority else None, block))
+    for entry_id, header in sorted(headers.items()):
+        if not counts[entry_id] and header['State'] != 'closed':
+            if not syncing:
+                report.add(path, 0, 'VIEW', f'{entry_id} is missing from work.txt; run dev work sync')
+            rows.append((int(header['Priority'][1]), _render_work_entry(entry_id, header, newline)))
+            generated = True
+    if not generated:
+        return text
+    ordered = _priority_order(rows)
+    if not syncing and ordered != rows:
+        report.add(path, 0, 'VIEW', 'active rows are out of priority order; run dev work sync')
+    return prefix + ''.join(block for _, block in ordered) + tail
+
+
+def _sync_work(report, path):
+    original = path.read_bytes()
+    text = original.decode('utf-8-sig')
+    headers, _ = _read_wip_headers(report, path)
+    revised = _project_work(report, path, text, headers, syncing=True)
+    if revised == text:
+        return False
+    encoding = 'utf-8-sig' if original.startswith(b'\xef\xbb\xbf') else 'utf-8'
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(revised.encode(encoding))
+        if path.read_bytes() != original:
+            raise ValueError(f'{path} changed during sync; not written')
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return True
 
 
 def active_owners(lists):
@@ -202,23 +368,44 @@ def check(lists, orphans=False):
             check_ledger(report, path)
             continue
         ids = check_work(report, path)
-        for wip in sorted((path.parent / 'wip').glob('wip-*.md')):
-            if '-review-' in wip.name:
-                continue
-            check_wip(report, wip)
-            if orphans and wip.stem[len('wip-'):] not in ids:
+        headers, wips = _read_wip_headers(report, path, validate=True)
+        for entry_id, wip in wips:
+            if orphans and entry_id not in ids:
                 report.add(wip, 0, 'ORPHAN', f'no entry in {path.name}')
+        if headers:
+            try:
+                _project_work(report, path, path.read_bytes().decode('utf-8-sig'), headers)
+            except ValueError as error:
+                report.add(path, 0, 'VIEW', str(error))
+    return report.lines
+
+
+def sync(lists):
+    """Regenerate active work.txt rows from WIP headers; never write a ledger."""
+    report = Report()
+    work_paths = [Path(path) for path, list_format in lists.items() if list_format == 'work']
+    if not work_paths:
+        raise ValueError('No work.txt is configured')
+    for path in work_paths:
+        try:
+            changed = _sync_work(report, path)
+        except (OSError, ValueError) as error:
+            report.add(path, 0, 'VIEW', f'not written: {error}')
+            continue
+        print(f"{'Synced' if changed else 'Unchanged'}: {path}")
     return report.lines
 
 
 def main(options, arguments, expand):
-    """Run `dev work check`; `options` is the `workLists` map of list path to format."""
-    parser = argparse.ArgumentParser(prog='dev work', description='Check work lists and WIPs, read-only.')
+    """Check work lists or sync work.txt from WIPs using the configured list paths."""
+    parser = argparse.ArgumentParser(prog='dev work', description='Check work lists and sync the active work view.')
     actions = parser.add_subparsers(dest='action', required=True)
     checking = actions.add_parser('check', help='Report entries and WIPs that break the tracking rules')
     checking.add_argument('--orphans', action='store_true', help='Also report WIPs with no list entry')
+    actions.add_parser('sync', help='Regenerate active work.txt rows from WIP headers without dropping legacy rows')
     args = parser.parse_args(arguments)
-    findings = check(configured(options, expand), args.orphans)
+    lists = configured(options, expand)
+    findings = check(lists, args.orphans) if args.action == 'check' else sync(lists)
     for finding in findings:
         print(finding)
     print(f"{len(findings)} finding{'s' if len(findings) != 1 else ''}")
