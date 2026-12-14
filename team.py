@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -122,29 +123,50 @@ def _session_root():
     return Path(os.environ.get('COPILOT_HOME') or Path.home() / '.copilot') / 'session-state'
 
 
-def _session_start(events):
-    """When a session started, from the `session.start` its events file opens with; None when unknown."""
+def ack_dir():
+    """Where `ai team ack` records, one file per member, the agent file each member read and confirmed."""
+    return Path.home() / '.dev_temp' / 'dev_cli' / 'team-acks'
+
+
+def _content_id(path):
+    """A short ID of the agent file's exact text, so an ack names what she read."""
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:12]
+
+
+def _acked(member):
+    """The member's recorded ack, or None when there is none or it cannot be read."""
     try:
-        with events.open(encoding='utf-8', errors='replace') as stream:
-            event = json.loads(stream.readline())
-        return _moment(event['data']['startTime']) if event.get('type') == 'session.start' else None
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        record = json.loads((ack_dir() / f'{member}.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
         return None
+    valid = isinstance(record, dict) and all(isinstance(record.get(key), str) for key in ('content', 'at'))
+    return record if valid else None
 
 
-def _profile_drift(member, agents, root, session):
-    """A drift line when the member's agent file was written after her session started: running, resumed, and
-    forked sessions keep the agent file they started with, and only a new session loads a change. A write is not
-    proof of an instruction change (a line-ending rewrite also counts), so the line says to check the diff."""
+def _profile_drift(member, agents):
+    """A drift line until the member has acknowledged her current agent file: an app session keeps the agent file
+    it started with, so she re-reads a changed one in full, confirms it to Oscar, and records `ai team ack`."""
     path = agent_file(member, agents)
-    started = _session_start(Path(root) / session / 'events.jsonl')
-    if not path or not started:
+    if not path:
         return []
-    written = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
-    if written <= started:
+    record = _acked(member)
+    if record and record['content'] == _content_id(path):
         return []
-    return [f'agent file written {written.astimezone():%m-%d %H:%M}, after the session started '
-            f'{started.astimezone():%m-%d %H:%M} (check its diff; recreate the session if instructions changed)']
+    since = f"changed since her ack at {record['at'][:16]}" if record else 'not acknowledged'
+    return [f'agent file {since} (read it in full, confirm to Oscar, then `ai team ack {member}`)']
+
+
+def ack(member, agents):
+    """Record that the member read and confirmed her current agent file."""
+    path = agent_file(member, agents)
+    if not path:
+        raise ValueError(f"Team member {member} has no agent file {member}.agent.md in "
+                         f"{', '.join(str(directory) for directory in agents)}.")
+    record = {'file': str(path), 'content': _content_id(path), 'at': datetime.now().astimezone().isoformat()}
+    ack_dir().mkdir(parents=True, exist_ok=True)
+    (ack_dir() / f'{member}.json').write_text(json.dumps(record), encoding='utf-8')
+    print(f"{member} acknowledged {path.name} ({record['content']})")
+    return 0
 
 
 def _same_path(first, second):
@@ -164,11 +186,11 @@ def _archivable(row, workspace):
                 'creator_session_id', 'coordinating_creator_session_id', 'parent_session_id')))
 
 
-def check(team, archive_stale, workspace, agents=(), root=None):
+def check(team, archive_stale, workspace, agents=()):
     """Print each member's live app session and its drift from the roster; return 1 when anything is off.
 
     `github session list` decides which sessions exist; the app's database adds the settings it does not print, and
-    each session's events (under `root`) say whether it started before its agent file in `agents` last changed.
+    each member's `ai team ack` record says whether she acknowledged her current agent file in `agents`.
     With `archive_stale`, archive members' stale sessions that `_archivable` allows; the rest are only reported.
     """
     github = app_bridge.github_command()
@@ -195,7 +217,7 @@ def check(team, archive_stale, workspace, agents=(), root=None):
             problems += 1
             continue
         row, stale = mine[-1], mine[:-1]
-        drift = _drift(member, spec, row) + _profile_drift(member, agents, root or _session_root(), row['id'])
+        drift = _drift(member, spec, row) + _profile_drift(member, agents)
         print('  '.join([member, 'drift' if drift else 'ok', row['id'][:8], _activity(row),
                          row.get('model') or '?', row.get('reasoning_effort') or '?', row.get('context_tier') or '?',
                          'auto-approve ' + {1: 'on', 0: 'off'}.get(row.get('auto_approve'), '?'),
@@ -336,7 +358,7 @@ def stats(team, root, since=None, now=None, owners=None, unread=()):
 
 
 def main(options, arguments, workspace, agents, work_lists=None, expand=None):
-    """Run `ai team specs|check|stats`; `agents` are the agent directories in Copilot's precedence order, and
+    """Run `ai team specs|check|stats|ack`; `agents` are the agent directories in Copilot's precedence order, and
     `work_lists` is the `workLists` config, whose paths `expand` resolves, for owner fields in stats."""
     parser = argparse.ArgumentParser(prog='ai team', description='The team roster and its Copilot app sessions.')
     actions = parser.add_subparsers(dest='action', required=True)
@@ -348,8 +370,14 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None):
     measuring = actions.add_parser('stats', help="Each member's busy and idle time, from her sessions' turn events")
     measuring.add_argument('--since', help='Window start: a duration such as 2h or 1d, or an ISO time '
                                             "(default: today, from the team's first turn)")
+    acking = actions.add_parser('ack', help='Record that a member read and confirmed her current agent file')
+    acking.add_argument('member', help="The member's roster ID")
     args = parser.parse_args(arguments)
     team = members(options, agents, list(roster(options)))
+    if args.action == 'ack':
+        if args.member not in team:
+            raise ValueError(f"Unknown team member {args.member}; choose from {', '.join(team)}.")
+        return ack(args.member, agents)
     if args.action == 'check':
         return check(team, args.archive_stale, workspace, agents)
     if args.action == 'stats':
