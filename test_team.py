@@ -122,6 +122,18 @@ class TestTeamCheck(unittest.TestCase):
         self.assertIn('stale  alex-run  waiting  Infra Engineer - Alex', lines)
         self.archive.assert_called_once_with('github', 'alex-old')
 
+    def test_a_session_with_an_active_automation_is_kept_and_preferred(self):
+        scheduled = {**self.SETTINGS['alex-old'], 'schedules': ['every 5m']}
+        with patch.dict(self.SETTINGS, {'alex-old': scheduled}):
+            lines = self.check('--archive-stale')[1]
+        self.assertIn('stale  alex-old  idle  Alex', lines)
+        self.archive.assert_not_called()
+        # With no busy or waiting session, the one whose automation is active is hers, not the newest.
+        unscheduled = {**self.SETTINGS['alex-new'], 'schedules': []}
+        with patch.dict(self.SETTINGS, {'alex-old': scheduled, 'alex-new': unscheduled}), \
+                patch.dict(self.STATUS, {'alex-new': 'idle', 'alex-run': 'idle'}):
+            self.assertTrue(self.check()[1][0].startswith('alex  drift  alex-old  idle'))
+
 
 class TestTeamStats(unittest.TestCase):
     TEAM = {'alex': {'agent': 'Infra Engineer - Alex', 'name': 'Alex'},
