@@ -185,11 +185,15 @@ cancels a build. Queue only with authorization (`pipeline-queue`).
 ## PR workflows and validation
 
 The `dev pr` commands target Azure DevOps. Inspect `dev pr -h` and the relevant
-subcommand help before using `create`, `stack`, `desc`, `diff`, `comments`, `policy`, or `tag`. Confirm the
-repository and branch. Read diffs before describing changes; do not publish,
-push, post comments, or create a PR without the user's authorization.
+subcommand help. Confirm the repository and branch for commands on one PR. Read
+diffs before describing changes; do not publish, push, post comments, or create
+a PR without the user's authorization.
 
-Each accepts `--id <PR_ID>` or infers the PR from the current repository and
+`dev pr list --project ORG/PROJECT --json` reads the authenticated user's active
+PRs across the project, including drafts and policy counts. Incomplete reads
+return nonzero. A null policy summary or empty counts do not establish readiness.
+
+Commands on one PR accept `--id <PR_ID>` or infer the PR from the current repository and
 branch. `dev pr create` opens a draft unless `--draft false` is passed, and
 `dev pr comments --reply <threadId> --resolve "<msg>"` replies and resolves in
 one call. Without `--reply`, `--resolve "<msg>"` resolves the newly created

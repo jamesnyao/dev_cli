@@ -24,6 +24,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
 from pathlib import Path
@@ -2780,47 +2781,169 @@ def _fetch_pr_threads(org, project, repo, pr_id):
     return data['value']
 
 
-def _fetch_pr_policy_evaluations(org, project_id, pr_id):
-    """Read all applicable policy evaluations, following pagination."""
-    records = []
+def _ado_list_pages(url, params, id_key, *, short_page_is_last=False):
+    """Read an offset-paginated ADO list, rejecting overlapping pages."""
+    page_size = 100
+    records, seen = [], set()
     while True:
         query = urllib.parse.urlencode({
-            'artifactId': f'vstfs:///CodeReview/CodeReviewId/{project_id}/{pr_id}',
-            '$top': 100, '$skip': len(records),
-            'api-version': f'{ADO_API_VERSION}-preview.1',
+            **params, '$top': page_size, '$skip': len(records),
         })
-        data = _ado_get_json(
-            f'https://dev.azure.com/{org}/{project_id}/_apis/policy/evaluations?{query}',
-            timeout=30)
+        data = _ado_request('GET', f'{url}?{query}')
         if not isinstance(data, dict) or not isinstance(data.get('value'), list):
-            raise ValueError("Failed to fetch PR policy evaluations")
+            raise ValueError(f'Invalid Azure DevOps list at offset {len(records)}')
         page = data['value']
-        if not all(isinstance(record, dict) for record in page):
-            raise ValueError("Invalid PR policy evaluation response")
-        records.extend(page)
-        if len(page) < 100:
+        if not page:
             return records
+        for record in page:
+            key = record.get(id_key) if isinstance(record, dict) else None
+            if not isinstance(key, (int, str)) or isinstance(key, bool) or not key:
+                raise ValueError(f'Invalid {id_key} at offset {len(records)}')
+            if key in seen:
+                raise ValueError(f'Repeated {id_key} at offset {len(records)}; pagination did not advance safely')
+            seen.add(key)
+            records.append(record)
+        if short_page_is_last and len(page) < page_size:
+            return records
+
+
+def _fetch_pr_policy_evaluations(org, project_id, pr_id):
+    """Read all applicable policy evaluations, following pagination."""
+    # Fetching beyond a short evaluation page can return the last evaluation again.
+    return _ado_list_pages(f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}/'
+                           f'{urllib.parse.quote(project_id, safe="")}/_apis/policy/evaluations', {
+                               'artifactId': f'vstfs:///CodeReview/CodeReviewId/{project_id}/{pr_id}',
+                               'api-version': f'{ADO_API_VERSION}-preview.1',
+                           }, 'evaluationId', short_page_is_last=True)
+
+
+def _pr_policy_exclusions():
+    pr_config = load_config().get('pr', {})
+    if not isinstance(pr_config, dict):
+        raise ValueError("pr configuration must be an object")
+    exclude = pr_config.get('policyExclude', [])
+    if (not isinstance(exclude, list)
+            or not all(isinstance(item, str) and item.strip() for item in exclude)):
+        raise ValueError("pr.policyExclude must be a list of nonempty name patterns")
+    return exclude
+
+
+def _pr_policy_included(record, exclude):
+    """Apply the same enabled-policy and name filters in PR status reports."""
+    config = record.get('configuration')
+    if not isinstance(config, dict):
+        raise ValueError('Missing or invalid PR policy configuration')
+    if config.get('isEnabled') is False or config.get('isDeleted'):
+        return False
+    settings = config.get('settings') or {}
+    kind = config.get('type') or {}
+    if not isinstance(settings, dict) or not isinstance(kind, dict):
+        raise ValueError('Invalid PR policy settings or type')
+    genre, status_name = settings.get('statusGenre') or '', settings.get('statusName') or ''
+    display, type_name = settings.get('displayName') or '', kind.get('displayName') or ''
+    if not all(isinstance(value, str) for value in (genre, status_name, display, type_name)):
+        raise ValueError('Invalid PR policy name')
+    names = [display or '/'.join(filter(None, (genre, status_name))), status_name, type_name]
+    return not any(fnmatch.fnmatchcase(value.casefold(), pattern.casefold())
+                   for value in names if value for pattern in exclude)
 
 
 def _pr_policy_run_url(org, project, record, exclude):
     """Return an outstanding policy's Azure Pipelines run link, if it has a run."""
     if record.get('status') not in ('queued', 'running', 'rejected', 'broken'):
         return None
-    config = record.get('configuration') or {}
-    if config.get('isEnabled') is False or config.get('isDeleted'):
-        return None
     build_id = (record.get('context') or {}).get('buildId')
-    if not build_id:
-        return None
-    settings = config.get('settings') or {}
-    status_name = settings.get('statusName')
-    name = settings.get('displayName') or '/'.join(
-        value for value in (settings.get('statusGenre'), status_name) if value)
-    names = [name, status_name or '', (config.get('type') or {}).get('displayName', '')]
-    if any(fnmatch.fnmatchcase(value.casefold(), pattern.casefold())
-           for value in names if value for pattern in exclude):
+    if not build_id or not _pr_policy_included(record, exclude):
         return None
     return f'https://dev.azure.com/{org}/{project}/_build/results?buildId={build_id}'
+
+
+def _authenticated_ado_user(org_url):
+    response = _ado_request('GET', f'{org_url}/_apis/connectionData?connectOptions=0&lastChangeId=-1&lastChangeId64=-1')
+    user = response.get('authenticatedUser') if isinstance(response, dict) else None
+    creator = user.get('id') if isinstance(user, dict) else None
+    if not isinstance(creator, str) or not creator.strip() or creator == '00000000-0000-0000-0000-000000000000':
+        raise ValueError('Could not identify the authenticated Azure DevOps user')
+    return creator
+
+
+def _pr_list_entry(project_url, record, creator):
+    pr_id = record['pullRequestId']
+    try:
+        repo = record['repository']['name']
+        project_id = record['repository']['project']['id']
+        title, draft = record['title'], record['isDraft']
+        source, target = record['sourceRefName'], record['targetRefName']
+        author = record['createdBy']['id']
+    except (KeyError, TypeError) as error:
+        raise ValueError(f'Incomplete metadata for PR {pr_id}') from error
+    if (not isinstance(pr_id, int) or pr_id < 1 or not isinstance(draft, bool)
+            or not all(isinstance(value, str) and value.strip()
+                       for value in (repo, project_id, title, source, target, author))):
+        raise ValueError(f'Invalid metadata for PR {pr_id}')
+    if record.get('status') != 'active' or creator.casefold() != author.casefold():
+        raise ValueError(f'PR {pr_id} did not match the active-author query')
+    return project_id, {
+        'id': pr_id, 'repository': repo, 'title': title, 'draft': draft,
+        'source': source, 'target': target,
+        'url': f'{project_url}/_git/{urllib.parse.quote(repo, safe="")}/pullrequest/{pr_id}',
+    }
+
+
+def _pr_policy_summary(org, project_id, pr_id, exclude):
+    counts = Counter()
+    for record in _fetch_pr_policy_evaluations(org, project_id, pr_id):
+        if _pr_policy_included(record, exclude):
+            status = record.get('status')
+            if not isinstance(status, str) or not status.strip():
+                raise ValueError('Missing policy status')
+            if status != 'notApplicable':
+                counts[status] += 1
+    return dict(sorted(counts.items()))
+
+
+def _discover_authored_prs(org, project):
+    org_url = f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}'
+    project_url = f'{org_url}/{urllib.parse.quote(project, safe="")}'
+    creator = _authenticated_ado_user(org_url)
+    records = _ado_list_pages(f'{project_url}/_apis/git/pullrequests', {
+        'searchCriteria.creatorId': creator, 'searchCriteria.status': 'active', 'api-version': ADO_API_VERSION,
+    }, 'pullRequestId')
+    return [_pr_list_entry(project_url, record, creator) for record in records]
+
+
+def cmd_pr_list(args):
+    """List all active PRs by the authenticated user in one Azure DevOps project."""
+    import pipelines  # pylint: disable=import-outside-toplevel
+    try:
+        org, project = pipelines.project(args, sys.modules[__name__])
+        exclude = _pr_policy_exclusions()
+        entries = _discover_authored_prs(org, project)
+    except (OSError, ValueError) as error:
+        emit_error(f'Incomplete PR discovery: {error}')
+        return 1
+
+    result = 0
+    for project_id, entry in entries:
+        try:
+            entry['policies'] = _pr_policy_summary(org, project_id, entry['id'], exclude)
+        except (OSError, ValueError) as error:
+            emit_error(f"PR {entry['id']} policy summary unavailable: {error}")
+            entry['policies'] = None
+            result = 1
+    if args.json:
+        print(json.dumps([entry for _, entry in entries], indent=2))
+    elif not entries:
+        print('No active PRs authored by the authenticated user.')
+    else:
+        for _, entry in entries:
+            state = 'draft' if entry['draft'] else 'active'
+            policies = entry['policies']
+            summary = 'unavailable' if policies is None else (
+                ', '.join(f'{status}={count}' for status, count in policies.items()) or 'no evaluations')
+            print(f"{entry['repository']} PR {entry['id']} [{state}] {entry['title']} - "
+                  f"{entry['url']} | policies: {summary}")
+    return result
 
 
 def cmd_pr_policy(args):
@@ -2838,13 +2961,7 @@ def cmd_pr_policy(args):
         emit_error(f"Failed to fetch project details for PR !{pr_id}")
         return 1
     try:
-        pr_config = load_config().get('pr', {})
-        if not isinstance(pr_config, dict):
-            raise ValueError("pr configuration must be an object")
-        exclude = pr_config.get('policyExclude', [])
-        if (not isinstance(exclude, list)
-                or not all(isinstance(item, str) and item.strip() for item in exclude)):
-            raise ValueError("pr.policyExclude must be a list of nonempty name patterns")
+        exclude = _pr_policy_exclusions()
         links = []
         for record in _fetch_pr_policy_evaluations(org, project_id, pr_id):
             link = _pr_policy_run_url(org, project, record, exclude)
@@ -3728,6 +3845,7 @@ def main():
             '  dev repo status               Show which tracked repositories exist here\n'
             '  dev repo old --days 30        List stale user branches (add --delete to prune)\n'
             '  dev pr create -t "Title"      Open a draft PR from the current branch\n'
+            '  dev pr list                   List your active PRs in an Azure DevOps project\n'
             '  dev pr diff --id 12345        Show a PR diff by id\n'
             '  dev diff --review-file review.json  Open isolated VS Code diffs\n'
             '  dev pr comments --active      List only unresolved PR threads\n'
@@ -3804,6 +3922,11 @@ def main():
     # pr subcommand
     pr_parser = subparsers.add_parser('pr', help='Pull request operations')
     pr_sub = pr_parser.add_subparsers(dest='pr_command')
+
+    pr_list_p = pr_sub.add_parser('list', help='List your active PRs across an Azure DevOps project')
+    pr_list_p.add_argument('--project', metavar='ORG/PROJECT',
+                           help="ADO project (default: this repository's origin, else the only configured one)")
+    pr_list_p.add_argument('--json', action='store_true', help='Print JSON')
 
     pr_create_p = pr_sub.add_parser('create', help='Create a PR (draft by default) from the current branch')
     pr_create_p.add_argument('--title', '-t', help='PR title (defaults to last commit message)')
@@ -3978,6 +4101,7 @@ def main():
     elif args.command == 'pr':
         cmd_map = {
             'create': cmd_pr_create,
+            'list': cmd_pr_list,
             'stack': cmd_pr_stack,
             'desc': cmd_pr_desc,
             'diff': cmd_pr_diff,
