@@ -243,7 +243,9 @@ Her display name ("Title - Name"), model, and reasoning effort come from the
 agent file's front matter (`name`, `model`, `reasoning-effort`), found in
 Copilot's order: `~/.copilot/agents`, the default profile, then the workspace.
 Both fields are required text. Optional `"scheduled": true` marks a member whose
-app session must keep an active automation, such as a recurring check:
+app session must keep an active automation, such as a recurring check, and
+optional `"onCall": true` a member who waits for someone between messages, such
+as a remote relay:
 
 ```jsonc
 "ai": {
@@ -305,8 +307,10 @@ sees only this machine's sessions, counts waiting on async shells or background
 agents between turns as idle, and ends a turn the file never closed at the
 file's last write. With `workLists` configured, each line also shows whether
 the member owns an active entry (`job yes` or `job no`, from the `- owner:`
-fields `dev work check` enforces), and a last line names the members idle now
-with no job, leaving out `scheduled` members, who wait for their automation.
+fields `dev work check` enforces, or `job ?` when a list could not be read, which
+a `job ?` line names), and a last line names the members idle in turn history
+with no job, to confirm live with `ai team check`. It leaves out `scheduled` and
+`onCall` members, who wait for their automation or for someone.
 
 ### AI profiles
 

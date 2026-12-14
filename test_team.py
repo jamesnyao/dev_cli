@@ -35,10 +35,10 @@ class TestTeam(unittest.TestCase):
 
     def test_roster_needs_exactly_the_text_member_fields(self):
         for spec in ({'contextTier': 'default'}, {**ALEX, 'model': 'x'}, {**ALEX, 'kickoff': ''},
-                     {**ALEX, 'kickoff': 5}, {**ALEX, 'scheduled': 'yes'}):
+                     {**ALEX, 'kickoff': 5}, {**ALEX, 'scheduled': 'yes'}, {**ALEX, 'onCall': 1}):
             with self.subTest(spec=spec), self.assertRaisesRegex(ValueError, 'ai.team must map'):
                 ai.provider_name({'ai': {'team': {'alex': spec}}})
-        self.assertEqual(ai.provider_name({'ai': {'team': {**ROSTER, 'sam': {**SAM, 'scheduled': True}}}}),
+        self.assertEqual(ai.provider_name({'ai': {'team': {'alex': {**ALEX, 'onCall': True}, 'sam': {**SAM, 'scheduled': True}}}}),
                          'ghcopilot')
 
     def test_every_member_needs_an_agent_file(self):
@@ -200,9 +200,10 @@ class TestTeamStats(unittest.TestCase):
         self.assertTrue(lines['sam'].endswith('job yes'))
         self.assertEqual(lines['idle'], 'idle in turn history with no job in flight '
                          '(confirm live with ai team check): alex')
-        # A scheduled member, such as one woken by her automation, is never flagged.
-        scheduled = {**self.TEAM, 'alex': {**self.TEAM['alex'], 'scheduled': True}}
-        self.assertNotIn('idle', self.lines({'sam': ['some-job']}, scheduled))
+        # A scheduled member, woken by her automation, or an on-call one, waiting for someone, is never flagged.
+        for flag in ('scheduled', 'onCall'):
+            exempt = {**self.TEAM, 'alex': {**self.TEAM['alex'], flag: True}}
+            self.assertNotIn('idle', self.lines({'sam': ['some-job']}, exempt))
         # With a work list unread, a member without a known job may own one there: unknown, not flagged.
         lines = self.lines({'sam': ['some-job']}, unread=['ledger.txt'])
         self.assertTrue(lines['alex'].endswith('idle now 50m job ?'))

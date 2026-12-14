@@ -10,23 +10,26 @@ import re
 import app_bridge
 
 MEMBER_FIELDS = ('contextTier', 'kickoff')
+MEMBER_FLAGS = ('scheduled', 'onCall')
 IDLE_GAP = timedelta(minutes=10)
 
 
 def _valid(spec):
-    return (isinstance(spec, dict) and set(MEMBER_FIELDS) <= set(spec) <= {*MEMBER_FIELDS, 'scheduled'}
+    return (isinstance(spec, dict) and set(MEMBER_FIELDS) <= set(spec) <= {*MEMBER_FIELDS, *MEMBER_FLAGS}
             and all(isinstance(spec[field], str) and spec[field] for field in MEMBER_FIELDS)
-            and isinstance(spec.get('scheduled', False), bool))
+            and all(isinstance(spec.get(flag, False), bool) for flag in MEMBER_FLAGS))
 
 
 def roster(options):
     """Return ai.team, a map of agent ID to launch spec, after checking each spec's fields.
 
     `scheduled: true` marks a member whose app session must keep an active automation, such as a recurring check.
+    `onCall: true` marks a member who waits for someone between messages, such as a remote relay. Stats never flags
+    either kind idle without a job.
     """
     if not isinstance(options, dict) or not all(_valid(spec) for spec in options.values()):
         raise ValueError(f"ai.team must map agent IDs to objects with the text fields {', '.join(MEMBER_FIELDS)} "
-                         "and an optional true or false scheduled.")
+                         f"and optional true or false {' and '.join(MEMBER_FLAGS)}.")
     return options
 
 
@@ -278,7 +281,7 @@ def stats(team, root, since=None, now=None, owners=None, unread=()):
         idle_now = _minutes(gaps[-1]) if gaps[-1] >= timedelta(minutes=1) else '-'
         job = None if owners is None else 'yes' if owners.get(team[member]['name'].casefold()) else (
             '?' if unread else 'no')
-        if job == 'no' and idle_now != '-' and not team[member].get('scheduled'):
+        if job == 'no' and idle_now != '-' and not any(team[member].get(flag) for flag in MEMBER_FLAGS):
             idle_without_job.append(member)
         print(f"{member:<8} busy {_minutes(busy):>6}  idle {_minutes(window - busy):>6}  "
               f"{busy / window * 100 if window else 0:3.0f}%  longest idle {_minutes(max(gaps)):>6}  "
