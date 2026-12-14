@@ -74,7 +74,7 @@ def _log_ids(dev, endpoint, step):
     if not matches:
         raise ValueError(f'No timeline record named {step!r}')
     if len(matches) > 1:
-        raise ValueError(f'Multiple timeline records named {step!r}; omit --step to read every log')
+        raise ValueError(f'Multiple timeline records named {step!r}; use --log-id or omit --step to read every log')
     log_id = _log_id(matches[0])
     if not _valid_log_id(log_id):
         raise ValueError(f'No log available for timeline record {step!r}')
@@ -82,7 +82,12 @@ def _log_ids(dev, endpoint, step):
 
 
 def _log(args, dev, endpoint):
-    ids = _log_ids(dev, endpoint, args.step)
+    if args.log_id is not None:
+        if not _valid_log_id(args.log_id):
+            raise ValueError('--log-id must be a positive integer')
+        ids = [args.log_id]
+    else:
+        ids = _log_ids(dev, endpoint, args.step)
     for log_id in ids:
         try:
             contents = _get(dev, f'{endpoint}/logs/{log_id}', text=True).replace('\r\n', '\n')
@@ -102,7 +107,9 @@ def main(arguments, dev):
     show = actions.add_parser('show', help='Read build status, result, and failed timeline records')
     show.add_argument('--json', action='store_true', help='Print JSON')
     log = actions.add_parser('log', help='Print build logs')
-    log.add_argument('--step', help='Print only the log for this unique timeline record name')
+    selector = log.add_mutually_exclusive_group()
+    selector.add_argument('--step', help='Print only the log for this unique timeline record name')
+    selector.add_argument('--log-id', type=int, metavar='ID', help='Print only the log with this ID')
     for action in (show, log):
         action.add_argument('build', type=int, metavar='BUILD_ID', help='Build (run) ID')
         action.add_argument('--project', metavar='ORG/PROJECT',

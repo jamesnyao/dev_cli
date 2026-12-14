@@ -72,6 +72,19 @@ class TestBuildCommands(unittest.TestCase):
             call('GET', ENDPOINT + '/logs/10' + QUERY, text=True),
         ])
 
+    def test_known_log_id_reads_one_log_without_a_timeline_or_log_listing(self):
+        self.request.return_value = 'selected log\n'
+        self.assertEqual(self.run_command('log', '701', '--log-id', '10'), (0, 'selected log\n'))
+        self.request.assert_called_once_with('GET', ENDPOINT + '/logs/10' + QUERY, text=True)
+
+    def test_log_id_must_be_positive_and_mutually_exclusive_with_step(self):
+        self.assertEqual(self.run_command('log', '701', '--log-id', '0'), (1, ''))
+        self.assertIn('--log-id must be a positive integer', self.cli.emit_error.call_args.args[0])
+        with patch('sys.stderr', new_callable=StringIO) as errors, self.assertRaises(SystemExit):
+            self.run_command('log', '701', '--log-id', '10', '--step', 'Execute tests')
+        self.assertIn('not allowed with argument --log-id', errors.getvalue())
+        self.request.assert_not_called()
+
     def test_missing_ambiguous_or_logless_step_does_not_guess_a_log(self):
         for label, records, diagnostic in (
                 ('missing', [PASSED], 'No timeline record'),

@@ -599,19 +599,36 @@ line, and the exit status is 1 when there are any:
 | `ORPHAN` | With `--orphans`, a `work` WIP has no list entry |
 | `COVERAGE` | A `work` WIP that says it was handed to someone for the final look ("Handed to <name> for her final look") has every check cell in its `## Review coverage` (or `###`) table start with `Pass` or `N/A` |
 
+## Remote repository files
+
+```text
+dev ado file REPO PATH [--ref REF] [--project ORG/PROJECT] [--json]
+```
+
+Read text from Azure Repos without a checkout. `PATH` uses Git-style forward
+slashes. `REF` can be a branch (`main` or `refs/heads/main`), a `refs/tags/`
+name, or a full commit SHA. The default is the remote repository's default
+branch. Use `--project` when reading from outside the project's checkout or
+when multiple ADO projects are configured.
+
+`--json` prints Git Item metadata, including the resolved `commitId`, without
+requesting content. This also works for directories and binary items. Text
+output is not a binary download or a directory listing. Unavailable content
+or a ref mismatch returns nonzero without printing a file.
+
 ## Build inspection
 
 ```text
 dev build show <build-id> [--json] [--project ORG/PROJECT]
-dev build log <build-id> [--step "Step name"] [--project ORG/PROJECT]
+dev build log <build-id> [--step "Step name" | --log-id ID] [--project ORG/PROJECT]
 ```
 
 `show` reads status, result, source revision, and failed timeline records.
 Before a build starts, its timeline is unavailable (`failures: null` in JSON).
 `log` prints all available logs in log-ID order, or only the log for a unique
-case-insensitive timeline name. Missing or ambiguous steps and failed reads
-return nonzero. If a log read fails midway through a build, previously
-printed logs remain on stdout and stderr identifies the incomplete read.
+case-insensitive timeline name or known log ID. Missing or ambiguous steps
+and failed reads return nonzero. If a log read fails midway through a build,
+previously printed logs remain on stdout and stderr identifies the failure.
 
 Both commands are read-only. Project selection follows `dev pipeline`:
 explicit `--project`, the current ADO remote, or the only configured project.

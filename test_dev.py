@@ -3457,6 +3457,100 @@ class TestCmdPrDiff(unittest.TestCase):
         self.assertIn('origin/main...origin/feat', ' '.join(diff_call[-1][0][0]))
 
 
+class TestCmdAdoFile(unittest.TestCase):
+
+    def setUp(self):
+        self.request = self.enterContext(patch('dev._ado_request'))
+        self.output = self.enterContext(patch('sys.stdout', new_callable=StringIO))
+        self.errors = self.enterContext(patch('sys.stderr', new_callable=StringIO))
+        self.commit = 'a' * 40
+        self.item = {'path': '/folder/a & b.txt', 'commitId': self.commit, 'gitObjectType': 'blob',
+                     'content': 'first\r\nsecond'}
+        self.request.return_value = self.item
+
+    def read(self, **options):
+        return dev.cmd_ado_file(argparse.Namespace(**({
+            'repository': 'A repo', 'path': 'folder/a & b.txt', 'project': 'contoso/Team Project',
+            'ref': None, 'json': False,
+        } | options)))
+
+    def query(self):
+        method, url = self.request.call_args.args
+        self.assertEqual(method, 'GET')
+        parsed = urlsplit(url)
+        self.assertEqual(parsed.path, '/contoso/Team%20Project/_apis/git/repositories/A%20repo/items')
+        return parse_qs(parsed.query)
+
+    def test_reads_text_without_checkout_using_the_remote_default_when_ref_omitted(self):
+        with patch('dev.subprocess.run') as subprocess_run:
+            self.assertEqual(self.read(), 0)
+        subprocess_run.assert_not_called()
+        self.assertEqual(self.output.getvalue(), 'first\nsecond')
+        self.assertEqual(self.query(), {
+            'path': ['/folder/a & b.txt'], '$format': ['json'], 'api-version': ['7.1'],
+            'includeContent': ['true'], 'includeContentMetadata': ['true'],
+        })
+
+    def test_encodes_branches_tags_and_full_commit_refs_with_the_right_version_type(self):
+        for label, ref, version, kind in (
+                ('short branch', 'user/a&b', 'user/a&b', 'branch'),
+                ('full branch', 'refs/heads/main', 'main', 'branch'),
+                ('tag', 'refs/tags/v1.0', 'v1.0', 'tag'),
+                ('commit', self.commit.upper(), self.commit.upper(), 'commit')):
+            with self.subTest(label=label):
+                self.assertEqual(self.read(ref=ref), 0)
+                query = self.query()
+                self.assertEqual(query['versionDescriptor.version'], [version])
+                self.assertEqual(query['versionDescriptor.versionType'], [kind])
+
+    def test_json_reads_directory_metadata_without_requesting_content(self):
+        item = {'path': '/folder', 'commitId': self.commit, 'gitObjectType': 'tree', 'isFolder': True}
+        self.request.return_value = item
+        self.assertEqual(self.read(path='/folder/', json=True), 0)
+        self.assertEqual(json.loads(self.output.getvalue()), item)
+        self.assertEqual(self.query(), {'path': ['/folder'], '$format': ['json'], 'api-version': ['7.1']})
+
+    def test_empty_text_file_succeeds_without_added_output(self):
+        self.request.return_value = dict(self.item, content='')
+        self.assertEqual(self.read(), 0)
+        self.assertEqual(self.output.getvalue(), '')
+        self.assertEqual(self.errors.getvalue(), '')
+
+    def test_unavailable_or_wrong_file_never_prints_contents(self):
+        for label, item, diagnostic in (
+                ('wrong commit', dict(self.item, commitId='b' * 40), 'did not match the requested commit'),
+                ('wrong path', dict(self.item, path='/other.txt'), 'Invalid Git Item response'),
+                ('no text', dict(self.item, content=None), 'has no text content'),
+                ('directory', dict(self.item, isFolder=True), 'Item is a directory'),
+                ('binary', dict(self.item, contentMetadata={'isBinary': True}), 'Item is binary')):
+            with self.subTest(label=label):
+                self.request.return_value = item
+                self.assertEqual(self.read(ref=self.commit), 1)
+                self.assertEqual(self.output.getvalue(), '')
+                self.assertIn(diagnostic, self.errors.getvalue())
+                self.errors.seek(0)
+                self.errors.truncate()
+        self.request.side_effect = TimeoutError('read timed out')
+        self.assertEqual(self.read(), 1)
+        self.assertEqual(self.output.getvalue(), '')
+        self.assertIn('read timed out', self.errors.getvalue())
+
+    def test_unsupported_explicit_ref_fails_before_making_a_request(self):
+        self.assertEqual(self.read(ref='refs/heads/'), 1)
+        self.assertIn('--ref must name a branch', self.errors.getvalue())
+        self.request.assert_not_called()
+
+    def test_ado_file_dispatches_repo_path_and_options(self):
+        with patch('sys.argv', ['dev', 'ado', 'file', 'repo', '/item', '--ref', 'main',
+                               '--project', 'contoso/Project', '--json']), \
+                patch('dev.trust_claude_workspace'), patch('dev.get_base_path', return_value='.'), \
+                patch('dev.cmd_ado_file', return_value=7) as dispatch:
+            self.assertEqual(dev.main(), 7)
+        args = dispatch.call_args.args[0]
+        self.assertEqual((args.repository, args.path, args.ref, args.project, args.json),
+                         ('repo', '/item', 'main', 'contoso/Project', True))
+
+
 class TestCmdPrPolicy(unittest.TestCase):
 
     def setUp(self):
