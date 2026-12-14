@@ -116,8 +116,8 @@ def check_ledger(report, path):
 
 
 def _unreviewed_coverage(text):
-    """Whether the WIP's Review coverage table has a check cell (any column after the box) that does not start with
-    Pass or N/A."""
+    """Whether the WIP's Review coverage table is missing, has no rows, has a row narrower or wider than its header,
+    or has a check cell (any column after the box) that does not start with Pass or N/A."""
     heading = COVERAGE_HEADING.search(text)
     rows = []
     for line in text[heading.end():].splitlines() if heading else []:
@@ -125,8 +125,11 @@ def _unreviewed_coverage(text):
             break
         if line.startswith('|'):
             rows.append([cell.strip().lstrip('*_` ').casefold() for cell in line.strip().strip('|').split('|')])
-    return any(not cell.startswith(('pass', 'n/a')) for cells in rows[1:] if not all(set(cell) <= set('-: ')
-               for cell in cells) for cell in cells[1:])
+    body = [cells for cells in rows[1:] if not all(set(cell) <= set('-: ') for cell in cells)]
+    if not body:
+        return True
+    return any(len(cells) != len(rows[0]) or any(not cell.startswith(('pass', 'n/a')) for cell in cells[1:])
+               for cells in body)
 
 
 def check_wip(report, path):
@@ -136,7 +139,8 @@ def check_wip(report, path):
     text = path.read_text(encoding='utf-8-sig', errors='replace')
     if HANDED_OFF.search(text) and _unreviewed_coverage(text):
         report.add(path, 0, 'COVERAGE',
-                   'handed off for the final look with Review coverage cells that are not Pass or N/A')
+                   'handed off for the final look, but Review coverage is missing, short a cell, '
+                   'or not all Pass or N/A')
     sections = re.split(r'^## ', text, flags=re.MULTILINE)[1:]
     if not sections or not sections[0].startswith('Design and goals'):
         report.add(path, 0, 'OPENING', 'the first section must be "## Design and goals"')

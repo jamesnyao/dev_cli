@@ -131,6 +131,13 @@ class TestWorkCheck(unittest.TestCase):
             with self.subTest(cell=cell, handoff=handoff):
                 wip.write_text(WIP + coverage.format(cell=cell, handoff=handoff), encoding='utf-8')
                 self.assertEqual(rules(work_check.check(lists)), expected)
+        # A missing table, a header with no rows, or a row short of a cell is not reviewed either.
+        short = coverage.format(cell='Pass', handoff=handed).replace('| Fetch | Pass | Pass |', '| Fetch | Pass |')
+        for text in (WIP + '\n## Tracking\n\n' + handed, WIP + coverage.split('| Fetch')[0] + '\n' + handed,
+                     WIP + short):
+            with self.subTest(text=text[-80:]):
+                wip.write_text(text, encoding='utf-8')
+                self.assertEqual(rules(work_check.check(lists)), ['COVERAGE'])
 
     def test_main_reads_configured_lists_and_exits_1_on_findings(self):
         options = {'$WORK_ROOT/work.txt': 'work', '$WORK_ROOT/missing.txt': 'ledger'}
