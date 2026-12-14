@@ -27,6 +27,7 @@ import urllib.request
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 
 import ai
@@ -3283,6 +3284,14 @@ def _find_local_repo_path(org, project, repo):
     return None
 
 
+def _read_pr_git(repo_path, *cmd_args):
+    """Return the status and stripped stdout of a no-pager Git read for PR commands."""
+    result = subprocess.run(
+        ['git', '--no-pager', '-C', repo_path] + list(cmd_args),
+        capture_output=True, text=True)
+    return result.returncode, result.stdout.strip()
+
+
 def _resolve_pr_context(args):
     """Resolve repo path, branch, ADO remote, and find existing PR.
 
@@ -3323,12 +3332,7 @@ def _resolve_pr_context(args):
         return None
 
     repo_path = args.repo or '.'
-
-    def git(*cmd_args):
-        result = subprocess.run(
-            ['git', '--no-pager', '-C', repo_path] + list(cmd_args),
-            capture_output=True, text=True)
-        return result.returncode, result.stdout.strip()
+    git = partial(_read_pr_git, repo_path)
 
     branch = args.branch
     if not branch:
@@ -3632,12 +3636,6 @@ def cmd_pr_diff(args):
     if git_fn is None and not getattr(args, 'repo', None):
         repo_path = _find_local_repo_path(org, project, repo) or repo_path
 
-    def git(*cmd_args):
-        result = subprocess.run(
-            ['git', '--no-pager', '-C', repo_path] + list(cmd_args),
-            capture_output=True, text=True)
-        return result.returncode, result.stdout.strip()
-
     # Determine target branch from PR API or fall back to default
     target = None
     if pr_id:
@@ -3647,7 +3645,7 @@ def cmd_pr_diff(args):
             target = pr_data.get('targetRefName', '').replace('refs/heads/', '')
 
     if not target:
-        rc, default_branch = git('rev-parse', '--abbrev-ref', 'origin/HEAD')
+        rc, default_branch = _read_pr_git(repo_path, 'rev-parse', '--abbrev-ref', 'origin/HEAD')
         if rc != 0 or not default_branch:
             default_branch = 'origin/master'
         target = default_branch.replace('origin/', '', 1)

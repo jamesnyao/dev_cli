@@ -3375,6 +3375,15 @@ class TestCheckStaleBranchConfiguredDefault(unittest.TestCase):
 
 class TestCmdPrDiff(unittest.TestCase):
 
+    def test_pr_git_read_preserves_status_and_strips_only_stdout(self):
+        response = subprocess.CompletedProcess([], 3, ' origin/main\n', 'not stdout')
+        with patch('dev.subprocess.run', return_value=response) as run:
+            result = dev._read_pr_git('working repo', 'rev-parse', '--abbrev-ref', 'origin/HEAD')
+        self.assertEqual(result, (3, 'origin/main'))
+        run.assert_called_once_with(
+            ['git', '--no-pager', '-C', 'working repo', 'rev-parse', '--abbrev-ref', 'origin/HEAD'],
+            capture_output=True, text=True)
+
     def _make_args(self, **kwargs):
         defaults = dict(repo=None, branch=None, id=None, diff_args=[])
         defaults.update(kwargs)
