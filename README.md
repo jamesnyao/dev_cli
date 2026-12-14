@@ -263,6 +263,7 @@ ai team stats [--since 2h|<time>]  # busy and idle time per member, from session
 ai team ack <member>               # record that she read and confirmed her current agent file
 ai team check --repair [--escalate <member>]   # also restart what is down (see below)
 ai team watchdog install|uninstall|status [--escalate <member>]
+ai team presence <member> [--via <member>] [--idle 30] [--switch | --away]
 ```
 
 `ai team specs` prints the combined spec (`-` for an unpinned
@@ -314,10 +315,12 @@ name, and reports drift when the row is missing or its Name, Title, or Session
 cell disagrees with her agent file's name, title, or session name.
 
 `ai team check --repair` also restarts what a scheduled run can see is down.
-When the app does not answer, it starts `github` detached, minimized, and
-without focus, and stops there. A member whose session is offline or whose
-state is unknown gets `github session resume`; a member whose last turn was
-interrupted and who sits idle gets a wake message. Each happens at most once
+It repairs only while the team ledger's `State:` line says `running`, so an EOD
+or a deliberate stop is never undone. When the app does not answer on two runs
+in a row, it starts `github` detached, minimized, and without focus, and stops
+there. A member whose session is offline gets `github session resume`; a member
+whose last turn was interrupted for a recorded reason other than a user's Stop,
+and who sits idle, gets a wake message. Each happens at most once
 per 30 minutes per member; after two wakes that did not take, `--escalate`'s
 member gets one message naming her. It also checks that `az` can mint an Azure
 DevOps token and that `gh` is signed in, logging a failing credential at most
@@ -328,6 +331,15 @@ appended to `~/.dev_temp/dev_cli/team-watchdog/repairs.log`, and every
 install` registers a Windows scheduled task, run windowless through `pythonw`
 every 10 minutes and at logon, that runs `ai team check --repair`;
 `uninstall` removes it and `status` shows it.
+
+`ai team presence lenora --via cloud` reports whether James is present: his
+newest message in her session and the `--via` sessions is a `user.message`
+with no `source` (teammates' messages carry `agent-...`, automation wakes
+`system`, and the watchdog's wakes are skipped). Older than `--idle` minutes
+means away. It changes nothing unless asked: `--switch` sets her session to
+autopilot once he is idle and back to interactive once he writes after that,
+and `--away` sets autopilot now, after he says he is away, holding it until he
+writes again. Each mode change is logged with the repairs.
 
 `ai team stats [--since 2h | --since 2026-01-31T09:00]` reports, per member and
 for the team, busy and idle time, utilization, the longest idle gap, the number

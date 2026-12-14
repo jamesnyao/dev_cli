@@ -126,17 +126,17 @@ class TestAppBridge(unittest.TestCase):
         with closing(sqlite3.connect(database)) as connection, connection:
             connection.executescript(
                 'CREATE TABLE sessions (id, agent, model, reasoning_effort, context_tier, mode, auto_approve,'
-                ' remote_control_enabled, is_running);'
+                ' remote_control_enabled, interruption_reason, is_running);'
                 'CREATE TABLE session_automations (session_id, interval, every_minutes, schedule_hour,'
                 ' schedule_minute, schedule_day, cron_expression, paused_at, updated_at);'
-                "INSERT INTO sessions VALUES ('s1', 'sam', 'm', 'high', 'default', 'interactive', 1, 1, 0),"
-                " ('s2', 'x', 'm', 'low', 'default', 'autopilot', 0, 0, 1);"
+                "INSERT INTO sessions VALUES ('s1', 'sam', 'm', 'high', 'default', 'interactive', 1, 1, NULL, 0),"
+                " ('s2', 'x', 'm', 'low', 'default', 'autopilot', 0, 0, NULL, 1);"
                 "INSERT INTO session_automations VALUES ('s1', 'minutes', 5, 9, 0, 1, NULL, NULL, '1'),"
                 " ('s1', 'weekly', NULL, 9, 30, 1, NULL, 'now', '2');")
         self.assertEqual(app_bridge.settings(['s1', 'gone'], database), {'s1': {
             'agent': 'sam', 'model': 'm', 'reasoning_effort': 'high', 'context_tier': 'default', 'mode': 'interactive',
             'auto_approve': 1,
-            'remote_control_enabled': 1, 'schedules': ['every 5m', 'weekly mon 09:30 paused']}})
+            'remote_control_enabled': 1, 'interruption_reason': None, 'schedules': ['every 5m', 'weekly mon 09:30 paused']}})
         self.assertEqual(app_bridge.settings(['s1'], database.with_name('missing.db')), {})
         database.with_name('torn.db').write_bytes(b'not a database')
         with self.assertRaisesRegex(ValueError, 'Could not read app settings'):

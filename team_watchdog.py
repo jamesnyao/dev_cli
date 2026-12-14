@@ -1,10 +1,11 @@
 """The team watchdog: `ai team check --repair` restarts what a scheduled run can see is down, and `ai team watchdog`
 keeps that run in Windows Task Scheduler. Each repair is logged where `ai team check` reports it.
 
-A scheduled run sees three failures: the app is not running, a member's session is offline or its state unknown, and
-a member whose last turn was interrupted sitting idle. A failed turn is not visible from the app's command line, so
-the team's scheduled checks own that case. It also confirms the credentials unattended work needs: an ADO token from
-`az`, and `gh`'s sign-in.
+A scheduled run sees three failures: the app is not running, a member's session is offline, and a member whose last
+turn was interrupted, by anything but a user's Stop, sitting idle. It repairs only while the team ledger says
+`State: running`, so an EOD or a deliberate stop is never undone. A failed turn is not visible from the app's command
+line, so the team's scheduled checks own that case. It also confirms the credentials unattended work needs: an ADO
+token from `az`, and `gh`'s sign-in.
 """
 
 from datetime import datetime, timedelta
@@ -59,6 +60,42 @@ def recent(now):
     return found
 
 
+USER_STOP = ('user', 'stop', 'cancel', 'abort')
+
+
+def running(work_lists, expand):
+    """Whether the team ledger's `State:` line, near its top, says running; no ledger or no such line means no."""
+    for path, kind in (work_lists or {}).items() if isinstance(work_lists, dict) else []:
+        if kind != 'ledger':
+            continue
+        try:
+            lines = Path(expand(path)).read_text(encoding='utf-8-sig').splitlines()[:10]
+        except OSError:
+            return False
+        state = next((line.partition(':')[2].strip() for line in lines if line.startswith('State:')), '')
+        return state.split()[:1] == ['running']
+    return False
+
+
+def app_down(github, now):
+    """After the app's session list failed: start the app on the second failure in a row, since one failure can be
+    a busy app timing out."""
+    state = _load()
+    failures = state.get('appFailures', 0) + 1 if isinstance(state.get('appFailures'), int) else 1
+    state['appFailures'] = 0 if failures >= 2 else failures
+    _save(state)
+    if failures >= 2:
+        launch_app(github, now)
+    else:
+        print('app did not answer; it is started if it still does not on the next run')
+
+
+def app_up():
+    state = _load()
+    if state.pop('appFailures', None) is not None:
+        _save(state)
+
+
 def launch_app(github, now):
     """Start the app detached, minimized and without taking focus."""
     if WINDOWS:
@@ -86,6 +123,12 @@ def _load():
     return state if isinstance(state, dict) else {}
 
 
+def _save(state):
+    folder = state_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / 'state.json').write_text(json.dumps(state, indent=2), encoding='utf-8')
+
+
 def _due(entry, key, now):
     try:
         return not entry.get(key) or now - datetime.fromisoformat(entry[key]) >= GAP
@@ -94,7 +137,8 @@ def _due(entry, key, now):
 
 
 def repair(github, primaries, escalate, now):
-    """Resume each member's offline or unknown session, and wake an interrupted idle one, each at most once per GAP.
+    """Resume each member's offline session, and wake an interrupted idle one whose recorded interruption reason is
+    not a user's Stop (a missing reason is never woken), each at most once per GAP.
     After WAKE_LIMIT wakes that did not take, message the `escalate` member's session once. Returns how many members
     still need attention. `primaries` maps each member to her session's row, with its `status`."""
     state, attention = _load(), 0
@@ -103,7 +147,7 @@ def repair(github, primaries, escalate, now):
         activity = (status.get('activity') or {}).get('status')
         entry = state.get(member) if isinstance(state.get(member), dict) else {}
         entry = entry if entry.get('session') == row['id'] else {'session': row['id']}
-        if activity in ('offline', 'unknown'):
+        if activity == 'offline':
             attention += 1
             if _due(entry, 'resumeAt', now):
                 done = app_bridge.resume(github, row['id']).returncode == 0
@@ -111,7 +155,9 @@ def repair(github, primaries, escalate, now):
                 entry['resumeAt'] = now.isoformat()
             state[member] = entry
             continue
-        if not (status.get('was_interrupted') and activity == 'idle'):
+        reason = str(row.get('interruption_reason') or '').casefold()
+        if not (status.get('was_interrupted') and activity == 'idle' and reason
+                and not any(word in reason for word in USER_STOP)):
             state.pop(member, None)
             continue
         attention += 1
@@ -127,9 +173,7 @@ def repair(github, primaries, escalate, now):
             _log(now, member, 'escalate', row['id'], f"{escalate or 'nobody'} {'ok' if sent else 'failed'}")
             entry['escalated'] = True
         state[member] = entry
-    folder = state_dir()
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / 'state.json').write_text(json.dumps(state, indent=2), encoding='utf-8')
+    _save(state)
     return attention
 
 
@@ -167,6 +211,79 @@ def credentials(now):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / 'state.json').write_text(json.dumps(state, indent=2), encoding='utf-8')
     return len(failed)
+
+
+def session_events(path, *kinds):
+    """The parsed events of the given types from a session's events.jsonl; a missing file or bad line is skipped."""
+    try:
+        with path.open(encoding='utf-8', errors='replace') as stream:
+            for line in stream:
+                if not any(f'"{kind}"' in line for kind in kinds):
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and event.get('type') in kinds:
+                    yield event
+    except OSError:
+        pass
+
+
+def last_user_message(path):
+    """The time of the newest message a person typed into a session, from its events.jsonl, or None. Teammates'
+    messages carry an `agent-...` source and automation wakes a `system` one; the watchdog's own wakes are skipped."""
+    newest = None
+    for event in session_events(path, 'user.message'):
+        data = event.get('data') or {}
+        if data.get('source') or str(data.get('content', '')).startswith(WAKE.partition(':')[0] + ':'):
+            continue
+        newest = max(newest or event['timestamp'], event['timestamp'])
+    return datetime.fromisoformat(newest.replace('Z', '+00:00')) if newest else None
+
+
+def presence(github, member, row, channels, root, now, idle, action):
+    """Report whether James is present, from his newest message in the member's session and her channel sessions,
+    and with `action` keep her mode with it: `switch` sets autopilot once he has been idle `idle` and interactive once
+    he writes after she went to autopilot; `away` sets autopilot now, after his explicit "I'm away"."""
+    times = [stamp for session in [row['id'], *channels]
+             if (stamp := last_user_message(root / session / 'events.jsonl'))]
+    last = max(times) if times else None
+    state = _load()
+    entry = state.get(f'presence:{member}') if isinstance(state.get(f'presence:{member}'), dict) else {}
+    try:
+        away_at = datetime.fromisoformat(entry['awayAt']) if entry.get('awayAt') else None
+    except (TypeError, ValueError):
+        away_at = None
+    mode = row.get('mode') or '?'
+    if action == 'away':
+        want = 'autopilot'
+    elif last and now - last < idle and (away_at is None or last > away_at):
+        want = 'interactive'
+    elif last is None or now - last >= idle:
+        want = 'autopilot'
+    else:
+        want = mode
+    minutes = f'{int((now - last).total_seconds() // 60)}m ago' if last else 'never'
+    print(f"James last wrote {minutes}: {'present' if want == 'interactive' else 'away'}; {member} is {mode}")
+    if action and want != mode:
+        done = set_mode_logged(github, member, row['id'], want, now)
+        if done and want == 'autopilot':
+            entry['awayAt'] = now.isoformat()
+        elif done:
+            entry.pop('awayAt', None)
+        state[f'presence:{member}'] = entry
+        folder = state_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'state.json').write_text(json.dumps(state, indent=2), encoding='utf-8')
+        return 0 if done else 1
+    return 0
+
+
+def set_mode_logged(github, member, session, mode, now):
+    done = app_bridge.set_mode(github, session, mode).returncode == 0
+    _log(now, member, f'mode {mode}', session, 'ok' if done else 'failed')
+    return done
 
 
 def _task_xml(command, arguments, workspace, user):
