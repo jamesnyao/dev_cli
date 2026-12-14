@@ -62,7 +62,6 @@ class BootstrapFixture(unittest.TestCase):
             'diff_view.py': (source_path.parent / 'diff_view.py').read_text(encoding='utf-8'),
             'environments.py': (source_path.parent / 'environments.py').read_text(encoding='utf-8'),
             'terminal.py': (source_path.parent / 'terminal.py').read_text(encoding='utf-8'),
-            'team_chat.py': (source_path.parent / 'team_chat.py').read_text(encoding='utf-8'),
             'app_bridge.py': (source_path.parent / 'app_bridge.py').read_text(encoding='utf-8'),
             'team.py': (source_path.parent / 'team.py').read_text(encoding='utf-8'),
             # Provisioning has its own suite; sync fixtures never install a runtime.

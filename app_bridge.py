@@ -97,14 +97,6 @@ def send_message(github, session, text, mode=None):
                           capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60, check=False)
 
 
-def wake(members, member, text):
-    """Send `text` to a team member's app session; return (accepted, session ID or the app's error)."""
-    github = github_command()
-    session = resolve(github, member, members)
-    result = send_message(github, session, text)
-    return result.returncode == 0, session if result.returncode == 0 else (result.stderr or result.stdout).strip()
-
-
 def archive(github, session):
     return subprocess.run([github, 'session', 'archive', session], capture_output=True, text=True,
                           encoding='utf-8', timeout=60, check=False)
