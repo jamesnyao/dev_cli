@@ -171,6 +171,13 @@ It never opens commit-message tabs, modifies input files or global editor settin
 or commits/pushes. Keep generated workspace files until the review window is no longer needed.
 Launch/manifest errors fail explicitly; inspect the result before requesting approval.
 
+## Work lists
+
+`dev work check` is a read-only check of the plain-text work lists named in
+`workLists` (formats `work` or `ledger`) and their `wip/wip-<id>.md` docs. Run it
+after editing a list or WIP and fix each `<file>:<line>: <RULE>` finding; add
+`--orphans` to list WIPs that no entry references. The README lists the rules.
+
 ## PR workflows and validation
 
 The `dev pr` commands target Azure DevOps. Inspect `dev pr -h` and the relevant
