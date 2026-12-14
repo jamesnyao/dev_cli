@@ -142,7 +142,14 @@ class TestWorkCheck(unittest.TestCase):
     def test_active_owners_reads_work_in_progress_and_owned_ledger_sections(self):
         lists = {self.root / 'work.txt': 'work', self.root / 'team' / 'ledger.txt': 'ledger',
                  self.root / 'missing.txt': 'work'}
-        self.assertEqual(work_check.active_owners(lists), {'emily': ['ship-thing'], 'sophie': ['build-tool']})
+        self.assertEqual(work_check.active_owners(lists),
+                         ({'emily': ['ship-thing'], 'sophie': ['build-tool']}, [self.root / 'missing.txt']))
+
+    def test_a_blank_ledger_owner_is_a_malformed_entry_and_owns_nothing(self):
+        self.write('team/ledger.txt', LEDGER.replace('- owner: Sophie', '- owner:  '))
+        ledger = {self.root / 'team' / 'ledger.txt': 'ledger'}
+        self.assertEqual(rules(work_check.check(ledger)), ['ENTRY'])
+        self.assertEqual(work_check.active_owners(ledger), ({}, []))
 
     def test_main_reads_configured_lists_and_exits_1_on_findings(self):
         options = {'$WORK_ROOT/work.txt': 'work', '$WORK_ROOT/missing.txt': 'ledger'}

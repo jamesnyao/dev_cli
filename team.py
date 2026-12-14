@@ -245,11 +245,12 @@ def _since(value, now):
     return moment if moment.tzinfo else moment.astimezone()
 
 
-def stats(team, root, since=None, now=None, owners=None):
+def stats(team, root, since=None, now=None, owners=None, unread=()):
     """Print each member's busy and idle time in the window, from turn events; the default window is today,
     from the team's first turn. Idle includes waiting on async shells or background agents between turns.
     With `owners` (first name to owned active entry IDs), also show whether each member has a job and name the
-    unscheduled members idle now with none.
+    unscheduled members idle now with none; a member without a known job shows `job ?` when work lists in `unread`
+    could not be read. Idle now comes from turn history, not live status, so the closing line says to confirm it.
     """
     now = now or datetime.now(timezone.utc)
     floor = since or now.astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
@@ -275,24 +276,28 @@ def stats(team, root, since=None, now=None, owners=None):
         total_busy += busy
         # A running turn ends at the file's last write, seconds ago, so under a minute counts as busy now.
         idle_now = _minutes(gaps[-1]) if gaps[-1] >= timedelta(minutes=1) else '-'
-        job = None if owners is None else bool(owners.get(team[member]['name'].casefold()))
-        if job is False and idle_now != '-' and not team[member].get('scheduled'):
+        job = None if owners is None else 'yes' if owners.get(team[member]['name'].casefold()) else (
+            '?' if unread else 'no')
+        if job == 'no' and idle_now != '-' and not team[member].get('scheduled'):
             idle_without_job.append(member)
         print(f"{member:<8} busy {_minutes(busy):>6}  idle {_minutes(window - busy):>6}  "
               f"{busy / window * 100 if window else 0:3.0f}%  longest idle {_minutes(max(gaps)):>6}  "
               f"idle >10m {sum(gap > IDLE_GAP for gap in gaps)}  idle now {idle_now}"
-              + ('' if job is None else f"  job {'yes' if job else 'no'}"))
+              + ('' if job is None else f'  job {job}'))
     capacity = window * len(team)
     print(f"{'team':<8} busy {_minutes(total_busy):>6}  idle {_minutes(capacity - total_busy):>6}  "
           f"{total_busy / capacity * 100 if capacity else 0:3.0f}%")
+    if unread:
+        print(f"job ? : could not read {', '.join(str(path) for path in unread)}")
     if idle_without_job:
-        print(f"idle with no job in flight: {', '.join(idle_without_job)}")
+        print(f"idle in turn history with no job in flight (confirm live with ai team check): "
+              f"{', '.join(idle_without_job)}")
     return 0
 
 
-def main(options, arguments, workspace, agents, work_lists=None):
+def main(options, arguments, workspace, agents, work_lists=None, expand=None):
     """Run `ai team specs|check|stats`; `agents` are the agent directories in Copilot's precedence order, and
-    `work_lists` maps each configured work list path to its format, for owner fields in stats."""
+    `work_lists` is the `workLists` config, whose paths `expand` resolves, for owner fields in stats."""
     parser = argparse.ArgumentParser(prog='ai team', description='The team roster and its Copilot app sessions.')
     actions = parser.add_subparsers(dest='action', required=True)
     specs = actions.add_parser('specs', help="Print each member's launch spec")
@@ -311,8 +316,9 @@ def main(options, arguments, workspace, agents, work_lists=None):
         now = datetime.now(timezone.utc)
         root = Path(os.environ.get('COPILOT_HOME') or Path.home() / '.copilot') / 'session-state'
         import work_check  # pylint: disable=import-outside-toplevel
-        owners = work_check.active_owners(work_lists) if work_lists else None
-        return stats(team, root, _since(args.since, now) if args.since else None, now, owners)
+        owners, unread = work_check.active_owners(work_check.configured(work_lists, expand)) if work_lists else (
+            None, [])
+        return stats(team, root, _since(args.since, now) if args.since else None, now, owners, unread)
     if args.json:
         print(json.dumps([{'id': member, **spec} for member, spec in team.items()], indent=2))
         return 0

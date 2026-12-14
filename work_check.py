@@ -19,7 +19,7 @@ OWNER_FIELD = re.compile(r' - owner: \S')
 WORK_OWNER = re.compile(r' - owner: (\S+)')
 COVERAGE_HEADING = re.compile(r'^#{2,3} Review coverage\s*$', re.MULTILINE)
 HANDED_OFF = re.compile(r'\bhanded to \w+ for (?:\w+ )?final look', re.IGNORECASE)
-LEDGER_ENTRY = re.compile(r'^- (.+?) - id: (\S+)(?: - owner: (.+))?$')
+LEDGER_ENTRY = re.compile(r'^- (.+?) - id: (\S+)(?: - owner: (\S.*))?$')
 
 
 class Report:
@@ -156,12 +156,14 @@ def check_wip(report, path):
 
 def active_owners(lists):
     """Map each owner's first name, casefolded, to the IDs she owns among active entries: a `work` list's Work In
-    Progress entries and a ledger's In Progress and Published entries. Unreadable lists are skipped."""
-    owners = {}
+    Progress entries and a ledger's In Progress and Published entries. Returns that map and the lists it could not
+    read, since an owner missing from the map may own an entry in one of those."""
+    owners, unread = {}, []
     for path, list_format in lists.items():
         try:
             lines = Path(path).read_text(encoding='utf-8-sig').splitlines()
-        except OSError:
+        except (OSError, UnicodeDecodeError):
+            unread.append(path)
             continue
         active = False
         for line in lines:
@@ -178,7 +180,14 @@ def active_owners(lists):
                 entry_id, owner = (entry.group(1), found.group(1)) if ranked else (None, None)
             if active and owner:
                 owners.setdefault(owner.split()[0].casefold(), []).append(entry_id)
-    return owners
+    return owners, unread
+
+
+def configured(options, expand):
+    """The `workLists` config, a map of list path to format, validated and with each path expanded by `expand`."""
+    if not isinstance(options, dict) or not options or any(value not in FORMATS for value in options.values()):
+        raise ValueError(f"workLists must map each work list path to one of: {', '.join(FORMATS)}.")
+    return {expand(path): list_format for path, list_format in options.items()}
 
 
 def check(lists, orphans=False):
@@ -209,9 +218,7 @@ def main(options, arguments, expand):
     checking = actions.add_parser('check', help='Report entries and WIPs that break the tracking rules')
     checking.add_argument('--orphans', action='store_true', help='Also report WIPs with no list entry')
     args = parser.parse_args(arguments)
-    if not isinstance(options, dict) or not options or any(value not in FORMATS for value in options.values()):
-        raise ValueError(f"workLists must map each work list path to one of: {', '.join(FORMATS)}.")
-    findings = check({expand(path): list_format for path, list_format in options.items()}, args.orphans)
+    findings = check(configured(options, expand), args.orphans)
     for finding in findings:
         print(finding)
     print(f"{len(findings)} finding{'s' if len(findings) != 1 else ''}")
