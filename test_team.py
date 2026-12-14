@@ -128,6 +128,13 @@ class TestTeamCheck(unittest.TestCase):
             lines = self.check('--archive-stale')[1]
         self.assertIn('stale  alex-old  idle  Alex', lines)
         self.archive.assert_not_called()
+        # Unknown automations or activity never allow an archive.
+        settings = {key: value for key, value in self.SETTINGS.items() if key != 'alex-old'}
+        with patch.object(team.app_bridge, 'settings', return_value=settings):
+            self.check('--archive-stale')
+        with patch.dict(self.STATUS, {'alex-old': 'unknown'}):
+            self.check('--archive-stale')
+        self.archive.assert_not_called()
         # With no busy or waiting session, the one whose automation is active is hers, not the newest.
         unscheduled = {**self.SETTINGS['alex-new'], 'schedules': []}
         with patch.dict(self.SETTINGS, {'alex-old': scheduled, 'alex-new': unscheduled}), \

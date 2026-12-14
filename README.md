@@ -288,9 +288,10 @@ context tier differs from her spec, its remote control (`/remote`) or
 auto-approval is off, a `scheduled` member has no unpaused automation, or its
 label is not exactly her title. Other members' automations are reported, not
 compared. The exit status is 1 when anything is missing, drifted, stale, or
-extra. `--archive-stale` archives a stale session only when it is a folder
-session in the workspace root that is neither busy nor waiting for input and
-that no other session created or coordinates, since archiving removes a session's worktree; it prints `archived`
+extra. `--archive-stale` archives a stale session only when the app reports it
+idle, its automations are known and none is active (archiving deletes them), and
+it is a folder session in the workspace root that no other session created or
+coordinates; missing data never allows it, since archiving removes a session's worktree; it prints `archived`
 for each, and reports every other stale or extra session unchanged.
 
 `ai team stats [--since 2h | --since 2026-01-31T09:00]` reports, per member and
