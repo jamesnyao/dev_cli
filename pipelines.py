@@ -177,11 +177,11 @@ def _tables(text):
 
 
 def _valid_grant(row, pipelines, constraints):
-    """A grant names a decision, one ORG/PROJECT, definition IDs or pr-policy, branches, and NAME=VALUE[|VALUE]
-    constraints with no empty name or value."""
+    """A grant names a decision, one ORG/PROJECT, definition IDs or else only pr-policy, branches, and
+    NAME=VALUE[, VALUE] constraints with no empty name or value."""
     if not row['Decision'] or row['Project'].count('/') != 1 or not row['Branches']:
         return False
-    if not pipelines or not all(item.isdigit() or item == PR_POLICY for item in pipelines):
+    if pipelines != [PR_POLICY] and not (pipelines and all(item.isdigit() for item in pipelines)):
         return False
     return all(key and values and all(values) for key, values in constraints.items())
 
@@ -200,7 +200,7 @@ def grants(text):
         constraints = {}
         for item in ([] if row.get('Parameters') == 'any' else row.get('Parameters', '').split(';')):
             key, separator, values = item.strip().partition('=')
-            constraints[key.strip()] = [value.strip() for value in values.split('|')] if separator else []
+            constraints[key.strip()] = [value.strip() for value in values.split(',')] if separator else []
         if len(cells) != len(GRANT_COLUMNS) or not _valid_grant(row, pipelines, constraints):
             raise ValueError(f"Malformed standing grant row: | {' | '.join(cells)} |")
         branches = None if row['Branches'] == 'any' else [item.strip() for item in row['Branches'].split(',')]
@@ -208,13 +208,14 @@ def grants(text):
     return found
 
 
-def _covers(grant, org, name, pipeline, ref, parameters):
+def _covers(grant, org, name, pipeline, ref, parameters, commit=None):
     """Whether a standing grant covers this run: its project and pipeline, a branch matching one of its patterns,
-    and an explicit allowed value for every parameter it constrains."""
+    and an explicit allowed value for every parameter it constrains. A branch-restricted grant covers only the
+    branch's tip, since a run's commit need not be on the branch it names."""
     branch = ref.removeprefix('refs/heads/')
     return (grant['Project'].casefold() == f'{org}/{name}'.casefold() and str(pipeline) in grant['pipelines']
             and (grant['branches'] is None
-                 or any(fnmatch.fnmatchcase(branch, pattern) for pattern in grant['branches']))
+                 or (not commit and any(fnmatch.fnmatchcase(branch, pattern) for pattern in grant['branches'])))
             and all(key in parameters and any(_same(parameters[key], value) for value in values)
                     for key, values in grant['constraints'].items()))
 
@@ -228,20 +229,27 @@ def _register(dev):
     return path, path.read_text(encoding='utf-8-sig')
 
 
-def _covering(text, org, name, pipeline, ref, parameters):
-    return next((grant for grant in grants(text) if _covers(grant, org, name, pipeline, ref, parameters)), None)
+def _covering(text, org, name, pipeline, ref, parameters, commit=None):
+    return next((grant for grant in grants(text) if _covers(grant, org, name, pipeline, ref, parameters, commit)),
+                None)
 
 
-def _approved(text, decision):
-    """The State of the decision's row in a register table with Decision and State columns when it starts with
-    Approved; otherwise a ValueError naming the state."""
-    states = [cells[header.index('State')] for _, header, rows in _tables(text)
-              if 'Decision' in header and 'State' in header for cells in rows
-              if len(cells) == len(header) and cells[header.index('Decision')] == decision]
-    if len(states) != 1 or not states[0].startswith('Approved'):
-        raise ValueError(f"--pa {decision} is not an approved decision in the register "
-                         f"({states[0] if len(states) == 1 else 'found ' + str(len(states)) + ' rows'}).")
-    return states[0]
+def _approved(text, decision, pipeline):
+    """The State of the decision's one row, in a register table with Decision, Pipeline, and State columns, when it is
+    approved but not standing (standing approvals cover runs through the grants table) and its Pipeline cell names
+    this pipeline ID; otherwise a ValueError saying why."""
+    rows = [dict(zip(header, cells)) for _, header, cells_list in _tables(text)
+            if {'Decision', 'Pipeline', 'State'} <= set(header) for cells in cells_list
+            if len(cells) == len(header) and cells[header.index('Decision')] == decision]
+    if len(rows) != 1:
+        raise ValueError(f'--pa {decision}: the register has {len(rows)} decision rows for it, not one.')
+    state = rows[0]['State']
+    if not state.startswith('Approved') or 'standing' in state.casefold():
+        raise ValueError(f'--pa {decision} is {state}; --pa takes an approved one-off decision, and standing '
+                         f'approvals cover runs through the Standing grants table.')
+    if not re.search(rf'\b{pipeline}\b', rows[0]['Pipeline']):
+        raise ValueError(f'--pa {decision} does not name pipeline {pipeline} in its Pipeline cell.')
+    return state
 
 
 def _grant_line(grant):
@@ -283,8 +291,9 @@ def cmd_run(args, dev):
     org, name = project(args, dev)
     base, ref, parameters = _base(org, name), _ref(args.branch), _requested(args)
     path, text = _register(dev)
-    grant = _covering(text, org, name, args.pipeline, ref, parameters) if path else None
-    authorized = (_grant_line(grant) if grant else f'{args.pa} ({_approved(text, args.pa)})' if path and args.pa
+    grant = _covering(text, org, name, args.pipeline, ref, parameters, args.commit) if path else None
+    authorized = (_grant_line(grant) if grant else f'{args.pa} ({_approved(text, args.pa, args.pipeline)})'
+                  if path and args.pa
                   else None)
     if path and not authorized and not args.preview:
         dev.emit_error(f'Not authorized: no standing grant in {path.name} covers pipeline {args.pipeline} on {ref} '
