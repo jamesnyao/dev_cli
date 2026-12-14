@@ -554,8 +554,8 @@ line, and the exit status is 1 when there are any:
 | Rule | Checks |
 | --- | --- |
 | `HEADING` | `work`: `# Work In Progress`, then `# Work Done since ...`; `ledger`: In Progress, Published, closeout pending, Backlog, Done, in that order |
-| `ENTRY` | `work`: `(N) <title> - id: <id>`, a `(N) Backlog` bucket, and space-indented detail lines; `ledger`: `- <title> - id: <id> - owner: <name>` |
-| `OWNER` | Ledger entries in In Progress and Published name an owner |
+| `ENTRY` | `work`: `(N) <title> - id: <id> - owner: <name>`, a `(N) Backlog` bucket, and space-indented detail lines; `ledger`: `- <title> - id: <id> - owner: <name>` |
+| `OWNER` | `work` entries in Work In Progress (not Backlog) and ledger entries in In Progress and Published name an owner |
 | `ID`, `ONE` | IDs are kebab-case and appear once per list |
 | `DOC` | In `work`, each ID has its WIP or a promoted doc |
 | `LINK` | No URLs, and in `work` no 7+ digit PR, item, or build numbers; they belong in the WIP |
