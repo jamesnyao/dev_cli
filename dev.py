@@ -3870,8 +3870,9 @@ def main():
     pr_tag_p.add_argument('--expect', metavar='NAME',
                           help='Fail without writing if this tag is missing (not an atomic lock)')
 
-    pipeline_parser = subparsers.add_parser('pipeline', help='Show an Azure Pipelines definition or preview a run')
-    pipeline_parser.add_argument('pipeline_args', nargs=argparse.REMAINDER, help='show|run ... (see dev pipeline -h)')
+    pipeline_parser = subparsers.add_parser('pipeline', help='Show a pipeline, or preview, queue, or cancel a run')
+    pipeline_parser.add_argument('pipeline_args', nargs=argparse.REMAINDER,
+                                 help='show|run|cancel ... (see dev pipeline -h)')
 
     # Config subcommand
     config_parser = subparsers.add_parser('config', help='Read values from the dev_config.json file')
