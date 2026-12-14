@@ -564,6 +564,22 @@ class TestCmdRepoOldIdentity(unittest.TestCase):
         _, prefix_arg, _email_arg, _cutoff = mock_scan.call_args[0]
         self.assertEqual(prefix_arg, 'user/explicit/')
 
+    @patch('builtins.input', return_value='yes')
+    @patch('dev._delete_ado_branch', return_value=(True, ''))
+    @patch('dev._ado_get_json', return_value=None)
+    @patch('dev.get_ado_token', return_value='tok')
+    @patch('dev.get_remote_url', return_value='https://dev.azure.com/org/proj/_git/repo')
+    @patch('dev._scan_old_branches_ado', return_value=[('origin/user/alice/x', datetime(2026, 1, 1), 300)])
+    @patch('dev.load_config', return_value={'identity': {'creatorEmail': 'alice@example.com'}})
+    def test_delete_stops_before_confirming_when_a_pr_lookup_fails(self, *mocks):
+        confirm, delete = mocks[-1], mocks[-2]
+        with patch('sys.stdout', new_callable=StringIO) as out, patch('dev.emit_error') as error:
+            self.assertEqual(dev.cmd_repo_old(self._args(delete=True)), 1)
+        self.assertIn('PR lookup failed', out.getvalue())
+        self.assertIn('nothing was deleted', error.call_args.args[0])
+        confirm.assert_not_called()
+        delete.assert_not_called()
+
 
 class TestTrustClaudeWorkspace(unittest.TestCase):
     """Test auto-trusting the workspace root in ~/.claude.json"""
@@ -4376,6 +4392,20 @@ class TestAdoRequest(unittest.TestCase):
             with self.subTest(write=write.__name__), patch('urllib.request.urlopen', side_effect=TimeoutError()), \
                     self.assertRaises(OSError):
                 write('http://x', {})
+
+    def test_a_response_cut_short_or_not_json_is_unavailable_to_reads_and_uncertain_to_writes(self):
+        def cut(*_):
+            raise dev.http.client.IncompleteRead(b'{"id"', 10)
+        for read in (cut, lambda _self: b'<html>'):
+            with self.subTest(read=read), patch('urllib.request.urlopen', return_value=self.response(read)):
+                self.assertIsNone(dev._ado_get_json('http://x'))
+                with self.assertRaises(OSError):
+                    dev._ado_post_json('http://x', {})
+        # A rejection keeps its status even when its detail is cut short.
+        rejection = dev.urllib.error.HTTPError('http://x', 409, 'no', {}, Mock(read=Mock(side_effect=cut)))
+        with patch('urllib.request.urlopen', side_effect=rejection):
+            self.assertIsNone(dev._ado_patch_json('http://x', {}))
+        self.assertIn('ADO PATCH failed (409)', self.error.call_args.args[0])
 
     def test_callers_keep_their_return_shapes(self):
         with patch('urllib.request.urlopen', return_value=self.response(lambda _self: b'')):

@@ -177,14 +177,17 @@ def cmd_run(args, dev):
     if args.preview:
         dev.emit_ok(f'Pipeline {args.pipeline} accepts this request on {where}; preview only, no run was created.')
         return 0
+    uncertain = "and it may have created a run; check the pipeline's runs before queueing again."
     try:
-        queued = dev._ado_post_json(url, body, timeout=60)  # pylint: disable=protected-access
+        queued = dev._ado_request('POST', url, body, timeout=60)  # pylint: disable=protected-access
+    except dev.AdoError as error:
+        dev.emit_error(f'Queueing pipeline {args.pipeline} failed ({error}); no run was created.')
+        return 1
     except OSError as error:
-        dev.emit_error(f'Queueing pipeline {args.pipeline} failed ({error}), and it may have created a run; '
-                       f"check the pipeline's runs before queueing again.")
+        dev.emit_error(f'Queueing pipeline {args.pipeline} lost its response ({error}), {uncertain}')
         return 1
     if not isinstance(queued, dict) or 'id' not in queued:
-        dev.emit_error(f'Queueing pipeline {args.pipeline} failed; no run was created.')
+        dev.emit_error(f'Queueing pipeline {args.pipeline} returned no run ID, {uncertain}')
         return 1
     link = ((queued.get('_links') or {}).get('web') or {}).get('href', '')
     build = dev._ado_get_json(f"{base}/build/builds/{queued['id']}?api-version={API}", timeout=30)  # pylint: disable=protected-access
