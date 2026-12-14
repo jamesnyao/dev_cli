@@ -1,12 +1,16 @@
-"""`dev pipeline show|run|cancel`: read an Azure Pipelines definition, preview or queue a run, or cancel one.
+"""`dev pipeline show|run|allowed|cancel`: read an Azure Pipelines definition, preview or queue a run, check its
+authorization, or cancel one.
 
 `run` always validates the request first with the Runs API's `previewRun`, so Azure DevOps expands the YAML and
 checks the branch and parameters without creating a run; `--preview` stops there. Otherwise it queues the run,
-re-reads the build, and cancels it at once if it differs from the request. Authorization stays with the caller.
+re-reads the build, and cancels it at once if it differs from the request. With a `pipelineRegister` configured, a
+run queues only when a row of the register's Standing grants table covers it, or `--pa` names an approved decision.
 """
 
 import argparse
+import fnmatch
 import json
+from pathlib import Path
 import re
 import subprocess
 import urllib.parse
@@ -14,6 +18,8 @@ import urllib.parse
 
 API = '7.1'
 PARAMETERS = re.compile(r'^parameters:\s*(#.*)?$')
+GRANT_COLUMNS = ['Decision', 'Project', 'Pipelines', 'Branches', 'Parameters', 'Condition']
+PR_POLICY = 'pr-policy'
 
 
 def parameters_block(text):
@@ -150,6 +156,118 @@ def _same(actual, value):
     return str(actual) == value
 
 
+def _cells(line):
+    return [cell.strip() for cell in line.strip().strip('|').split('|')]
+
+
+def _tables(text):
+    """Each markdown table as (its nearest heading, header cells, rows of cells)."""
+    heading, table, found = '', None, []
+    for line in text.replace('\r\n', '\n').split('\n'):
+        if line.startswith('#'):
+            heading, table = line.lstrip('#').strip(), None
+        elif not line.lstrip().startswith('|'):
+            table = None
+        elif table is None:
+            table = (heading, _cells(line), [])
+            found.append(table)
+        elif not all(set(cell) <= set('-: ') for cell in _cells(line)):
+            table[2].append(_cells(line))
+    return found
+
+
+def _valid_grant(row, pipelines, constraints):
+    """A grant names a decision, one ORG/PROJECT, definition IDs or pr-policy, branches, and NAME=VALUE[|VALUE]
+    constraints with no empty name or value."""
+    if not row['Decision'] or row['Project'].count('/') != 1 or not row['Branches']:
+        return False
+    if not pipelines or not all(item.isdigit() or item == PR_POLICY for item in pipelines):
+        return False
+    return all(key and values and all(values) for key, values in constraints.items())
+
+
+def grants(text):
+    """The rows of the register's `## Standing grants` table, each checked, with its pipelines, branch patterns
+    (None for any), and parameter constraints (name to allowed values) parsed."""
+    tables = [table for table in _tables(text) if table[0] == 'Standing grants']
+    if len(tables) != 1 or tables[0][1] != GRANT_COLUMNS:
+        raise ValueError(f"The pipeline register needs one '## Standing grants' table with the columns "
+                         f"{', '.join(GRANT_COLUMNS)}.")
+    found = []
+    for cells in tables[0][2]:
+        row = dict(zip(GRANT_COLUMNS, cells))
+        pipelines = [item.strip() for item in row.get('Pipelines', '').split(',') if item.strip()]
+        constraints = {}
+        for item in ([] if row.get('Parameters') == 'any' else row.get('Parameters', '').split(';')):
+            key, separator, values = item.strip().partition('=')
+            constraints[key.strip()] = [value.strip() for value in values.split('|')] if separator else []
+        if len(cells) != len(GRANT_COLUMNS) or not _valid_grant(row, pipelines, constraints):
+            raise ValueError(f"Malformed standing grant row: | {' | '.join(cells)} |")
+        branches = None if row['Branches'] == 'any' else [item.strip() for item in row['Branches'].split(',')]
+        found.append({**row, 'pipelines': pipelines, 'branches': branches, 'constraints': constraints})
+    return found
+
+
+def _covers(grant, org, name, pipeline, ref, parameters):
+    """Whether a standing grant covers this run: its project and pipeline, a branch matching one of its patterns,
+    and an explicit allowed value for every parameter it constrains."""
+    branch = ref.removeprefix('refs/heads/')
+    return (grant['Project'].casefold() == f'{org}/{name}'.casefold() and str(pipeline) in grant['pipelines']
+            and (grant['branches'] is None
+                 or any(fnmatch.fnmatchcase(branch, pattern) for pattern in grant['branches']))
+            and all(key in parameters and any(_same(parameters[key], value) for value in values)
+                    for key, values in grant['constraints'].items()))
+
+
+def _register(dev):
+    """The configured `pipelineRegister` path and text, or (None, None) when none is configured."""
+    configured = dev.load_config().get('pipelineRegister')
+    if not configured:
+        return None, None
+    path = Path(dev.expand_config_path(configured))
+    return path, path.read_text(encoding='utf-8-sig')
+
+
+def _covering(text, org, name, pipeline, ref, parameters):
+    return next((grant for grant in grants(text) if _covers(grant, org, name, pipeline, ref, parameters)), None)
+
+
+def _approved(text, decision):
+    """The State of the decision's row in a register table with Decision and State columns when it starts with
+    Approved; otherwise a ValueError naming the state."""
+    states = [cells[header.index('State')] for _, header, rows in _tables(text)
+              if 'Decision' in header and 'State' in header for cells in rows
+              if len(cells) == len(header) and cells[header.index('Decision')] == decision]
+    if len(states) != 1 or not states[0].startswith('Approved'):
+        raise ValueError(f"--pa {decision} is not an approved decision in the register "
+                         f"({states[0] if len(states) == 1 else 'found ' + str(len(states)) + ' rows'}).")
+    return states[0]
+
+
+def _grant_line(grant):
+    return f"{grant['Decision']}{': ' + grant['Condition'] if grant['Condition'] else ''}"
+
+
+def cmd_allowed(args, dev):
+    """Print the standing grant that covers a run and exit 0, or say it is not authorized and exit 1."""
+    org, name = project(args, dev)
+    path, text = _register(dev)
+    if path is None:
+        raise ValueError('No pipelineRegister is configured in dev_config.json.')
+    ref, parameters = _ref(args.branch), _requested(args)
+    for grant in grants(text):
+        if PR_POLICY in grant['pipelines'] and grant['Project'].casefold() == f'{org}/{name}'.casefold():
+            print(f"PR-policy evaluations: {_grant_line(grant)} (queue them through the PR's policy, "
+                  f"not dev pipeline run)")
+    grant = _covering(text, org, name, args.pipeline, ref, parameters)
+    if grant:
+        print(f'Covered by {_grant_line(grant)}')
+        return 0
+    print(f'not authorized: no standing grant in {path.name} covers pipeline {args.pipeline} on {ref} with these '
+          f'parameters; ask for a decision and record it')
+    return 1
+
+
 def _cancel(base, build, dev):
     """Ask ADO to cancel the build; False when it was not confirmed, including a lost response."""
     try:
@@ -164,6 +282,14 @@ def cmd_run(args, dev):
     """Validate a run with previewRun, then, without --preview, queue it, re-read it, and cancel any mismatch."""
     org, name = project(args, dev)
     base, ref, parameters = _base(org, name), _ref(args.branch), _requested(args)
+    path, text = _register(dev)
+    grant = _covering(text, org, name, args.pipeline, ref, parameters) if path else None
+    authorized = (_grant_line(grant) if grant else f'{args.pa} ({_approved(text, args.pa)})' if path and args.pa
+                  else None)
+    if path and not authorized and not args.preview:
+        dev.emit_error(f'Not authorized: no standing grant in {path.name} covers pipeline {args.pipeline} on {ref} '
+                       f'with these parameters; record a decision and pass --pa <id>. No run was created.')
+        return 1
     url = f'{base}/pipelines/{args.pipeline}/runs?api-version={API}'
     self_repository = {'refName': ref, **({'version': args.commit} if args.commit else {})}
     body = {'templateParameters': parameters, 'resources': {'repositories': {'self': self_repository}}}
@@ -175,7 +301,10 @@ def cmd_run(args, dev):
     if args.yaml:
         print(preview['finalYaml'])
     if args.preview:
-        dev.emit_ok(f'Pipeline {args.pipeline} accepts this request on {where}; preview only, no run was created.')
+        coverage = '' if not path else f' Authorized by {authorized}.' if authorized else (
+            ' No standing grant covers it.')
+        dev.emit_ok(f'Pipeline {args.pipeline} accepts this request on {where}; preview only, no run was created.'
+                    f'{coverage}')
         return 0
     uncertain = "and it may have created a run; check the pipeline's runs before queueing again."
     try:
@@ -198,7 +327,8 @@ def cmd_run(args, dev):
         dev.emit_error(f"Build {queued['id']} did not match the request ({'; '.join(problems)}); "
                        f"{'cancelled it' if cancelled else 'CANCEL FAILED, cancel it now'}: {link}")
         return 1
-    dev.emit_ok(f"Queued pipeline {args.pipeline} build {queued['id']} on {where}: {link}")
+    dev.emit_ok(f"Queued pipeline {args.pipeline} build {queued['id']} on {where}: {link}"
+                f"{f' (authorized by {authorized})' if authorized else ''}")
     return 0
 
 
@@ -212,7 +342,7 @@ def cmd_cancel(args, dev):
 
 
 def main(arguments, dev):
-    """Run `dev pipeline show|run|cancel`."""
+    """Run `dev pipeline show|run|allowed|cancel`."""
     parser = argparse.ArgumentParser(prog='dev pipeline', description='Show, preview, queue, or cancel pipeline runs.')
     actions = parser.add_subparsers(dest='action', required=True)
     show = actions.add_parser('show', help="Print a pipeline's repository, parameters, and variables")
@@ -226,14 +356,21 @@ def main(arguments, dev):
     run.add_argument('--param', action='append', metavar='NAME=VALUE', help='Template parameter (repeatable)')
     run.add_argument('--preview', action='store_true', help='Only validate the request; create no run')
     run.add_argument('--yaml', action='store_true', help='Also print the expanded YAML')
+    run.add_argument('--pa', metavar='DECISION', help='Approved register decision that authorizes this run when no '
+                                                      'standing grant covers it')
+    allowed = actions.add_parser('allowed', help="Print the register's standing grant that covers a run")
+    allowed.add_argument('pipeline', type=int, help='Pipeline (definition) ID')
+    allowed.add_argument('--branch', '-b', required=True, help='Source branch (refs/heads/ is added if missing)')
+    allowed.add_argument('--param', action='append', metavar='NAME=VALUE', help='Template parameter (repeatable)')
     cancel = actions.add_parser('cancel', help='Cancel a build')
     cancel.add_argument('build', type=int, help='Build (run) ID')
-    for action in (show, run, cancel):
+    for action in (show, run, allowed, cancel):
         action.add_argument('--project', metavar='ORG/PROJECT',
                             help="ADO project (default: this repository's origin, else the only configured one)")
     args = parser.parse_args(arguments)
     try:
-        return {'show': cmd_show, 'run': cmd_run, 'cancel': cmd_cancel}[args.action](args, dev)
+        return {'show': cmd_show, 'run': cmd_run, 'allowed': cmd_allowed, 'cancel': cmd_cancel}[args.action](
+            args, dev)
     except (OSError, ValueError) as error:
         dev.emit_error(str(error))
         return 1
