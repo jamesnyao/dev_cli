@@ -33,21 +33,25 @@ def roster(options):
     return options
 
 
+def agent_file(agent, directories):
+    """The first `<agent>.agent.md` in the directories, in Copilot's precedence order, or None."""
+    return next((Path(directory) / f'{agent}.agent.md' for directory in directories
+                 if (Path(directory) / f'{agent}.agent.md').is_file()), None)
+
+
 def front_matter(agent, directories):
     """The top-level `key: value` front matter of the first `<agent>.agent.md` in the directories, or {}."""
-    for directory in directories:
-        path = Path(directory) / f'{agent}.agent.md'
-        if not path.is_file():
-            continue
-        lines, fields = path.read_text(encoding='utf-8-sig').splitlines(), {}
-        for line in lines[1:] if lines[:1] == ['---'] else []:
-            if line.strip() == '---':
-                break
-            key, separator, value = line.partition(':')
-            if separator and value.strip() and not line[:1].isspace():
-                fields[key.strip()] = value.strip()
-        return fields
-    return {}
+    path = agent_file(agent, directories)
+    if not path:
+        return {}
+    lines, fields = path.read_text(encoding='utf-8-sig').splitlines(), {}
+    for line in lines[1:] if lines[:1] == ['---'] else []:
+        if line.strip() == '---':
+            break
+        key, separator, value = line.partition(':')
+        if separator and value.strip() and not line[:1].isspace():
+            fields[key.strip()] = value.strip()
+    return fields
 
 
 def members(options, agents, selected):
@@ -114,6 +118,35 @@ def _drift(member, spec, row):
     return found
 
 
+def _session_root():
+    return Path(os.environ.get('COPILOT_HOME') or Path.home() / '.copilot') / 'session-state'
+
+
+def _session_start(events):
+    """When a session started, from the `session.start` its events file opens with; None when unknown."""
+    try:
+        with events.open(encoding='utf-8', errors='replace') as stream:
+            event = json.loads(stream.readline())
+        return _moment(event['data']['startTime']) if event.get('type') == 'session.start' else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def _profile_drift(member, agents, root, session):
+    """A drift line when the member's agent file was written after her session started: running, resumed, and
+    forked sessions keep the agent file they started with, and only a new session loads a change. A write is not
+    proof of an instruction change (a line-ending rewrite also counts), so the line says to check the diff."""
+    path = agent_file(member, agents)
+    started = _session_start(Path(root) / session / 'events.jsonl')
+    if not path or not started:
+        return []
+    written = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+    if written <= started:
+        return []
+    return [f'agent file written {written.astimezone():%m-%d %H:%M}, after the session started '
+            f'{started.astimezone():%m-%d %H:%M} (check its diff; recreate the session if instructions changed)']
+
+
 def _same_path(first, second):
     return os.path.normcase(os.path.normpath(first)) == os.path.normcase(os.path.normpath(second))
 
@@ -131,10 +164,11 @@ def _archivable(row, workspace):
                 'creator_session_id', 'coordinating_creator_session_id', 'parent_session_id')))
 
 
-def check(team, archive_stale, workspace):
+def check(team, archive_stale, workspace, agents=(), root=None):
     """Print each member's live app session and its drift from the roster; return 1 when anything is off.
 
-    `github session list` decides which sessions exist; the app's database adds the settings it does not print.
+    `github session list` decides which sessions exist; the app's database adds the settings it does not print, and
+    each session's events (under `root`) say whether it started before its agent file in `agents` last changed.
     With `archive_stale`, archive members' stale sessions that `_archivable` allows; the rest are only reported.
     """
     github = app_bridge.github_command()
@@ -161,7 +195,7 @@ def check(team, archive_stale, workspace):
             problems += 1
             continue
         row, stale = mine[-1], mine[:-1]
-        drift = _drift(member, spec, row)
+        drift = _drift(member, spec, row) + _profile_drift(member, agents, root or _session_root(), row['id'])
         print('  '.join([member, 'drift' if drift else 'ok', row['id'][:8], _activity(row),
                          row.get('model') or '?', row.get('reasoning_effort') or '?', row.get('context_tier') or '?',
                          'auto-approve ' + {1: 'on', 0: 'off'}.get(row.get('auto_approve'), '?'),
@@ -317,10 +351,10 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None):
     args = parser.parse_args(arguments)
     team = members(options, agents, list(roster(options)))
     if args.action == 'check':
-        return check(team, args.archive_stale, workspace)
+        return check(team, args.archive_stale, workspace, agents)
     if args.action == 'stats':
         now = datetime.now(timezone.utc)
-        root = Path(os.environ.get('COPILOT_HOME') or Path.home() / '.copilot') / 'session-state'
+        root = _session_root()
         import work_check  # pylint: disable=import-outside-toplevel
         owners, unread = work_check.active_owners(work_check.configured(work_lists, expand)) if work_lists else (
             None, [])
