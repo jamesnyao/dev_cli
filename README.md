@@ -466,12 +466,14 @@ override these).
 
 ```text
 dev pr list --project contoso/platform --json
+dev pr show --id 12345 --json
 dev pr create --base-pr 12345 --title "Next layer"
 dev pr stack --id 12345
 dev pr stack --id 12345 --json
 dev pr comments --id 12345 --hash
 dev pr comments --id 12345 --history --last 10
 dev pr policy --id 12345
+dev pr policy --id 12345 --json
 dev pr tag --id 12345 --json
 dev pr tag --id 12345 --add working
 dev pr tag --id 12345 --expect working --add reviewed --remove working
@@ -490,6 +492,13 @@ printing a list. If only an evaluation lookup fails, the command reports it,
 keeps the discovered PRs with `policies: null` for the affected PR, and returns
 nonzero. An empty policy count means no included evaluations, not policy
 success.
+
+`show` prints one PR's live state: status and draft flag, source and target refs
+at their last merge revisions, merge status and merge commit, auto-complete,
+tags, linked work items, and reviewer votes. `--json` outputs the same fields
+(`sourceCommit`, `targetCommit`, `mergeCommit`, `labels`, `workItems`,
+`reviewers`, and so on). A failed read of the PR or its tags returns nonzero
+without output, so an empty tag list always means the PR has none.
 
 `create --base-pr` creates a native stacked PR in the same repository, targeting the
 base PR's ultimate target branch rather than its source branch. It sends
@@ -533,7 +542,9 @@ or broken PR policy evaluations with an associated build ID. Links are deduplica
 Successful, non-applicable, disabled, deleted, and unrun checks are omitted.
 No matching runs means no output; read failures report an error and return nonzero.
 An empty listing is not proof that the PR can merge or its draft checks ran.
-There are no extra output modes, build-detail requests, or writes.
+`--json` instead lists every included evaluation, whatever its status, with its
+`name`, `status`, `blocking` flag, and run `url` (null without a build). Neither
+mode is a readiness verdict, requests build details, or writes anything.
 
 Set `pr.policyExclude` in your private `dev_config.json` to omit checks by name.
 Patterns match case-insensitively against names in the evaluation: its display

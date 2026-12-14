@@ -3470,8 +3470,8 @@ class TestCmdPrPolicy(unittest.TestCase):
         self.output = self.enterContext(patch('sys.stdout', new_callable=StringIO))
         self.errors = self.enterContext(patch('sys.stderr', new_callable=StringIO))
 
-    def _args(self):
-        return argparse.Namespace(id=42, repo=None, branch=None, resolved_pr=self.pr)
+    def _args(self, json_output=False):
+        return argparse.Namespace(id=42, repo=None, branch=None, resolved_pr=self.pr, json=json_output)
 
     @staticmethod
     def _policy(number, status='running', **settings):
@@ -3515,6 +3515,25 @@ class TestCmdPrPolicy(unittest.TestCase):
         self.assertEqual(dev.cmd_pr_policy(self._args()), 0)
         self.assertEqual(self.output.getvalue(),
                          'https://dev.azure.com/contoso/Platform/_build/results?buildId=102\n')
+
+    def test_json_lists_every_included_evaluation_with_its_blocking_flag_and_link(self):
+        self.config.return_value = {'pr': {'policyExclude': ['legacy-*']}}
+        self.fetch.return_value = [self._policy(1, 'approved'), self._policy(2, 'queued', displayName='Build'),
+                                   self._policy(3, statusName='legacy-lint'), self._policy(4, 'notApplicable')]
+        self.fetch.return_value[1]['context'] = {}
+        self.fetch.return_value[3]['configuration']['isBlocking'] = False
+        self.assertEqual(dev.cmd_pr_policy(self._args(json_output=True)), 0)
+        link = 'https://dev.azure.com/contoso/Platform/_build/results?buildId='
+        self.assertEqual(json.loads(self.output.getvalue()), [
+            {'name': 'ci/check-1', 'status': 'approved', 'blocking': True, 'url': f'{link}101'},
+            {'name': 'Build', 'status': 'queued', 'blocking': True, 'url': None},
+            {'name': 'ci/check-4', 'status': 'notApplicable', 'blocking': False, 'url': f'{link}104'}])
+        # A record without a status is an error, never a partial list.
+        self.output.truncate(0)
+        self.output.seek(0)
+        del self.fetch.return_value[0]['status']
+        self.assertEqual(dev.cmd_pr_policy(self._args(json_output=True)), 1)
+        self.assertEqual(self.output.getvalue(), '')
 
     def test_unnamed_pipeline_needs_no_build_lookup(self):
         self.config.return_value = {'pr': {'policyExclude': ['external approval']}}
@@ -3768,6 +3787,62 @@ class TestCmdPrTag(unittest.TestCase):
         self.delete.assert_not_called()
 
 
+class TestCmdPrShow(unittest.TestCase):
+    PR = {'pullRequestId': 42, 'repository': {'name': 'my repo'}, 'title': 'Fix it', 'status': 'active',
+          'isDraft': True, 'sourceRefName': 'refs/heads/user/a/fix', 'targetRefName': 'refs/heads/main',
+          'lastMergeSourceCommit': {'commitId': 'a' * 40}, 'lastMergeTargetCommit': {'commitId': 'b' * 40},
+          'lastMergeCommit': {'commitId': 'c' * 40}, 'mergeStatus': 'succeeded',
+          'createdBy': {'displayName': 'Alex'}, 'creationDate': '2026-12-14T10:00:00Z',
+          'reviewers': [{'displayName': 'Zoe', 'vote': 10, 'isRequired': True}, {'displayName': 'Sam', 'vote': 0}],
+          'workItemRefs': [{'id': '123'}, {'id': '456'}]}
+
+    def setUp(self):
+        self.ctx = self.enterContext(patch('dev._resolve_pr_context', return_value=(
+            'contoso', 'Platform', 'my repo', 'fix', 42, 'az', None)))
+        self.request = self.enterContext(patch('dev._ado_request', return_value=dict(self.PR)))
+        self.tags = self.enterContext(patch('dev._pr_tag_names', return_value={'working', 'reviewed'}))
+        self.output = self.enterContext(patch('sys.stdout', new_callable=StringIO))
+        self.errors = self.enterContext(patch('sys.stderr', new_callable=StringIO))
+
+    def _args(self, json_output=False):
+        return argparse.Namespace(id=42, repo=None, branch=None, json=json_output)
+
+    def test_json_has_the_live_revision_merge_reviewers_labels_and_work_items(self):
+        self.assertEqual(dev.cmd_pr_show(self._args(json_output=True)), 0)
+        method, url = self.request.call_args.args
+        self.assertEqual(method, 'GET')
+        self.assertIn('/repositories/my%20repo/pullrequests/42?includeWorkItemRefs=true', url)
+        self.assertIn('/repositories/my%20repo/pullrequests/42/labels?', self.tags.call_args.args[0])
+        shown = json.loads(self.output.getvalue())
+        self.assertEqual({key: shown[key] for key in ('draft', 'sourceCommit', 'mergeStatus', 'labels', 'workItems')},
+                         {'draft': True, 'sourceCommit': 'a' * 40, 'mergeStatus': 'succeeded', 'labels': ['reviewed', 'working'],
+                          'workItems': [123, 456]})
+        self.assertEqual(shown['reviewers'], [{'name': 'Zoe', 'required': True, 'vote': 'approved'},
+                                              {'name': 'Sam', 'required': False, 'vote': 'no vote'}])
+        self.assertEqual(shown['url'], 'https://dev.azure.com/contoso/Platform/_git/my%20repo/pullrequest/42')
+
+    def test_text_names_the_state_and_short_revisions(self):
+        self.assertEqual(dev.cmd_pr_show(self._args()), 0)
+        lines = self.output.getvalue().splitlines()
+        self.assertEqual(lines[0], 'PR 42 [draft] Fix it')
+        self.assertEqual(lines[1], '  my repo: refs/heads/user/a/fix @ aaaaaaaa -> refs/heads/main @ bbbbbbbb')
+        self.assertEqual(lines[5], '  reviewers: Zoe (approved, required); Sam (no vote)')
+
+    def test_a_failed_or_mismatched_read_prints_nothing_and_fails(self):
+        for response in (OSError('timed out'), dev.AdoError('ADO GET failed (404): gone', 404),
+                         {**self.PR, 'pullRequestId': 7}, {'pullRequestId': 42}):
+            with self.subTest(response=response):
+                self.request.side_effect = response if isinstance(response, Exception) else None
+                self.request.return_value = response
+                self.assertEqual(dev.cmd_pr_show(self._args(json_output=True)), 1)
+        # Unreadable tags are unknown, not "no tags".
+        self.request.side_effect, self.request.return_value = None, dict(self.PR)
+        self.tags.side_effect = ValueError('Failed to fetch PR tags')
+        self.assertEqual(dev.cmd_pr_show(self._args(json_output=True)), 1)
+        self.assertEqual(self.output.getvalue(), '')
+        self.assertIn('Cannot read PR !42', self.errors.getvalue())
+
+
 class TestPrPolicyAndTagWiring(unittest.TestCase):
 
     def test_pr_list_accepts_project_and_json_without_a_pr_id(self):
@@ -3780,7 +3855,8 @@ class TestPrPolicyAndTagWiring(unittest.TestCase):
 
     def test_cli_dispatch_and_flags(self):
         for command, flags, handler in (
-                ('policy', [], 'cmd_pr_policy'),
+                ('policy', ['--json'], 'cmd_pr_policy'),
+                ('show', ['--json'], 'cmd_pr_show'),
                 ('stack', ['--json'], 'cmd_pr_stack'),
                 ('tag', ['--json', '--add', 'done', '--remove', 'working', '--expect', 'working'],
                  'cmd_pr_tag')):
@@ -3790,8 +3866,7 @@ class TestPrPolicyAndTagWiring(unittest.TestCase):
                     patch(f'dev.{handler}', return_value=7) as dispatch:
                 self.assertEqual(dev.main(), 7)
                 self.assertEqual(dispatch.call_args.args[0].id, 42)
-                if command in ('tag', 'stack'):
-                    self.assertTrue(dispatch.call_args.args[0].json)
+                self.assertTrue(dispatch.call_args.args[0].json)
 
     def test_native_base_pr_create_flag_reaches_handler(self):
         with patch('sys.argv', ['dev', 'pr', 'create', '--base-pr', '42', '--title', 'Next layer']), \
