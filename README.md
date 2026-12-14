@@ -226,14 +226,14 @@ ai app send <name|id> "<message>"   # optional --mode plan|interactive|autopilot
 ai app log <name|id> [--last N]     # recent messages, such as a reply
 ```
 
-Names match a session's name or a chat's title, ignoring case; without an exact
-match, a "Title - Name" label also matches its Name, so `ai app send mike` reaches
-"Researcher - Mike". Failing that, a team member's agent ID or first name from
-the `ai.team` roster reaches the session running her agent or titled with her
-title, so `ai app send alpha` reaches a session titled "Infra Engineer". An
-unknown or ambiguous name fails and lists the available
-ones. The app retitles chats on its own, so pin a name with
-`github session rename` or use the ID in scripts.
+A team member's agent ID or first name from the `ai.team` roster reaches the
+session running her agent, never one found by its name, since session names
+are User's labels: `ai app send alpha` reaches the session running `alpha` and
+fails, naming a session ID as the fix, when none or several do. Other names
+match a session's name or a chat's title, ignoring case; without an exact
+match, a "Title - Name" label also matches its Name. An unknown or ambiguous
+name fails and lists the available ones. The app retitles chats on its own,
+so use the ID in scripts.
 
 ### Team roster
 
@@ -256,24 +256,26 @@ as a remote relay:
 ```
 
 ```shell
-ai team specs [--json]             # each member's spec; JSON adds her "id" and "title"
+ai team specs [--json]             # each member's spec; JSON adds her "id", "title", and "sessionName"
 ai team check [--archive-stale]    # app sessions versus the roster
 ai team stats [--since 2h|<time>]  # busy and idle time per member, from session turn events
 ai team ack <member>               # record that she read and confirmed her current agent file
 ```
 
 `ai team specs` prints the combined spec (`-` for an unpinned
-model or effort); its `--json` output suits creating app sessions, where `agent`,
-`model`, `reasoningEffort`, `contextTier`, and `kickoff` fill a session's agent,
-model, reasoning effort, context tier, and first prompt. Pass the effort
+model or effort); its `--json` output suits creating app sessions, where
+`sessionName`, `agent`, `model`, `reasoningEffort`, `contextTier`, and `kickoff`
+fill a session's name, agent, model, reasoning effort, context tier, and first
+prompt. Her session name is "Title (initial)", such as "Tooling Engineer (A)".
+Pass the effort
 explicitly there: the app does not apply an agent's `reasoning-effort`.
 
 `ai team check` compares each member's GitHub Copilot app session with her
 spec, one line per member, for scheduled checks:
 
 ```text
-mike  ok  2f3ebf89  busy  <model>  xhigh  long_context  auto-approve on  remote on  schedule -  Researcher
-  title 'Mike R' (want 'Researcher')                    # each drift, under its member
+mike  drift  2f3ebf89  busy  <model>  xhigh  long_context  auto-approve on  remote off  schedule -  Research - Mike
+  remote control off (want on)                         # each drift, under its member
 zulu  missing
 stale  <id>  idle  Zulu                                 # her older, extra session
 extra  <id>  idle  Scratch chat                        # not a roster member's
@@ -283,13 +285,13 @@ The app's `github session list` decides which sessions exist, and `github
 session status` gives their activity (`busy`, `idle`, or `waiting` for input).
 The `github` command does not print a session's agent, model, reasoning effort,
 context tier, auto-approval, remote control, or automations, so those come from a copy of the app's `~/.copilot/data.db`; the
-original is never opened, and an unreadable copy fails the command. A member's
-title is her display name before " - ". A session belongs to her when its agent
-is hers or its label is her title, display name, or name. Her session is a busy or
+original is never opened, and an unreadable copy fails the command. A session
+belongs to a member only when it runs her agent; its name is User's label, so
+it never decides ownership or drifts. Her session is a busy or
 waiting one, else the newest; it drifts when its agent, model, effort, or
 context tier differs from her spec, its remote control (`/remote`) or
-auto-approval is off, a `scheduled` member has no unpaused automation, its
-label is not exactly her title, or she has not acknowledged her current agent
+auto-approval is off, a `scheduled` member has no unpaused automation, or she
+has not acknowledged her current agent
 file with `ai team ack`: an app session keeps the agent file it started with, so
 she re-reads a changed one in full, confirms it, and acks it. Each ack records a
 short ID of the file's exact text in `~/.dev_temp/dev_cli/team-acks/<member>.json`;
@@ -300,6 +302,12 @@ idle, its automations are known and none is active (archiving deletes them), and
 it is a folder session in the workspace root that no other session created or
 coordinates; missing data never allows it, since archiving removes a session's worktree; it prints `archived`
 for each, and reports every other stale or extra session unchanged.
+
+Optional `ai.teamTables` lists markdown files, such as a registry and an
+at-a-glance card, whose tables with Name and Title columns describe the team.
+`ai team check` finds each member's row there by its Id cell, else her first
+name, and reports drift when the row is missing or its Name, Title, or Session
+cell disagrees with her agent file's name, title, or session name.
 
 `ai team stats [--since 2h | --since 2026-01-31T09:00]` reports, per member and
 for the team, busy and idle time, utilization, the longest idle gap, the number

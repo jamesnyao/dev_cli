@@ -48,9 +48,10 @@ class TestTeam(unittest.TestCase):
     def test_specs_take_name_model_and_effort_from_the_agent_front_matter(self):
         status, out = self.main('specs', '--json')
         self.assertEqual((status, json.loads(out)), (0, [
-            {'id': 'alpha', 'name': 'Alpha', 'title': 'Infra Engineer', 'agent': 'Infra Engineer - Alpha', 'model': 'claude-opus-5.5',
-             'reasoningEffort': 'high', **ALPHA},
-            {'id': 'mike', 'name': 'Mike', 'title': 'Researcher', 'agent': 'Researcher - Mike', 'model': None, 'reasoningEffort': None, **MIKE}]))
+            {'id': 'alpha', 'name': 'Alpha', 'title': 'Infra Engineer', 'sessionName': 'Infra Engineer (A)',
+             'agent': 'Infra Engineer - Alpha', 'model': 'claude-opus-5.5', 'reasoningEffort': 'high', **ALPHA},
+            {'id': 'mike', 'name': 'Mike', 'title': 'Researcher', 'sessionName': 'Researcher (S)',
+             'agent': 'Researcher - Mike', 'model': None, 'reasoningEffort': None, **MIKE}]))
         self.assertEqual(self.main('specs')[1].splitlines()[1], 'mike  Researcher - Mike  -  -  default')
 
     def test_only_stats_reads_work_lists_so_a_malformed_config_cannot_break_specs(self):
@@ -64,6 +65,7 @@ class TestTeamCheck(unittest.TestCase):
     ROWS = [{'id': 'alpha-child', 'name': 'Alpha', 'created_at': '0', 'path': '/work', 'creator_session_id': 'p'},
             {'id': 'alpha-old', 'name': 'Alpha', 'created_at': '1', 'path': '/work'},
             {'id': 'chat-1', 'title': 'User chat', 'created_at': '1'},
+            {'id': 'mike-named', 'name': 'Researcher - Mike', 'created_at': '1'},
             {'id': 'alpha-run', 'name': 'Infra Engineer - Alpha', 'created_at': '2'},
             {'id': 'alpha-new', 'name': 'Infra Engineer', 'created_at': '3'}]
     ALPHA = {'agent': 'alpha', 'model': 'claude-opus-5.5', 'reasoning_effort': 'high', 'context_tier': 'long_context',
@@ -73,8 +75,9 @@ class TestTeamCheck(unittest.TestCase):
                 'alpha-run': {**ALPHA, 'is_running': 1},
                 'alpha-new': {**ALPHA, 'model': 'gpt', 'remote_control_enabled': 0, 'is_running': 0,
                              'schedules': ['every 5m']},
-                'chat-1': {'agent': None, 'is_running': 0}}
-    STATUS = {'alpha-child': 'idle', 'alpha-old': 'idle', 'alpha-run': 'waiting', 'alpha-new': 'busy', 'chat-1': 'idle'}
+                'chat-1': {'agent': None, 'is_running': 0}, 'mike-named': {'agent': None, 'is_running': 0}}
+    STATUS = {'alpha-child': 'idle', 'alpha-old': 'idle', 'alpha-run': 'waiting', 'alpha-new': 'busy', 'chat-1': 'idle',
+              'mike-named': 'idle'}
 
     @classmethod
     def status(cls, _github, session):
@@ -129,15 +132,36 @@ class TestTeamCheck(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Team member alpha has no agent file alpha.agent.md'):
             team.ack('alpha', [self.agents / 'missing'])
 
-    def test_auto_approve_active_schedules_and_a_title_label_are_required(self):
+    def test_team_tables_must_match_the_agent_files_and_roster(self):
+        registry, card = self.acks / 'team.md', self.acks / 'card.md'
+        registry.write_text('Intro\n\n| Id | Name | Title |\n| --- | --- | --- |\n'
+                            '| `alpha` | Alpha (she/her) | Infra |\n| `mike` | Mike | Researcher |\n\n'
+                            '| Task | Command |\n| --- | --- |\n| Name | Title |\n', encoding='utf-8')
+        card.write_text('| Name | Title | Session |\n|---|---|---|\n| Alpha | Infra Engineer | Infra (A) |\n',
+                        encoding='utf-8')
+        with redirect_stdout(io.StringIO()) as out:
+            team.main(ROSTER, ['check'], '/work', [self.agents], None, str, [str(registry), str(card)])
+        self.assertEqual([line.strip() for line in out.getvalue().splitlines() if '.md:' in line], [
+            "team.md: title 'Infra' (want 'Infra Engineer')",
+            'card.md: no row for her'])
+        card.write_text('| Name | Title | Session |\n|---|---|---|\n| Alpha | Infra Engineer | Infra (A) |\n',
+                        encoding='utf-8')
+        with redirect_stdout(io.StringIO()) as out:
+            team.main(ROSTER, ['check'], '/work', [self.agents], None, str, [str(card)])
+        self.assertIn("card.md: session 'Infra (A)' (want 'Infra Engineer (A)')", out.getvalue())
+        with self.assertRaisesRegex(ValueError, 'ai.teamTables file .*missing.md does not exist'):
+            team.main(ROSTER, ['check'], '/work', [self.agents], None, str, [str(self.acks / 'missing.md')])
+        with self.assertRaisesRegex(ValueError, 'ai.teamTables must be a list'):
+            team.main(ROSTER, ['check'], '/work', [self.agents], None, str, 'team.md')
+
+    def test_auto_approve_and_active_schedules_are_required_and_any_session_name_is_fine(self):
         mike = {'agent': 'mike', 'model': 'm', 'reasoning_effort': 'e', 'context_tier': 'default', 'auto_approve': 0,
                'remote_control_enabled': 1, 'is_running': 1, 'schedules': ['every 5m paused']}
         with patch.object(team.app_bridge, 'list_sessions', return_value=[{'id': 'mike-1', 'name': 'Mike'}]), \
                 patch.object(team.app_bridge, 'settings', return_value={'mike-1': mike}), \
                 patch.dict(self.STATUS, {'mike-1': 'busy'}):
             lines = self.check(roster={'mike': {**MIKE, 'scheduled': True}})[1]
-        self.assertEqual(lines[1:], ['  auto-approve off (want on)', '  no active schedule (want one)',
-                                     "  title 'Mike' (want 'Researcher')"])
+        self.assertEqual(lines[1:], ['  auto-approve off (want on)', '  no active schedule (want one)'])
 
     def test_reports_drift_missing_members_and_extra_sessions(self):
         self.assertEqual(self.check(), (1, [
@@ -145,8 +169,9 @@ class TestTeamCheck(unittest.TestCase):
             'Infra Engineer',
             '  model gpt (want claude-opus-5.5)',
             '  remote control off (want on)',
-            'mike  missing',
+            'mike  missing',  # a session named for her is not hers unless it runs her agent
             'extra  chat-1  idle  User chat',
+            'extra  mike-named  idle  Researcher - Mike',
             'stale  alpha-child  idle  Alpha',
             'stale  alpha-old  idle  Alpha',
             'stale  alpha-run  waiting  Infra Engineer - Alpha']))
@@ -176,7 +201,7 @@ class TestTeamCheck(unittest.TestCase):
         unscheduled = {**self.SETTINGS['alpha-new'], 'schedules': []}
         with patch.dict(self.SETTINGS, {'alpha-old': scheduled, 'alpha-new': unscheduled}), \
                 patch.dict(self.STATUS, {'alpha-new': 'idle', 'alpha-run': 'idle'}):
-            self.assertTrue(self.check()[1][0].startswith('alpha  drift  alpha-old  idle'))
+            self.assertTrue(self.check()[1][0].startswith('alpha  ok  alpha-old  idle'))
 
 
 class TestTeamStats(unittest.TestCase):

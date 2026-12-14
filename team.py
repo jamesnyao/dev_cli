@@ -56,7 +56,8 @@ def front_matter(agent, directories):
 
 
 def members(options, agents, selected):
-    """The selected members' full specs: her name, agent display name, model, and effort come from her agent file."""
+    """The selected members' full specs: her name, agent display name, model, and effort come from her agent file,
+    and her session name is User's label, "Title (initial)"."""
     team, specs = {}, roster(options)
     unknown = [member for member in selected if member not in specs]
     if unknown:
@@ -66,27 +67,23 @@ def members(options, agents, selected):
         if not fields.get('name'):
             raise ValueError(f"Team member {member} needs an agent file {member}.agent.md with a name.")
         title, _, name = fields['name'].rpartition(' - ')
-        team[member] = {'name': name, 'title': title or name, 'agent': fields['name'],
+        team[member] = {'name': name, 'title': title or name, 'sessionName': f'{title or name} ({name[:1]})',
+                        'agent': fields['name'],
                         'model': fields.get('model'), 'reasoningEffort': fields.get('reasoning-effort'),
                         **specs[member]}
     return team
 
 
 def aliases(options, agents):
-    """Map each member's ID and first name (casefolded) to her agent ID and session title, for `ai app`."""
+    """Map each member's ID and first name (casefolded) to her agent ID, for `ai app`."""
     present = [member for member in roster(options) if front_matter(member, agents).get('name')]
-    return {alias.casefold(): (member, spec['title'])
+    return {alias.casefold(): member
             for member, spec in members(options, agents, present).items() for alias in (member, spec['name'])}
 
 
 def _owner(row, team):
-    """The member an app session belongs to: by its agent, else by its "Title - Name" or plain name."""
-    if row.get('agent') in team:
-        return row['agent']
-    label = app_bridge.label(row).casefold()
-    return next((member for member, spec in team.items()
-                 if label in (spec['title'].casefold(), spec['agent'].casefold(), spec['name'].casefold())
-                 or label.rpartition(' - ')[2] == spec['name'].casefold()), None)
+    """The member whose agent the app session runs; its name is User's label and never decides it."""
+    return row.get('agent') if row.get('agent') in team else None
 
 
 def _activity(row):
@@ -103,7 +100,7 @@ def _scheduled(row):
 
 
 def _drift(member, spec, row):
-    """What differs between a member's app session and her launch spec; only her title is a healthy label."""
+    """What differs between a member's app session and her launch spec; any session name is fine."""
     wanted = {'agent': member, 'model': spec['model'], 'reasoning_effort': spec['reasoningEffort'],
               'context_tier': spec['contextTier']}
     found = [f"{key} {row.get(key) or '-'} (want {value})" for key, value in wanted.items()
@@ -114,8 +111,50 @@ def _drift(member, spec, row):
         found.append('auto-approve off (want on)')
     if spec.get('scheduled') and 'schedules' in row and not _scheduled(row):
         found.append('no active schedule (want one)')
-    if app_bridge.label(row) != spec['title']:
-        found.append(f"title {app_bridge.label(row)!r} (want {spec['title']!r})")
+    return found
+
+
+def tables(paths, expand):
+    """The `ai.teamTables` files' rows, by file name: each row of a markdown table with Name and Title columns, as
+    a map of column to cell."""
+    if not isinstance(paths, list) or not all(isinstance(path, str) and path for path in paths):
+        raise ValueError('ai.teamTables must be a list of markdown file paths.')
+    found = {}
+    for path in map(Path, map(expand, paths)):
+        if not path.is_file():
+            raise ValueError(f'ai.teamTables file {path} does not exist.')
+        rows, header = found.setdefault(path.name, []), None
+        for line in path.read_text(encoding='utf-8-sig').splitlines():
+            cells = [cell.strip() for cell in line.strip().strip('|').split('|')]
+            if not line.lstrip().startswith('|'):
+                header = None
+            elif header is None:
+                header = cells
+            elif {'Name', 'Title'} <= set(header) and not all(set(cell) <= set('-: ') for cell in cells):
+                rows.append(dict(zip(header, cells)))
+    return found
+
+
+def _first_name(cell):
+    words = re.findall(r'\w+', cell)
+    return words[0].casefold() if words else ''
+
+
+def _table_drift(member, spec, rows_by_file):
+    """Where a team table's row for the member (by its Id, else her first name) disagrees with her agent file's
+    name, title, or session name, or is missing."""
+    found = []
+    for name, rows in rows_by_file.items():
+        row = next((row for row in rows if row.get('Id', '').strip('`') == member), None) or next(
+            (row for row in rows if _first_name(row['Name']) == spec['name'].casefold()), None)
+        if row is None:
+            found.append(f'{name}: no row for her')
+            continue
+        if _first_name(row['Name']) != spec['name'].casefold():
+            found.append(f"{name}: name {row['Name']!r} (want {spec['name']!r})")
+        wanted = {'Title': spec['title'], 'Session': spec['sessionName']}
+        found += [f'{name}: {column.lower()} {row[column]!r} (want {value!r})' for column, value in wanted.items()
+                  if column in row and row[column].strip('`') != value]
     return found
 
 
@@ -186,11 +225,12 @@ def _archivable(row, workspace):
                 'creator_session_id', 'coordinating_creator_session_id', 'parent_session_id')))
 
 
-def check(team, archive_stale, workspace, agents=()):
+def check(team, archive_stale, workspace, agents=(), rows_by_file=None):
     """Print each member's live app session and its drift from the roster; return 1 when anything is off.
 
     `github session list` decides which sessions exist; the app's database adds the settings it does not print, and
-    each member's `ai team ack` record says whether she acknowledged her current agent file in `agents`.
+    each member's `ai team ack` record says whether she acknowledged her current agent file in `agents`, and
+    `rows_by_file` holds the team tables, whose rows must match her spec.
     With `archive_stale`, archive members' stale sessions that `_archivable` allows; the rest are only reported.
     """
     github = app_bridge.github_command()
@@ -217,7 +257,8 @@ def check(team, archive_stale, workspace, agents=()):
             problems += 1
             continue
         row, stale = mine[-1], mine[:-1]
-        drift = _drift(member, spec, row) + _profile_drift(member, agents)
+        drift = _drift(member, spec, row) + _profile_drift(member, agents) + _table_drift(member, spec,
+                                                                                          rows_by_file or {})
         print('  '.join([member, 'drift' if drift else 'ok', row['id'][:8], _activity(row),
                          row.get('model') or '?', row.get('reasoning_effort') or '?', row.get('context_tier') or '?',
                          'auto-approve ' + {1: 'on', 0: 'off'}.get(row.get('auto_approve'), '?'),
@@ -357,9 +398,10 @@ def stats(team, root, since=None, now=None, owners=None, unread=()):
     return 0
 
 
-def main(options, arguments, workspace, agents, work_lists=None, expand=None):
-    """Run `ai team specs|check|stats|ack`; `agents` are the agent directories in Copilot's precedence order, and
-    `work_lists` is the `workLists` config, whose paths `expand` resolves, for owner fields in stats."""
+def main(options, arguments, workspace, agents, work_lists=None, expand=None, team_tables=None):
+    """Run `ai team specs|check|stats|ack`; `agents` are the agent directories in Copilot's precedence order,
+    `work_lists` is the `workLists` config, for owner fields in stats, and `team_tables` the `ai.teamTables` files
+    that check compares; `expand` resolves both's paths."""
     parser = argparse.ArgumentParser(prog='ai team', description='The team roster and its Copilot app sessions.')
     actions = parser.add_subparsers(dest='action', required=True)
     specs = actions.add_parser('specs', help="Print each member's launch spec")
@@ -379,7 +421,8 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None):
             raise ValueError(f"Unknown team member {args.member}; choose from {', '.join(team)}.")
         return ack(args.member, agents)
     if args.action == 'check':
-        return check(team, args.archive_stale, workspace, agents)
+        return check(team, args.archive_stale, workspace, agents,
+                     tables(team_tables, expand) if team_tables is not None else None)
     if args.action == 'stats':
         now = datetime.now(timezone.utc)
         root = _session_root()

@@ -102,24 +102,26 @@ def archive(github, session):
 
 
 def resolve(github, target, members=None):
-    """Return the ID of the session or chat whose ID, name, or title is `target` (case-insensitive).
+    """Return the ID of the session or chat whose ID is `target`, else the one it names (case-insensitive).
 
-    Without an exact match, a "Title - Name" label also matches its Name. Failing that, `members` maps a team
-    member's ID or first name to (agent ID, title), and her session is the one running her agent, else the one
-    titled with her title.
+    `members` maps a team member's ID or first name to her agent ID, and her session is the one running her agent,
+    never one found by its name: session names are User's labels. Other names match a session's name or a chat's
+    title, and without an exact match, a "Title - Name" label's Name.
     """
     sessions = list_sessions(github)
     if any(entry['id'] == target for entry in sessions):
         return target
     wanted = target.casefold()
+    if wanted in (members or {}):
+        stored = settings([entry['id'] for entry in sessions])
+        mine = sorted(entry['id'] for entry in sessions if stored.get(entry['id'], {}).get('agent') == members[wanted])
+        if len(mine) == 1:
+            return mine[0]
+        problem = f"Several app sessions run agent {members[wanted]!r}: {', '.join(mine)}" if mine else (
+            f'No app session runs agent {members[wanted]!r}')
+        raise ValueError(f'{problem}. Use a session ID.')
     matches = [entry for entry in sessions if label(entry).casefold() == wanted] or [
         entry for entry in sessions if label(entry).rpartition(' - ')[2].casefold() == wanted]
-    if not matches and wanted in (members or {}):
-        agent, title = members[wanted]
-        stored = settings([entry['id'] for entry in sessions])
-        # Titles such as "Admin" are generic and the app titles chats itself, so her agent wins over her title.
-        matches = [entry for entry in sessions if stored.get(entry['id'], {}).get('agent') == agent] or [
-            entry for entry in sessions if label(entry).casefold() == title.casefold()]
     if len(matches) == 1:
         return matches[0]['id']
     names = ', '.join(sorted({label(entry) for entry in (matches or sessions) if label(entry)}))
@@ -128,17 +130,17 @@ def resolve(github, target, members=None):
 
 
 def main(arguments, dev, members=None):
-    """Run `ai app list|send|log`; `members` lets a team member's ID or first name name her session."""
+    """Run `ai app list|send|log`; `members` maps a team member's ID or first name to her agent ID."""
     parser = argparse.ArgumentParser(prog='ai app', description='Message GitHub Copilot app sessions by name.')
     actions = parser.add_subparsers(dest='action', required=True)
     listing = actions.add_parser('list', help='List app sessions and chats with their names')
     listing.add_argument('--json', action='store_true', help="Print the app's JSON")
     send = actions.add_parser('send', help='Send a message to an app session or chat')
-    send.add_argument('target', help='Session or chat name, title, or ID')
+    send.add_argument('target', help='Session or chat ID, team member, or name')
     send.add_argument('message', nargs='+', help='Message text')
     send.add_argument('--mode', choices=['plan', 'interactive', 'autopilot'], help='Switch mode before sending')
     log = actions.add_parser('log', help="Print an app session's recent messages")
-    log.add_argument('target', help='Session or chat name, title, or ID')
+    log.add_argument('target', help='Session or chat ID, team member, or name')
     log.add_argument('--last', type=int, help='How many messages to print (the app allows up to 100)')
     args = parser.parse_args(arguments)
     github = github_command()

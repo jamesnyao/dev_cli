@@ -56,18 +56,25 @@ class TestAppBridge(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Several app sessions are named'):
                 app_bridge.resolve('github', 'mike')
 
-    def test_team_members_resolve_to_their_agent_or_title_through_the_roster(self):
-        rows = [{'id': 'c-alpha', 'title': 'Infra Engineer'}, {'id': 'p-alpha', 'name': 'Infra Engineer'},
-                {'id': 'p-mike', 'name': 'Renamed'}, {'id': 'p-zed', 'name': 'Other'}]
-        members = {'alpha': ('alpha', 'Infra Engineer'), 'mike': ('mike', 'Researcher'), 'zed': ('zed', 'Other')}
+    def test_team_members_resolve_to_the_session_running_their_agent_never_by_name(self):
+        rows = [{'id': 'c-alpha', 'title': 'Alpha'}, {'id': 'p-alpha', 'name': 'Infrastructure - Alpha'},
+                {'id': 'p-mike', 'name': 'Renamed'}, {'id': 'p-zed', 'name': 'Zed'}]
+        members = {'alpha': 'alpha', 'mike': 'mike', 'zed': 'zed'}
         stored = {'p-alpha': {'agent': 'alpha'}, 'p-mike': {'agent': 'mike'}}
         with patch.object(app_bridge, 'list_sessions', return_value=rows), \
                 patch.object(app_bridge, 'settings', return_value=stored):
-            for target, session in (('Alpha', 'p-alpha'), ('mike', 'p-mike'), ('zed', 'p-zed')):
+            for target, session in (('Alpha', 'p-alpha'), ('mike', 'p-mike'), ('p-zed', 'p-zed')):
                 with self.subTest(target=target):
                     self.assertEqual(app_bridge.resolve('github', target, members), session)
-            with self.assertRaisesRegex(ValueError, 'No app session is named'):
-                app_bridge.resolve('github', 'alpha')
+            with self.assertRaisesRegex(ValueError, "No app session runs agent 'zed'. Use a session ID"):
+                app_bridge.resolve('github', 'zed', members)
+            # Without the roster, a name still finds a chat.
+            self.assertEqual(app_bridge.resolve('github', 'alpha'), 'c-alpha')
+        with patch.object(app_bridge, 'list_sessions', return_value=rows), \
+                patch.object(app_bridge, 'settings', return_value={**stored, 'c-alpha': {'agent': 'alpha'}}):
+            with self.assertRaisesRegex(ValueError, "Several app sessions run agent 'alpha': c-alpha, p-alpha"):
+                app_bridge.resolve('github', 'alpha', members)
+
     def test_send_and_log_pass_their_options_through(self):
         app_bridge.main(['send', 'Anna', '--mode', 'plan', 'hi'], self.dev)
         self.assertEqual(self.last_command(), ['github', 'session', 'send', '--mode', 'plan', 'chat-1', 'hi'])
