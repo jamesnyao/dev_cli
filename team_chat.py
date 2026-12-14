@@ -213,8 +213,12 @@ def _intro(path):
     return tagline, text.strip()
 
 
-def load_team(options):
-    """Read the private roster: the first member is the host who posts from the page."""
+def load_team(options, identities=None):
+    """Read the private roster: the first member is the host who posts from the page.
+
+    `identities` maps a member to the name and title her agent file declares; they win over roster.json, which
+    then needs a name and title only for members without an agent, such as the host.
+    """
     from configuration import expand_config_path
     folder = options.get('team')
     if not folder:
@@ -229,12 +233,13 @@ def load_team(options):
         if entry.get('intro') and (folder / entry['intro']).is_file():
             tagline, intro = _intro(folder / entry['intro'])
         member = member_id(entry['id'])
+        identity = (identities or {}).get(member, {})
         avatar = _avatar(folder, entry.get('avatar'))
         if avatar:
             avatars[member] = avatar
-        members.append({'id': member, 'name': entry.get('name') or entry['id'],
-                        'title': entry.get('title', ''), 'tagline': entry.get('tagline') or tagline,
-                        'intro': intro, 'avatar': bool(avatar)})
+        members.append({'id': member, 'name': identity.get('name') or entry.get('name') or entry['id'],
+                        'title': identity.get('title') or entry.get('title', ''),
+                        'tagline': entry.get('tagline') or tagline, 'intro': intro, 'avatar': bool(avatar)})
     if not members:
         raise ValueError(f'{folder / "roster.json"} lists no members.')
     return {'team': roster.get('team') or 'Team chat', 'members': members, 'avatars': avatars}
@@ -394,8 +399,11 @@ def _since(value):
     return moment if moment.tzinfo else moment.astimezone()
 
 
-def main(options, arguments, dev, wake_member=None):
-    """Run `ai chat serve|send|read`; `wake_member(member, text)` wakes a member's session when the host posts."""
+def main(options, arguments, dev, wake_member=None, identities=None):
+    """Run `ai chat serve|send|read`; `wake_member(member, text)` wakes a member's session when the host posts.
+
+    `identities` maps members to the name and title their agent files declare (see `load_team`).
+    """
     parser = argparse.ArgumentParser(prog='ai chat', description='Local team chat.')
     actions = parser.add_subparsers(dest='action', required=True)
     serve = actions.add_parser('serve', help='Serve the team page and chat on 127.0.0.1')
@@ -412,7 +420,7 @@ def main(options, arguments, dev, wake_member=None):
     args = parser.parse_args(arguments)
     options = validate(options)
     root = state_dir()
-    team = load_team(options)
+    team = load_team(options, identities)
     names = {member['id']: member['name'] for member in team['members']}
     if args.action == 'send':
         sender = args.sender or os.environ.get('DEV_AI_AGENT') or team['members'][0]['id']

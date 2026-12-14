@@ -543,7 +543,7 @@ class TestAI(unittest.TestCase):
     def test_chat_subcommand_runs_the_team_chat_without_launching(self):
         with patch.object(ai.team_chat, 'main', return_value=0) as main:
             self.assertEqual(ai.run_chat({'ai': {'chat': {'port': 9000}}}, ['chat', 'read'], self.home, self.dev), 0)
-        main.assert_called_once_with({'port': 9000}, ['read'], self.dev, None)
+        main.assert_called_once_with({'port': 9000}, ['read'], self.dev, None, {})
         self.popen.assert_not_called()
         self.run.assert_not_called()
 
