@@ -2837,13 +2837,12 @@ def _pr_policy_exclusions():
     return exclude
 
 
-def _pr_policy_included(record, exclude):
-    """Apply the same enabled-policy and name filters in PR status reports."""
+def _pr_policy_names(record):
+    """An evaluation's policy names in the order exclusions match them: display name (or genre/status name), status
+    name, and policy type name; empty when absent."""
     config = record.get('configuration')
     if not isinstance(config, dict):
         raise ValueError('Missing or invalid PR policy configuration')
-    if config.get('isEnabled') is False or config.get('isDeleted'):
-        return False
     settings = config.get('settings') or {}
     kind = config.get('type') or {}
     if not isinstance(settings, dict) or not isinstance(kind, dict):
@@ -2852,9 +2851,29 @@ def _pr_policy_included(record, exclude):
     display, type_name = settings.get('displayName') or '', kind.get('displayName') or ''
     if not all(isinstance(value, str) for value in (genre, status_name, display, type_name)):
         raise ValueError('Invalid PR policy name')
-    names = [display or '/'.join(filter(None, (genre, status_name))), status_name, type_name]
+    return [display or '/'.join(filter(None, (genre, status_name))), status_name, type_name]
+
+
+def _pr_policy_included(record, exclude):
+    """Apply the same enabled-policy and name filters in PR status reports."""
+    config = record.get('configuration')
+    if not isinstance(config, dict):
+        raise ValueError('Missing or invalid PR policy configuration')
+    if config.get('isEnabled') is False or config.get('isDeleted'):
+        return False
     return not any(fnmatch.fnmatchcase(value.casefold(), pattern.casefold())
-                   for value in names if value for pattern in exclude)
+                   for value in _pr_policy_names(record) if value for pattern in exclude)
+
+
+def _pr_policy_entry(org, project, record):
+    """One included evaluation for `dev pr policy --json`: name, status, whether it blocks, and its run link."""
+    status = record.get('status')
+    if not isinstance(status, str) or not status.strip():
+        raise ValueError('Missing policy status')
+    build_id = (record.get('context') or {}).get('buildId')
+    return {'name': next((name for name in _pr_policy_names(record) if name), None), 'status': status,
+            'blocking': record['configuration'].get('isBlocking') is True,
+            'url': f'https://dev.azure.com/{org}/{project}/_build/results?buildId={build_id}' if build_id else None}
 
 
 def _pr_policy_run_url(org, project, record, exclude):
@@ -2956,7 +2975,7 @@ def cmd_pr_list(args):
 
 
 def cmd_pr_policy(args):
-    """Print only links to pending or failed PR policy runs; never queue anything."""
+    """Print links to pending or failed PR policy runs, or with --json every included evaluation; never queue."""
     ctx = _resolve_pr_context(args)
     if not ctx:
         return 1
@@ -2971,16 +2990,93 @@ def cmd_pr_policy(args):
         return 1
     try:
         exclude = _pr_policy_exclusions()
-        links = []
-        for record in _fetch_pr_policy_evaluations(org, project_id, pr_id):
-            link = _pr_policy_run_url(org, project, record, exclude)
-            if link:
-                links.append(link)
+        records = _fetch_pr_policy_evaluations(org, project_id, pr_id)
+        if args.json:
+            output = json.dumps([_pr_policy_entry(org, project, record) for record in records
+                                 if _pr_policy_included(record, exclude)], indent=2)
+        else:
+            output = '\n'.join(dict.fromkeys(filter(None, (
+                _pr_policy_run_url(org, project, record, exclude) for record in records))))
     except (OSError, ValueError) as error:
         emit_error(f"Cannot read PR policies: {error}")
         return 1
-    for link in dict.fromkeys(links):
-        print(link)
+    if output:
+        print(output)
+    return 0
+
+
+PR_VOTES = {10: 'approved', 5: 'approved with suggestions', 0: 'no vote', -5: 'waiting for author', -10: 'rejected'}
+
+
+def _pr_show_entry(org, project, pr, labels):
+    """The `dev pr show` fields of an ADO pull request and its tag names; ValueError when an identifying field is
+    missing."""
+    try:
+        pr_id, repo = pr['pullRequestId'], pr['repository']['name']
+        entry = {'id': pr_id, 'repository': repo, 'title': pr['title'], 'status': pr['status'],
+                 'draft': pr['isDraft'], 'source': pr['sourceRefName'], 'target': pr['targetRefName']}
+    except (KeyError, TypeError) as error:
+        raise ValueError('incomplete PR metadata') from error
+
+    def commit(key):
+        return (pr.get(key) or {}).get('commitId')
+
+    entry.update(
+        sourceCommit=commit('lastMergeSourceCommit'), targetCommit=commit('lastMergeTargetCommit'),
+        mergeCommit=commit('lastMergeCommit'), mergeStatus=pr.get('mergeStatus'),
+        author=(pr.get('createdBy') or {}).get('displayName'), created=pr.get('creationDate'),
+        closed=pr.get('closedDate'), autoComplete=bool(pr.get('autoCompleteSetBy')),
+        labels=sorted(labels),
+        reviewers=[{'name': reviewer.get('displayName'), 'required': bool(reviewer.get('isRequired')),
+                    'vote': PR_VOTES.get(reviewer.get('vote'), str(reviewer.get('vote')))}
+                   for reviewer in pr.get('reviewers') or []],
+        workItems=[int(ref['id']) for ref in pr.get('workItemRefs') or []],
+        url=f'https://dev.azure.com/{org}/{project}/_git/{urllib.parse.quote(repo, safe="")}/pullrequest/{pr_id}')
+    return entry
+
+
+def _print_pr_show(entry):
+    def short(sha):
+        return sha[:8] if sha else '?'
+    state = 'draft' if entry['draft'] and entry['status'] == 'active' else entry['status']
+    merge = f"merge {entry['mergeStatus'] or 'not computed'}"
+    if entry['mergeCommit']:
+        merge += f" ({short(entry['mergeCommit'])})"
+    print(f"PR {entry['id']} [{state}] {entry['title']}")
+    print(f"  {entry['repository']}: {entry['source']} @ {short(entry['sourceCommit'])} -> "
+          f"{entry['target']} @ {short(entry['targetCommit'])}")
+    print(f"  {merge}; auto-complete {'on' if entry['autoComplete'] else 'off'}")
+    print(f"  labels: {', '.join(entry['labels']) or '-'}")
+    print(f"  work items: {', '.join(str(item) for item in entry['workItems']) or '-'}")
+    reviewers = '; '.join(f"{reviewer['name']} ({reviewer['vote']}{', required' if reviewer['required'] else ''})"
+                          for reviewer in entry['reviewers'])
+    print(f"  reviewers: {reviewers or '-'}")
+    print(f"  {entry['url']}")
+
+
+def cmd_pr_show(args):
+    """Print one PR's live state: status, draft, refs and revisions, merge, reviewers, labels, work items."""
+    ctx = _resolve_pr_context(args)
+    if not ctx:
+        return 1
+    org, project, repo, _, pr_id, _, _ = ctx
+    if not pr_id:
+        emit_error("No active PR found for this branch")
+        return 1
+    base = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{urllib.parse.quote(repo, safe="")}'
+            f'/pullrequests/{pr_id}')
+    try:
+        pr = _ado_request('GET', f'{base}?includeWorkItemRefs=true&api-version={ADO_API_VERSION}')
+        if not isinstance(pr, dict) or pr.get('pullRequestId') != int(pr_id):
+            raise ValueError('unexpected PR response')
+        entry = _pr_show_entry(org, project, pr, _pr_tag_names(f'{base}/labels?api-version={ADO_API_VERSION}'))
+    except (OSError, ValueError) as error:
+        emit_error(f"Cannot read PR !{pr_id}: {error}")
+        return 1
+    if args.json:
+        print(json.dumps(entry, indent=2))
+    else:
+        _print_pr_show(entry)
     return 0
 
 
@@ -3855,6 +3951,7 @@ def main():
             '  dev repo old --days 30        List stale user branches (add --delete to prune)\n'
             '  dev pr create -t "Title"      Open a draft PR from the current branch\n'
             '  dev pr list                   List your active PRs in an Azure DevOps project\n'
+            '  dev pr show --id 12345        Print live PR state, refs, reviewers, work items\n'
             '  dev pr diff --id 12345        Show a PR diff by id\n'
             '  dev diff --review-file review.json  Open isolated VS Code diffs\n'
             '  dev pr comments --active      List only unresolved PR threads\n'
@@ -3988,9 +4085,14 @@ def main():
 
     pr_stack_p = pr_sub.add_parser('stack', help='Show native ADO PR stack membership (read-only)')
     pr_stack_p.add_argument('--json', action='store_true', help='Output the native stack response as JSON')
+    pr_show_p = pr_sub.add_parser('show', help="Print a PR's live state: draft, refs and revisions, merge, "
+                                                 'reviewers, labels, and work items (read-only)')
+    pr_show_p.add_argument('--json', action='store_true', help='Print JSON')
     pr_policy_p = pr_sub.add_parser('policy', help='Print links to pending or failed PR policy runs (read-only)')
+    pr_policy_p.add_argument('--json', action='store_true',
+                             help='Print every included evaluation (name, status, blocking, run link) as JSON')
     pr_tag_p = pr_sub.add_parser('tag', help='List, add, or remove PR tags')
-    for command_parser in (pr_stack_p, pr_policy_p, pr_tag_p):
+    for command_parser in (pr_show_p, pr_stack_p, pr_policy_p, pr_tag_p):
         command_parser.add_argument('--repo', '-r', help='Path to git repository (default: current directory)')
         command_parser.add_argument('--branch', '-b', help='Source branch (default: current branch)')
         command_parser.add_argument('--id', type=int, help='PR ID (alternative to --repo/--branch)')
@@ -4120,6 +4222,7 @@ def main():
             'diff': cmd_pr_diff,
             'comments': cmd_pr_comments,
             'policy': cmd_pr_policy,
+            'show': cmd_pr_show,
             'tag': cmd_pr_tag,
         }
         if args.pr_command in cmd_map:
