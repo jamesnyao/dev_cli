@@ -7,8 +7,10 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 
 import app_bridge
+import team_watchdog
 
 MEMBER_FIELDS = ('contextTier', 'kickoff')
 MEMBER_FLAGS = ('scheduled', 'onCall')
@@ -227,21 +229,29 @@ def _archivable(row, workspace):
                 'creator_session_id', 'coordinating_creator_session_id', 'parent_session_id')))
 
 
-def check(team, archive_stale, workspace, agents=(), rows_by_file=None):
+def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=False, escalate=None):
     """Print each member's live app session and its drift from the roster; return 1 when anything is off.
 
     `github session list` decides which sessions exist; the app's database adds the settings it does not print, and
     each member's `ai team ack` record says whether she acknowledged her current agent file in `agents`, and
     `rows_by_file` holds the team tables, whose rows must match her spec.
     With `archive_stale`, archive members' stale sessions that `_archivable` allows; the rest are only reported.
+    With `repair`, start the app when it does not answer, and resume or wake members through `team_watchdog`.
+    The last day of repairs is always listed.
     """
-    github = app_bridge.github_command()
-    rows = app_bridge.list_sessions(github)
+    github, now = app_bridge.github_command(), datetime.now(timezone.utc)
+    try:
+        rows = app_bridge.list_sessions(github)
+    except (ValueError, subprocess.SubprocessError):
+        if not repair:
+            raise
+        team_watchdog.launch_app(github, now)
+        return 1
     stored = app_bridge.settings([row['id'] for row in rows])
     for row in rows:
         row.update(stored.get(row['id'], {}), status=app_bridge.session_status(github, row['id']))
     owned = {member: [] for member in team}
-    extras = []
+    extras, primaries = [], {}
     for row in rows:
         owner = _owner(row, team)
         (owned[owner] if owner else extras).append(row)
@@ -259,6 +269,7 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None):
             problems += 1
             continue
         row, stale = mine[-1], mine[:-1]
+        primaries[member] = row
         drift = _drift(member, spec, row) + _profile_drift(member, agents) + _table_drift(member, spec,
                                                                                           rows_by_file or {})
         print('  '.join([member, 'drift' if drift else 'ok', row['id'][:8], _activity(row),
@@ -276,6 +287,10 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None):
         print('  '.join(['archived' if archived else 'stale' if row.get('stale') else 'extra', row['id'],
                          _activity(row), app_bridge.label(row)]))
         problems += not archived
+    if repair:
+        problems += team_watchdog.repair(github, primaries, escalate, now)
+    for line in team_watchdog.recent(now):
+        print(line)
     return 1 if problems else 0
 
 
@@ -401,7 +416,7 @@ def stats(team, root, since=None, now=None, owners=None, unread=()):
 
 
 def main(options, arguments, workspace, agents, work_lists=None, expand=None, team_tables=None):
-    """Run `ai team specs|check|stats|ack`; `agents` are the agent directories in Copilot's precedence order,
+    """Run `ai team specs|check|stats|ack|watchdog`; `agents` are the agent directories in Copilot's precedence order,
     `work_lists` is the `workLists` config, for owner fields in stats, and `team_tables` the `ai.teamTables` files
     that check compares; `expand` resolves both's paths."""
     parser = argparse.ArgumentParser(prog='ai team', description='The team roster and its Copilot app sessions.')
@@ -411,20 +426,32 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
     checking = actions.add_parser('check', help="Compare each member's GitHub Copilot app session with the roster")
     checking.add_argument('--archive-stale', action='store_true',
                           help="Archive members' extra app sessions that are not running")
+    checking.add_argument('--repair', action='store_true',
+                          help='Start the app if it is down; resume offline sessions and wake interrupted idle '
+                               'members')
+    checking.add_argument('--escalate', metavar='MEMBER',
+                          help='With --repair, the member told when a member stays interrupted after two wakes')
     measuring = actions.add_parser('stats', help="Each member's busy and idle time, from her sessions' turn events")
     measuring.add_argument('--since', help='Window start: a duration such as 2h or 1d, or an ISO time '
                                             "(default: today, from the team's first turn)")
     acking = actions.add_parser('ack', help='Record that a member read and confirmed her current agent file')
     acking.add_argument('member', help="The member's roster ID")
+    watching = actions.add_parser('watchdog', help='Install, remove, or show the scheduled `check --repair` run')
+    watching.add_argument('task', choices=['install', 'uninstall', 'status'])
+    watching.add_argument('--escalate', metavar='MEMBER', help='Passed to the scheduled check --repair')
     args = parser.parse_args(arguments)
     team = members(options, agents, list(roster(options)))
+    if getattr(args, 'escalate', None) and args.escalate not in team:
+        raise ValueError(f"Unknown team member {args.escalate}; choose from {', '.join(team)}.")
+    if args.action == 'watchdog':
+        return team_watchdog.watchdog(args.task, workspace, args.escalate)
     if args.action == 'ack':
         if args.member not in team:
             raise ValueError(f"Unknown team member {args.member}; choose from {', '.join(team)}.")
         return ack(args.member, agents)
     if args.action == 'check':
         return check(team, args.archive_stale, workspace, agents,
-                     tables(team_tables, expand) if team_tables is not None else None)
+                     tables(team_tables, expand) if team_tables is not None else None, args.repair, args.escalate)
     if args.action == 'stats':
         now = datetime.now(timezone.utc)
         root = _session_root()
