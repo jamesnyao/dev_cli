@@ -134,6 +134,13 @@ class TestTeamCheck(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Team member alpha has no agent file alpha.agent.md'):
             team.ack('alpha', [self.agents / 'missing'])
 
+    def test_presence_refuses_a_malformed_greeting_before_touching_any_session(self):
+        with patch.object(team.app_bridge, 'github_command') as github, \
+                self.assertRaisesRegex(ValueError, 'ai.teamGreeting must be'):
+            team.main(ROSTER, ['presence', 'alpha', '--via', 'mike', '--switch'], '/work', [self.agents],
+                      greeting={'message': ' '})
+        github.assert_not_called()
+
     def test_team_tables_must_match_the_agent_files_and_roster(self):
         registry, card = self.acks / 'team.md', self.acks / 'card.md'
         registry.write_text('Intro\n\n| Id | Name | Title |\n| --- | --- | --- |\n'

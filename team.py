@@ -178,12 +178,16 @@ def _newest_sessions(github, names):
     return {name: newest.get(name) for name in names}
 
 
-def greet(team, greeting, github):
-    """Send `ai.teamGreeting`'s message to every member but its `except` list, each at the session running her agent;
-    return 1 when any could not be reached."""
+def _check_greeting(team, greeting):
     if not (isinstance(greeting, dict) and isinstance(greeting.get('message'), str) and greeting['message'].strip()
             and isinstance(greeting.get('except', []), list) and set(greeting.get('except', [])) <= set(team)):
         raise ValueError('ai.teamGreeting must be {"message": text, "except": [team member IDs]}.')
+
+
+def greet(team, greeting, github):
+    """Send `ai.teamGreeting`'s message to every member but its `except` list, each at the session running her agent;
+    return 1 when any could not be reached."""
+    _check_greeting(team, greeting)
     names = [member for member in team if member not in greeting.get('except', [])]
     missed = 0
     for member, row in _newest_sessions(github, names).items():
@@ -499,6 +503,8 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
         unknown = [name for name in [args.member, *args.via] if name not in team]
         if unknown:
             raise ValueError(f"Unknown team member {', '.join(unknown)}; choose from {', '.join(team)}.")
+        if greeting:
+            _check_greeting(team, greeting)
         github = app_bridge.github_command()
         sessions = _newest_sessions(github, [args.member, *args.via])
         if not sessions[args.member]:
