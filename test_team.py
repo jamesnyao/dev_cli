@@ -53,6 +53,12 @@ class TestTeam(unittest.TestCase):
             {'id': 'mike', 'name': 'Mike', 'title': 'Researcher', 'agent': 'Researcher - Mike', 'model': None, 'reasoningEffort': None, **MIKE}]))
         self.assertEqual(self.main('specs')[1].splitlines()[1], 'mike  Researcher - Mike  -  -  default')
 
+    def test_only_stats_reads_work_lists_so_a_malformed_config_cannot_break_specs(self):
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(team.main(ROSTER, ['specs'], '/work', [self.agents], ['work.txt'], str), 0)
+        with self.assertRaisesRegex(ValueError, 'workLists must map'):
+            team.main(ROSTER, ['stats'], '/work', [self.agents], ['work.txt'], str)
+
 
 class TestTeamCheck(unittest.TestCase):
     ROWS = [{'id': 'alpha-child', 'name': 'Alpha', 'created_at': '0', 'path': '/work', 'creator_session_id': 'p'},
@@ -166,9 +172,9 @@ class TestTeamStats(unittest.TestCase):
         last = (self.NOW - timedelta(minutes=60 - (open_at + 5 if open_at is not None else 59))).timestamp()
         os.utime(path, (last, last))
 
-    def lines(self, owners=None, team_specs=None):
+    def lines(self, owners=None, team_specs=None, unread=()):
         with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(team.stats(team_specs or self.TEAM, self.root, None, self.NOW, owners), 0)
+            self.assertEqual(team.stats(team_specs or self.TEAM, self.root, None, self.NOW, owners, unread), 0)
         return {line.split()[0]: ' '.join(line.split()) for line in out.getvalue().splitlines()}
 
     def test_busy_is_the_union_of_turns_across_a_members_sessions(self):
@@ -192,10 +198,17 @@ class TestTeamStats(unittest.TestCase):
         lines = self.lines({'mike': ['some-job']})
         self.assertTrue(lines['alpha'].endswith('idle now 50m job no'))
         self.assertTrue(lines['mike'].endswith('job yes'))
-        self.assertEqual(lines['idle'], 'idle with no job in flight: alpha')
+        self.assertEqual(lines['idle'], 'idle in turn history with no job in flight '
+                         '(confirm live with ai team check): alpha')
         # A scheduled member, such as one woken by her automation, is never flagged.
         scheduled = {**self.TEAM, 'alpha': {**self.TEAM['alpha'], 'scheduled': True}}
         self.assertNotIn('idle', self.lines({'mike': ['some-job']}, scheduled))
+        # With a work list unread, a member without a known job may own one there: unknown, not flagged.
+        lines = self.lines({'mike': ['some-job']}, unread=['ledger.txt'])
+        self.assertTrue(lines['alpha'].endswith('idle now 50m job ?'))
+        self.assertTrue(lines['mike'].endswith('job yes'))
+        self.assertEqual(lines['job'], 'job ? : could not read ledger.txt')
+        self.assertNotIn('idle', lines)
 
     def test_since_takes_durations_and_iso_times(self):
         self.assertEqual(team._since('90m', self.NOW), self.NOW - timedelta(minutes=90))  # pylint: disable=protected-access

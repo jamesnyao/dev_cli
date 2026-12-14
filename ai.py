@@ -534,9 +534,9 @@ def run_chat(config, arguments, workspace, dev):
             return app_bridge.main(list(arguments[1:]), dev, team.aliases(
                 config.get('ai', {}).get('team', {}), _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace)))
         if arguments[:1] == ['team']:
-            work_lists = {dev.expand_config_path(path): kind for path, kind in (config.get('workLists') or {}).items()}
             return team.main(config.get('ai', {}).get('team', {}), list(arguments[1:]), workspace,
-                             _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace), work_lists)
+                             _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
+                             config.get('workLists'), dev.expand_config_path)
         if arguments[:1] == ['--add-env']:
             return add_profile(config, list(arguments), dev)
         requested, arguments = _profile_argument(list(arguments), profiles)
