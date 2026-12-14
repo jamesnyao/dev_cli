@@ -62,19 +62,28 @@ class TestTeamCheck(unittest.TestCase):
             {'id': 'alex-new', 'name': 'Infra Engineer', 'created_at': '3'}]
     ALEX = {'agent': 'alex', 'model': 'claude-opus-5.5', 'reasoning_effort': 'high', 'context_tier': 'long_context',
             'auto_approve': 1, 'remote_control_enabled': 1, 'schedules': []}
-    SETTINGS = {'alex-child': {**ALEX, 'is_running': 0}, 'alex-old': {**ALEX, 'is_running': 0},
+    # The live session alex-new reads is_running 0 in the database; only the app's activity says it is busy.
+    SETTINGS = {'alex-child': {**ALEX, 'is_running': 0}, 'alex-old': {**ALEX, 'is_running': 1},
                 'alex-run': {**ALEX, 'is_running': 1},
-                'alex-new': {**ALEX, 'model': 'gpt', 'remote_control_enabled': 0, 'is_running': 1,
+                'alex-new': {**ALEX, 'model': 'gpt', 'remote_control_enabled': 0, 'is_running': 0,
                              'schedules': ['every 5m']},
                 'chat-1': {'agent': None, 'is_running': 0}}
+    STATUS = {'alex-child': 'idle', 'alex-old': 'idle', 'alex-run': 'waiting', 'alex-new': 'busy', 'chat-1': 'idle'}
+
+    @classmethod
+    def status(cls, _github, session):
+        activity = cls.STATUS[session]
+        return {'activity': {'status': 'busy' if activity == 'waiting' else activity},
+                'awaiting_user_input': activity == 'waiting', 'session_type': 'folder'}
 
     def setUp(self):
         self.agents = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for member, text in AGENTS.items():
             (self.agents / f'{member}.agent.md').write_text(text, encoding='utf-8')
         for name, value in (('github_command', 'github'), ('list_sessions', [dict(row) for row in self.ROWS]),
-                            ('settings', self.SETTINGS), ('session_status', {'activity': {'status': 'busy'}, 'session_type': 'folder'})):
+                            ('settings', self.SETTINGS)):
             self.enterContext(patch.object(team.app_bridge, name, return_value=value))
+        self.enterContext(patch.object(team.app_bridge, 'session_status', side_effect=self.status))
         self.archive = self.enterContext(patch.object(team.app_bridge, 'archive',
                                                       return_value=subprocess.CompletedProcess([], 0)))
 
@@ -87,7 +96,8 @@ class TestTeamCheck(unittest.TestCase):
         sam = {'agent': 'sam', 'model': 'm', 'reasoning_effort': 'e', 'context_tier': 'default', 'auto_approve': 0,
                'remote_control_enabled': 1, 'is_running': 1, 'schedules': ['every 5m paused']}
         with patch.object(team.app_bridge, 'list_sessions', return_value=[{'id': 'sam-1', 'name': 'Sam'}]), \
-                patch.object(team.app_bridge, 'settings', return_value={'sam-1': sam}):
+                patch.object(team.app_bridge, 'settings', return_value={'sam-1': sam}), \
+                patch.dict(self.STATUS, {'sam-1': 'busy'}):
             lines = self.check(roster={'sam': {**SAM, 'scheduled': True}})[1]
         self.assertEqual(lines[1:], ['  auto-approve off (want on)', '  no active schedule (want one)',
                                      "  title 'Sam' (want 'Researcher')"])
@@ -99,16 +109,17 @@ class TestTeamCheck(unittest.TestCase):
             '  model gpt (want claude-opus-5.5)',
             '  remote control off (want on)',
             'sam  missing',
-            'extra  chat-1  stopped  James chat',
-            'stale  alex-child  stopped  Alex',
-            'stale  alex-old  stopped  Alex',
-            'stale  alex-run  busy  Infra Engineer - Alex']))
+            'extra  chat-1  idle  James chat',
+            'stale  alex-child  idle  Alex',
+            'stale  alex-old  idle  Alex',
+            'stale  alex-run  waiting  Infra Engineer - Alex']))
         self.archive.assert_not_called()
 
-    def test_archive_stale_archives_only_members_stopped_extra_sessions(self):
+    def test_archive_stale_archives_only_members_idle_uncreated_extra_sessions(self):
         lines = self.check('--archive-stale')[1]
-        self.assertIn('archived  alex-old  stopped  Alex', lines)
-        self.assertIn('stale  alex-child  stopped  Alex', lines)
+        self.assertIn('archived  alex-old  idle  Alex', lines)
+        self.assertIn('stale  alex-child  idle  Alex', lines)
+        self.assertIn('stale  alex-run  waiting  Infra Engineer - Alex', lines)
         self.archive.assert_called_once_with('github', 'alex-old')
 
 

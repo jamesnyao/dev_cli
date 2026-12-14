@@ -82,8 +82,9 @@ def _owner(row, team):
 
 
 def _activity(row):
-    if row.get('is_running') == 0:
-        return 'stopped'
+    """The app's live activity: busy, idle, or waiting for input. The database's is_running only says whether a
+    session's process is resident, so a live session between turns can read 0 there.
+    """
     status = row.get('status', {})
     return 'waiting' if status.get('awaiting_user_input') else status.get('activity', {}).get('status', '?')
 
@@ -110,11 +111,12 @@ def _same_path(first, second):
 
 
 def _archivable(row, workspace):
-    """A stale session is safe to archive only when it is a stopped folder session in the workspace that no session
-    created or coordinates: archiving removes a session's worktree, and a child may hold another's work.
+    """A stale session is safe to archive only when it is a folder session in the workspace that is neither busy nor
+    waiting for input and that no session created or coordinates: archiving removes a session's worktree, and a
+    child may hold another's work.
     """
     status = row.get('status', {})
-    return (_activity(row) == 'stopped' and status.get('session_type') == 'folder'
+    return (_activity(row) not in ('busy', 'waiting') and status.get('session_type') == 'folder'
             and _same_path(row.get('path') or '', workspace)
             and not any(row.get(key) or status.get(key) for key in (
                 'creator_session_id', 'coordinating_creator_session_id', 'parent_session_id')))
@@ -141,8 +143,8 @@ def check(team, archive_stale, workspace):
         print('note: app settings unavailable; data.db was not found')
         problems += 1
     for member, spec in team.items():
-        # Her session is the running one, else the newest; any others are stale duplicates.
-        mine = sorted(owned[member], key=lambda row: (row.get('is_running') == 1, row.get('created_at', '')))
+        # Her session is a busy or waiting one, else the newest; any others are stale duplicates.
+        mine = sorted(owned[member], key=lambda row: (_activity(row) in ('busy', 'waiting'), row.get('created_at', '')))
         if not mine:
             print(f'{member}  missing')
             problems += 1
