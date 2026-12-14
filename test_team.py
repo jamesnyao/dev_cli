@@ -98,6 +98,24 @@ class TestTeamCheck(unittest.TestCase):
             status = team.main(roster, ['check', *flags], '/work', [self.agents])
         return status, out.getvalue().splitlines()
 
+    def test_a_session_started_before_its_agent_file_changed_drifts(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        events = home / 'session-state' / 'alpha-new' / 'events.jsonl'
+        events.parent.mkdir(parents=True)
+        written = datetime.fromtimestamp((self.agents / 'alpha.agent.md').stat().st_mtime, timezone.utc)
+        for minutes, drifts in ((-5, True), (5, False)):
+            start = (written + timedelta(minutes=minutes)).isoformat().replace('+00:00', 'Z')
+            events.write_text(json.dumps({'type': 'session.start', 'data': {'startTime': start}}) + '\n',
+                              encoding='utf-8')
+            with self.subTest(minutes=minutes), patch.dict(os.environ, {'COPILOT_HOME': str(home)}):
+                lines = self.check()[1]
+                self.assertEqual(any('agent file written' in line and line.endswith('if instructions changed)')
+                                     for line in lines), drifts)
+        # Unknown start times, such as a session with no events, never claim drift.
+        events.write_text('not json\n', encoding='utf-8')
+        with patch.dict(os.environ, {'COPILOT_HOME': str(home)}):
+            self.assertFalse(any('agent file written' in line for line in self.check()[1]))
+
     def test_auto_approve_active_schedules_and_a_title_label_are_required(self):
         mike = {'agent': 'mike', 'model': 'm', 'reasoning_effort': 'e', 'context_tier': 'default', 'auto_approve': 0,
                'remote_control_enabled': 1, 'is_running': 1, 'schedules': ['every 5m paused']}

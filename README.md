@@ -287,8 +287,11 @@ title is her display name before " - ". A session belongs to her when its agent
 is hers or its label is her title, display name, or name. Her session is a busy or
 waiting one, else the newest; it drifts when its agent, model, effort, or
 context tier differs from her spec, its remote control (`/remote`) or
-auto-approval is off, a `scheduled` member has no unpaused automation, or its
-label is not exactly her title. Other members' automations are reported, not
+auto-approval is off, a `scheduled` member has no unpaused automation, its
+label is not exactly her title, or her agent file was written after the
+session started (from the `session.start` in its `events.jsonl`): an app session
+keeps the agent file it started with, so check the diff and recreate the session
+if its instructions changed. Other members' automations are reported, not
 compared. The exit status is 1 when anything is missing, drifted, stale, or
 extra. `--archive-stale` archives a stale session only when the app reports it
 idle, its automations are known and none is active (archiving deletes them), and
