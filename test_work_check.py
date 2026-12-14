@@ -53,12 +53,11 @@ class TestWorkCheck(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.root / 'wip').mkdir()
-        (self.root / 'team' / 'wip').mkdir(parents=True)
-        for wip in ('wip/wip-ship-thing', 'wip/wip-later-idea', 'team/wip/wip-build-tool',
-                    'team/wip/wip-someday'):
+        for wip in ('wip/wip-ship-thing', 'wip/wip-later-idea'):
             (self.root / f'{wip}.md').write_text(WIP, encoding='utf-8')
         (self.root / 'old-thing.md').write_text('# Old thing\n', encoding='utf-8')
         self.write('work.txt', WORK)
+        (self.root / 'team').mkdir()
         self.write('team/ledger.txt', LEDGER)
 
     def write(self, name, text):
@@ -85,9 +84,11 @@ class TestWorkCheck(unittest.TestCase):
                                                      '- Build the tool - id: build-tool\n- Not an entry\n'
                                                      '- Link https://example.com - id: linked - owner: Alpha')
                                              .replace('# Published, closeout pending', '# Shipped'))
-        lines = work_check.check({self.root / 'team' / 'ledger.txt': 'ledger'})
-        # Backlog and Done need no owner; a Done entry needs no WIP.
-        self.assertEqual(rules(lines), sorted(['OWNER', 'ENTRY', 'LINK', 'DOC', 'HEADING']))
+        (self.root / 'team' / 'wip').mkdir()
+        (self.root / 'team' / 'wip' / 'wip-stray.md').write_text('# Old team WIP\n', encoding='utf-8')
+        lines = work_check.check({self.root / 'team' / 'ledger.txt': 'ledger'}, orphans=True)
+        # Backlog and Done need no owner; ledger entries need no WIP, and WIPs beside the ledger are not checked.
+        self.assertEqual(rules(lines), sorted(['OWNER', 'ENTRY', 'LINK', 'HEADING']))
 
     def test_a_heading_suffix_still_checks_its_ledger_section(self):
         self.write('team/ledger.txt', '# In Progress (2)\n- bad entry without id\n')
@@ -95,11 +96,11 @@ class TestWorkCheck(unittest.TestCase):
 
     def test_a_utf8_bom_does_not_hide_entries(self):
         broken = WORK.replace('id: ship-thing', 'id: no-such-wip')
-        for name, kind in (('work.txt', 'work'), ('team/ledger.txt', 'ledger')):
-            text = broken if kind == 'work' else LEDGER.replace('id: build-tool', 'id: no-such-wip')
+        for name, kind, rule in (('work.txt', 'work', 'DOC'), ('team/ledger.txt', 'ledger', 'ID')):
+            text = broken if kind == 'work' else LEDGER.replace('id: build-tool', 'id: Bad_Id')
             (self.root / name).write_bytes(b'\xef\xbb\xbf' + text.encode('utf-8'))
             with self.subTest(kind=kind):
-                self.assertEqual(rules(work_check.check({self.root / name: kind})), ['DOC'])
+                self.assertEqual(rules(work_check.check({self.root / name: kind})), [rule])
 
     def test_wip_opening_and_opt_in_orphans(self):
         (self.root / 'wip' / 'wip-ship-thing.md').write_text('# x\n\n## Status\n\n## Design and goals\n',

@@ -564,9 +564,9 @@ a nonzero exit code; they must never be interpreted as permission to continue.
 
 ## Work lists
 
-`dev work check` checks plain-text work lists and their WIP docs against the
-tracking format, without changing them. List each file and its format under
-`workLists` in your private `dev_config.json`:
+`dev work check` checks plain-text work lists against the tracking format, and
+the WIP docs beside each `work` list, without changing them. List each file and
+its format under `workLists` in your private `dev_config.json`:
 
 ```json
 "workLists": {
@@ -575,8 +575,9 @@ tracking format, without changing them. List each file and its format under
 }
 ```
 
-WIPs are `wip/wip-<id>.md` beside each list, and a finished one may be promoted
-to `<id>.md` beside it. Each finding is one `<file>:<line>: <RULE> <message>`
+A `work` list's WIPs are `wip/wip-<id>.md` beside it, and a finished one may be
+promoted to `<id>.md` beside it. A `ledger` has no WIPs: each entry's indented
+lines carry its status. Each finding is one `<file>:<line>: <RULE> <message>`
 line, and the exit status is 1 when there are any:
 
 | Rule | Checks |
@@ -585,10 +586,10 @@ line, and the exit status is 1 when there are any:
 | `ENTRY` | `work`: `(N) <title> - id: <id>`, a `(N) Backlog` bucket, and space-indented detail lines; `ledger`: `- <title> - id: <id> - owner: <name>` |
 | `OWNER` | Ledger entries in In Progress and Published name an owner |
 | `ID`, `ONE` | IDs are kebab-case and appear once per list |
-| `DOC` | Each ID has its WIP (or, in `work`, a promoted doc); Done ledger entries need none |
+| `DOC` | In `work`, each ID has its WIP or a promoted doc |
 | `LINK` | No URLs, and in `work` no 7+ digit PR, item, or build numbers; they belong in the WIP |
-| `OPENING` | A WIP opens with `## Design and goals`, holding a problem statement, a brief description, and `### Invariants` |
-| `ORPHAN` | With `--orphans`, a WIP has no list entry |
+| `OPENING` | A `work` WIP opens with `## Design and goals`, holding a problem statement, a brief description, and `### Invariants` |
+| `ORPHAN` | With `--orphans`, a `work` WIP has no list entry |
 
 ## Pipelines
 
