@@ -16,6 +16,7 @@ URL = re.compile(r'https?://')
 LONG_NUMBER = re.compile(r'(?<![\w.-])\d{7,}(?![\w.-])')
 PRIORITY = re.compile(r'^\((\d+)\) (.+)$')
 OWNER_FIELD = re.compile(r' - owner: \S')
+WORK_OWNER = re.compile(r' - owner: (\S+)')
 COVERAGE_HEADING = re.compile(r'^#{2,3} Review coverage\s*$', re.MULTILINE)
 HANDED_OFF = re.compile(r'\bhanded to \w+ for (?:\w+ )?final look', re.IGNORECASE)
 LEDGER_ENTRY = re.compile(r'^- (.+?) - id: (\S+)(?: - owner: (.+))?$')
@@ -151,6 +152,33 @@ def check_wip(report, path):
         missing.append('### Invariants')
     if missing:
         report.add(path, 0, 'OPENING', f"Design and goals lacks {', '.join(missing)}")
+
+
+def active_owners(lists):
+    """Map each owner's first name, casefolded, to the IDs she owns among active entries: a `work` list's Work In
+    Progress entries and a ledger's In Progress and Published entries. Unreadable lists are skipped."""
+    owners = {}
+    for path, list_format in lists.items():
+        try:
+            lines = Path(path).read_text(encoding='utf-8-sig').splitlines()
+        except OSError:
+            continue
+        active = False
+        for line in lines:
+            if line.startswith('# '):
+                sections = (WORK_HEADINGS[0],) if list_format == 'work' else OWNED_SECTIONS
+                active = line[2:].startswith(sections)
+                continue
+            if list_format == 'ledger':
+                entry = LEDGER_ENTRY.match(line)
+                entry_id, owner = (entry.group(2), entry.group(3)) if entry else (None, None)
+            else:
+                entry, found = ENTRY_ID.search(line), WORK_OWNER.search(line)
+                ranked = PRIORITY.match(line) and entry and found
+                entry_id, owner = (entry.group(1), found.group(1)) if ranked else (None, None)
+            if active and owner:
+                owners.setdefault(owner.split()[0].casefold(), []).append(entry_id)
+    return owners
 
 
 def check(lists, orphans=False):

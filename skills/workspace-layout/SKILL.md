@@ -80,4 +80,4 @@ same-named private skill.
 | Private shell hooks | `<privateRoot>/dev_env/` |
 | Stable home tool link | `~/.dev_cli` |
 | Credentials and caches | `~/.dev_temp/` |
-| Scratch files | `<workspace>/temp/` (see `temp-files`) |
+| Scratch files | `<workspace>/temp/` |

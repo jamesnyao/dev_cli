@@ -303,7 +303,10 @@ included) across every session in `~/.copilot/session-state` (or
 `$COPILOT_HOME`) whose selected agent is hers, so history needs no sampling. It
 sees only this machine's sessions, counts waiting on async shells or background
 agents between turns as idle, and ends a turn the file never closed at the
-file's last write.
+file's last write. With `workLists` configured, each line also shows whether
+the member owns an active entry (`job yes` or `job no`, from the `- owner:`
+fields `dev work check` enforces), and a last line names the members idle now
+with no job, leaving out `scheduled` members, who wait for their automation.
 
 ### AI profiles
 
