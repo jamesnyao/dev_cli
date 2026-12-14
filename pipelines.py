@@ -151,8 +151,12 @@ def _same(actual, value):
 
 
 def _cancel(base, build, dev):
-    result = dev._ado_patch_json(f'{base}/build/builds/{build}?api-version={API}',  # pylint: disable=protected-access
-                                 {'status': 'cancelling'})
+    """Ask ADO to cancel the build; False when it was not confirmed, including a lost response."""
+    try:
+        result = dev._ado_patch_json(f'{base}/build/builds/{build}?api-version={API}',  # pylint: disable=protected-access
+                                     {'status': 'cancelling'})
+    except OSError:
+        return False
     return isinstance(result, dict)
 
 

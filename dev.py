@@ -1559,8 +1559,7 @@ def _fetch_ado_prs_for_branches(ado_info, branch_names, creator_prefix=None):
     """
 
     org, project, repo = ado_info
-    token = get_ado_token()
-    if not token:
+    if not get_ado_token():
         return None
 
     result = {}
@@ -1569,23 +1568,20 @@ def _fetch_ado_prs_for_branches(ado_info, branch_names, creator_prefix=None):
         url = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}'
                f'/pullrequests?searchCriteria.sourceRefName={ref}'
                f'&searchCriteria.status=all&api-version={ADO_API_VERSION}')
-        req = urllib.request.Request(url, headers={'Authorization': f'Bearer {token}'})
-        try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                data = json.loads(resp.read())
-                prs = data.get('value', [])
-                if creator_prefix:
-                    prs = [pr for pr in prs
-                           if pr.get('createdBy', {}).get('uniqueName', '')
-                           .lower().startswith(creator_prefix.lower())]
-                if prs:
-                    result[branch_name] = [
-                        {'id': pr['pullRequestId'], 'title': pr.get('title', ''),
-                         'status': pr.get('status', '')}
-                        for pr in prs
-                    ]
-        except (urllib.error.URLError, urllib.error.HTTPError, json.JSONDecodeError):
+        data = _ado_get_json(url, timeout=10)
+        if not isinstance(data, dict):
             continue
+        prs = data.get('value', [])
+        if creator_prefix:
+            prs = [pr for pr in prs
+                   if pr.get('createdBy', {}).get('uniqueName', '')
+                   .lower().startswith(creator_prefix.lower())]
+        if prs:
+            result[branch_name] = [
+                {'id': pr['pullRequestId'], 'title': pr.get('title', ''),
+                 'status': pr.get('status', '')}
+                for pr in prs
+            ]
     return result
 
 
@@ -1593,8 +1589,7 @@ def _delete_ado_branch(ado_info, branch_name, repo_path):
     """Delete a remote branch via the ADO refs API. Returns (ok, error_msg)."""
 
     org, project, repo = ado_info
-    token = get_ado_token()
-    if not token:
+    if not get_ado_token():
         return False, 'no ADO token'
 
     result = subprocess.run(
@@ -1607,46 +1602,34 @@ def _delete_ado_branch(ado_info, branch_name, repo_path):
 
     url = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}'
            f'/refs?api-version={ADO_API_VERSION}')
-    body = json.dumps([{
+    body = [{
         'name': f'refs/heads/{branch_name}',
         'oldObjectId': old_object_id,
         'newObjectId': '0000000000000000000000000000000000000000'
-    }]).encode('utf-8')
-    req = urllib.request.Request(url, data=body, method='POST',
-                                headers={'Authorization': f'Bearer {token}',
-                                         'Content-Type': 'application/json'})
+    }]
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read())
-            results = data.get('value', [])
-            if results and results[0].get('success', False):
-                return True, ''
-            status = results[0].get('updateStatus', 'unknown') if results else 'empty response'
-            return False, status
-    except urllib.error.HTTPError as e:
-        return False, f'HTTP {e.code}'
-    except urllib.error.URLError as e:
-        return False, str(e.reason)
+        data = _ado_request('POST', url, body, timeout=10)
+    except AdoError as error:
+        return False, f'HTTP {error.code}' if error.code else str(error)
+    except OSError as error:
+        return False, str(getattr(error, 'reason', error))
+    results = data.get('value', []) if isinstance(data, dict) else []
+    if results and results[0].get('success', False):
+        return True, ''
+    status = results[0].get('updateStatus', 'unknown') if results else 'empty response'
+    return False, status
 
 
 def _abandon_ado_pr(ado_info, pr_id):
     """Abandon an active ADO pull request. Returns True on success."""
 
     org, project, repo = ado_info
-    token = get_ado_token()
-    if not token:
-        return False
-
     url = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}'
            f'/pullrequests/{pr_id}?api-version={ADO_API_VERSION}')
-    body = json.dumps({'status': 'abandoned'}).encode('utf-8')
-    req = urllib.request.Request(url, data=body, method='PATCH',
-                                headers={'Authorization': f'Bearer {token}',
-                                         'Content-Type': 'application/json'})
     try:
-        with urllib.request.urlopen(req, timeout=10):
-            return True
-    except (urllib.error.URLError, urllib.error.HTTPError):
+        _ado_request('PATCH', url, {'status': 'abandoned'}, timeout=10)
+        return True
+    except (OSError, ValueError):
         return False
 
 
@@ -2719,20 +2702,49 @@ def _parse_ado_remote(url):
     return None
 
 
-def _ado_get_json(url, timeout=None):
-    """GET JSON from an ADO REST endpoint. Returns the parsed body or None.
+class AdoError(ValueError):
+    """No ADO token was available, or ADO rejected a request; `code` is the HTTP status when there is one."""
 
-    Handles auth, network, and decode failures uniformly so callers can treat a
-    None result as "unavailable" without repeating boilerplate.
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+
+
+def _ado_request(method, url, body=None, timeout=30):
+    """Send one request to an ADO REST endpoint with the user's token; return its JSON body, or None when empty.
+
+    Raises AdoError without a token or when ADO rejects the request, with ADO's detail. Network errors and timeouts
+    propagate as OSError: a write may have taken effect before its response was lost, so callers must not assume
+    it did not.
     """
     token = get_ado_token()
     if not token:
-        return None
-    req = urllib.request.Request(url, headers={'Authorization': f'Bearer {token}'})
+        raise AdoError('no ADO token; run az login')
+    headers = {'Authorization': f'Bearer {token}'}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode('utf-8')
+        headers['Content-Type'] = 'application/json'
+    request = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read())
-    except (urllib.error.URLError, urllib.error.HTTPError, json.JSONDecodeError):
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = response.read()
+    except urllib.error.HTTPError as error:
+        try:
+            detail = error.read().decode('utf-8', 'replace')
+        except OSError:
+            detail = ''
+        raise AdoError(f'ADO {method} failed ({error.code}): {detail}', error.code) from None
+    return json.loads(payload) if payload.strip() else None
+
+
+def _ado_get_json(url, timeout=30):
+    """GET JSON from an ADO REST endpoint. Returns the parsed body, or None on any failure (no token, rejection,
+    network error or timeout, or a body that is not JSON), which callers treat as "unavailable".
+    """
+    try:
+        return _ado_request('GET', url, timeout=timeout)
+    except (OSError, ValueError):
         return None
 
 
@@ -2841,13 +2853,7 @@ def _pr_tag_names(url):
 
 
 def _delete_pr_tag(url):
-    token = get_ado_token()
-    if not token:
-        raise ValueError("Failed to get ADO token")
-    request = urllib.request.Request(
-        url, method='DELETE', headers={'Authorization': f'Bearer {token}'})
-    with urllib.request.urlopen(request, timeout=30):
-        pass
+    _ado_request('DELETE', url)
 
 
 def cmd_pr_tag(args):
@@ -2913,50 +2919,25 @@ def _apply_bot_prefix(content):
     return f'{BOT_COMMENT_PREFIX}\n{content}'
 
 
-def _ado_post_json(url, body, timeout=None):
-    """POST a JSON body to an ADO REST endpoint. Returns parsed response, or None on an HTTP error.
-
-    Network errors and timeouts propagate, since a POST may have taken effect before its response was lost.
+def _ado_post_json(url, body, timeout=30):
+    """POST a JSON body to an ADO REST endpoint. Returns the parsed response, or None (with an error printed) when
+    there is no token or ADO rejects it. Network errors and timeouts propagate, since the POST may have taken effect.
     """
-    token = get_ado_token()
-    if not token:
-        return None
-    payload = json.dumps(body).encode('utf-8')
-    req = urllib.request.Request(
-        url, data=payload, method='POST',
-        headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read())
-    except urllib.error.HTTPError as e:
-        detail = ''
-        try:
-            detail = e.read().decode('utf-8', 'replace')
-        except OSError:
-            pass
-        emit_error(f"ADO POST failed ({e.code}): {detail}")
+        return _ado_request('POST', url, body, timeout=timeout)
+    except AdoError as error:
+        emit_error(str(error))
         return None
 
 
-def _ado_patch_json(url, body):
-    """PATCH a JSON body to an ADO REST endpoint. Returns parsed response or None."""
-    token = get_ado_token()
-    if not token:
-        return None
-    payload = json.dumps(body).encode('utf-8')
-    req = urllib.request.Request(
-        url, data=payload, method='PATCH',
-        headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+def _ado_patch_json(url, body, timeout=30):
+    """PATCH a JSON body to an ADO REST endpoint. Returns the parsed response, or None (with an error printed) when
+    there is no token or ADO rejects it. Network errors and timeouts propagate, since the PATCH may have taken effect.
+    """
     try:
-        with urllib.request.urlopen(req) as resp:
-            return json.loads(resp.read())
-    except urllib.error.HTTPError as e:
-        detail = ''
-        try:
-            detail = e.read().decode('utf-8', 'replace')
-        except OSError:
-            pass
-        emit_error(f"ADO PATCH failed ({e.code}): {detail}")
+        return _ado_request('PATCH', url, body, timeout=timeout)
+    except AdoError as error:
+        emit_error(str(error))
         return None
 
 

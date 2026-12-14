@@ -16,7 +16,7 @@ import time
 import unittest
 import argparse
 from datetime import datetime, timezone
-from io import StringIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -4345,6 +4345,49 @@ class TestAdoGetJson(unittest.TestCase):
     @patch('dev.get_ado_token', return_value=None)
     def test_returns_none_without_token(self, _tok):
         self.assertIsNone(dev._ado_get_json('http://x'))
+
+
+class TestAdoRequest(unittest.TestCase):
+    """One transport for every ADO call: finite timeouts, unavailable reads, and writes whose loss is not hidden."""
+
+    @staticmethod
+    def response(read):
+        return type('R', (), {'read': read, '__enter__': lambda self: self, '__exit__': lambda *a: None})()
+
+    def setUp(self):
+        self.enterContext(patch('dev.get_ado_token', return_value='tok'))
+        self.error = self.enterContext(patch('dev.emit_error'))
+
+    def rejection(self, code, detail=b'{"message": "conflict"}'):
+        return dev.urllib.error.HTTPError('http://x', code, 'no', {}, BytesIO(detail))
+
+    def test_a_read_that_times_out_mid_body_is_unavailable(self):
+        def read(_self):
+            raise TimeoutError('timed out')
+        with patch('urllib.request.urlopen', return_value=self.response(read)):
+            self.assertIsNone(dev._ado_get_json('http://x'))
+
+    def test_writes_keep_the_rejection_and_let_a_lost_response_propagate(self):
+        with patch('urllib.request.urlopen', side_effect=self.rejection(409)) as urlopen:
+            self.assertIsNone(dev._ado_patch_json('http://x', {'status': 'cancelling'}))
+        self.assertEqual(urlopen.call_args.kwargs['timeout'], 30)
+        self.assertIn('ADO PATCH failed (409): {"message": "conflict"}', self.error.call_args.args[0])
+        for write in (dev._ado_post_json, dev._ado_patch_json):
+            with self.subTest(write=write.__name__), patch('urllib.request.urlopen', side_effect=TimeoutError()), \
+                    self.assertRaises(OSError):
+                write('http://x', {})
+
+    def test_callers_keep_their_return_shapes(self):
+        with patch('urllib.request.urlopen', return_value=self.response(lambda _self: b'')):
+            dev._delete_pr_tag('http://x')  # an empty successful body is not an error
+            self.assertTrue(dev._abandon_ado_pr(('org', 'proj', 'repo'), 7))
+        with patch('urllib.request.urlopen', side_effect=self.rejection(403)), \
+                patch('dev.subprocess.run', return_value=subprocess.CompletedProcess([], 0, 'abc\n', '')):
+            self.assertEqual(dev._delete_ado_branch(('org', 'proj', 'repo'), 'b', '.'), (False, 'HTTP 403'))
+        with patch('urllib.request.urlopen', side_effect=dev.urllib.error.URLError('down')):
+            self.assertFalse(dev._abandon_ado_pr(('org', 'proj', 'repo'), 7))
+            with self.assertRaises(OSError):
+                dev._delete_pr_tag('http://x')
 
 
 class TestColorsAndEmit(unittest.TestCase):
