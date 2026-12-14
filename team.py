@@ -245,9 +245,11 @@ def _since(value, now):
     return moment if moment.tzinfo else moment.astimezone()
 
 
-def stats(team, root, since=None, now=None):
+def stats(team, root, since=None, now=None, owners=None):
     """Print each member's busy and idle time in the window, from turn events; the default window is today,
     from the team's first turn. Idle includes waiting on async shells or background agents between turns.
+    With `owners` (first name to owned active entry IDs), also show whether each member has a job and name the
+    unscheduled members idle now with none.
     """
     now = now or datetime.now(timezone.utc)
     floor = since or now.astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
@@ -264,7 +266,7 @@ def stats(team, root, since=None, now=None):
     window = now - start
     print(f"Team stats {start.astimezone():%m-%d %H:%M}-{now.astimezone():%H:%M} ({_minutes(window)}),"
           ' from Copilot session turn events')
-    total_busy = timedelta()
+    total_busy, idle_without_job = timedelta(), []
     for member, found in spans.items():
         busy_spans = _merged(found, start, now)
         busy = sum((last - first for first, last in busy_spans), timedelta())
@@ -273,17 +275,24 @@ def stats(team, root, since=None, now=None):
         total_busy += busy
         # A running turn ends at the file's last write, seconds ago, so under a minute counts as busy now.
         idle_now = _minutes(gaps[-1]) if gaps[-1] >= timedelta(minutes=1) else '-'
+        job = None if owners is None else bool(owners.get(team[member]['name'].casefold()))
+        if job is False and idle_now != '-' and not team[member].get('scheduled'):
+            idle_without_job.append(member)
         print(f"{member:<8} busy {_minutes(busy):>6}  idle {_minutes(window - busy):>6}  "
               f"{busy / window * 100 if window else 0:3.0f}%  longest idle {_minutes(max(gaps)):>6}  "
-              f"idle >10m {sum(gap > IDLE_GAP for gap in gaps)}  idle now {idle_now}")
+              f"idle >10m {sum(gap > IDLE_GAP for gap in gaps)}  idle now {idle_now}"
+              + ('' if job is None else f"  job {'yes' if job else 'no'}"))
     capacity = window * len(team)
     print(f"{'team':<8} busy {_minutes(total_busy):>6}  idle {_minutes(capacity - total_busy):>6}  "
           f"{total_busy / capacity * 100 if capacity else 0:3.0f}%")
+    if idle_without_job:
+        print(f"idle with no job in flight: {', '.join(idle_without_job)}")
     return 0
 
 
-def main(options, arguments, workspace, agents):
-    """Run `ai team specs|check|stats`; `agents` are the agent directories in Copilot's precedence order."""
+def main(options, arguments, workspace, agents, work_lists=None):
+    """Run `ai team specs|check|stats`; `agents` are the agent directories in Copilot's precedence order, and
+    `work_lists` maps each configured work list path to its format, for owner fields in stats."""
     parser = argparse.ArgumentParser(prog='ai team', description='The team roster and its Copilot app sessions.')
     actions = parser.add_subparsers(dest='action', required=True)
     specs = actions.add_parser('specs', help="Print each member's launch spec")
@@ -301,7 +310,9 @@ def main(options, arguments, workspace, agents):
     if args.action == 'stats':
         now = datetime.now(timezone.utc)
         root = Path(os.environ.get('COPILOT_HOME') or Path.home() / '.copilot') / 'session-state'
-        return stats(team, root, _since(args.since, now) if args.since else None, now)
+        import work_check  # pylint: disable=import-outside-toplevel
+        owners = work_check.active_owners(work_lists) if work_lists else None
+        return stats(team, root, _since(args.since, now) if args.since else None, now, owners)
     if args.json:
         print(json.dumps([{'id': member, **spec} for member, spec in team.items()], indent=2))
         return 0

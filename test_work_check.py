@@ -139,6 +139,11 @@ class TestWorkCheck(unittest.TestCase):
                 wip.write_text(text, encoding='utf-8')
                 self.assertEqual(rules(work_check.check(lists)), ['COVERAGE'])
 
+    def test_active_owners_reads_work_in_progress_and_owned_ledger_sections(self):
+        lists = {self.root / 'work.txt': 'work', self.root / 'team' / 'ledger.txt': 'ledger',
+                 self.root / 'missing.txt': 'work'}
+        self.assertEqual(work_check.active_owners(lists), {'echo': ['ship-thing'], 'sierra': ['build-tool']})
+
     def test_main_reads_configured_lists_and_exits_1_on_findings(self):
         options = {'$WORK_ROOT/work.txt': 'work', '$WORK_ROOT/missing.txt': 'ledger'}
         expand = lambda path: path.replace('$WORK_ROOT', str(self.root))

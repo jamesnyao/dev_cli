@@ -166,9 +166,9 @@ class TestTeamStats(unittest.TestCase):
         last = (self.NOW - timedelta(minutes=60 - (open_at + 5 if open_at is not None else 59))).timestamp()
         os.utime(path, (last, last))
 
-    def lines(self):
+    def lines(self, owners=None, team_specs=None):
         with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(team.stats(self.TEAM, self.root, None, self.NOW), 0)
+            self.assertEqual(team.stats(team_specs or self.TEAM, self.root, None, self.NOW, owners), 0)
         return {line.split()[0]: ' '.join(line.split()) for line in out.getvalue().splitlines()}
 
     def test_busy_is_the_union_of_turns_across_a_members_sessions(self):
@@ -185,6 +185,17 @@ class TestTeamStats(unittest.TestCase):
         # Mike's open turn ends at the file's last write (10:55): idle 20m before, 25m between, 5m now.
         self.assertEqual(lines['mike'], 'mike busy 10m idle 50m 17% longest idle 25m idle >10m 2 idle now 5m')
         self.assertEqual(lines['team'], 'team busy 35m idle 1h25m 29%')
+
+    def test_owners_show_who_has_a_job_and_who_is_idle_without_one(self):
+        self.session('a1', 'Infra Engineer - Alpha', (0, 10))
+        self.session('s1', 'ES Researcher - Mike', (0, 10))
+        lines = self.lines({'mike': ['some-job']})
+        self.assertTrue(lines['alpha'].endswith('idle now 50m job no'))
+        self.assertTrue(lines['mike'].endswith('job yes'))
+        self.assertEqual(lines['idle'], 'idle with no job in flight: alpha')
+        # A scheduled member, such as one woken by her automation, is never flagged.
+        scheduled = {**self.TEAM, 'alpha': {**self.TEAM['alpha'], 'scheduled': True}}
+        self.assertNotIn('idle', self.lines({'mike': ['some-job']}, scheduled))
 
     def test_since_takes_durations_and_iso_times(self):
         self.assertEqual(team._since('90m', self.NOW), self.NOW - timedelta(minutes=90))  # pylint: disable=protected-access
