@@ -2406,7 +2406,8 @@ def cmd_test(args):
     lint = subprocess.run(
         [sys.executable, '-u', '-m', 'pylint', 'dev.py', 'checkouts.py', 'configuration.py',
          'environments.py', 'runtime.py', 'ai.py', 'terminal.py', 'diff_view.py',
-         'parallel_tests.py', 'app_bridge.py', 'team.py', 'work_check.py', 'pipelines.py', 'builds.py'],
+         'parallel_tests.py', 'app_bridge.py', 'team.py', 'work_check.py', 'work_board.py',
+         'pipelines.py', 'builds.py'],
         cwd=str(SCRIPT_DIR))
     return test_status or lint.returncode
 
@@ -4247,8 +4248,20 @@ def main():
             def roster():
                 return team.roster((config.get('ai') or {}).get('team', {}))
 
+            board = config.get('workBoard')
+            board_check = None
+            if board is not None:
+                import work_board  # pylint: disable=import-outside-toplevel
+                identity = config.get('identity') or {}
+
+                def check_board(path, text):
+                    if not isinstance(identity, dict):
+                        raise ValueError('workBoard needs identity.creatorEmail')
+                    return work_board.check(path, text, board, identity.get('creatorEmail'))
+
+                board_check = check_board
             return work_check.main(config.get('workLists', {}), args.work_args, expand_config_path,
-                                   fetch_pr=_fetch_pr, roster=roster)
+                                   fetch_pr=_fetch_pr, roster=roster, board_check=board_check)
         except (OSError, ValueError) as error:
             emit_error(f"Work check failed: {error}")
             return 1
