@@ -185,14 +185,18 @@ def _check_greeting(team, greeting):
 
 
 def greet(team, greeting, github):
-    """Send `ai.teamGreeting`'s message to every member but its `except` list, each at the session running her agent;
-    return 1 when any could not be reached."""
+    """Send `ai.teamGreeting`'s message to every idle member but its `except` list, each at the session running her
+    agent; a busy one is skipped so her work isn't interrupted. Return 1 when any could not be reached."""
     _check_greeting(team, greeting)
     names = [member for member in team if member not in greeting.get('except', [])]
     missed = 0
     for member, row in _newest_sessions(github, names).items():
+        activity = _activity({'status': app_bridge.session_status(github, row['id'])}) if row else None
+        if activity and activity != 'idle':
+            print(f"skipped  {member}  {row['id'][:8]}  {activity}")
+            continue
         sent = row is not None and app_bridge.send_message(github, row['id'], greeting['message']).returncode == 0
-        print(f"{'greeted' if sent else 'missed'}  {member}  {row['id'][:8] if row else 'no session'}")
+        print(f"{'asked' if sent else 'missed'}  {member}  {row['id'][:8] if row else 'no session'}")
         missed += not sent
     return 1 if missed else 0
 
@@ -491,7 +495,7 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
     switching.add_argument('--switch', action='store_true',
                            help='Set autopilot once he is idle, and interactive once he writes again')
     switching.add_argument('--away', action='store_true', help='Set autopilot now, after he says he is away')
-    actions.add_parser('greet', help="Send ai.teamGreeting's message to every member but its except list")
+    actions.add_parser('greet', help="Send ai.teamGreeting's message to every idle member but its except list")
     watching = actions.add_parser('watchdog', help='Install, remove, or show the scheduled `check --repair` run')
     watching.add_argument('task', choices=['install', 'uninstall', 'status'])
     watching.add_argument('--escalate', metavar='MEMBER', help='Passed to the scheduled check --repair')
