@@ -2774,6 +2774,58 @@ def _ado_get_json(url, timeout=30):
         return None
 
 
+def _ado_item_ref(ref):
+    for prefix, kind in (('refs/heads/', 'branch'), ('refs/tags/', 'tag')):
+        if ref.startswith(prefix) and ref[len(prefix):].strip():
+            return kind, ref[len(prefix):]
+    if ref.startswith('refs/') or not ref.strip():
+        raise ValueError('--ref must name a branch, refs/tags/<tag>, or a full commit SHA')
+    return ('commit' if re.fullmatch(r'[0-9a-fA-F]{40}', ref) else 'branch'), ref
+
+
+def cmd_ado_file(args):
+    """Read text or item metadata from an Azure Repos repository without a checkout."""
+    import pipelines  # pylint: disable=import-outside-toplevel
+    try:
+        if not args.repository.strip() or not args.path.strip():
+            raise ValueError('Repository and item path must not be empty')
+        path = '/' + args.path.strip('/')
+        params = {'path': path, '$format': 'json', 'api-version': ADO_API_VERSION}
+        if not args.json:
+            params.update(includeContent='true', includeContentMetadata='true')
+        kind, version = _ado_item_ref(args.ref) if args.ref is not None else (None, None)
+        if kind:
+            params.update({'versionDescriptor.version': version, 'versionDescriptor.versionType': kind})
+        org, project = pipelines.project(args, sys.modules[__name__])
+        root = '/'.join(urllib.parse.quote(part, safe='') for part in (org, project))
+        repo = urllib.parse.quote(args.repository, safe='')
+        item = _ado_request('GET', f'https://dev.azure.com/{root}/_apis/git/repositories/{repo}/items?'
+                            f'{urllib.parse.urlencode(params)}')
+        if (not isinstance(item, dict) or item.get('path') != path
+                or not isinstance(item.get('commitId'), str) or not item['commitId']):
+            raise ValueError('Invalid Git Item response for the requested path')
+        if kind == 'commit' and item['commitId'].casefold() != version.casefold():
+            raise ValueError('The returned Git Item did not match the requested commit')
+        if args.json:
+            print(json.dumps(item, indent=2))
+            return 0
+        if item.get('isFolder') or item.get('gitObjectType') == 'tree':
+            raise ValueError('Item is a directory; use --json for its metadata')
+        metadata = item.get('contentMetadata') or {}
+        if not isinstance(metadata, dict):
+            raise ValueError('Invalid Git Item content metadata')
+        if metadata.get('isBinary'):
+            raise ValueError('Item is binary; use --json for its metadata')
+        content = item.get('content')
+        if not isinstance(content, str):
+            raise ValueError('Git Item response has no text content')
+        sys.stdout.write(content.replace('\r\n', '\n'))
+    except (OSError, ValueError) as error:
+        emit_error(f'Cannot read ADO item {args.repository}:{args.path}: {error}')
+        return 1
+    return 0
+
+
 def _fetch_pr(org, project, repo, pr_id, api_version=ADO_API_VERSION):
     """Fetch PR details from ADO REST API. Returns the PR dict or None."""
     base = f'https://dev.azure.com/{org}/{project}/_apis/git/repositories'
@@ -3959,6 +4011,7 @@ def main():
             '  dev pr tag --id 12345          List PR tags\n'
             '  dev build show 12345          Read build status and failed timeline records\n'
             '  dev ado token                 Print a cached Azure DevOps access token\n'
+            '  dev ado file REPO PATH        Read an Azure Repos file without a checkout\n'
             '\n'
             'Run `dev <command> -h` for command-specific help.'
         ),
@@ -4020,6 +4073,15 @@ def main():
     git_p.add_argument('git_args', nargs=argparse.REMAINDER, help='Git command and arguments')
 
     ado_sub.add_parser('token', help='Get ADO access token (cached)')
+
+    file_p = ado_sub.add_parser('file', help='Read repository text or Git Item metadata without a checkout')
+    file_p.add_argument('repository', help='Azure Repos repository name or ID')
+    file_p.add_argument('path', help='Repository-relative item path (Git-style forward slashes)')
+    file_p.add_argument('--ref',
+                        help='Branch, refs/tags/<tag>, or full commit SHA (default: remote default branch)')
+    file_p.add_argument('--project', metavar='ORG/PROJECT',
+                        help="ADO project (default: this repository's origin, else the only configured one)")
+    file_p.add_argument('--json', action='store_true', help='Print Git Item metadata instead of file content')
 
     cred_p = ado_sub.add_parser('credential-helper',
                                 help='git credential helper (internal; supplies ADO token)')
@@ -4207,6 +4269,7 @@ def main():
             'clear-pat': cmd_ado_clear_pat,
             'git': cmd_ado_git,
             'token': cmd_ado_token,
+            'file': cmd_ado_file,
             'credential-helper': cmd_ado_credential_helper,
         }
         if args.ado_command in cmd_map:

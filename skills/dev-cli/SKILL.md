@@ -177,8 +177,8 @@ after editing a list or WIP and fix each `<file>:<line>: <RULE>` finding; add
 ## Pipelines
 
 `dev build show <build-id> [--json]` reads build status, result, and failed
-timeline records. `dev build log <build-id> [--step "Step name"]` prints logs;
-the step name must be unique. Both are read-only and accept `--project
+timeline records. `dev build log <build-id>` prints logs; narrow it with a
+unique `--step "Step name"` or known `--log-id ID`. Both accept `--project
 ORG/PROJECT`; incomplete reads return nonzero.
 
 `dev pipeline show <id>` prints a pipeline's repository, variables, and raw
@@ -249,6 +249,11 @@ an API error must stop work rather than bypass a tag-based stop signal.
 `dev ado token` prints a cached one; neither needs a PAT. `dev ado set-pat`,
 `show-pat`, and `clear-pat` manage a PAT for REST calls. Tokens and PATs live in
 the ignored `~/.dev_temp/`; never print or commit them.
+
+`dev ado file REPO PATH --ref REF --project ORG/PROJECT` reads repository
+text without a checkout. `REF` can be a branch, `refs/tags/<tag>`, or a full
+commit SHA; omitting it uses the remote default branch. Use `--json` to get
+item metadata instead of content.
 
 Git flags before the Git subcommand do not need an extra `--`; an explicit
 separator remains supported. A leading `-h` or `--help` shows the wrapper's help.
