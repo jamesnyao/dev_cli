@@ -23,18 +23,16 @@ import checkouts
 from configuration import load_jsonc
 import app_bridge
 import team
-import team_chat
 
 
 RELAUNCH_PLUGIN = Path(__file__).resolve().parent / 'copilot-plugin'
 RELAUNCH_VARIABLE = 'DEV_AI_RELAUNCH_DIR'
-CHAT_VARIABLES = {'DEV_AI_AGENT', 'DEV_AI_PYTHON'}
 MODE_FLAGS = {'--mode', '--autopilot', '--plan'}
 PROMPT_FLAGS = {'-p', '--prompt'}
 NAME_FLAGS = {'-n', '--name'}
 SESSION_FLAGS = {'-c', '--continue', '-r', '--resume', '--session-id', '-i', '--interactive', *NAME_FLAGS}
 MODEL_TIERS = {'auto': 'auto'}
-AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles', 'chat', 'team'}
+AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles', 'team'}
 PROFILE_OPTIONS = {'command', 'addWorkspace', 'defaultModel', 'agent', 'env', 'flags'}
 DEFAULT_PROFILE = 'default'
 PROFILE_NAME = re.compile(r'^[A-Za-z0-9_-]+$')
@@ -346,7 +344,6 @@ def provider_name(config):
     _skills_enabled(options)
     _model_tiers(options)
     _profiles(options)
-    team_chat.validate(options.get('chat', {}))
     team.roster(options.get('team', {}))
     return provider
 
@@ -668,21 +665,7 @@ def _launch_command(config, requested, arguments, workspace, dev):
         arg in PROMPT_FLAGS or arg.startswith('--prompt=') for arg in arguments)
     if supervised:
         plugins += ['--plugin-dir', str(RELAUNCH_PLUGIN)]
-    # Only an explicit --agent names the member: plain launches and bare resumes can run any agent.
-    env = _chat_env(launch.get('env', os.environ), _selected_agent({}, arguments), supervised)
-    if env != launch.get('env', os.environ):
-        launch['env'] = env
     return [command, '--allow-all', *mode, *model, *agent, *add_dir, *plugins, *arguments], launch, supervised
-
-
-def _chat_env(env, agent, supervised):
-    """Tell the team chat hooks who this session is; never inherit a parent session's identity."""
-    env = {key: value for key, value in env.items() if key not in CHAT_VARIABLES}
-    if agent:
-        env['DEV_AI_AGENT'] = agent
-    if supervised:
-        env['DEV_AI_PYTHON'] = sys.executable
-    return env
 
 
 def run_chat(config, arguments, workspace, dev):
@@ -697,16 +680,9 @@ def run_chat(config, arguments, workspace, dev):
         if not workspace.is_dir():
             raise ValueError(f"Workspace root does not exist or is not a directory: {workspace}")
         profiles = _profiles(config.get('ai', {}))
-        if arguments[:1] in (['chat'], ['app']):
-            found = team.identities(config.get('ai', {}).get('team', {}),
-                                    _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace))
-            members = team.aliases(found)
-            if arguments[:1] == ['app']:
-                return app_bridge.main(list(arguments[1:]), dev, members)
-            # The chat host wakes app sessions only for roster members, and only when the team has a roster.
-            return team_chat.main(config.get('ai', {}).get('chat', {}), list(arguments[1:]), dev,
-                                  (lambda member, text: app_bridge.wake(members, member, text)) if members else None,
-                                  found)
+        if arguments[:1] == ['app']:
+            return app_bridge.main(list(arguments[1:]), dev, team.aliases(
+                config.get('ai', {}).get('team', {}), _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace)))
         if arguments[:1] == ['team']:
             return team.main(config.get('ai', {}).get('team', {}), list(arguments[1:]), workspace, dev,
                              _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
