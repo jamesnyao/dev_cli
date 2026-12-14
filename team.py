@@ -1,4 +1,4 @@
-"""Launch team members from the ai.team roster: print launch specs, or run members in terminals."""
+"""The ai.team roster: launch specs for Copilot app sessions, session checks, and busy and idle stats."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -6,9 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
-import subprocess
-import sys
 
 import app_bridge
 
@@ -72,39 +69,6 @@ def aliases(options, agents):
     present = [member for member in roster(options) if front_matter(member, agents).get('name')]
     return {alias.casefold(): (member, spec['title'])
             for member, spec in members(options, agents, present).items() for alias in (member, spec['name'])}
-
-
-def newest_session(sessions, spec):
-    """The resume ID of the most recently used Copilot session named after the member's title, name, or agent."""
-    labels = {spec['title'].casefold(), spec['name'].casefold(), spec['agent'].casefold()}
-    named = [entry for entry in sessions
-             if str(entry.get('name', '')).casefold() in labels and entry.get('resumeId')]
-    return max(named, key=lambda entry: entry.get('modifiedAt', ''), default={}).get('resumeId')
-
-
-def launch_arguments(member, spec, session=None):
-    """`ai` arguments that run a member: resume her session, else start one with her kickoff prompt.
-
-    Her agent file pins her model and reasoning effort, so only the context tier is passed.
-    """
-    pinned = ['--agent', member, '--context', spec['contextTier']]
-    return [*pinned, f'--resume={session}'] if session else [*pinned, '-i', spec['kickoff']]
-
-
-def _tabs(selected, team, workspace, dev, resume):
-    """One Windows Terminal call with a tab per member, each running `ai team start` from the workspace.
-
-    Tabs carry only plain tokens: wt splits commands on `;` and drops quotes, so prompts never pass through it.
-    """
-    terminal = shutil.which('wt')
-    if not terminal:
-        raise ValueError('ai team up needs Windows Terminal (wt); elsewhere run ai team start <member> per terminal.')
-    command = [terminal, '-w', 'team']
-    for member in selected:
-        command += [*([';'] if len(command) > 3 else []), 'new-tab', '--title', team[member]['name'],
-                    '-d', str(workspace), sys.executable, str(Path(dev.__file__).resolve()),
-                    'ai', '--', 'team', 'start', member, *(['--resume'] if resume else [])]
-    return command
 
 
 def _owner(row, team):
@@ -308,25 +272,12 @@ def stats(team, root, since=None, now=None):
     return 0
 
 
-def main(options, arguments, workspace, dev, agents, sessions, launch):
-    """Run `ai team specs|start|up|check`.
-
-    `agents` are the agent directories in Copilot's precedence order, `sessions()` lists Copilot sessions, and
-    `launch(arguments)` runs ai in this terminal.
-    """
-    parser = argparse.ArgumentParser(prog='ai team', description='Launch team members from the ai.team roster.')
+def main(options, arguments, workspace, agents):
+    """Run `ai team specs|check|stats`; `agents` are the agent directories in Copilot's precedence order."""
+    parser = argparse.ArgumentParser(prog='ai team', description='The team roster and its Copilot app sessions.')
     actions = parser.add_subparsers(dest='action', required=True)
     specs = actions.add_parser('specs', help="Print each member's launch spec")
     specs.add_argument('--json', action='store_true', help='Print JSON, for creating Copilot app sessions')
-    start = actions.add_parser('start', help='Run a member in this terminal, starting a session with her kickoff')
-    start.add_argument('member', help='Agent ID, such as alex')
-    up = actions.add_parser('up', help='Open a Windows Terminal tab running ai team start for each member')
-    up.add_argument('members', nargs='*', help='Agent IDs (default: everyone)')
-    # Copilot's session list mixes CLI, live app, and archived app sessions, so resuming one is opt-in.
-    for action, run in ((start, 'the ai arguments'), (up, 'the wt command')):
-        action.add_argument('--resume', action='store_true',
-                            help="Resume the member's most recently used session instead, if she has one")
-        action.add_argument('--dry-run', action='store_true', help=f'Print {run} instead of running it')
     checking = actions.add_parser('check', help="Compare each member's GitHub Copilot app session with the roster")
     checking.add_argument('--archive-stale', action='store_true',
                           help="Archive members' extra app sessions that are not running")
@@ -334,30 +285,17 @@ def main(options, arguments, workspace, dev, agents, sessions, launch):
     measuring.add_argument('--since', help='Window start: a duration such as 2h or 1d, or an ISO time '
                                             "(default: today, from the team's first turn)")
     args = parser.parse_args(arguments)
-    selected = [args.member] if args.action == 'start' else getattr(args, 'members', None) or list(roster(options))
-    team = members(options, agents, selected)
+    team = members(options, agents, list(roster(options)))
     if args.action == 'check':
         return check(team, args.archive_stale, workspace)
     if args.action == 'stats':
         now = datetime.now(timezone.utc)
         root = Path(os.environ.get('COPILOT_HOME') or Path.home() / '.copilot') / 'session-state'
         return stats(team, root, _since(args.since, now) if args.since else None, now)
-    if args.action == 'specs':
-        if args.json:
-            print(json.dumps([{'id': member, **spec} for member, spec in team.items()], indent=2))
-        for member, spec in [] if args.json else team.items():
-            print('  '.join([member, spec['agent'], spec['model'] or '-', spec['reasoningEffort'] or '-',
-                             spec['contextTier']]))
+    if args.json:
+        print(json.dumps([{'id': member, **spec} for member, spec in team.items()], indent=2))
         return 0
-    if args.action == 'start':
-        spec = team[args.member]
-        arguments = launch_arguments(args.member, spec, newest_session(sessions(), spec) if args.resume else None)
-        if args.dry_run:
-            print(subprocess.list2cmdline(['ai', *arguments]))
-            return 0
-        return launch(arguments)
-    command = _tabs(selected, team, workspace, dev, args.resume)
-    if args.dry_run:
-        print(subprocess.list2cmdline(command))
-        return 0
-    return subprocess.run(command, check=False).returncode
+    for member, spec in team.items():
+        print('  '.join([member, spec['agent'], spec['model'] or '-', spec['reasoningEffort'] or '-',
+                         spec['contextTier']]))
+    return 0

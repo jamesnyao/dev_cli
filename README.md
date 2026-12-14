@@ -191,16 +191,15 @@ A leading tier name picks the model: `ai auto` passes `--model auto` so Copilot
 chooses. Add tiers with `ai.models` (tier name to model name) and set
 `ai.defaultModel` to the tier used when none is given; without it, Copilot's own
 default applies. `ai.continueModel` optionally names a different tier for a
-resume (`-c`, `--continue`, `-r`, `--resume`, or a relaunch) that also names an
+resume (`-c`, `--continue`, `-r`, or `--resume`) that also names an
 `--agent`; it falls back to `ai.defaultModel`. An explicit tier or `--model`
 overrides both; combining a tier name with `--model` is an error. When the
 selected custom agent (`--agent` or the profile's `agent`) sets `model:` in its
 `.agent.md` front matter, `ai` passes neither default, so the agent's model
-applies, including after `ai --relaunch`.
+applies.
 
-Resuming without `--agent` (`-c`, `--continue`, `-r`, or `--resume`, including
-a relaunch of such a session) passes neither the profile's `agent` nor a
-default tier: Copilot restores the session's own agent and model. Name an
+Resuming without `--agent` (`-c`, `--continue`, `-r`, or `--resume`) passes
+neither the profile's `agent` nor a default tier: Copilot restores the session's own agent and model. Name an
 `--agent`, a tier, or `--model` to override them.
 
 ```jsonc
@@ -214,34 +213,6 @@ default tier: Copilot restores the session's own agent and model. Name an
 Use `copilot` directly when you want its normal permission prompts.
 `ai.provider: none` disables chat; Claude chat is not implemented yet and
 reports an error rather than falling back to Copilot.
-
-### Relaunching in place
-
-An interactive `ai` session can be relaunched without leaving the terminal.
-Run `ai --relaunch [<note>]` from inside the session, as the agent can do after editing
-its own agent file, a profile, or `dev_config.json`. When the current turn ends,
-`ai` stops Copilot and runs `dev ai` again in the same terminal and directory
-with `--resume=<session-id>`, so the conversation continues with the current
-configuration, profile, and dev_cli code. The relaunch keeps the profile, model
-tier, and other flags; it drops the original session selection, `--name`, and
-initial prompt. Without an explicit `--agent`, the resumed session keeps its
-own agent and model, as described above.
-
-The resumed session starts working immediately: `ai` passes it an `-i` prompt
-saying it was relaunched to load updated configuration and should continue
-where it left off, followed by the optional note. Resuming drops the session's
-live name, so when `copilot sessions list` has a saved name, the prompt also
-asks the agent, if that name was given to the session rather than generated as
-an automatic title, to rename the session away and back to it; renaming to the
-same name is a no-op. Copilot does not let a session created with `--name`
-rename itself after it resumes, so `ai` warns and you can type `/rename`;
-name such sessions from inside instead if they need to relaunch.
-
-`ai` passes a small bundled plugin (`copilot-plugin/`) with `--plugin-dir` to
-detect the end of the turn; nothing is installed in `~/.copilot`. Prompt-mode
-(`-p`) launches and profiles with a custom `command` run as before, without
-relaunch support. On Windows the earlier `ai` process waits for the relaunched
-one; elsewhere it is replaced in place.
 
 ### GitHub Copilot app sessions
 
@@ -283,23 +254,12 @@ app session must keep an active automation, such as a recurring check:
 ```
 
 ```shell
-ai team specs [--json]                       # each member's spec; JSON adds her "id" and "title"
-ai team start <id> [--resume] [--dry-run]    # run her in this terminal
-ai team up [<id>...] [--resume] [--dry-run]  # a Windows Terminal tab per member
-ai team check [--archive-stale]              # app sessions versus the roster
-ai team stats [--since 2h|<time>]            # busy and idle time per member, from session turn events
+ai team specs [--json]             # each member's spec; JSON adds her "id" and "title"
+ai team check [--archive-stale]    # app sessions versus the roster
+ai team stats [--since 2h|<time>]  # busy and idle time per member, from session turn events
 ```
 
-`ai team start` runs `ai --agent <id> --context <tier>`, so her agent file's
-model and effort apply, starting a session with her `kickoff`
-prompt. With `--resume` it instead resumes the most recently used Copilot
-session named after the member (her title, `name`, or `agent`, ignoring case), when she
-has one. Resuming is opt-in because Copilot's session list does not tell CLI
-sessions from GitHub Copilot app sessions, including live and archived ones.
-`ai team up` opens one window named `team` with a tab per
-member (everyone by default), each running `ai team start <id>` from the
-workspace root, so prompts never pass through `wt`, which splits on `;` and
-drops quotes. `ai team specs` prints the combined spec (`-` for an unpinned
+`ai team specs` prints the combined spec (`-` for an unpinned
 model or effort); its `--json` output suits creating app sessions, where `agent`,
 `model`, `reasoningEffort`, `contextTier`, and `kickoff` fill a session's agent,
 model, reasoning effort, context tier, and first prompt. Pass the effort
@@ -371,9 +331,9 @@ that folder, not `AGENTS.md` or `copilot-instructions.md`; give each file
 
 When the profile has `.github/agents`, the launch also passes the folder as
 `--add-dir`, so its custom agents load from the selected checkout, including a
-worktree. Copilot reads agent files when a session starts, so after editing
-one, run `ai --relaunch` (or type `/restart`) in the running session to apply
-it. A same-named agent in `~/.copilot/agents` takes precedence, so keep profile
+worktree. Copilot reads agent files only when a session starts, so an edited agent
+applies to new sessions; a running, resumed, or forked GitHub Copilot app
+session keeps the version it started with. A same-named agent in `~/.copilot/agents` takes precedence, so keep profile
 agents out of that folder.
 
 `<privateRoot>/dev_ai/default` is the shared place for private skills and

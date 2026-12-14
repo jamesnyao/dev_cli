@@ -1,8 +1,6 @@
 """Provider-specific AI setup and the link to bundled, public skills."""
 
-import ctypes
 import http.client
-import json
 import os
 from pathlib import Path, PurePosixPath
 import platform
@@ -10,13 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import urllib.request
-
-try:
-    import termios
-except ImportError:
-    termios = None
 
 import environments
 import checkouts
@@ -25,12 +17,8 @@ import app_bridge
 import team
 
 
-RELAUNCH_PLUGIN = Path(__file__).resolve().parent / 'copilot-plugin'
-RELAUNCH_VARIABLE = 'DEV_AI_RELAUNCH_DIR'
 MODE_FLAGS = {'--mode', '--autopilot', '--plan'}
 PROMPT_FLAGS = {'-p', '--prompt'}
-NAME_FLAGS = {'-n', '--name'}
-SESSION_FLAGS = {'-c', '--continue', '-r', '--resume', '--session-id', '-i', '--interactive', *NAME_FLAGS}
 MODEL_TIERS = {'auto': 'auto'}
 AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles', 'team'}
 PROFILE_OPTIONS = {'command', 'addWorkspace', 'defaultModel', 'agent', 'env', 'flags'}
@@ -39,7 +27,7 @@ PROFILE_NAME = re.compile(r'^[A-Za-z0-9_-]+$')
 GITHUB_SHORTHAND = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
 FLAG = re.compile(r'^(-[A-Za-z0-9]|--[A-Za-z0-9][A-Za-z0-9_-]*)$')
 # Leading flags that dev ai or common Copilot usage already gives a meaning.
-RESERVED_FLAGS = {'--profile', '--add-env', '--add-flag', '--relaunch', '--model', '--mode', '--plan', '--autopilot',
+RESERVED_FLAGS = {'--profile', '--add-env', '--add-flag', '--model', '--mode', '--plan', '--autopilot',
                   '--continue', '--resume', '-p', '--prompt', '-i', '--interactive', '-h', '--help', '-v', '--version',
                   '--allow-all', '--add-dir', '--agent'}
 CONTINUE_FLAGS = {'-c', '--continue'}
@@ -489,142 +477,8 @@ def add_profile(config, arguments, dev):
     return 0
 
 
-def request_relaunch(dev, note=''):
-    """Ask the ai launcher that owns this Copilot session to resume it in place after the current turn."""
-    directory, session = os.environ.get(RELAUNCH_VARIABLE), os.environ.get('COPILOT_AGENT_SESSION_ID')
-    if not directory or not session or not Path(directory).is_dir():
-        raise ValueError('ai --relaunch works only inside a Copilot session started by ai.')
-    # The request file stays just the session ID so launchers already running older code still resume it.
-    note_file = Path(directory) / 'note'
-    if note:
-        note_file.write_text(note, encoding='utf-8')
-    else:
-        note_file.unlink(missing_ok=True)
-    (Path(directory) / 'request').write_text(session, encoding='utf-8')
-    dev.emit_ok('This session will relaunch in place when the current turn ends.')
-    return 0
-
-
-def _without_session(arguments):
-    """Drop session-selection, naming, and initial-prompt flags so a relaunch only resumes its own session."""
-    kept, rest = [], list(arguments)
-    while rest:
-        argument = rest.pop(0)
-        if argument.split('=', 1)[0] not in SESSION_FLAGS:
-            kept.append(argument)
-        elif '=' not in argument and argument not in CONTINUE_FLAGS and rest and not rest[0].startswith('-'):
-            rest.pop(0)
-    return kept
-
-
-def _copilot_sessions(copilot):
-    """Copilot's 100 most recent saved sessions, from the CLI and the GitHub Copilot app alike."""
-    listing = subprocess.run([copilot, 'sessions', 'list', '--json', '--limit', '100'], capture_output=True,
-                             text=True, encoding='utf-8', timeout=30, check=True)
-    sessions = json.loads(listing.stdout).get('sessions')
-    return [entry for entry in sessions if isinstance(entry, dict)] if isinstance(sessions, list) else []
-
-
-def _session_name(copilot, session, dev):
-    """Return the session's saved name from Copilot's session list, or None when it has none."""
-    try:
-        sessions = _copilot_sessions(copilot)
-    except (OSError, subprocess.SubprocessError, ValueError, AttributeError) as error:
-        dev.emit_warn(f"Could not read the session name; the relaunch will not restore it: {error}")
-        return None
-    for entry in sessions:
-        if entry.get('resumeId') == session:
-            name = entry.get('name')
-            return name if isinstance(name, str) and name and name != session else None
-    return None
-
-
-def _relaunch_prompt(name, note):
-    """Tell a resumed session why it restarted, how to restore its name, and to keep working."""
-    parts = ['This session was relaunched with ai --relaunch to load updated configuration.']
-    if name:
-        # Resuming drops the live name, and renaming to the same name is a no-op, so rename away and back.
-        # Copilot also lists automatic titles as names, so only a name the session chose is restored.
-        parts.append(f'Resuming dropped its live session name. If "{name}" is a name this session was given '
-                     f'(not an automatic title), rename the session to "{name} (relaunched)" and then to '
-                     f'"{name}"; if a rename is not applied, tell the user to run /rename {name}.')
-    parts.append('Then continue exactly where you left off, without restarting or repeating finished work.')
-    if note:
-        parts.append(f'Note left before the relaunch: {note}')
-    return ' '.join(parts)
-
-
-def _terminal_restorer():
-    """Capture the terminal mode so a stopped Copilot cannot leave the shell in raw mode."""
-    if os.name == 'nt':
-        kernel = ctypes.windll.kernel32
-        modes = []
-        for number in (-10, -11):
-            handle, mode = kernel.GetStdHandle(number), ctypes.c_uint32(0)
-            if kernel.GetConsoleMode(handle, ctypes.byref(mode)):
-                modes.append((handle, mode.value))
-        return lambda: [kernel.SetConsoleMode(handle, mode) for handle, mode in modes]
-    try:
-        descriptor = sys.stdin.fileno()
-        attributes = termios.tcgetattr(descriptor)
-    except (AttributeError, OSError, ValueError, termios.error):
-        return lambda: None
-    return lambda: termios.tcsetattr(descriptor, termios.TCSADRAIN, attributes)
-
-
-def _stop(process):
-    """Stop Copilot and its helper processes; its session is already saved when the turn ends."""
-    if os.name == 'nt':
-        subprocess.run(['taskkill', '/T', '/F', '/PID', str(process.pid)], capture_output=True, check=False)
-    else:
-        process.terminate()
-    try:
-        process.wait(timeout=30)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait()
-
-
-def _supervise(command, workspace, env):
-    """Run Copilot in this terminal; return (status, session, note), with session set when a relaunch is ready."""
-    root = plugin_cache().parent / 'ai-relaunch'
-    root.mkdir(parents=True, exist_ok=True)
-    directory = Path(tempfile.mkdtemp(dir=root))
-    ready, note = directory / 'ready', directory / 'note'
-    restore = _terminal_restorer()
-    try:
-        with subprocess.Popen(command, cwd=workspace, env={**env, RELAUNCH_VARIABLE: str(directory)}) as process:
-            while True:
-                try:
-                    return process.wait(timeout=0.5), None, ''
-                except subprocess.TimeoutExpired:
-                    if ready.is_file():
-                        _stop(process)
-                        restore()
-                        return (process.returncode, ready.read_text(encoding='utf-8').strip(),
-                                note.read_text(encoding='utf-8').strip() if note.is_file() else '')
-                except KeyboardInterrupt:
-                    continue
-    finally:
-        shutil.rmtree(directory, ignore_errors=True)
-
-
-def _reexec(dev, arguments):
-    """Relaunch through a fresh `dev ai` process so updated dev_cli code applies, not just configuration."""
-    command = [sys.executable, str(Path(dev.__file__).resolve()), 'ai', '--', *arguments]
-    if sys.platform == 'win32':
-        # Windows has no in-place exec: os.execv would return the shell prompt mid-session, so wait instead.
-        with subprocess.Popen(command) as process:
-            while True:
-                try:
-                    return process.wait()
-                except KeyboardInterrupt:
-                    continue
-    return os.execv(command[0], command)
-
-
 def _launch_command(config, requested, arguments, workspace, dev):
-    """Resolve the profile's launch; return (command, run options, whether ai supervises relaunches)."""
+    """Resolve the profile's launch; return (command, run options)."""
     options = config.get('ai', {})
     profiles = _profiles(options)
     name = DEFAULT_PROFILE if requested is None else requested
@@ -661,15 +515,11 @@ def _launch_command(config, requested, arguments, workspace, dev):
     add_dir = ['--add-dir', str(workspace)] if profile.get('addWorkspace', True) else []
     if (directory / '.github' / 'agents').is_dir():
         add_dir += ['--add-dir', str(directory)]
-    supervised = 'command' not in profile and not any(
-        arg in PROMPT_FLAGS or arg.startswith('--prompt=') for arg in arguments)
-    if supervised:
-        plugins += ['--plugin-dir', str(RELAUNCH_PLUGIN)]
-    return [command, '--allow-all', *mode, *model, *agent, *add_dir, *plugins, *arguments], launch, supervised
+    return [command, '--allow-all', *mode, *model, *agent, *add_dir, *plugins, *arguments], launch
 
 
 def run_chat(config, arguments, workspace, dev):
-    """Bootstrap the configured chat CLI, launch it from the workspace root, and resume it on request."""
+    """Bootstrap the configured chat CLI, and launch it from the workspace root."""
     try:
         provider = provider_name(config)
         if provider == 'none':
@@ -684,29 +534,13 @@ def run_chat(config, arguments, workspace, dev):
             return app_bridge.main(list(arguments[1:]), dev, team.aliases(
                 config.get('ai', {}).get('team', {}), _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace)))
         if arguments[:1] == ['team']:
-            return team.main(config.get('ai', {}).get('team', {}), list(arguments[1:]), workspace, dev,
-                             _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
-                             lambda: _copilot_sessions(_copilot_command() or 'copilot'),
-                             lambda launch: run_chat(config, launch, workspace, dev))
+            return team.main(config.get('ai', {}).get('team', {}), list(arguments[1:]), workspace,
+                             _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace))
         if arguments[:1] == ['--add-env']:
             return add_profile(config, list(arguments), dev)
-        if arguments[:1] == ['--relaunch']:
-            return request_relaunch(dev, ' '.join(arguments[1:]))
         requested, arguments = _profile_argument(list(arguments), profiles)
-        command, launch, supervised = _launch_command(config, requested, arguments, workspace, dev)
-        if not supervised:
-            return subprocess.run(command, cwd=workspace, check=False, **launch).returncode
-        status, session, note = _supervise(command, workspace, launch.get('env', os.environ))
-        if not session:
-            return status
-        dev.emit_info(f"Relaunching Copilot session {session} with the current configuration.")
-        if any(argument.split('=', 1)[0] in NAME_FLAGS for argument in arguments):
-            dev.emit_warn("Copilot cannot rename a session created with --name after it resumes; "
-                          "type /rename in the relaunched session if its name is missing.")
-        name = _session_name(command[0], session, dev)
-        profile = [] if requested is None else ['--profile', requested]
-        return _reexec(dev, [*profile, *_without_session(arguments), f'--resume={session}',
-                             '-i', _relaunch_prompt(name, note)])
+        command, launch = _launch_command(config, requested, arguments, workspace, dev)
+        return subprocess.run(command, cwd=workspace, check=False, **launch).returncode
     except (OSError, ValueError, RuntimeError, http.client.HTTPException, subprocess.SubprocessError) as error:
         dev.emit_error(f"AI chat failed: {error}")
         return 1

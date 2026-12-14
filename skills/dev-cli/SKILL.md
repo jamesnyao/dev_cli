@@ -65,10 +65,9 @@ paths; do not infer them from the linked tool's parent. An explicit
 - Each `<privateRoot>/dev_ai/<name>` folder is an AI profile holding tracked configuration:
   `skills/`, `.github/instructions/*.instructions.md` (with `applyTo: '**'`;
   `AGENTS.md` there is not read), `.github/agents/*.agent.md` custom agents
-  (loaded by `ai` through `--add-dir`; run `ai --relaunch [<note>]` after editing one:
-  the session resumes when the turn ends and keeps working from an automatic
-  continue prompt that carries the note and restores the session name;
-  and keep same-named copies out of `~/.copilot/agents`), and an
+  (loaded by `ai` through `--add-dir`; an edited agent applies only to new
+  sessions, since running, resumed, and forked sessions keep the version they
+  started with; and keep same-named copies out of `~/.copilot/agents`), and an
   optional `plugins.json` of local folders or `{"repo", "path"}` Git sources
   passed as `--plugin-dir`.
   `<privateRoot>/dev_ai/default` is the shared place for private skills and instructions:
@@ -82,7 +81,7 @@ paths; do not infer them from the linked tool's parent. An explicit
   profile to select the agent used by ordinary `ai` launches. An agent whose
   front matter sets `model:` keeps that model: `ai` then skips `defaultModel`
   and `continueModel`, while an explicit tier or `--model` still wins.
-  Resuming (`-c`, `--continue`, `-r`, `--resume`, or a relaunch) without
+  Resuming (`-c`, `--continue`, `-r`, or `--resume`) without
   `--agent` passes neither the profile's agent nor a default tier, so Copilot
   restores the session's own agent and model.
   Authentication remains user-controlled: run `copilot`, then `/login` if needed.

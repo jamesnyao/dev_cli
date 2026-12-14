@@ -1,4 +1,4 @@
-"""Tests for launching team members from the ai.team roster, with no terminals or Copilot sessions started."""
+"""Tests for the ai.team roster: launch specs, app session checks, and stats, with no Copilot sessions started."""
 
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
@@ -8,9 +8,8 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
-from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import ai
 import team
@@ -21,22 +20,17 @@ ROSTER = {'alex': ALEX, 'sam': SAM}
 AGENTS = {'alex': '---\nname: Infra Engineer - Alex\ndescription: >\n  Builds: tools.\nmodel: claude-opus-5.5\n'
                   'reasoning-effort: high\n---\nmodel: not front matter\n',
           'sam': '---\nname: Researcher - Sam\n---\n'}
-PINNED = ['--agent', 'alex', '--context', 'long_context']
 
 
 class TestTeam(unittest.TestCase):
     def setUp(self):
-        self.dev = SimpleNamespace(__file__='/tool/dev.py')
-        self.sessions = Mock(return_value=[])
-        self.launch = Mock(return_value=0)
         self.agents = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for member, text in AGENTS.items():
             (self.agents / f'{member}.agent.md').write_text(text, encoding='utf-8')
 
     def main(self, *arguments, roster=None):
         with redirect_stdout(io.StringIO()) as out:
-            status = team.main(roster or ROSTER, list(arguments), '/work', self.dev,
-                               [self.agents / 'missing', self.agents], self.sessions, self.launch)
+            status = team.main(roster or ROSTER, list(arguments), '/work', [self.agents / 'missing', self.agents])
         return status, out.getvalue()
 
     def test_roster_needs_exactly_the_text_member_fields(self):
@@ -47,43 +41,9 @@ class TestTeam(unittest.TestCase):
         self.assertEqual(ai.provider_name({'ai': {'team': {**ROSTER, 'sam': {**SAM, 'scheduled': True}}}}),
                          'ghcopilot')
 
-    def test_only_the_selected_members_need_an_agent_file(self):
+    def test_every_member_needs_an_agent_file(self):
         with self.assertRaisesRegex(ValueError, 'Team member zed needs an agent file'):
             self.main('specs', roster={**ROSTER, 'zed': SAM})
-        self.assertEqual(self.main('start', 'alex', roster={**ROSTER, 'zed': SAM})[0], 0)
-
-    def test_start_resume_picks_the_newest_session_named_for_the_member_or_her_agent(self):
-        self.sessions.return_value = [
-            {'resumeId': 'old', 'name': 'Alex', 'modifiedAt': '2026-12-10T00:00:00Z'},
-            {'resumeId': 'new', 'name': 'infra engineer - alex', 'modifiedAt': '2026-12-11T00:00:00Z'},
-            {'resumeId': 'titled', 'name': 'Infra Engineer', 'modifiedAt': '2026-12-11T12:00:00Z'},
-            {'resumeId': 'other', 'name': 'Sam', 'modifiedAt': '2026-12-12T00:00:00Z'}]
-        self.assertEqual(self.main('start', 'alex', '--resume'), (0, ''))
-        self.launch.assert_called_once_with([*PINNED, '--resume=titled'])
-
-    def test_start_sends_the_kickoff_without_reading_sessions(self):
-        self.main('start', 'alex')
-        self.launch.assert_called_once_with([*PINNED, '-i', ALEX['kickoff']])
-        self.sessions.assert_not_called()
-        status, out = self.main('start', 'alex', '--dry-run')
-        self.assertEqual((status, self.launch.call_count), (0, 1))
-        self.assertIn('--context long_context -i', out)
-
-    def test_up_opens_one_tab_per_member_with_plain_tokens(self):
-        with patch.object(team.shutil, 'which', return_value='wt'), \
-                patch.object(team.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
-            self.assertEqual(self.main('up', '--resume')[0], 0)
-        command = run.call_args.args[0]
-        tool = str(team.Path('/tool/dev.py').resolve())
-        tab = ['-d', '/work', team.sys.executable, tool, 'ai', '--', 'team', 'start']
-        self.assertEqual(command, ['wt', '-w', 'team', 'new-tab', '--title', 'Alex', *tab, 'alex', '--resume',
-                                   ';', 'new-tab', '--title', 'Sam', *tab, 'sam', '--resume'])
-        self.sessions.assert_not_called()
-
-    def test_unknown_member_fails_before_launching(self):
-        with patch.object(team.subprocess, 'run') as run, self.assertRaisesRegex(ValueError, 'Unknown team member zed'):
-            self.main('up', 'alex', 'zed')
-        run.assert_not_called()
 
     def test_specs_take_name_model_and_effort_from_the_agent_front_matter(self):
         status, out = self.main('specs', '--json')
@@ -120,7 +80,7 @@ class TestTeamCheck(unittest.TestCase):
 
     def check(self, *flags, roster=ROSTER):
         with redirect_stdout(io.StringIO()) as out:
-            status = team.main(roster, ['check', *flags], '/work', None, [self.agents], Mock(), Mock())
+            status = team.main(roster, ['check', *flags], '/work', [self.agents])
         return status, out.getvalue().splitlines()
 
     def test_auto_approve_active_schedules_and_a_title_label_are_required(self):
