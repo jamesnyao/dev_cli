@@ -34,6 +34,7 @@ PR_SECTION = re.compile(r'^#{3,5} Work items and PRs[ \t]*\n(.*?)(?=^#{1,6} |\Z)
 ADO_PR_LINK = re.compile(r'https://(?:dev\.azure\.com/([^/\s]+)/'
                          r'|([a-z0-9-]+)\.visualstudio\.com/(?:DefaultCollection/)?)'
                          r'([^/\s]+)/_git/([^/\s]+)/pullrequests?/(\d+)\b', re.IGNORECASE)
+REVIEW_LINK = re.compile(r'https?://[^\s<>()\]]+')
 
 
 class Report:
@@ -159,6 +160,16 @@ def _has_impact(value):
     return bool(re.match(r'^unproven\b', value) or re.search(r'\d', value))
 
 
+def _iso_date(value, field):
+    try:
+        day = date.fromisoformat(value)
+        if day.isoformat() != value or day > date.today():
+            raise ValueError('date outside the permitted range')
+    except ValueError as error:
+        raise ValueError(f'{field} must be a non-future YYYY-MM-DD date') from error
+    return day
+
+
 def _fields(section, name, required, optional=()):
     fields = {}
     for line in section.splitlines()[1:]:
@@ -204,12 +215,7 @@ def _closeout(text):
     if len(sections) != 1:
         raise ValueError('Closed document needs exactly one Closeout section')
     fields = _fields(sections[0], 'Closeout', ('Closed', 'Outcome'))
-    try:
-        closed = date.fromisoformat(fields['Closed'])
-        if closed.isoformat() != fields['Closed'] or closed > date.today():
-            raise ValueError('date outside the permitted range')
-    except ValueError as error:
-        raise ValueError('Closeout Closed must be a non-future YYYY-MM-DD date') from error
+    closed = _iso_date(fields['Closed'], 'Closeout Closed')
     for value in (fields['Outcome'], header['Impact']):
         if URL.search(value) or LONG_NUMBER.search(value) or ' - id: ' in value or 'Impact:' in value:
             raise ValueError('Closeout Outcome and Impact must be plain text suitable for work.txt')
@@ -572,7 +578,94 @@ def sync(lists):
     return report.lines
 
 
-def main(options, arguments, expand, *, fetch_pr=None):
+def _review_rows(work_path, since):
+    sources = [work_path]
+    for snapshot in sorted((work_path.parent / 'work').glob('work_*.txt'), reverse=True):
+        label = snapshot.stem.removeprefix('work_').replace('_', '-')
+        try:
+            snapshot_date = _iso_date(label, snapshot.name)
+        except ValueError:
+            continue
+        if snapshot_date >= since:
+            sources.append(snapshot)
+
+    seen = set()
+    for source in sources:
+        text = source.read_text(encoding='utf-8-sig')
+        heading = DONE_HEADING.search(text)
+        if not heading:
+            continue
+        for line in text[heading.end():].splitlines():
+            if not line.strip() or line[0].isspace():
+                continue
+            entry = ENTRY_ID.search(line)
+            entry_id = entry.group(1) if entry else None
+            key = (entry_id, None) if entry_id else (None, line.strip())
+            if key not in seen:
+                seen.add(key)
+                yield entry_id, line.strip()
+
+
+def _review_area(record, areas):
+    if record.get('Area'):
+        return record['Area']
+    owners = [owner.strip().casefold() for owner in record['Owner'].split(',')]
+    matches = {areas.get(owner) for owner in owners}
+    if len(matches) == 1 and None not in matches:
+        return matches.pop()
+    return 'Area unverified'
+
+
+def _review_item(root, entry_id, line, since, areas):
+    document = root / f'{entry_id}.md' if entry_id and KEBAB.fullmatch(entry_id) else None
+    text = document.read_text(encoding='utf-8-sig') if document and document.is_file() else ''
+    record = _closeout(text) if text else None
+    if record:
+        if record['Closed'] < since:
+            return None
+        summary = f"{record['Closed']} {record['Outcome']} Impact: {record['Impact']}"
+        area = _review_area(record, areas)
+    else:
+        summary = line.partition(' - id: ')[0]
+        outcome, _, impact = summary.partition('Impact:')
+        summary = f"{outcome.rstrip()} Impact: {impact.strip() if _has_impact(impact.strip()) else 'unproven'}"
+        area = 'Closeout date or area unverified'
+    links = list(dict.fromkeys(match.rstrip('.,;') for match in REVIEW_LINK.findall(text)))[:3]
+    if document and text:
+        summary += f' ([closeout notes](../{document.name}))'
+    for count, link in enumerate(links, 1):
+        summary += f' [Evidence {count}]({link})'
+    return area, summary
+
+
+def review(lists, since, roster):
+    """Write one review draft without overwriting an existing draft or changing tracking inputs."""
+    paths = [Path(path) for path, kind in lists.items() if kind == 'work']
+    if len(paths) != 1:
+        raise ValueError('Review needs exactly one configured work list')
+    areas = {member.casefold(): spec['area'].strip() for member, spec in roster.items() if 'area' in spec}
+    groups = {}
+    for entry_id, line in _review_rows(paths[0], since):
+        item = _review_item(paths[0].parent, entry_id, line, since, areas)
+        if item:
+            area, summary = item
+            groups.setdefault(area, []).append(summary)
+    if not groups:
+        raise ValueError('No Work Done records found in the selected review window')
+    end = date.today()
+    lines = [f'# Review draft: {since} to {end}', '',
+             'Entries without dated closeout evidence are listed separately for verification.']
+    for area, entries in sorted(groups.items()):
+        lines.extend(('', f'## {area}', '', *(f'- {entry}' for entry in entries)))
+    folder = paths[0].parent / 'reviews'
+    folder.mkdir(exist_ok=True)
+    path = folder / f'{since}-to-{end}.md'
+    with path.open('x', encoding='utf-8', newline='\n') as stream:
+        stream.write('\n'.join(lines) + '\n')
+    return path
+
+
+def main(options, arguments, expand, *, fetch_pr=None, roster=None):
     """Check work lists or sync work.txt from WIPs using the configured list paths."""
     parser = argparse.ArgumentParser(prog='dev work', description='Check work lists and sync the active work view.')
     actions = parser.add_subparsers(dest='action', required=True)
@@ -580,14 +673,21 @@ def main(options, arguments, expand, *, fetch_pr=None):
     checking.add_argument('--orphans', action='store_true', help='Also report WIPs with no list entry')
     checking.add_argument('--live', action='store_true', help='Verify merged PR age for shipped WIPs with ADO reads')
     actions.add_parser('sync', help='Regenerate active work.txt rows from WIP headers without dropping legacy rows')
+    drafting = actions.add_parser('review', help='Write a review draft from current and snapshotted Done rows')
+    drafting.add_argument('--since', required=True, metavar='YYYY-MM-DD',
+                          help='Include closeouts on or after this date')
     args = parser.parse_args(arguments)
     lists = configured(options, expand)
     if args.action == 'check':
         if args.live and fetch_pr is None:
             raise ValueError('Live PR checks are unavailable')
         findings = check(lists, args.orphans, fetch_pr=fetch_pr if args.live else None)
-    else:
+    elif args.action == 'sync':
         findings = sync(lists)
+    else:
+        since = _iso_date(args.since, '--since')
+        print(f'Wrote review draft: {review(lists, since, roster() if roster else {})}')
+        return 0
     for finding in findings:
         print(finding)
     print(f"{len(findings)} finding{'s' if len(findings) != 1 else ''}")

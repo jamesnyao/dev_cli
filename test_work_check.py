@@ -352,6 +352,62 @@ class TestWorkCheck(unittest.TestCase):
                 dev.main()
             fetch.assert_called_once_with('contoso', 'Platform', 'repo', 11)
 
+    def test_review_groups_dated_deduplicated_rows_by_area_and_marks_legacy_uncertain(self):
+        today = date.today()
+        since = today - timedelta(days=14)
+        path = self.root / 'work.txt'
+        self.promote('ship-thing', today, area='Build')
+        self.promote('pump-item', today - timedelta(days=3))
+        self.promote('outside', since - timedelta(days=1))
+        pump = (self.root / 'pump-item.md').read_text(encoding='utf-8')
+        self.write('pump-item.md', pump.replace('- Area: Build\n', '').replace('- Owner: Echo', '- Owner: Casey')
+                   .replace('Reduced retries on the build.', 'Reduced Pump retries.')
+                   + '\n[PR]: https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/11\n'
+                   + '\n'.join(f'[Evidence-{i}]: https://example.test/evidence/{i}' for i in range(2, 6)) + '\n')
+        self.write('work.txt', WORK + f'{today} Stale outcome. Impact: unproven - id: ship-thing\n'
+                   f'{today} Outside window. Impact: unproven - id: outside\n')
+        (self.root / 'work').mkdir()
+        recent = today - timedelta(days=1)
+        self.write(f'work/work_{recent:%Y_%m_%d}.txt', WORK + 'Duplicated outcome - id: ship-thing\n'
+                   'Pump outcome - id: pump-item\nLegacy outcome\n')
+        excluded = since - timedelta(days=1)
+        self.write(f'work/work_{excluded:%Y_%m_%d}.txt', WORK + 'Unrelated old snapshot\n')
+        work_bytes = path.read_bytes()
+        draft = work_check.review({path: 'work'}, since, {'echo': {'area': 'Team'}, 'casey': {'area': 'Pump'}})
+        text = draft.read_text(encoding='utf-8')
+        self.assertEqual(draft, self.root / 'reviews' / f'{since}-to-{today}.md')
+        self.assertRegex(text, r'## Build\n\n- \d{4}-\d\d-\d\d Reduced retries on the build\. Impact: 12 fewer retries')
+        self.assertRegex(text, r'## Pump\n\n- \d{4}-\d\d-\d\d Reduced Pump retries\. Impact: 12 fewer retries')
+        self.assertIn('[Evidence 1](https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/11)', text)
+        self.assertIn('[Evidence 3](https://example.test/evidence/3)', text)
+        self.assertNotIn('https://example.test/evidence/4', text)
+        self.assertIn('## Closeout date or area unverified', text)
+        self.assertIn('Legacy outcome Impact: unproven', text)
+        for stale in ('Stale outcome', 'Duplicated outcome', 'Outside window', 'Unrelated old snapshot'):
+            self.assertNotIn(stale, text)
+        self.assertEqual(path.read_bytes(), work_bytes)
+        with self.assertRaises(FileExistsError):
+            work_check.review({path: 'work'}, since, {})
+        self.assertEqual(draft.read_text(encoding='utf-8'), text)
+
+    def test_review_cli_uses_private_area_without_network_or_mutating_work_list(self):
+        import dev  # pylint: disable=import-outside-toplevel
+        today = date.today()
+        path = self.root / 'work.txt'
+        self.promote('old-thing', today)
+        record = (self.root / 'old-thing.md').read_text(encoding='utf-8')
+        self.write('old-thing.md', record.replace('- Area: Build\n', ''))
+        config = {'workLists': {str(path): 'work'},
+                  'ai': {'team': {'echo': {'contextTier': 'default', 'kickoff': 'Start', 'area': 'Build'}}}}
+        before = path.read_bytes()
+        with patch('sys.argv', ['dev', 'work', 'review', '--since', today.isoformat()]), \
+                patch('dev.trust_claude_workspace'), patch('dev.load_config', return_value=config), \
+                patch('dev._fetch_pr') as fetch, redirect_stdout(io.StringIO()):
+            self.assertEqual(dev.main(), 0)
+        fetch.assert_not_called()
+        self.assertEqual(path.read_bytes(), before)
+        self.assertIn('\n## Build\n', next((self.root / 'reviews').glob('*.md')).read_text(encoding='utf-8'))
+
     def test_main_reads_configured_lists_and_exits_1_on_findings(self):
         options = {'$WORK_ROOT/work.txt': 'work', '$WORK_ROOT/missing.txt': 'ledger'}
         expand = lambda path: path.replace('$WORK_ROOT', str(self.root))

@@ -16,8 +16,10 @@ IDLE_GAP = timedelta(minutes=10)
 
 
 def _valid(spec):
-    return (isinstance(spec, dict) and set(MEMBER_FIELDS) <= set(spec) <= {*MEMBER_FIELDS, *MEMBER_FLAGS}
+    return (isinstance(spec, dict) and set(MEMBER_FIELDS) <= set(spec) <= {*MEMBER_FIELDS, *MEMBER_FLAGS, 'area'}
             and all(isinstance(spec[field], str) and spec[field] for field in MEMBER_FIELDS)
+            and ('area' not in spec or (isinstance(spec['area'], str) and bool(spec['area'].strip())
+                                        and len(spec['area'].splitlines()) == 1))
             and all(isinstance(spec.get(flag, False), bool) for flag in MEMBER_FLAGS))
 
 
@@ -30,7 +32,7 @@ def roster(options):
     """
     if not isinstance(options, dict) or not all(_valid(spec) for spec in options.values()):
         raise ValueError(f"ai.team must map agent IDs to objects with the text fields {', '.join(MEMBER_FIELDS)} "
-                         f"and optional true or false {' and '.join(MEMBER_FLAGS)}.")
+                         f"and optional area (text) and {' and '.join(MEMBER_FLAGS)} (true or false).")
     return options
 
 
