@@ -14,11 +14,14 @@ import team_watchdog
 
 MEMBER_FIELDS = ('contextTier', 'kickoff')
 MEMBER_FLAGS = ('scheduled', 'onCall')
+MODES = ('interactive', 'plan', 'autopilot')
 IDLE_GAP = timedelta(minutes=10)
 
 
 def _valid(spec):
-    return (isinstance(spec, dict) and set(MEMBER_FIELDS) <= set(spec) <= {*MEMBER_FIELDS, *MEMBER_FLAGS, 'area'}
+    allowed = {*MEMBER_FIELDS, *MEMBER_FLAGS, 'area', 'mode'}
+    return (isinstance(spec, dict) and set(MEMBER_FIELDS) <= set(spec) <= allowed
+            and spec.get('mode', MODES[0]) in MODES
             and all(isinstance(spec[field], str) and spec[field] for field in MEMBER_FIELDS)
             and ('area' not in spec or (isinstance(spec['area'], str) and bool(spec['area'].strip())
                                         and len(spec['area'].splitlines()) == 1))
@@ -30,11 +33,12 @@ def roster(options):
 
     `scheduled: true` marks a member whose app session must keep an active automation, such as a recurring check.
     `onCall: true` marks a member who waits for someone between messages, such as a remote relay. Stats never flags
-    either kind idle without a job.
+    either kind idle without a job. `mode` is the session mode her app session must keep.
     """
     if not isinstance(options, dict) or not all(_valid(spec) for spec in options.values()):
         raise ValueError(f"ai.team must map agent IDs to objects with the text fields {', '.join(MEMBER_FIELDS)} "
-                         f"and optional area (text) and {' and '.join(MEMBER_FLAGS)} (true or false).")
+                         f"and optional area (text), mode ({', '.join(MODES)}), and {' and '.join(MEMBER_FLAGS)} "
+                         f"(true or false).")
     return options
 
 
@@ -106,7 +110,7 @@ def _scheduled(row):
 def _drift(member, spec, row):
     """What differs between a member's app session and her launch spec; any session name is fine."""
     wanted = {'agent': member, 'model': spec['model'], 'reasoning_effort': spec['reasoningEffort'],
-              'context_tier': spec['contextTier']}
+              'context_tier': spec['contextTier'], 'mode': spec.get('mode')}
     found = [f"{key} {row.get(key) or '-'} (want {value})" for key, value in wanted.items()
              if value and 'agent' in row and row.get(key) != value]
     if row.get('remote_control_enabled') == 0:
@@ -160,6 +164,26 @@ def _table_drift(member, spec, rows_by_file):
         found += [f'{name}: {column.lower()} {row[column]!r} (want {value!r})' for column, value in wanted.items()
                   if column in row and row[column].strip('`') != value]
     return found
+
+
+def _name_drift(spec, session):
+    """A drift line when the agent display name the session started with, from its events.jsonl, differs from her agent
+    file's name: a session keeps the agent file it started with, so only a new session shows a renamed one."""
+    path = _session_root() / session / 'events.jsonl'
+    name = None
+    try:
+        with path.open(encoding='utf-8', errors='replace') as stream:
+            for line in stream:
+                if '"subagent.selected"' in line:
+                    try:
+                        name = (json.loads(line).get('data') or {}).get('agentName') or name
+                    except ValueError:
+                        continue
+    except OSError:
+        return []
+    if name and name != spec['agent']:
+        return [f"agent name {name!r} (want {spec['agent']!r}; recreate her session)"]
+    return []
 
 
 def _session_root():
@@ -270,8 +294,8 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
             continue
         row, stale = mine[-1], mine[:-1]
         primaries[member] = row
-        drift = _drift(member, spec, row) + _profile_drift(member, agents) + _table_drift(member, spec,
-                                                                                          rows_by_file or {})
+        drift = (_drift(member, spec, row) + _name_drift(spec, row['id']) + _profile_drift(member, agents)
+                 + _table_drift(member, spec, rows_by_file or {}))
         print('  '.join([member, 'drift' if drift else 'ok', row['id'][:8], _activity(row),
                          row.get('model') or '?', row.get('reasoning_effort') or '?', row.get('context_tier') or '?',
                          'auto-approve ' + {1: 'on', 0: 'off'}.get(row.get('auto_approve'), '?'),
