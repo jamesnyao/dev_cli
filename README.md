@@ -605,25 +605,32 @@ line, and the exit status is 1 when there are any:
 
 ## Pipelines
 
-`dev pipeline` reads Azure Pipelines definitions and validates run requests,
-using `dev ado token`. It never queues a build.
+`dev pipeline` reads Azure Pipelines definitions, previews and queues runs,
+and cancels builds, using `dev ado token`. Deciding whether a run is authorized
+stays with the caller: nothing queues without an explicit `run`.
 
 ```shell
 dev pipeline show <id> [--branch B] [--json]
-dev pipeline run <id> --preview --branch B [--commit SHA] [--param NAME=VALUE ...] [--yaml]
+dev pipeline run <id> --branch B [--commit SHA] [--param NAME=VALUE ...] [--preview] [--yaml]
+dev pipeline cancel <build-id>
 ```
 
 `show` prints the definition's name, repository, default branch, YAML path,
 variables (secret values masked), and the YAML's top-level `parameters:` block
-as written (not validated), read at `--branch` (a branch, or a tag as `refs/tags/<name>`) or the default branch. `run --preview` sends the
-request to the Runs API with `previewRun`, so Azure DevOps expands the
-templates and validates the branch and parameters without creating a run;
-unknown parameter names, disallowed values, and bad branches fail with Azure
-DevOps' own message, so the preview is the way to validate parameters. `--yaml` also prints the expanded YAML. A branch without
-`refs/` gets `refs/heads/`. The project comes from `--project ORG/PROJECT`,
-else this repository's `origin`, else the only Azure DevOps project in the
-configured repositories. Deciding whether a run is authorized stays with the
-caller.
+as written (not validated), read at `--branch` (a branch, or a tag as
+`refs/tags/<name>`) or the default branch.
+
+`run` first sends the request to the Runs API with `previewRun`, so Azure
+DevOps expands the templates and validates the branch and parameters without
+creating a run; unknown parameter names, disallowed values, and bad branches
+fail there with Azure DevOps' own message, and nothing is queued. `--preview`
+stops after that check; `--yaml` also prints the expanded YAML. Otherwise `run`
+queues the same request, re-reads the build, and cancels it at once if its
+pipeline, branch, commit, or any requested parameter differs, printing what
+differed and whether the cancel succeeded. A matching run prints its build ID
+and link. A branch without `refs/` gets `refs/heads/`. The project comes from
+`--project ORG/PROJECT`, else this repository's `origin`, else the only Azure
+DevOps project in the configured repositories.
 
 ## Develop
 

@@ -2913,8 +2913,11 @@ def _apply_bot_prefix(content):
     return f'{BOT_COMMENT_PREFIX}\n{content}'
 
 
-def _ado_post_json(url, body):
-    """POST a JSON body to an ADO REST endpoint. Returns parsed response or None."""
+def _ado_post_json(url, body, timeout=None):
+    """POST a JSON body to an ADO REST endpoint. Returns parsed response, or None on an HTTP error.
+
+    Network errors and timeouts propagate, since a POST may have taken effect before its response was lost.
+    """
     token = get_ado_token()
     if not token:
         return None
@@ -2923,7 +2926,7 @@ def _ado_post_json(url, body):
         url, data=payload, method='POST',
         headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'})
     try:
-        with urllib.request.urlopen(req) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read())
     except urllib.error.HTTPError as e:
         detail = ''

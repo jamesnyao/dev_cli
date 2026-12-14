@@ -125,18 +125,80 @@ class TestCommands(PipelineTestCase):
              'resources': {'repositories': {'self': {'refName': 'refs/heads/user/me/x', 'version': 'abc123'}}}})
         self.assertIn('no run was created', self.dev.emit_ok.call_args.args[0])
 
-    def test_rejected_preview_and_bad_requests_fail_without_a_run(self):
+    def test_rejected_preview_and_bad_requests_never_queue(self):
         self.dev._ado_post_json.return_value = None  # pylint: disable=protected-access
-        self.assertEqual(self.run_command('run', '42', '--preview', '-b', 'main')[0], 1)
+        self.assertEqual(self.run_command('run', '42', '-b', 'main')[0], 1)
         self.assertIn('rejected the request on refs/heads/main', self.dev.emit_error.call_args.args[0])
+        self.assertEqual(self.dev._ado_post_json.call_count, 1)  # pylint: disable=protected-access
         self.dev._ado_post_json.reset_mock()  # pylint: disable=protected-access
-        for arguments, message in ((['-b', 'main'], 'add --preview'),
-                                   (['--preview', '-b', 'main', '--param', 'Target'], 'NAME=VALUE')):
-            with self.subTest(arguments=arguments):
-                self.assertEqual(self.run_command('run', '42', *arguments)[0], 1)
-                self.assertIn(message, self.dev.emit_error.call_args.args[0])
+        self.assertEqual(self.run_command('run', '42', '-b', 'main', '--param', 'Target')[0], 1)
+        self.assertIn('NAME=VALUE', self.dev.emit_error.call_args.args[0])
         self.dev._ado_post_json.assert_not_called()  # pylint: disable=protected-access
 
+
+class TestQueue(PipelineTestCase):
+    BUILD = {'id': 7, 'definition': {'id': 42}, 'sourceBranch': 'refs/heads/main', 'sourceVersion': 'abc123ff',
+             'templateParameters': {'Target': 'Preprod', 'Fast': 'false'}}
+
+    def setUp(self):
+        super().setUp()
+        self.dev._ado_post_json.side_effect = [  # pylint: disable=protected-access
+            {'finalYaml': 'expanded: yaml'}, {'id': 7, '_links': {'web': {'href': 'https://example.invalid/7'}}}]
+        self.dev._ado_patch_json = Mock(return_value={'status': 'cancelling'})  # pylint: disable=protected-access
+        self.build = dict(self.BUILD)
+        self.dev._ado_get_json.side_effect = lambda url, timeout=None: (  # pylint: disable=protected-access
+            self.build if '/build/builds/7' in url else self.get(url))
+
+    def queue(self, *params):
+        return self.run_command('run', '42', '-b', 'main', '--commit', 'abc123', '--param', 'Target=Preprod',
+                                *params)[0]
+
+    def test_a_boolean_parameter_matches_regardless_of_case(self):
+        self.build['templateParameters'] = {'Target': 'Preprod', 'Fast': 'True'}
+        self.assertEqual(self.queue('--param', 'Fast=true'), 0, self.dev.emit_error.call_args)
+        self.dev._ado_patch_json.assert_not_called()  # pylint: disable=protected-access
+
+    def test_a_lost_queue_response_says_a_run_may_exist(self):
+        self.dev._ado_post_json.side_effect = [{'finalYaml': ''}, TimeoutError('timed out')]  # pylint: disable=protected-access
+        self.assertEqual(self.queue(), 1)
+        self.assertIn('may have created a run', self.dev.emit_error.call_args.args[0])
+        self.dev._ado_patch_json.assert_not_called()  # pylint: disable=protected-access
+
+    def test_a_matching_build_is_queued_after_its_preview_and_kept(self):
+        self.assertEqual(self.queue(), 0, self.dev.emit_error.call_args)
+        preview, queued = [call.args[1] for call in self.dev._ado_post_json.call_args_list]  # pylint: disable=protected-access
+        self.assertEqual(preview, {**queued, 'previewRun': True})
+        self.assertNotIn('previewRun', queued)
+        self.dev._ado_patch_json.assert_not_called()  # pylint: disable=protected-access
+        self.assertIn('build 7 on refs/heads/main at abc123: https://example.invalid/7',
+                      self.dev.emit_ok.call_args.args[0])
+
+    def test_a_build_that_differs_from_the_request_is_cancelled_at_once(self):
+        self.build.update(sourceBranch='refs/heads/other', templateParameters={'Target': 'Prod'})
+        self.assertEqual(self.queue(), 1)
+        self.dev._ado_patch_json.assert_called_once_with(  # pylint: disable=protected-access
+            'https://dev.azure.com/org/Proj/_apis/build/builds/7?api-version=7.1', {'status': 'cancelling'})
+        message = self.dev.emit_error.call_args.args[0]
+        for part in ('branch refs/heads/other instead of refs/heads/main', 'Target=Prod instead of Preprod',
+                     'cancelled it'):
+            self.assertIn(part, message)
+
+    def test_an_unreadable_build_is_cancelled_and_a_failed_cancel_is_loud(self):
+        self.build = None
+        self.dev._ado_patch_json.return_value = None  # pylint: disable=protected-access
+        self.assertEqual(self.queue(), 1)
+        message = self.dev.emit_error.call_args.args[0]
+        self.assertIn('could not be re-read', message)
+        self.assertIn('CANCEL FAILED', message)
+
+    def test_a_failed_queue_cancels_nothing_and_cancel_cancels_a_build(self):
+        self.dev._ado_post_json.side_effect = [{'finalYaml': ''}, None]  # pylint: disable=protected-access
+        self.assertEqual(self.queue(), 1)
+        self.assertIn('no run was created', self.dev.emit_error.call_args.args[0])
+        self.dev._ado_patch_json.assert_not_called()  # pylint: disable=protected-access
+        self.assertEqual(self.run_command('cancel', '5')[0], 0)
+        self.dev._ado_patch_json.assert_called_once_with(  # pylint: disable=protected-access
+            'https://dev.azure.com/org/Proj/_apis/build/builds/5?api-version=7.1', {'status': 'cancelling'})
 
 
 class TestDispatch(unittest.TestCase):
