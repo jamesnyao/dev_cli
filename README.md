@@ -272,26 +272,25 @@ spec, one line per member, for scheduled checks:
 mike  ok  2f3ebf89  busy  <model>  xhigh  long_context  auto-approve on  remote on  schedule -  Researcher
   title 'Mike R' (want 'Researcher')                    # each drift, under its member
 zulu  missing
-stale  <id>  stopped  Zulu                              # her older, extra session
+stale  <id>  idle  Zulu                                 # her older, extra session
 extra  <id>  idle  Scratch chat                        # not a roster member's
 ```
 
 The app's `github session list` decides which sessions exist, and `github
-session status` gives their activity (`busy`, `idle`, `waiting` for input, or
-`stopped`). The `github` command does not print a session's agent, model,
-reasoning effort, context tier, auto-approval, remote control, running state, or
-automations, so those come from a copy of the app's `~/.copilot/data.db`; the
+session status` gives their activity (`busy`, `idle`, or `waiting` for input).
+The `github` command does not print a session's agent, model, reasoning effort,
+context tier, auto-approval, remote control, or automations, so those come from a copy of the app's `~/.copilot/data.db`; the
 original is never opened, and an unreadable copy fails the command. A member's
 title is her display name before " - ". A session belongs to her when its agent
-is hers or its label is her title, display name, or name. Her session is the
-running one, else the newest; it drifts when its agent, model, effort, or
+is hers or its label is her title, display name, or name. Her session is a busy or
+waiting one, else the newest; it drifts when its agent, model, effort, or
 context tier differs from her spec, its remote control (`/remote`) or
 auto-approval is off, a `scheduled` member has no unpaused automation, or its
 label is not exactly her title. Other members' automations are reported, not
 compared. The exit status is 1 when anything is missing, drifted, stale, or
-extra. `--archive-stale` archives a stale session only when it is a stopped
-folder session in the workspace root that no other session created or
-coordinates, since archiving removes a session's worktree; it prints `archived`
+extra. `--archive-stale` archives a stale session only when it is a folder
+session in the workspace root that is neither busy nor waiting for input and
+that no other session created or coordinates, since archiving removes a session's worktree; it prints `archived`
 for each, and reports every other stale or extra session unchanged.
 
 `ai team stats [--since 2h | --since 2026-01-31T09:00]` reports, per member and
