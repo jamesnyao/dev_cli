@@ -561,6 +561,7 @@ line, and the exit status is 1 when there are any:
 | `LINK` | No URLs, and in `work` no 7+ digit PR, item, or build numbers; they belong in the WIP |
 | `OPENING` | A `work` WIP opens with `## Design and goals`, holding a problem statement, a brief description, and `### Invariants` |
 | `ORPHAN` | With `--orphans`, a `work` WIP has no list entry |
+| `COVERAGE` | A `work` WIP that says it was handed to someone for the final look ("Handed to <name> for her final look") has no cell starting with `Pending` in its `## Review coverage` (or `###`) table |
 
 ## Pipelines
 
