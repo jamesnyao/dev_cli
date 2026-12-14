@@ -122,22 +122,32 @@ def _create_directory_link(link, target):
         os.symlink(target, link, target_is_directory=True)
 
 
-def _link_skills(dev):
-    link = skills_link()
-    target = bundled_skills().resolve()
+def _link_directory(link, target, what, dev):
+    """Link `link` to `target` unless something else is already there, which is preserved and reported."""
     if _is_link(link):
         if _same_path(link, target):
-            dev.emit_ok(f"Bundled skills are linked: {link}")
+            dev.emit_ok(f"{what.capitalize()} are linked: {link}")
         else:
-            dev.emit_warn(f"Preserving {link}, which links elsewhere; point it at {target} for bundled skills.")
+            dev.emit_warn(f"Preserving {link}, which links elsewhere; point it at {target} for {what}.")
     elif link.exists():
-        dev.emit_warn(f"Preserving existing {link}; replace it with a link to {target} for bundled skills.")
+        dev.emit_warn(f"Preserving existing {link}; replace it with a link to {target} for {what}.")
     else:
         link.parent.mkdir(parents=True, exist_ok=True)
         _create_directory_link(link, target)
-        dev.emit_ok(f"Linked bundled skills: {link} -> {target}")
+        dev.emit_ok(f"Linked {what}: {link} -> {target}")
+
+
+def _link_skills(dev):
+    """Link the bundled skills into ~/.agents/skills and the default profile's skills into ~/.copilot/skills. Both
+    are user skill locations, which Copilot lists with their descriptions; a configured skill directory is listed after
+    plugin skills, so a long listing shows its skills by name only."""
+    target = bundled_skills().resolve()
+    _link_directory(skills_link(), target, 'bundled skills', dev)
     personal = Path.home() / '.copilot' / 'skills'
-    for source in sorted(target.iterdir()):
+    profile = profiles_root() / DEFAULT_PROFILE / 'skills'
+    if profile.is_dir():
+        _link_directory(personal, profile.resolve(), 'profile skills', dev)
+    for source in sorted(target.iterdir()) if not (_is_link(personal) and _same_path(personal, profile)) else []:
         shadow = personal / source.name
         if (source / 'SKILL.md').is_file() and (shadow.exists() or _is_link(shadow)):
             dev.emit_warn(f"Personal skill {shadow} takes precedence over the bundled {source.name} skill.")

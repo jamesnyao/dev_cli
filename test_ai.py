@@ -314,6 +314,18 @@ class TestAI(unittest.TestCase):
         self.assertEqual(self.dev.emit_warn.call_count, 1)
         self.assertIn('Bundled dev-cli skill hides', self.dev.emit_warn.call_args.args[0])
 
+    def test_default_profile_skills_are_linked_as_personal_skills(self):
+        self.bundles('dev-cli')
+        profile = self.home / 'dev_ai' / 'default' / 'skills'
+        (profile / 'track-work').mkdir(parents=True)
+        (profile / 'track-work' / 'SKILL.md').write_text('# track-work\n', encoding='utf-8')
+        self.assertEqual(self.setup_existing(), 0)
+        self.assertTrue(ai._is_link(self.personal))
+        self.assertTrue(ai._same_path(self.personal, profile))
+        self.assertEqual(self.setup_existing(), 0)
+        self.assertTrue(any('Profile skills are linked' in call.args[0] for call in self.dev.emit_ok.call_args_list))
+        self.dev.emit_warn.assert_not_called()
+
     def test_link_failure_returns_error(self):
         with patch.object(ai, '_create_directory_link', side_effect=OSError('read-only fixture')):
             self.assertEqual(self.setup_existing(), 1)
@@ -813,11 +825,14 @@ class TestCheckoutAI(CheckoutTestCase):
             'import ai\nfrom unittest.mock import Mock, patch\n'
             'with patch.object(ai, "_create_directory_link") as link:\n'
             '    ai._link_skills(Mock())\n'
-            '    print(json.dumps([str(path) for path in link.call_args.args]))\n',
+            '    print(json.dumps([[str(path) for path in call.args] for call in link.call_args_list]))\n',
             tool=self.checkout.paired, cwd=self.checkout.private)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), [
-            str(self.checkout.home / '.agents' / 'skills'), str(self.checkout.primary / 'skills')])
+        calls = json.loads(result.stdout)
+        self.assertEqual(calls[0], [str(self.checkout.home / '.agents' / 'skills'), str(self.checkout.primary / 'skills')])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1][0], str(self.checkout.home / '.copilot' / 'skills'))
+        self.assertEqual(Path(calls[1][1]).parent, (self.checkout.private / 'dev_ai' / 'default').resolve())
 
     def test_managed_ai_launch_uses_private_profile_without_moving_copilot_home(self):
         copilot_home = self.checkout.home / 'custom copilot state'
