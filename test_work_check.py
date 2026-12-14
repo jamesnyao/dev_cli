@@ -118,6 +118,17 @@ class TestWorkCheck(unittest.TestCase):
         self.assertEqual([line for line in work_check.check(lists, orphans=True) if 'ORPHAN' in line],
                          [f"{self.root / 'wip' / 'wip-stray.md'}: ORPHAN no entry in work.txt"])
 
+    def test_a_handed_off_wip_with_pending_review_coverage_is_flagged(self):
+        coverage = ('\n### Review coverage\n\n| Box | Business logic | Evidence fit |\n| --- | --- | --- |\n'
+                    '| Fetch | Pass | {cell} |\n\n## Tracking\n\n| Run | Pending |\n{handoff}')
+        lists = {self.root / 'work.txt': 'work'}
+        wip = self.root / 'wip' / 'wip-ship-thing.md'
+        for cell, handoff, expected in (('Pending (Mike)', '- Handed to Oscar for her final look.\n', ['COVERAGE']),
+                                        ('Pending (Mike)', '', []), ('Pass', '- Handed to Oscar for her final look.\n', [])):
+            with self.subTest(cell=cell, handoff=handoff):
+                wip.write_text(WIP + coverage.format(cell=cell, handoff=handoff), encoding='utf-8')
+                self.assertEqual(rules(work_check.check(lists)), expected)
+
     def test_main_reads_configured_lists_and_exits_1_on_findings(self):
         options = {'$WORK_ROOT/work.txt': 'work', '$WORK_ROOT/missing.txt': 'ledger'}
         expand = lambda path: path.replace('$WORK_ROOT', str(self.root))

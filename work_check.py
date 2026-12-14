@@ -14,6 +14,8 @@ URL = re.compile(r'https?://')
 LONG_NUMBER = re.compile(r'(?<![\w.-])\d{7,}(?![\w.-])')
 PRIORITY = re.compile(r'^\((\d+)\) (.+)$')
 OWNER_FIELD = re.compile(r' - owner: \S')
+COVERAGE_HEADING = re.compile(r'^#{2,3} Review coverage\s*$', re.MULTILINE)
+HANDED_OFF = re.compile(r'\bhanded to \w+ for (?:\w+ )?final look', re.IGNORECASE)
 LEDGER_ENTRY = re.compile(r'^- (.+?) - id: (\S+)(?: - owner: (.+))?$')
 
 
@@ -108,9 +110,26 @@ def check_ledger(report, path):
     _check_ids(report, path, entries, None)
 
 
+def _pending_coverage(text):
+    """Whether the WIP's Review coverage table still has a cell that starts with Pending."""
+    heading = COVERAGE_HEADING.search(text)
+    if not heading:
+        return False
+    for line in text[heading.end():].splitlines():
+        if line.startswith('#'):
+            break
+        if line.startswith('|') and any(cell.strip().casefold().startswith('pending') for cell in line.split('|')):
+            return True
+    return False
+
+
 def check_wip(report, path):
-    """A WIP opens with `## Design and goals`: a problem statement, a brief description, and Invariants."""
+    """A WIP opens with `## Design and goals`: a problem statement, a brief description, and Invariants. Once it says
+    it was handed to someone for the final look, its Review coverage table must have no Pending cell.
+    """
     text = path.read_text(encoding='utf-8-sig', errors='replace')
+    if HANDED_OFF.search(text) and _pending_coverage(text):
+        report.add(path, 0, 'COVERAGE', 'handed off for the final look with Pending cells in Review coverage')
     sections = re.split(r'^## ', text, flags=re.MULTILINE)[1:]
     if not sections or not sections[0].startswith('Design and goals'):
         report.add(path, 0, 'OPENING', 'the first section must be "## Design and goals"')
