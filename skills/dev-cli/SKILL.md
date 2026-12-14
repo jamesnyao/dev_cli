@@ -176,6 +176,11 @@ after editing a list or WIP and fix each `<file>:<line>: <RULE>` finding; add
 
 ## Pipelines
 
+`dev build show <build-id> [--json]` reads build status, result, and failed
+timeline records. `dev build log <build-id> [--step "Step name"]` prints logs;
+the step name must be unique. Both are read-only and accept `--project
+ORG/PROJECT`; incomplete reads return nonzero.
+
 `dev pipeline show <id>` prints a pipeline's repository, variables, and raw
 `parameters:` block. `dev pipeline run <id> -b <branch> --param N=V` validates
 the request with a preview, then queues it, re-reads the build, and cancels it

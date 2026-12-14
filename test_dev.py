@@ -4530,6 +4530,21 @@ class TestAdoRequest(unittest.TestCase):
             self.assertIsNone(dev._ado_patch_json('http://x', {}))
         self.assertIn('ADO PATCH failed (409)', self.error.call_args.args[0])
 
+    def test_plain_text_reads_negotiate_content_and_reject_html_or_bad_encoding(self):
+        response = self.response(lambda _self: 'build log\n'.encode('utf-8-sig'))
+        response.headers = {'Content-Type': 'text/plain; charset=utf-8'}
+        with patch('urllib.request.urlopen', return_value=response) as urlopen:
+            self.assertEqual(dev._ado_request('GET', 'https://example.test/log', text=True), 'build log\n')
+        self.assertEqual(urlopen.call_args.args[0].get_header('Accept'), 'text/plain')
+        for label, content_type, body, diagnostic in (
+                ('html sign-in', 'text/html', b'<html>', 'not plain text'),
+                ('invalid encoding', 'text/plain', b'\xff', 'not UTF-8')):
+            with self.subTest(label=label):
+                response = self.response(lambda _self: body)
+                response.headers = {'Content-Type': content_type}
+                with patch('urllib.request.urlopen', return_value=response), self.assertRaisesRegex(OSError, diagnostic):
+                    dev._ado_request('GET', 'https://example.test/log', text=True)
+
     def test_callers_keep_their_return_shapes(self):
         with patch('urllib.request.urlopen', return_value=self.response(lambda _self: b'')):
             dev._delete_pr_tag('http://x')  # an empty successful body is not an error

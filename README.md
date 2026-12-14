@@ -588,6 +588,23 @@ line, and the exit status is 1 when there are any:
 | `ORPHAN` | With `--orphans`, a `work` WIP has no list entry |
 | `COVERAGE` | A `work` WIP that says it was handed to someone for the final look ("Handed to <name> for her final look") has every check cell in its `## Review coverage` (or `###`) table start with `Pass` or `N/A` |
 
+## Build inspection
+
+```text
+dev build show <build-id> [--json] [--project ORG/PROJECT]
+dev build log <build-id> [--step "Step name"] [--project ORG/PROJECT]
+```
+
+`show` reads status, result, source revision, and failed timeline records.
+Before a build starts, its timeline is unavailable (`failures: null` in JSON).
+`log` prints all available logs in log-ID order, or only the log for a unique
+case-insensitive timeline name. Missing or ambiguous steps and failed reads
+return nonzero. If a log read fails midway through a build, previously
+printed logs remain on stdout and stderr identifies the incomplete read.
+
+Both commands are read-only. Project selection follows `dev pipeline`:
+explicit `--project`, the current ADO remote, or the only configured project.
+
 ## Pipelines
 
 `dev pipeline` reads Azure Pipelines definitions, previews and queues runs,

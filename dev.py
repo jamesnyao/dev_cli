@@ -2405,7 +2405,7 @@ def cmd_test(args):
     lint = subprocess.run(
         [sys.executable, '-u', '-m', 'pylint', 'dev.py', 'checkouts.py', 'configuration.py',
          'environments.py', 'runtime.py', 'ai.py', 'terminal.py', 'diff_view.py',
-         'parallel_tests.py', 'app_bridge.py', 'team.py', 'work_check.py', 'pipelines.py'],
+         'parallel_tests.py', 'app_bridge.py', 'team.py', 'work_check.py', 'pipelines.py', 'builds.py'],
         cwd=str(SCRIPT_DIR))
     return test_status or lint.returncode
 
@@ -2720,8 +2720,8 @@ class AdoError(ValueError):
         self.code = code
 
 
-def _ado_request(method, url, body=None, timeout=30):
-    """Send one request to an ADO REST endpoint with the user's token; return its JSON body, or None when empty.
+def _ado_request(method, url, body=None, timeout=30, *, text=False):
+    """Send one authenticated ADO request; return JSON (None when empty), or UTF-8 plain text with `text=True`.
 
     Raises AdoError without a token or when ADO rejects the request, with ADO's detail. A network error, a timeout,
     or a response cut short or not JSON raises OSError: a write may have taken effect before its response was lost,
@@ -2731,6 +2731,8 @@ def _ado_request(method, url, body=None, timeout=30):
     if not token:
         raise AdoError('no ADO token; run az login')
     headers = {'Authorization': f'Bearer {token}'}
+    if text:
+        headers['Accept'] = 'text/plain'
     data = None
     if body is not None:
         data = json.dumps(body).encode('utf-8')
@@ -2738,6 +2740,8 @@ def _ado_request(method, url, body=None, timeout=30):
     request = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
+            if text and response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower() != 'text/plain':
+                raise OSError(f'ADO {method} response is not plain text')
             payload = response.read()
     except urllib.error.HTTPError as error:
         try:
@@ -2747,6 +2751,11 @@ def _ado_request(method, url, body=None, timeout=30):
         raise AdoError(f'ADO {method} failed ({error.code}): {detail}', error.code) from None
     except http.client.HTTPException as error:
         raise OSError(f'ADO {method} response was cut short: {error!r}') from error
+    if text:
+        try:
+            return payload.decode('utf-8-sig')
+        except UnicodeError as error:
+            raise OSError(f'ADO {method} text response is not UTF-8') from error
     if not payload.strip():
         return None
     try:
@@ -3851,6 +3860,7 @@ def main():
             '  dev pr comments --active      List only unresolved PR threads\n'
             '  dev pr policy --id 12345       Print pending or failed policy run links\n'
             '  dev pr tag --id 12345          List PR tags\n'
+            '  dev build show 12345          Read build status and failed timeline records\n'
             '  dev ado token                 Print a cached Azure DevOps access token\n'
             '\n'
             'Run `dev <command> -h` for command-specific help.'
@@ -3994,6 +4004,9 @@ def main():
     pipeline_parser.add_argument('pipeline_args', nargs=argparse.REMAINDER,
                                  help='show|run|cancel ... (see dev pipeline -h)')
 
+    build_parser = subparsers.add_parser('build', help='Read Azure DevOps build state and logs')
+    build_parser.add_argument('build_args', nargs=argparse.REMAINDER, help='show|log ... (see dev build -h)')
+
     # Config subcommand
     config_parser = subparsers.add_parser('config', help='Read values from the dev_config.json file')
     config_sub = config_parser.add_subparsers(dest='config_command')
@@ -4116,6 +4129,9 @@ def main():
     elif args.command == 'pipeline':
         import pipelines  # pylint: disable=import-outside-toplevel
         return pipelines.main(args.pipeline_args, sys.modules[__name__])
+    elif args.command == 'build':
+        import builds  # pylint: disable=import-outside-toplevel
+        return builds.main(args.build_args, sys.modules[__name__])
     elif args.command == 'repo':
         cmd_map = {
             'add': cmd_repo_add,
