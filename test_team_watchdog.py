@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 from unittest.mock import patch
 
 import team
@@ -182,8 +183,12 @@ class TestPresence(unittest.TestCase):
         self.presence(40, 'switch')
         self.assertEqual(self.set_mode.call_count, 1)
         self.write('c1', [(45, None, 'im back')])
-        self.presence(46, 'switch')
+        back = unittest.mock.Mock()
+        with redirect_stdout(io.StringIO()):
+            team_watchdog.presence('github', 'lima', {'id': 'l1', 'mode': self.mode}, ['c1'], self.root,
+                                   NOW + timedelta(minutes=46), timedelta(minutes=30), 'switch', back)
         self.assertEqual(self.set_mode.call_args.args[1:], ('l1', 'interactive'))
+        back.assert_called_once()
 
     def test_an_explicit_away_holds_until_he_writes_again(self):
         self.write('l1', [(0, None, 'im away')])
@@ -196,6 +201,37 @@ class TestPresence(unittest.TestCase):
         self.assertEqual(self.mode, 'interactive')
         log = (self.folder / 'state' / 'repairs.log').read_text(encoding='utf-8')
         self.assertEqual(log.count('\tlenora\tmode '), 2)
+
+
+class TestGreet(unittest.TestCase):
+    TEAM = {'lead': {}, 'ann': {}, 'bea': {}, 'cy': {}}
+    GREETING = {'message': 'He is back; greet him in your own chat.', 'except': ['lead']}
+
+    def setUp(self):
+        rows = [{'id': 'a-old', 'created_at': '1'}, {'id': 'a-new', 'created_at': '2'}, {'id': 'b1', 'created_at': '1'},
+                {'id': 'l1', 'created_at': '1'}]
+        stored = {'a-old': {'agent': 'ann'}, 'a-new': {'agent': 'ann'}, 'b1': {'agent': 'bea'}, 'l1': {'agent': 'lead'}}
+        self.enterContext(patch.object(team.app_bridge, 'list_sessions', return_value=rows))
+        self.enterContext(patch.object(team.app_bridge, 'settings', return_value=stored))
+        self.send = self.enterContext(patch.object(team.app_bridge, 'send_message', return_value=OK))
+
+    def greet(self, greeting):
+        with redirect_stdout(io.StringIO()) as out:
+            status = team.greet(self.TEAM, greeting, 'github')
+        return status, out.getvalue().splitlines()
+
+    def test_everyone_but_the_excepted_gets_the_message_at_her_newest_session(self):
+        status, lines = self.greet(self.GREETING)
+        self.assertEqual(status, 1)
+        self.assertEqual([call.args[1:] for call in self.send.call_args_list],
+                         [('a-new', self.GREETING['message']), ('b1', self.GREETING['message'])])
+        self.assertEqual(lines, ['greeted  ann  a-new', 'greeted  bea  b1', 'missed  cy  no session'])
+
+    def test_a_malformed_greeting_is_refused_before_sending(self):
+        for greeting in (None, {'message': ' '}, {'message': 'hi', 'except': 'lead'}, {'message': 'hi', 'except': ['zed']}):
+            with self.subTest(greeting=greeting), self.assertRaisesRegex(ValueError, 'ai.teamGreeting must be'):
+                self.greet(greeting)
+        self.send.assert_not_called()
 
 
 class TestScheduledTask(unittest.TestCase):

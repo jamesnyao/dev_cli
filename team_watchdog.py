@@ -242,10 +242,11 @@ def last_user_message(path):
     return datetime.fromisoformat(newest.replace('Z', '+00:00')) if newest else None
 
 
-def presence(github, member, row, channels, root, now, idle, action):
+def presence(github, member, row, channels, root, now, idle, action, on_back=None):  # pylint: disable=too-many-arguments
     """Report whether User is present, from his newest message in the member's session and her channel sessions,
     and with `action` keep her mode with it: `switch` sets autopilot once he has been idle `idle` and interactive once
-    he writes after she went to autopilot; `away` sets autopilot now, after his explicit "I'm away"."""
+    he writes after she went to autopilot; `away` sets autopilot now, after his explicit "I'm away". `on_back` runs
+    once when it switches her to interactive."""
     times = [stamp for session in [row['id'], *channels]
              if (stamp := last_user_message(root / session / 'events.jsonl'))]
     last = max(times) if times else None
@@ -272,6 +273,8 @@ def presence(github, member, row, channels, root, now, idle, action):
             entry['awayAt'] = now.isoformat()
         elif done:
             entry.pop('awayAt', None)
+            if on_back:
+                on_back()
         state[f'presence:{member}'] = entry
         folder = state_dir()
         folder.mkdir(parents=True, exist_ok=True)
