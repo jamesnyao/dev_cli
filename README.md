@@ -607,6 +607,34 @@ It is a cooperative precondition, not an atomic lock: consumers must re-read
 tags before each subsequent action. Failed reads and unmet preconditions return
 a nonzero exit code; they must never be interpreted as permission to continue.
 
+## Work lists
+
+`dev work check` checks plain-text work lists and their WIP docs against the
+tracking format, without changing them. List each file and its format under
+`workLists` in your private `dev_config.json`:
+
+```json
+"workLists": {
+  "$HOME/docs/work.txt": "work",
+  "$HOME/docs/team/ledger.txt": "ledger"
+}
+```
+
+WIPs are `wip/wip-<id>.md` beside each list, and a finished one may be promoted
+to `<id>.md` beside it. Each finding is one `<file>:<line>: <RULE> <message>`
+line, and the exit status is 1 when there are any:
+
+| Rule | Checks |
+| --- | --- |
+| `HEADING` | `work`: `# Work In Progress`, then `# Work Done since ...`; `ledger`: In Progress, Published, closeout pending, Backlog, Done, in that order |
+| `ENTRY` | `work`: `(N) <title> - id: <id>`, a `(N) Backlog` bucket, and space-indented detail lines; `ledger`: `- <title> - id: <id> - owner: <name>` |
+| `OWNER` | Ledger entries in In Progress and Published name an owner |
+| `ID`, `ONE` | IDs are kebab-case and appear once per list |
+| `DOC` | Each ID has its WIP (or, in `work`, a promoted doc); Done ledger entries need none |
+| `LINK` | No URLs, and in `work` no 7+ digit PR, item, or build numbers; they belong in the WIP |
+| `OPENING` | A WIP opens with `## Design and goals`, holding a problem statement, a brief description, and `### Invariants` |
+| `ORPHAN` | With `--orphans`, a WIP has no list entry |
+
 ## Develop
 
 Install pylint with `python -m pip install pylint`, then run `dev test`.

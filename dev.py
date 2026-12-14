@@ -2412,7 +2412,7 @@ def cmd_test(args):
     lint = subprocess.run(
         [sys.executable, '-u', '-m', 'pylint', 'dev.py', 'checkouts.py', 'configuration.py',
          'environments.py', 'runtime.py', 'ai.py', 'terminal.py', 'diff_view.py',
-         'parallel_tests.py', 'team_chat.py', 'app_bridge.py', 'team.py'],
+         'parallel_tests.py', 'team_chat.py', 'app_bridge.py', 'team.py', 'work_check.py'],
         cwd=str(SCRIPT_DIR))
     return test_status or lint.returncode
 
@@ -3900,6 +3900,9 @@ def main():
     test_parser.add_argument('--wsl', action='store_true',
                              help='Also run the unit suite in WSL on a copy of this working tree (Windows)')
 
+    work_parser = subparsers.add_parser('work', help='Check work lists and WIPs against the tracking rules')
+    work_parser.add_argument('work_args', nargs=argparse.REMAINDER, help='check [--orphans]')
+
     # Hidden subcommand: invoked by _spawn_background_sync for detached child
     bg_p = subparsers.add_parser('__bg_sync__', help=argparse.SUPPRESS)
     bg_p.add_argument('payload', help='JSON payload')
@@ -3933,6 +3936,13 @@ def main():
         return cmd_init(args)
     elif args.command == 'test':
         return cmd_test(args)
+    elif args.command == 'work':
+        import work_check  # pylint: disable=import-outside-toplevel
+        try:
+            return work_check.main(load_config().get('workLists', {}), args.work_args, expand_config_path)
+        except (OSError, ValueError) as error:
+            emit_error(f"Work check failed: {error}")
+            return 1
     elif args.command == 'diff':
         return cmd_diff(args)
     elif args.command == 'python':
