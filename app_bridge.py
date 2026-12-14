@@ -75,7 +75,8 @@ def settings(sessions, database=None):
             connection.row_factory = sqlite3.Row
             marks = ','.join('?' * len(sessions))
             found = {row['id']: {**dict(row), 'schedules': []} for row in connection.execute(
-                'SELECT id, agent, model, reasoning_effort, context_tier, mode, auto_approve, remote_control_enabled '
+                'SELECT id, agent, model, reasoning_effort, context_tier, mode, auto_approve, remote_control_enabled, '
+                'interruption_reason '
                 f'FROM sessions WHERE id IN ({marks})', list(sessions))}
             for row in connection.execute(f'SELECT * FROM session_automations WHERE session_id IN ({marks}) '
                                           'ORDER BY session_id, updated_at', list(sessions)):
@@ -94,6 +95,12 @@ def send_message(github, session, text, mode=None):
     """Send a message to an app session; output is captured because github.exe gets no handles otherwise."""
     return subprocess.run([github, 'session', 'send', *(['--mode', mode] if mode else []), session, text],
                           capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60, check=False)
+
+
+def set_mode(github, session, mode):
+    """Set a session's mode (interactive, plan, or autopilot)."""
+    return subprocess.run([github, 'session', 'set', '--mode', mode, session], capture_output=True, text=True,
+                          encoding='utf-8', errors='replace', timeout=60, check=False)
 
 
 def resume(github, session):

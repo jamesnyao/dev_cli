@@ -3,6 +3,7 @@
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 import io
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -16,8 +17,9 @@ NOW = datetime(2026, 12, 14, 22, 0, tzinfo=timezone.utc)
 OK = subprocess.CompletedProcess([], 0, '', '')
 
 
-def row(session, activity, interrupted=False):
-    return {'id': session, 'status': {'activity': {'status': activity}, 'was_interrupted': interrupted}}
+def row(session, activity, interrupted=False, reason='host_restart'):
+    return {'id': session, 'interruption_reason': reason if interrupted else None,
+            'status': {'activity': {'status': activity}, 'was_interrupted': interrupted}}
 
 
 class TestRepair(unittest.TestCase):
@@ -31,11 +33,11 @@ class TestRepair(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             return team_watchdog.repair('github', primaries, 'lima', NOW + timedelta(minutes=minutes))
 
-    def test_an_offline_or_unknown_session_is_resumed_at_most_once_per_half_hour(self):
+    def test_an_offline_session_is_resumed_at_most_once_per_half_hour_and_unknown_is_left_alone(self):
         primaries = {'zulu': row('z1', 'offline'), 'romeo': row('r1', 'unknown'), 'alpha': row('a1', 'busy')}
         for minutes in (0, 10, 31):
-            self.assertEqual(self.repair(primaries, minutes), 2)
-        self.assertEqual([call.args[1] for call in self.resume.call_args_list], ['z1', 'r1', 'z1', 'r1'])
+            self.assertEqual(self.repair(primaries, minutes), 1)
+        self.assertEqual([call.args[1] for call in self.resume.call_args_list], ['z1', 'z1'])
         self.send.assert_not_called()
 
     def test_an_interrupted_idle_member_is_woken_twice_then_escalated_once(self):
@@ -52,8 +54,10 @@ class TestRepair(unittest.TestCase):
         self.repair({**primaries, 'zulu': row('z2', 'idle', True)}, 132)
         self.assertEqual([call.args[1] for call in self.send.call_args_list[3:]], ['z1', 'z2'])
 
-    def test_an_interrupted_busy_or_idle_uninterrupted_member_is_left_alone(self):
-        self.assertEqual(self.repair({'zulu': row('z1', 'busy', True), 'romeo': row('r1', 'idle')}), 0)
+    def test_a_user_stop_an_unknown_reason_and_a_busy_or_uninterrupted_member_are_left_alone(self):
+        self.assertEqual(self.repair({'zulu': row('z1', 'busy', True), 'romeo': row('r1', 'idle'),
+                                      'echo': row('e1', 'idle', True, 'user_stop'),
+                                      'papa': row('p1', 'idle', True, None)}), 0)
         self.send.assert_not_called()
         self.resume.assert_not_called()
 
@@ -67,7 +71,7 @@ class TestRepair(unittest.TestCase):
         self.assertEqual(self.send.call_count, 2)
 
     def test_check_lists_the_last_day_of_repairs_and_skips_malformed_lines(self):
-        self.repair({'zulu': row('z1', 'unknown')})
+        self.repair({'zulu': row('z1', 'offline')})
         with (self.folder / 'repairs.log').open('a', encoding='utf-8') as stream:
             stream.write('not a line\n2026-12-12T00:00:00+00:00\trin\twake\tr1\tok\n')
         self.assertEqual(team_watchdog.recent(NOW + timedelta(minutes=5)),
@@ -103,15 +107,95 @@ class TestRepair(unittest.TestCase):
         self.assertEqual(log.count('\tcredentials\tado\t-\tfailed'), 2)
         self.assertNotIn('\tgithub\t', log)
 
-    def test_check_starts_the_app_only_with_repair(self):
+    def test_check_starts_the_app_only_with_repair_and_after_two_failures_in_a_row(self):
         with patch.object(team.app_bridge, 'github_command', return_value='github'), \
                 patch.object(team.app_bridge, 'list_sessions', side_effect=ValueError('app not running')), \
-                patch.object(team_watchdog, 'launch_app') as launch:
+                patch.object(team_watchdog, 'launch_app') as launch, redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(ValueError, 'app not running'):
                 team.check({}, False, '/work')
-            launch.assert_not_called()
             self.assertEqual(team.check({}, False, '/work', repair=True), 1)
+            launch.assert_not_called()
+            team_watchdog.app_up()
+            team.check({}, False, '/work', repair=True)
+            launch.assert_not_called()
+            team.check({}, False, '/work', repair=True)
         launch.assert_called_once()
+
+    def test_repairs_run_only_while_the_ledger_says_running(self):
+        ledger = self.folder / 'ledger.txt'
+        lists = {str(ledger): 'ledger', 'work.txt': 'work'}
+        for text, expected in (('# Ledger\n\nState: running\n', True), ('# Ledger\n\nState: EOD 12-14\n', False),
+                               ('# Ledger\n', False)):
+            with self.subTest(text=text):
+                ledger.write_text(text, encoding='utf-8')
+                self.assertEqual(team_watchdog.running(lists, str), expected)
+        self.assertFalse(team_watchdog.running({str(self.folder / 'missing.txt'): 'ledger'}, str))
+        self.assertFalse(team_watchdog.running(None, str))
+        with patch.object(team_watchdog, 'running', return_value=False), \
+                patch.object(team, 'check', return_value=0) as check, redirect_stdout(io.StringIO()) as out:
+            team.main({}, ['check', '--repair'], '/work', [], lists, str)
+        self.assertFalse(check.call_args.args[5])
+        self.assertIn('repairs paused', out.getvalue())
+
+
+class TestPresence(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.folder / 'sessions'
+        self.enterContext(patch.object(team_watchdog, 'state_dir', return_value=self.folder / 'state'))
+        self.set_mode = self.enterContext(patch.object(team_watchdog.app_bridge, 'set_mode', return_value=OK))
+        self.mode = 'interactive'
+        self.write('l1', [])
+        self.write('c1', [])
+
+    def write(self, session, messages):
+        folder = self.root / session
+        folder.mkdir(parents=True, exist_ok=True)
+        lines = [json.dumps({'type': 'user.message', 'timestamp': (NOW + timedelta(minutes=minute)).isoformat()
+                             .replace('+00:00', 'Z'), 'data': {**({'source': source} if source else {}),
+                                                              'content': text}})
+                 for minute, source, text in messages]
+        (folder / 'events.jsonl').write_text('\n'.join(lines + ['not json']) + '\n', encoding='utf-8')
+
+    def presence(self, minutes, action=None):
+        with redirect_stdout(io.StringIO()) as out:
+            status = team_watchdog.presence('github', 'lima', {'id': 'l1', 'mode': self.mode}, ['c1'], self.root,
+                                            NOW + timedelta(minutes=minutes), timedelta(minutes=30), action)
+        if self.set_mode.call_args:
+            self.mode = self.set_mode.call_args.args[2]
+        return status, out.getvalue()
+
+    def test_only_his_own_messages_count_and_report_never_switches(self):
+        self.write('l1', [(0, None, 'hi'), (20, 'agent-abc', 'teammate'), (25, 'system', 'wake'),
+                          (26, None, 'Watchdog: resume')])
+        self.write('c1', [(5, None, 'relay this')])
+        self.assertIn('User last wrote 29m ago: present; lima is interactive', self.presence(34)[1])
+        self.assertIn('User last wrote 31m ago: away; lima is interactive', self.presence(36)[1])
+        self.set_mode.assert_not_called()
+
+    def test_switch_goes_autopilot_when_idle_and_back_only_on_a_newer_message(self):
+        self.write('l1', [(0, None, 'hi')])
+        self.presence(10, 'switch')
+        self.set_mode.assert_not_called()
+        self.presence(31, 'switch')
+        self.assertEqual(self.set_mode.call_args.args[1:], ('l1', 'autopilot'))
+        self.presence(40, 'switch')
+        self.assertEqual(self.set_mode.call_count, 1)
+        self.write('c1', [(45, None, 'im back')])
+        self.presence(46, 'switch')
+        self.assertEqual(self.set_mode.call_args.args[1:], ('l1', 'interactive'))
+
+    def test_an_explicit_away_holds_until_he_writes_again(self):
+        self.write('l1', [(0, None, 'im away')])
+        self.presence(1, 'away')
+        self.assertEqual(self.mode, 'autopilot')
+        self.presence(5, 'switch')
+        self.assertEqual(self.set_mode.call_count, 1)
+        self.write('l1', [(0, None, 'im away'), (8, None, 'back')])
+        self.presence(9, 'switch')
+        self.assertEqual(self.mode, 'interactive')
+        log = (self.folder / 'state' / 'repairs.log').read_text(encoding='utf-8')
+        self.assertEqual(log.count('\tlenora\tmode '), 2)
 
 
 class TestScheduledTask(unittest.TestCase):

@@ -169,18 +169,9 @@ def _table_drift(member, spec, rows_by_file):
 def _name_drift(spec, session):
     """A drift line when the agent display name the session started with, from its events.jsonl, differs from her agent
     file's name: a session keeps the agent file it started with, so only a new session shows a renamed one."""
-    path = _session_root() / session / 'events.jsonl'
     name = None
-    try:
-        with path.open(encoding='utf-8', errors='replace') as stream:
-            for line in stream:
-                if '"subagent.selected"' in line:
-                    try:
-                        name = (json.loads(line).get('data') or {}).get('agentName') or name
-                    except ValueError:
-                        continue
-    except OSError:
-        return []
+    for event in team_watchdog.session_events(_session_root() / session / 'events.jsonl', 'subagent.selected'):
+        name = (event.get('data') or {}).get('agentName') or name
     if name and name != spec['agent']:
         return [f"agent name {name!r} (want {spec['agent']!r}; recreate her session)"]
     return []
@@ -269,8 +260,10 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
     except (ValueError, subprocess.SubprocessError):
         if not repair:
             raise
-        team_watchdog.launch_app(github, now)
+        team_watchdog.app_down(github, now)
         return 1
+    if repair:
+        team_watchdog.app_up()
     stored = app_bridge.settings([row['id'] for row in rows])
     for row in rows:
         row.update(stored.get(row['id'], {}), status=app_bridge.session_status(github, row['id']))
@@ -330,22 +323,15 @@ def turns(path):
     (the session is mid-turn, or it stopped) ends at the file's last write.
     """
     agent, spans, opened = None, [], None
-    with path.open(encoding='utf-8', errors='replace') as stream:
-        for line in stream:
-            if '"assistant.turn_' not in line and '"subagent.selected"' not in line:
-                continue
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            kind = event.get('type')
-            if kind == 'subagent.selected':
-                agent = (event.get('data') or {}).get('agentName') or agent
-            elif kind == 'assistant.turn_start' and opened is None:
-                opened = _moment(event['timestamp'])
-            elif kind == 'assistant.turn_end' and opened is not None:
-                spans.append((opened, _moment(event['timestamp'])))
-                opened = None
+    for event in team_watchdog.session_events(path, 'subagent.selected', 'assistant.turn_start', 'assistant.turn_end'):
+        kind = event['type']
+        if kind == 'subagent.selected':
+            agent = (event.get('data') or {}).get('agentName') or agent
+        elif kind == 'assistant.turn_start' and opened is None:
+            opened = _moment(event['timestamp'])
+        elif kind == 'assistant.turn_end' and opened is not None:
+            spans.append((opened, _moment(event['timestamp'])))
+            opened = None
     if opened is not None:
         spans.append((opened, datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)))
     return agent, spans
@@ -441,7 +427,8 @@ def stats(team, root, since=None, now=None, owners=None, unread=()):
 
 
 def main(options, arguments, workspace, agents, work_lists=None, expand=None, team_tables=None):
-    """Run `ai team specs|check|stats|ack|watchdog`; `agents` are the agent directories in Copilot's precedence order,
+    """Run `ai team specs|check|stats|ack|presence|watchdog`; `agents` are the agent directories in Copilot's
+    precedence order,
     `work_lists` is the `workLists` config, for owner fields in stats, and `team_tables` the `ai.teamTables` files
     that check compares; `expand` resolves both's paths."""
     parser = argparse.ArgumentParser(prog='ai team', description='The team roster and its Copilot app sessions.')
@@ -461,6 +448,17 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
                                             "(default: today, from the team's first turn)")
     acking = actions.add_parser('ack', help='Record that a member read and confirmed her current agent file')
     acking.add_argument('member', help="The member's roster ID")
+    present = actions.add_parser('presence', help="Report whether User is present from his newest message to a "
+                                                  "member; optionally keep her session's mode with it")
+    present.add_argument('member', help='The member whose session mode follows his presence')
+    present.add_argument('--via', action='append', default=[], metavar='MEMBER',
+                         help='Another member whose session he also writes to (repeatable)')
+    present.add_argument('--idle', type=int, default=30, metavar='MINUTES', help='Minutes without a message that '
+                                                                             'mean away (default 30)')
+    switching = present.add_mutually_exclusive_group()
+    switching.add_argument('--switch', action='store_true',
+                           help='Set autopilot once he is idle, and interactive once he writes again')
+    switching.add_argument('--away', action='store_true', help='Set autopilot now, after he says he is away')
     watching = actions.add_parser('watchdog', help='Install, remove, or show the scheduled `check --repair` run')
     watching.add_argument('task', choices=['install', 'uninstall', 'status'])
     watching.add_argument('--escalate', metavar='MEMBER', help='Passed to the scheduled check --repair')
@@ -468,6 +466,23 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
     team = members(options, agents, list(roster(options)))
     if getattr(args, 'escalate', None) and args.escalate not in team:
         raise ValueError(f"Unknown team member {args.escalate}; choose from {', '.join(team)}.")
+    if args.action == 'presence':
+        unknown = [name for name in [args.member, *args.via] if name not in team]
+        if unknown:
+            raise ValueError(f"Unknown team member {', '.join(unknown)}; choose from {', '.join(team)}.")
+        github = app_bridge.github_command()
+        rows = app_bridge.list_sessions(github)
+        stored = app_bridge.settings([row['id'] for row in rows])
+        sessions = {name: sorted((({**row, **stored[row['id']]}) for row in rows
+                                  if stored.get(row['id'], {}).get('agent') == name),
+                                 key=lambda row: row.get('created_at', '')) for name in [args.member, *args.via]}
+        if not sessions[args.member]:
+            raise ValueError(f'No app session runs agent {args.member!r}.')
+        channels = [entry['id'] for name in args.via for entry in sessions[name][-1:]]
+        action = 'away' if args.away else 'switch' if args.switch else None
+        return team_watchdog.presence(github, args.member, sessions[args.member][-1], channels,
+                                      _session_root(),
+                                      datetime.now(timezone.utc), timedelta(minutes=args.idle), action)
     if args.action == 'watchdog':
         return team_watchdog.watchdog(args.task, workspace, args.escalate)
     if args.action == 'ack':
@@ -475,8 +490,11 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
             raise ValueError(f"Unknown team member {args.member}; choose from {', '.join(team)}.")
         return ack(args.member, agents)
     if args.action == 'check':
+        repair = args.repair and team_watchdog.running(work_lists, expand)
+        if args.repair and not repair:
+            print('repairs paused: the team ledger does not say State: running')
         return check(team, args.archive_stale, workspace, agents,
-                     tables(team_tables, expand) if team_tables is not None else None, args.repair, args.escalate)
+                     tables(team_tables, expand) if team_tables is not None else None, repair, args.escalate)
     if args.action == 'stats':
         now = datetime.now(timezone.utc)
         root = _session_root()
