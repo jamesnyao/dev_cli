@@ -1,5 +1,6 @@
 """Resolve related tool and private configuration checkouts through Git."""
 
+from contextvars import ContextVar
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -35,7 +36,23 @@ def expand_config_path(value, home=None):
     return os.path.expandvars(os.path.expanduser(value))
 
 
+# Git answers for the resolve_context call in progress: one resolution asks the same questions repeatedly, and
+# nothing it reads changes within it. Nothing outlives the call, so nothing needs invalidating.
+_ANSWERS = ContextVar('git_answers', default=None)
+
+
 def _git(directory, *arguments):
+    answers = _ANSWERS.get()
+    key = (str(directory), arguments)
+    if answers is not None and key in answers:
+        return answers[key]
+    answer = _run_git(directory, *arguments)
+    if answers is not None:
+        answers[key] = answer
+    return answer
+
+
+def _run_git(directory, *arguments):
     environment = {key: value for key, value in os.environ.items()
                    if key not in {'GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'}}
     try:
@@ -136,6 +153,14 @@ def _paired_tool(parent, relative, primary):
 
 def resolve_context(script_dir, *, cwd=None, home=None):
     """Select only registered, related worktrees; keep transient state in home."""
+    token = _ANSWERS.set({})
+    try:
+        return _resolve(script_dir, cwd, home)
+    finally:
+        _ANSWERS.reset(token)
+
+
+def _resolve(script_dir, cwd, home):
     script_dir = Path(script_dir).resolve()
     cwd = Path.cwd().resolve() if cwd is None else Path(cwd).resolve()
     home = Path.home().resolve() if home is None else Path(home).resolve()
