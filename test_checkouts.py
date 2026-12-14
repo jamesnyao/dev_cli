@@ -178,6 +178,15 @@ class TestCheckoutContext(CheckoutTestCase):
         self.assertTrue((fixture.paired / '.git').is_file())
         self.assert_context(self.resolve(cwd=fixture.private / 'dev_ai'), fixture.paired, fixture.private)
 
+    def test_one_resolution_asks_git_each_question_once_and_keeps_nothing(self):
+        fixture = self.checkout
+        with patch.object(checkouts, '_run_git', wraps=checkouts._run_git) as run:  # pylint: disable=protected-access
+            self.assert_context(self.resolve(cwd=fixture.private / 'dev_ai'), fixture.paired, fixture.private)
+            asked = [call.args for call in run.call_args_list]
+            self.assertEqual(len(asked), len(set(asked)))
+            self.resolve(cwd=fixture.private / 'dev_ai')
+        self.assertEqual(run.call_count, 2 * len(asked))
+
     def test_uninitialized_parent_worktree_keeps_stable_code_and_private_config(self):
         fixture = self.checkout
         self.assertFalse((fixture.uninitialized / 'dev_cli' / '.git').exists())
