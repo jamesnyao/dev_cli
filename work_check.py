@@ -13,6 +13,7 @@ ENTRY_ID = re.compile(r' - id: (\S+)')
 URL = re.compile(r'https?://')
 LONG_NUMBER = re.compile(r'(?<![\w.-])\d{7,}(?![\w.-])')
 PRIORITY = re.compile(r'^\((\d+)\) (.+)$')
+OWNER_FIELD = re.compile(r' - owner: \S')
 LEDGER_ENTRY = re.compile(r'^- (.+?) - id: (\S+)(?: - owner: (.+))?$')
 
 
@@ -51,7 +52,7 @@ def _check_headings(report, path, headings, allowed, title_allowed):
 
 
 def check_work(report, path):
-    """`work.txt`: priority entries with an id, a Backlog bucket, and no links; returns its ids."""
+    """`work.txt`: priority entries with an id and an owner, a Backlog bucket, and no links; returns its ids."""
     lines = path.read_text(encoding='utf-8-sig').splitlines()
     headings, entries, section, backlog = [], [], None, False
     for number, line in enumerate(lines, 1):
@@ -66,7 +67,9 @@ def check_work(report, path):
         if section == 'active' and priority:
             backlog = priority.group(2).strip() == 'Backlog'
             if not backlog and not found:
-                report.add(path, number, 'ENTRY', 'entry needs "(N) <title> - id: <id>"')
+                report.add(path, number, 'ENTRY', 'entry needs "(N) <title> - id: <id> - owner: <name>"')
+            elif not backlog and not OWNER_FIELD.search(line):
+                report.add(path, number, 'OWNER', 'Work In Progress entries need "- owner: <name>"')
         elif section == 'active' and line.strip() and not line.startswith(' '):
             if line[:1].isspace():
                 report.add(path, number, 'ENTRY', f'indent with spaces, not U+{ord(line[0]):04X}')

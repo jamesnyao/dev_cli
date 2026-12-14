@@ -13,7 +13,7 @@ import work_check
 WIP = '# x\n\n## Design and goals\n\n**Problem statement:** p\n\n**Brief description:** d\n\n### Invariants\n\n- i\n'
 WORK = '''# Work In Progress
 
-(1) Ship the thing - id: ship-thing
+(1) Ship the thing - id: ship-thing - owner: Emily
   - Milestone reached; waiting on review.
 
 (2) Backlog
@@ -68,15 +68,17 @@ class TestWorkCheck(unittest.TestCase):
                                            self.root / 'team' / 'ledger.txt': 'ledger'}), [])
 
     def test_work_txt_rules(self):
-        self.write('work.txt', WORK.replace('(1) Ship the thing - id: ship-thing',
-                                            '(1) Ship the thing - id: ship-thing\n\n(1) No id here\n'
+        self.write('work.txt', WORK.replace('(1) Ship the thing - id: ship-thing - owner: Emily',
+                                            '(1) Ship the thing - id: ship-thing - owner: Emily\n\n(1) No id here\n'
                                             '(2) Again - id: ship-thing\n(3) Bad - id: Bad_Id\n'
                                             '(3) Gone - id: no-such-wip\nstray text')
                                     .replace('  - Milestone reached', '  - See https://x/pr/1 and 17809441; milestone')
                                     .replace('  - Untracked idea', '\u00a0 - Untracked idea')
                                     + '# Extra heading\n')
         lines = work_check.check({self.root / 'work.txt': 'work'})
-        self.assertEqual(rules(lines), sorted(['ENTRY', 'ONE', 'ID', 'DOC', 'DOC', 'ENTRY', 'LINK', 'ENTRY', 'HEADING']))
+        # The three entries after the first lack an owner.
+        self.assertEqual(rules(lines), sorted(['ENTRY', 'ONE', 'ID', 'DOC', 'DOC', 'ENTRY', 'LINK', 'ENTRY', 'HEADING',
+                                               'OWNER', 'OWNER', 'OWNER']))
         self.assertTrue(any('indent with spaces, not U+00A0' in line for line in lines))
 
     def test_ledger_rules(self):
