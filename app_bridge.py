@@ -96,6 +96,12 @@ def send_message(github, session, text, mode=None):
                           capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60, check=False)
 
 
+def resume(github, session):
+    """Start a session that isn't running, without sending it anything."""
+    return subprocess.run([github, 'session', 'resume', session], capture_output=True, text=True, encoding='utf-8',
+                          errors='replace', timeout=60, check=False)
+
+
 def archive(github, session):
     return subprocess.run([github, 'session', 'archive', session], capture_output=True, text=True,
                           encoding='utf-8', timeout=60, check=False)

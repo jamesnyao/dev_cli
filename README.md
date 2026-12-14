@@ -260,6 +260,8 @@ ai team specs [--json]             # each member's spec; JSON adds her "id", "ti
 ai team check [--archive-stale]    # app sessions versus the roster
 ai team stats [--since 2h|<time>]  # busy and idle time per member, from session turn events
 ai team ack <member>               # record that she read and confirmed her current agent file
+ai team check --repair [--escalate <member>]   # also restart what is down (see below)
+ai team watchdog install|uninstall|status [--escalate <member>]
 ```
 
 `ai team specs` prints the combined spec (`-` for an unpinned
@@ -308,6 +310,20 @@ at-a-glance card, whose tables with Name and Title columns describe the team.
 `ai team check` finds each member's row there by its Id cell, else her first
 name, and reports drift when the row is missing or its Name, Title, or Session
 cell disagrees with her agent file's name, title, or session name.
+
+`ai team check --repair` also restarts what a scheduled run can see is down.
+When the app does not answer, it starts `github` detached, minimized, and
+without focus, and stops there. A member whose session is offline or whose
+state is unknown gets `github session resume`; a member whose last turn was
+interrupted and who sits idle gets a wake message. Each happens at most once
+per 30 minutes per member; after two wakes that did not take, `--escalate`'s
+member gets one message naming her. A failed turn is not visible from the app's
+command line, so the team's own scheduled checks cover that. Each repair is
+appended to `~/.dev_temp/dev_cli/team-watchdog/repairs.log`, and every
+`ai team check` lists the last day's as `repaired` lines. `ai team watchdog
+install` registers a Windows scheduled task, run windowless through `pythonw`
+every 10 minutes and at logon, that runs `ai team check --repair`;
+`uninstall` removes it and `status` shows it.
 
 `ai team stats [--since 2h | --since 2026-01-31T09:00]` reports, per member and
 for the team, busy and idle time, utilization, the longest idle gap, the number
