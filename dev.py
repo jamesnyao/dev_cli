@@ -4203,7 +4203,7 @@ def main():
                              help='Also run the unit suite in WSL on a copy of this working tree (Windows)')
 
     work_parser = subparsers.add_parser('work', help='Check work lists and sync the active work view')
-    work_parser.add_argument('work_args', nargs=argparse.REMAINDER, help='check [--orphans]|sync')
+    work_parser.add_argument('work_args', nargs=argparse.REMAINDER, help='check [--orphans] [--live]|sync')
 
     # Hidden subcommand: invoked by _spawn_background_sync for detached child
     bg_p = subparsers.add_parser('__bg_sync__', help=argparse.SUPPRESS)
@@ -4241,7 +4241,8 @@ def main():
     elif args.command == 'work':
         import work_check  # pylint: disable=import-outside-toplevel
         try:
-            return work_check.main(load_config().get('workLists', {}), args.work_args, expand_config_path)
+            return work_check.main(load_config().get('workLists', {}), args.work_args, expand_config_path,
+                                   fetch_pr=_fetch_pr)
         except (OSError, ValueError) as error:
             emit_error(f"Work check failed: {error}")
             return 1

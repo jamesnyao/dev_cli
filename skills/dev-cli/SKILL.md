@@ -174,9 +174,10 @@ each `work` list; a `ledger` has no WIPs. Run it
 after editing a list or WIP and fix each `<file>:<line>: <RULE>` finding; add
 `--orphans` to list WIPs that no entry references. The README lists the rules.
 
-`dev work sync` regenerates the active work.txt view from WIP tracking
-headers. It reports and preserves entries it cannot project and does not
-rewrite Backlog, Work Done, or a team ledger.
+`dev work sync` regenerates active rows from WIP headers and dated Done rows
+from promoted Closeout records. It preserves entries it cannot project.
+`dev work check --live` verifies merge age for shipped WIPs; the default
+check is offline.
 
 ## Pipelines
 
