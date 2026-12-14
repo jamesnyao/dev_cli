@@ -711,12 +711,13 @@ explicit `--project`, the current ADO remote, or the only configured project.
 ## Pipelines
 
 `dev pipeline` reads Azure Pipelines definitions, previews and queues runs,
-and cancels builds, using `dev ado token`. Deciding whether a run is authorized
-stays with the caller: nothing queues without an explicit `run`.
+checks a run against a register of standing grants, and cancels builds, using
+`dev ado token`. Nothing queues without an explicit `run`.
 
 ```shell
 dev pipeline show <id> [--branch B] [--json]
-dev pipeline run <id> --branch B [--commit SHA] [--param NAME=VALUE ...] [--preview] [--yaml]
+dev pipeline run <id> --branch B [--commit SHA] [--param NAME=VALUE ...] [--preview] [--yaml] [--pa DECISION]
+dev pipeline allowed <id> --branch B [--param NAME=VALUE ...]
 dev pipeline cancel <build-id>
 ```
 
@@ -736,6 +737,30 @@ differed and whether the cancel succeeded. A matching run prints its build ID
 and link. A branch without `refs/` gets `refs/heads/`. The project comes from
 `--project ORG/PROJECT`, else this repository's `origin`, else the only Azure
 DevOps project in the configured repositories.
+
+Optional `pipelineRegister` in `dev_config.json` names a markdown decision
+register. Its `## Standing grants` table lists what may queue without a new
+decision, one row per grant:
+
+```markdown
+| Decision | Project | Pipelines | Branches | Parameters | Condition |
+| --- | --- | --- | --- | --- | --- |
+| PA-032 | org/Proj | 196448, 198851 | any | any | verify the run is read-only |
+| PA-048 | org/Proj | 207253 | any | Delete=false; Days=30 | previews only |
+| PA-028 | org/Proj | pr-policy | any | any | configured defaults |
+```
+
+A grant covers a run in its project whose pipeline it lists, whose branch
+matches one of its patterns (`any`, or `fnmatch` globs without `refs/heads/`),
+and that passes an allowed value (`A|B`) for every parameter it names; other
+parameters are free. `pr-policy` marks PR-policy evaluations, which queue
+through the PR's policy and never match a standalone run. `allowed` prints the
+covering grant and its condition, or "not authorized", exiting 1. With a
+register configured, `run` refuses an uncovered run before previewing it,
+unless `--pa` names a decision whose State in a register table with Decision
+and State columns starts with `Approved`; `--preview` still validates without
+it. A malformed or missing grants table fails closed. Without a register,
+authorization stays with the caller.
 
 ## Develop
 

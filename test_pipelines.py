@@ -3,7 +3,9 @@
 from contextlib import redirect_stdout
 from io import StringIO
 import json
+from pathlib import Path
 import subprocess
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -136,7 +138,7 @@ class TestCommands(PipelineTestCase):
         self.dev._ado_post_json.assert_not_called()  # pylint: disable=protected-access
 
 
-class TestQueue(PipelineTestCase):
+class QueueTestCase(PipelineTestCase):
     BUILD = {'id': 7, 'definition': {'id': 42}, 'sourceBranch': 'refs/heads/main', 'sourceVersion': 'abc123ff',
              'templateParameters': {'Target': 'Preprod', 'Fast': 'false'}}
 
@@ -152,6 +154,8 @@ class TestQueue(PipelineTestCase):
         return self.run_command('run', '42', '-b', 'main', '--commit', 'abc123', '--param', 'Target=Preprod',
                                 *params)[0]
 
+
+class TestQueue(QueueTestCase):
     def test_a_boolean_parameter_matches_regardless_of_case(self):
         self.build['templateParameters'] = {'Target': 'Preprod', 'Fast': 'True'}
         self.assertEqual(self.queue('--param', 'Fast=true'), 0, self.dev.emit_error.call_args)
@@ -209,6 +213,89 @@ class TestQueue(PipelineTestCase):
         self.assertEqual(self.run_command('cancel', '5')[0], 0)
         self.dev._ado_patch_json.assert_called_once_with(  # pylint: disable=protected-access
             'https://dev.azure.com/org/Proj/_apis/build/builds/5?api-version=7.1', {'status': 'cancelling'})
+
+
+REGISTER = '''# Pipeline authorizations
+
+| Decision | Pipeline | Key parameters | State | Evidence |
+| --- | --- | --- | --- | --- |
+| PA-098 | Query (42) | Target=Prod | Consumed | run 1 |
+| PA-099 | Query (42) | Target=Preprod | Approved once | "yes" |
+
+## Standing grants
+
+| Decision | Project | Pipelines | Branches | Parameters | Condition |
+| --- | --- | --- | --- | --- | --- |
+| PA-032 | org/Proj | 43, 44 | any | any | verify the run is read-only |
+| PA-048 | org/Proj | 45 | main, user/* | Delete=false; Days=30 | |
+| PA-028 | org/Proj | pr-policy | any | any | configured defaults only |
+'''
+
+
+class TestAuthorization(QueueTestCase):
+    def setUp(self):
+        super().setUp()
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.register = folder / 'register.md'
+        self.register.write_text(REGISTER, encoding='utf-8')
+        self.dev.load_config.return_value = {**self.dev.load_config.return_value, 'pipelineRegister': '~/register.md'}
+        self.dev.expand_config_path = Mock(return_value=str(self.register))
+
+    def test_allowed_names_the_covering_grant_and_its_condition(self):
+        status, out = self.run_command('allowed', '43', '-b', 'refs/heads/user/x/probe', '--param', 'Query=anything')
+        self.assertEqual(status, 0)
+        self.assertIn('Covered by PA-032: verify the run is read-only', out)
+        self.assertIn("PR-policy evaluations: PA-028: configured defaults only (queue them through the PR's policy",
+                      out)
+
+    def test_a_grant_constrains_only_the_branch_and_parameters_it_names(self):
+        cases = [(['-b', 'user/a/fix', '--param', 'Delete=False', '--param', 'Days=30', '--param', 'Other=x'], 0),
+                 (['-b', 'main', '--param', 'Delete=true', '--param', 'Days=30'], 1),
+                 (['-b', 'main', '--param', 'Delete=false'], 1),
+                 (['-b', 'release/1', '--param', 'Delete=false', '--param', 'Days=30'], 1)]
+        for arguments, expected in cases:
+            with self.subTest(arguments=arguments):
+                status, out = self.run_command('allowed', '45', *arguments)
+                self.assertEqual(status, expected, out)
+                self.assertIn('Covered by PA-048' if expected == 0 else 'not authorized: no standing grant', out)
+
+    def test_run_refuses_an_uncovered_run_before_previewing_it(self):
+        self.assertEqual(self.queue(), 1)
+        self.assertIn('Not authorized: no standing grant in register.md covers pipeline 42',
+                      self.dev.emit_error.call_args.args[0])
+        self.dev._ado_post_json.assert_not_called()  # pylint: disable=protected-access
+        self.dev._ado_request.assert_not_called()  # pylint: disable=protected-access
+
+    def test_run_previews_an_uncovered_run_and_says_so(self):
+        self.assertEqual(self.run_command('run', '42', '-b', 'main', '--preview')[0], 0)
+        self.assertIn('No standing grant covers it.', self.dev.emit_ok.call_args.args[0])
+        self.dev._ado_request.assert_not_called()  # pylint: disable=protected-access
+
+    def test_run_queues_with_an_approved_decision_and_names_it(self):
+        self.assertEqual(self.queue('--pa', 'PA-099'), 0, self.dev.emit_error.call_args)
+        self.assertIn('(authorized by PA-099 (Approved once))', self.dev.emit_ok.call_args.args[0])
+        for decision in ('PA-098', 'PA-404'):
+            with self.subTest(decision=decision):
+                self.dev._ado_request.reset_mock()  # pylint: disable=protected-access
+                self.assertEqual(self.queue('--pa', decision), 1)
+                self.assertIn(f'--pa {decision} is not an approved decision', self.dev.emit_error.call_args.args[0])
+                self.dev._ado_request.assert_not_called()  # pylint: disable=protected-access
+
+    def test_run_queues_a_covered_run_and_names_its_grant(self):
+        self.build['definition'] = {'id': 43}
+        self.assertEqual(self.run_command('run', '43', '-b', 'main', '--commit', 'abc123', '--param',
+                                          'Target=Preprod')[0], 0, self.dev.emit_error.call_args)
+        self.assertIn('(authorized by PA-032: verify the run is read-only)', self.dev.emit_ok.call_args.args[0])
+
+    def test_a_malformed_or_missing_grants_table_fails_closed(self):
+        for text in (REGISTER.replace('| PA-048 | org/Proj | 45 |', '| PA-048 | org/Proj | x45 |'),
+                     REGISTER.replace('Delete=false; Days=30', 'Delete; Days=30'),
+                     REGISTER.replace('## Standing grants', '## Other')):
+            with self.subTest(text=text[-120:]):
+                self.register.write_text(text, encoding='utf-8')
+                self.assertEqual(self.run_command('allowed', '43', '-b', 'main')[0], 1)
+                self.assertEqual(self.queue(), 1)
+                self.dev._ado_request.assert_not_called()  # pylint: disable=protected-access
 
 
 class TestDispatch(unittest.TestCase):
