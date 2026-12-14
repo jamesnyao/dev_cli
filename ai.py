@@ -20,7 +20,7 @@ import team
 MODE_FLAGS = {'--mode', '--autopilot', '--plan'}
 PROMPT_FLAGS = {'-p', '--prompt'}
 MODEL_TIERS = {'auto': 'auto'}
-AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles', 'team'}
+AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles', 'team', 'teamTables'}
 PROFILE_OPTIONS = {'command', 'addWorkspace', 'defaultModel', 'agent', 'env', 'flags'}
 DEFAULT_PROFILE = 'default'
 PROFILE_NAME = re.compile(r'^[A-Za-z0-9_-]+$')
@@ -536,7 +536,7 @@ def run_chat(config, arguments, workspace, dev):
         if arguments[:1] == ['team']:
             return team.main(config.get('ai', {}).get('team', {}), list(arguments[1:]), workspace,
                              _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
-                             config.get('workLists'), dev.expand_config_path)
+                             config.get('workLists'), dev.expand_config_path, config.get('ai', {}).get('teamTables'))
         if arguments[:1] == ['--add-env']:
             return add_profile(config, list(arguments), dev)
         requested, arguments = _profile_argument(list(arguments), profiles)
