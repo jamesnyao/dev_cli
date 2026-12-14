@@ -92,29 +92,42 @@ class TestTeamCheck(unittest.TestCase):
         self.enterContext(patch.object(team.app_bridge, 'session_status', side_effect=self.status))
         self.archive = self.enterContext(patch.object(team.app_bridge, 'archive',
                                                       return_value=subprocess.CompletedProcess([], 0)))
+        self.acks = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(team, 'ack_dir', return_value=self.acks))
+        with redirect_stdout(io.StringIO()):
+            for member in ROSTER:
+                team.ack(member, [self.agents])
 
     def check(self, *flags, roster=ROSTER):
         with redirect_stdout(io.StringIO()) as out:
             status = team.main(roster, ['check', *flags], '/work', [self.agents])
         return status, out.getvalue().splitlines()
 
-    def test_a_session_started_before_its_agent_file_changed_drifts(self):
-        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        events = home / 'session-state' / 'alex-new' / 'events.jsonl'
-        events.parent.mkdir(parents=True)
-        written = datetime.fromtimestamp((self.agents / 'alex.agent.md').stat().st_mtime, timezone.utc)
-        for minutes, drifts in ((-5, True), (5, False)):
-            start = (written + timedelta(minutes=minutes)).isoformat().replace('+00:00', 'Z')
-            events.write_text(json.dumps({'type': 'session.start', 'data': {'startTime': start}}) + '\n',
-                              encoding='utf-8')
-            with self.subTest(minutes=minutes), patch.dict(os.environ, {'COPILOT_HOME': str(home)}):
-                lines = self.check()[1]
-                self.assertEqual(any('agent file written' in line and line.endswith('if instructions changed)')
-                                     for line in lines), drifts)
-        # Unknown start times, such as a session with no events, never claim drift.
-        events.write_text('not json\n', encoding='utf-8')
-        with patch.dict(os.environ, {'COPILOT_HOME': str(home)}):
-            self.assertFalse(any('agent file written' in line for line in self.check()[1]))
+    def test_drift_shows_until_her_ack_matches_the_current_agent_file(self):
+        def drift(lines):
+            return [line.strip() for line in lines if 'agent file' in line]
+        # setUp acknowledged every member's current file: no drift.
+        self.assertEqual(drift(self.check()[1]), [])
+        agent = self.agents / 'alex.agent.md'
+        agent.write_text(agent.read_text(encoding='utf-8') + 'A new rule.\n', encoding='utf-8')
+        self.assertEqual(len(drift(self.check()[1])), 1)
+        self.assertIn('changed since her ack', drift(self.check()[1])[0])
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(team.main(ROSTER, ['ack', 'alex'], '/work', [self.agents]), 0)
+        self.assertIn('alex acknowledged alex.agent.md', out.getvalue())
+        self.assertEqual(drift(self.check()[1]), [])
+        # A missing or unreadable ack is never taken as acknowledged.
+        for text in (None, 'not json', '{"content": "x", "at": 5}'):
+            with self.subTest(text=text):
+                record = self.acks / 'alex.json'
+                record.unlink(missing_ok=True)
+                if text:
+                    record.write_text(text, encoding='utf-8')
+                self.assertIn('not acknowledged', drift(self.check()[1])[0])
+        with self.assertRaisesRegex(ValueError, 'Unknown team member zed'):
+            team.main(ROSTER, ['ack', 'zed'], '/work', [self.agents])
+        with self.assertRaisesRegex(ValueError, 'Team member alex has no agent file alex.agent.md'):
+            team.ack('alex', [self.agents / 'missing'])
 
     def test_auto_approve_active_schedules_and_a_title_label_are_required(self):
         sam = {'agent': 'sam', 'model': 'm', 'reasoning_effort': 'e', 'context_tier': 'default', 'auto_approve': 0,
