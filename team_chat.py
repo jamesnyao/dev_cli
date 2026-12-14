@@ -5,6 +5,7 @@ Hooks import only this module and the standard library so a prompt never waits o
 
 import argparse
 from contextlib import contextmanager
+import errno
 from datetime import datetime, timedelta, timezone
 import getpass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,16 +13,22 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 from urllib.parse import parse_qs, urlsplit
 
 
 MESSAGES = 'messages.jsonl'
+WAKES = 'wakes.jsonl'
+LOGON_TASK = 'dev_cli team chat'
 MAX_TEXT = 4000
 DELIVERY_LIMIT = 20
 DEFAULT_PORT = 8765
-CHAT_OPTIONS = {'team', 'port'}
+CHAT_OPTIONS = {'team', 'port', 'relay'}
 MEMBER = re.compile(r'^[a-z0-9_-]{1,40}$')
 MENTION = re.compile(r'(?<![\w@])@([A-Za-z0-9_-]+)')
 PAGE = Path(__file__).resolve().parent / 'team_chat.html'
@@ -158,7 +165,36 @@ def validate(options):
     port = options.get('port', DEFAULT_PORT)
     if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
         raise ValueError('ai.chat.port must be a port number.')
+    if 'relay' in options:
+        member_id(options['relay'])
     return options
+
+
+def recipients(text, host, relay, known):
+    """Who a host post wakes: each mentioned member, plus the relay member for @team or for no member mention."""
+    names = mentions(text)
+    found = [name for name in sorted(names) if name in known and name != host]
+    if relay and relay != host and ('team' in names or not found):
+        found.append(relay)
+    return list(dict.fromkeys(found))
+
+
+def wake(root, message, members, send):
+    """Call `send(member, text)` for each member, logging post ID, member, result, and seconds to wakes.jsonl.
+
+    A True result means the app accepted the message for delivery, not that the member has replied.
+    """
+    for member in members:
+        started = time.monotonic()
+        try:
+            ok, detail = send(member, message['text'])
+        except Exception as error:  # A failed wake must never take down the host; the log shows it.
+            ok, detail = False, str(error)
+        entry = {'time': _now(), 'post': message['id'], 'member': member, 'ok': bool(ok), 'detail': detail,
+                 'seconds': round(time.monotonic() - started, 2)}
+        root.mkdir(parents=True, exist_ok=True)
+        with _locked(root / 'messages.lock'), (root / WAKES).open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps(entry, ensure_ascii=False) + '\n')
 
 
 def _intro(path):
@@ -214,7 +250,7 @@ def _avatar(folder, value):
     return path
 
 
-def _handler(root, team):
+def _handler(root, team, on_post=None):
     page = PAGE.read_bytes()
 
     class Handler(BaseHTTPRequestHandler):
@@ -268,15 +304,70 @@ def _handler(root, team):
             if urlsplit(self.path).path != '/api/messages':
                 return self._send(404, {'error': 'not found'})
             try:
-                return self._send(201, post(root, team['members'][0]['id'], json.loads(data)['text']))
+                message = post(root, team['members'][0]['id'], json.loads(data)['text'])
             except (KeyError, TypeError, ValueError) as error:
                 return self._send(400, {'error': str(error)})
+            if on_post:
+                # Only the page posts as the host, so only the host's posts wake anyone; replies never loop.
+                threading.Thread(target=on_post, args=(message,), daemon=True).start()
+            return self._send(201, message)
 
     return Handler
 
 
-def server(root, team, port):
-    return ThreadingHTTPServer(('127.0.0.1', port), _handler(root, team))
+class _Server(ThreadingHTTPServer):
+    """Refuse a port another host holds: with address reuse, Windows lets a second host bind it silently."""
+    allow_reuse_address = False
+
+    def server_bind(self):
+        if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def server(root, team, port, on_post=None):
+    return _Server(('127.0.0.1', port), _handler(root, team, on_post))
+
+
+def launcher(tool, environment):
+    """Python source that runs `dev.py ai -- chat serve [extra arguments]` with the given environment."""
+    return (f'import os, runpy, sys\n'
+            f'os.environ.update({environment!r})\n'
+            f'sys.path.insert(0, {str(Path(tool).parent)!r})\n'
+            f"sys.argv = [{str(tool)!r}, 'ai', '--', 'chat', 'serve', *sys.argv[1:]]\n"
+            f'runpy.run_path({str(tool)!r}, run_name="__main__")\n')
+
+
+def _logon_task(dev, install, root):
+    """Register or remove a per-user Windows logon task that runs `ai chat serve` without a window.
+
+    A logon has no shell profile, so the task's launcher carries this shell's DEVCONFIG and DEV; schtasks itself
+    cannot set variables. Run --install again after either changes.
+    """
+    if os.name != 'nt':
+        raise ValueError('--install and --uninstall manage a Windows logon task; use your init system elsewhere.')
+    script = root / 'serve.pyw'
+    if not install:
+        command = ['schtasks', '/Delete', '/TN', LOGON_TASK, '/F']
+    else:
+        environment = {name: os.environ.get(name, '') for name in ('DEVCONFIG', 'DEV')}
+        missing = [name for name, value in environment.items() if not value]
+        if missing:
+            raise ValueError(f"--install needs {' and '.join(missing)} set; run it from a dev shell.")
+        tool = Path.home() / '.dev_cli' / 'dev.py'
+        tool = tool if tool.is_file() else Path(dev.__file__).resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        script.write_text(launcher(tool, environment), encoding='utf-8')
+        python = Path(sys.executable).with_name('pythonw.exe')
+        python = python if python.is_file() else Path(sys.executable)
+        command = ['schtasks', '/Create', '/SC', 'ONLOGON', '/TN', LOGON_TASK, '/RL', 'LIMITED', '/F',
+                   '/TR', subprocess.list2cmdline([str(python), str(script)])]
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    if not install:
+        script.unlink(missing_ok=True)
+    if result.returncode:
+        raise ValueError(f"schtasks failed: {(result.stderr or result.stdout).strip()}")
+    return f"{'Registered' if install else 'Removed'} the logon task {LOGON_TASK!r}."
 
 
 def _since(value):
@@ -288,12 +379,15 @@ def _since(value):
     return moment if moment.tzinfo else moment.astimezone()
 
 
-def main(options, arguments, dev):
-    """Run `ai chat serve|send|read`."""
+def main(options, arguments, dev, wake_member=None):
+    """Run `ai chat serve|send|read`; `wake_member(member, text)` wakes a member's session when the host posts."""
     parser = argparse.ArgumentParser(prog='ai chat', description='Local team chat.')
     actions = parser.add_subparsers(dest='action', required=True)
     serve = actions.add_parser('serve', help='Serve the team page and chat on 127.0.0.1')
     serve.add_argument('--port', type=int, help=f'Port (default ai.chat.port or {DEFAULT_PORT})')
+    task = serve.add_mutually_exclusive_group()
+    task.add_argument('--install', action='store_true', help='Start the chat at every Windows logon, without a window')
+    task.add_argument('--uninstall', action='store_true', help='Remove that logon task')
     send = actions.add_parser('send', help='Post a message')
     send.add_argument('text', nargs='+', help='Message text; @name or @team mentions reach those sessions')
     send.add_argument('--as', dest='sender', help='Sender (default: this session\'s agent, else the host)')
@@ -323,8 +417,24 @@ def main(options, arguments, dev):
         for message in [] if args.json else found:
             print(f"[{_local(message['time'])}] {names.get(message['from'], message['from'])}: {message['text']}")
         return 0
+    if args.install or args.uninstall:
+        dev.emit_ok(_logon_task(dev, args.install, root))
+        return 0
     port = args.port or options.get('port', DEFAULT_PORT)
-    httpd = server(root, team, port)
+    host, relay = team['members'][0], options.get('relay')
+    on_post = None if wake_member is None else lambda message: wake(
+        root, message, recipients(message['text'], host['id'], relay, set(names)),
+        lambda member, text: wake_member(member, f"{host['name']} posted in the team chat (message {message['id']}): "
+                                          f"{text}\nReply in the chat with: ai chat send --as {member} \"...\""))
+    try:
+        httpd = server(root, team, port, on_post)
+    except OSError as error:
+        # Windows refuses a port held exclusively with WSAEACCES rather than WSAEADDRINUSE.
+        if error.errno not in (errno.EADDRINUSE, errno.EACCES, *(getattr(errno, name, None) for name in (
+                'WSAEADDRINUSE', 'WSAEACCES'))):
+            raise
+        dev.emit_info(f'Port {port} is already held, most likely by a running team chat host; not starting another.')
+        return 0
     dev.emit_ok(f"Team chat for {team['team']} at http://127.0.0.1:{port}/ (Ctrl+C to stop)")
     try:
         httpd.serve_forever()

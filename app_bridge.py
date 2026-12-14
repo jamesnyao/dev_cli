@@ -91,6 +91,20 @@ def settings(sessions, database=None):
     return found
 
 
+def send_message(github, session, text, mode=None):
+    """Send a message to an app session; output is captured because github.exe gets no handles otherwise."""
+    return subprocess.run([github, 'session', 'send', *(['--mode', mode] if mode else []), session, text],
+                          capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60, check=False)
+
+
+def wake(members, member, text):
+    """Send `text` to a team member's app session; return (accepted, session ID or the app's error)."""
+    github = github_command()
+    session = resolve(github, member, members)
+    result = send_message(github, session, text)
+    return result.returncode == 0, session if result.returncode == 0 else (result.stderr or result.stdout).strip()
+
+
 def archive(github, session):
     return subprocess.run([github, 'session', 'archive', session], capture_output=True, text=True,
                           encoding='utf-8', timeout=60, check=False)
@@ -146,12 +160,12 @@ def main(arguments, dev, members=None):
         return 0
     session = resolve(github, args.target, members)
     if args.action == 'send':
-        command = [github, 'session', 'send', *(['--mode', args.mode] if args.mode else []),
-                   session, ' '.join(args.message)]
+        result = send_message(github, session, ' '.join(args.message), args.mode)
     else:
         command = [github, 'session', 'log', *(['--last', str(args.last)] if args.last else []), session]
-    # github.exe is a GUI-subsystem binary: it gets no std handles unless they are redirected, so relay its output.
-    result = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', errors='replace', check=False)
+        # github.exe is a GUI-subsystem binary: it gets no std handles unless they are redirected, so relay its output.
+        result = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                                check=False)
     print(result.stdout, end='')
     print(result.stderr, end='', file=sys.stderr)
     status = result.returncode
