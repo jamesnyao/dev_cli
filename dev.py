@@ -8,6 +8,7 @@ import base64
 import fnmatch
 import getpass
 import hashlib
+import http.client
 import io
 import json
 import ntpath
@@ -1553,7 +1554,8 @@ def cmd_config_get(args):
 
 
 def _fetch_ado_prs_for_branches(ado_info, branch_names, creator_prefix=None):
-    """Fetch ADO PRs for a list of branch names. Returns {branch_name: [pr_dict, ...]}.
+    """Fetch ADO PRs for a list of branch names. Returns {branch_name: [pr_dict, ...]} for branches with PRs and
+    {branch_name: None} for branches whose lookup failed, or None without a token.
 
     If creator_prefix is given, only PRs whose creator uniqueName starts with it are included.
     """
@@ -1570,6 +1572,7 @@ def _fetch_ado_prs_for_branches(ado_info, branch_names, creator_prefix=None):
                f'&searchCriteria.status=all&api-version={ADO_API_VERSION}')
         data = _ado_get_json(url, timeout=10)
         if not isinstance(data, dict):
+            result[branch_name] = None
             continue
         prs = data.get('value', [])
         if creator_prefix:
@@ -1761,7 +1764,9 @@ def _print_old_branches(repo_path, old_branches, creator_prefix=None):
         branch_name = branch.replace('remotes/origin/', '').replace('origin/', '')
         print(f"  {display_name}")
         print(f"    Last commit: {commit_date.strftime('%Y-%m-%d')} ({age_days} days ago)")
-        if branch_name in pr_map:
+        if branch_name in pr_map and pr_map[branch_name] is None:
+            print(f"    {Colors.YELLOW}PR lookup failed{Colors.NC}")
+        elif branch_name in pr_map:
             for pr in pr_map[branch_name]:
                 status_color = Colors.GREEN if pr['status'] == 'completed' else (
                     Colors.YELLOW if pr['status'] == 'active' else (
@@ -1864,7 +1869,11 @@ def cmd_repo_old(args):
         if ado_info:
             branch_name = branch.replace('remotes/origin/', '').replace('origin/', '')
             fetched = _fetch_ado_prs_for_branches(ado_info, [branch_name], creator_alias)
-            if fetched and branch_name in fetched:
+            if fetched is None or (branch_name in fetched and fetched[branch_name] is None):
+                emit_error(f"Could not look up PRs for origin/{branch_name} ({rp.name}); nothing was deleted. "
+                           "Retry when ADO is reachable.")
+                return 1
+            if branch_name in fetched:
                 pr_map[(rp, branch)] = fetched[branch_name]
 
     active_pr_count = sum(
@@ -2713,9 +2722,9 @@ class AdoError(ValueError):
 def _ado_request(method, url, body=None, timeout=30):
     """Send one request to an ADO REST endpoint with the user's token; return its JSON body, or None when empty.
 
-    Raises AdoError without a token or when ADO rejects the request, with ADO's detail. Network errors and timeouts
-    propagate as OSError: a write may have taken effect before its response was lost, so callers must not assume
-    it did not.
+    Raises AdoError without a token or when ADO rejects the request, with ADO's detail. A network error, a timeout,
+    or a response cut short or not JSON raises OSError: a write may have taken effect before its response was lost,
+    so callers must not assume it did not.
     """
     token = get_ado_token()
     if not token:
@@ -2732,10 +2741,17 @@ def _ado_request(method, url, body=None, timeout=30):
     except urllib.error.HTTPError as error:
         try:
             detail = error.read().decode('utf-8', 'replace')
-        except OSError:
+        except (OSError, http.client.HTTPException):
             detail = ''
         raise AdoError(f'ADO {method} failed ({error.code}): {detail}', error.code) from None
-    return json.loads(payload) if payload.strip() else None
+    except http.client.HTTPException as error:
+        raise OSError(f'ADO {method} response was cut short: {error!r}') from error
+    if not payload.strip():
+        return None
+    try:
+        return json.loads(payload)
+    except ValueError as error:
+        raise OSError(f'ADO {method} response is not JSON') from error
 
 
 def _ado_get_json(url, timeout=30):

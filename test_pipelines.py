@@ -45,7 +45,7 @@ class PipelineTestCase(unittest.TestCase):
                 {'remoteUrl': 'https://github.com/someone/b.git'}]}),
             _ado_get_json=Mock(side_effect=self.get),
             _ado_post_json=Mock(return_value={'finalYaml': 'expanded: yaml'}),
-            emit_ok=Mock(), emit_error=Mock())
+            _ado_request=Mock(), AdoError=dev.AdoError, emit_ok=Mock(), emit_error=Mock())
         self.origin = self.enterContext(patch.object(
             pipelines.subprocess, 'run', return_value=subprocess.CompletedProcess([], 128, '', 'not a repo')))
 
@@ -142,8 +142,7 @@ class TestQueue(PipelineTestCase):
 
     def setUp(self):
         super().setUp()
-        self.dev._ado_post_json.side_effect = [  # pylint: disable=protected-access
-            {'finalYaml': 'expanded: yaml'}, {'id': 7, '_links': {'web': {'href': 'https://example.invalid/7'}}}]
+        self.dev._ado_request.return_value = {'id': 7, '_links': {'web': {'href': 'https://example.invalid/7'}}}  # pylint: disable=protected-access
         self.dev._ado_patch_json = Mock(return_value={'status': 'cancelling'})  # pylint: disable=protected-access
         self.build = dict(self.BUILD)
         self.dev._ado_get_json.side_effect = lambda url, timeout=None: (  # pylint: disable=protected-access
@@ -158,15 +157,18 @@ class TestQueue(PipelineTestCase):
         self.assertEqual(self.queue('--param', 'Fast=true'), 0, self.dev.emit_error.call_args)
         self.dev._ado_patch_json.assert_not_called()  # pylint: disable=protected-access
 
-    def test_a_lost_queue_response_says_a_run_may_exist(self):
-        self.dev._ado_post_json.side_effect = [{'finalYaml': ''}, TimeoutError('timed out')]  # pylint: disable=protected-access
-        self.assertEqual(self.queue(), 1)
-        self.assertIn('may have created a run', self.dev.emit_error.call_args.args[0])
+    def test_a_lost_or_empty_queue_response_says_a_run_may_exist(self):
+        for response in (TimeoutError('timed out'), OSError('ADO POST response is not JSON'), None, {}):
+            with self.subTest(response=response):
+                self.dev._ado_request.side_effect = [response] if response is not None else None  # pylint: disable=protected-access
+                self.dev._ado_request.return_value = response  # pylint: disable=protected-access
+                self.assertEqual(self.queue(), 1)
+                self.assertIn('may have created a run', self.dev.emit_error.call_args.args[0])
         self.dev._ado_patch_json.assert_not_called()  # pylint: disable=protected-access
 
     def test_a_matching_build_is_queued_after_its_preview_and_kept(self):
         self.assertEqual(self.queue(), 0, self.dev.emit_error.call_args)
-        preview, queued = [call.args[1] for call in self.dev._ado_post_json.call_args_list]  # pylint: disable=protected-access
+        preview, queued = self.dev._ado_post_json.call_args.args[1], self.dev._ado_request.call_args.args[2]  # pylint: disable=protected-access
         self.assertEqual(preview, {**queued, 'previewRun': True})
         self.assertNotIn('previewRun', queued)
         self.dev._ado_patch_json.assert_not_called()  # pylint: disable=protected-access
@@ -200,9 +202,9 @@ class TestQueue(PipelineTestCase):
         self.assertIn('Build 7', message)
 
     def test_a_failed_queue_cancels_nothing_and_cancel_cancels_a_build(self):
-        self.dev._ado_post_json.side_effect = [{'finalYaml': ''}, None]  # pylint: disable=protected-access
+        self.dev._ado_request.side_effect = dev.AdoError('ADO POST failed (400): bad parameter', 400)  # pylint: disable=protected-access
         self.assertEqual(self.queue(), 1)
-        self.assertIn('no run was created', self.dev.emit_error.call_args.args[0])
+        self.assertIn('(400): bad parameter); no run was created', self.dev.emit_error.call_args.args[0])
         self.dev._ado_patch_json.assert_not_called()  # pylint: disable=protected-access
         self.assertEqual(self.run_command('cancel', '5')[0], 0)
         self.dev._ado_patch_json.assert_called_once_with(  # pylint: disable=protected-access
