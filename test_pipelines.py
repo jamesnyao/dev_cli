@@ -221,13 +221,14 @@ REGISTER = '''# Pipeline authorizations
 | --- | --- | --- | --- | --- |
 | PA-098 | Query (42) | Target=Prod | Consumed | run 1 |
 | PA-099 | Query (42) | Target=Preprod | Approved once | "yes" |
+| PA-097 | Query (42) | any | Approved standing | "always" |
 
 ## Standing grants
 
 | Decision | Project | Pipelines | Branches | Parameters | Condition |
 | --- | --- | --- | --- | --- | --- |
 | PA-032 | org/Proj | 43, 44 | any | any | verify the run is read-only |
-| PA-048 | org/Proj | 45 | main, user/* | Delete=false; Days=30 | |
+| PA-048 | org/Proj | 45 | main, user/* | Delete=false; Days=30, 60 | |
 | PA-028 | org/Proj | pr-policy | any | any | configured defaults only |
 '''
 
@@ -250,6 +251,8 @@ class TestAuthorization(QueueTestCase):
 
     def test_a_grant_constrains_only_the_branch_and_parameters_it_names(self):
         cases = [(['-b', 'user/a/fix', '--param', 'Delete=False', '--param', 'Days=30', '--param', 'Other=x'], 0),
+                 (['-b', 'main', '--param', 'Delete=false', '--param', 'Days=60'], 0),
+                 (['-b', 'main', '--param', 'Delete=false', '--param', 'Days=90'], 1),
                  (['-b', 'main', '--param', 'Delete=true', '--param', 'Days=30'], 1),
                  (['-b', 'main', '--param', 'Delete=false'], 1),
                  (['-b', 'release/1', '--param', 'Delete=false', '--param', 'Days=30'], 1)]
@@ -258,6 +261,16 @@ class TestAuthorization(QueueTestCase):
                 status, out = self.run_command('allowed', '45', *arguments)
                 self.assertEqual(status, expected, out)
                 self.assertIn('Covered by PA-048' if expected == 0 else 'not authorized: no standing grant', out)
+
+    def test_a_branch_restricted_grant_covers_only_the_branch_tip(self):
+        self.build['definition'] = {'id': 45}
+        arguments = ['run', '45', '-b', 'main', '--param', 'Delete=false', '--param', 'Days=30']
+        self.assertEqual(self.run_command(*arguments, '--commit', 'abc123')[0], 1)
+        self.assertIn('Not authorized', self.dev.emit_error.call_args.args[0])
+        self.dev._ado_request.assert_not_called()  # pylint: disable=protected-access
+        self.build.update(templateParameters={'Delete': 'false', 'Days': '30'})
+        self.assertEqual(self.run_command(*arguments)[0], 0, self.dev.emit_error.call_args)
+        self.assertIn('(authorized by PA-048)', self.dev.emit_ok.call_args.args[0])
 
     def test_run_refuses_an_uncovered_run_before_previewing_it(self):
         self.assertEqual(self.queue(), 1)
@@ -274,11 +287,14 @@ class TestAuthorization(QueueTestCase):
     def test_run_queues_with_an_approved_decision_and_names_it(self):
         self.assertEqual(self.queue('--pa', 'PA-099'), 0, self.dev.emit_error.call_args)
         self.assertIn('(authorized by PA-099 (Approved once))', self.dev.emit_ok.call_args.args[0])
-        for decision in ('PA-098', 'PA-404'):
-            with self.subTest(decision=decision):
+        for pipeline, decision, reason in (('42', 'PA-098', 'is Consumed'), ('42', 'PA-404', 'has 0 decision rows'),
+                                           ('42', 'PA-097', 'is Approved standing'),
+                                           ('46', 'PA-099', 'does not name pipeline 46')):
+            with self.subTest(decision=decision, pipeline=pipeline):
                 self.dev._ado_request.reset_mock()  # pylint: disable=protected-access
-                self.assertEqual(self.queue('--pa', decision), 1)
-                self.assertIn(f'--pa {decision} is not an approved decision', self.dev.emit_error.call_args.args[0])
+                self.assertEqual(self.run_command('run', pipeline, '-b', 'main', '--pa', decision)[0], 1)
+                self.assertIn(f'--pa {decision} {reason}'.replace(f'{decision} has', f'{decision}: the register has'),
+                              self.dev.emit_error.call_args.args[0])
                 self.dev._ado_request.assert_not_called()  # pylint: disable=protected-access
 
     def test_run_queues_a_covered_run_and_names_its_grant(self):
@@ -290,6 +306,7 @@ class TestAuthorization(QueueTestCase):
     def test_a_malformed_or_missing_grants_table_fails_closed(self):
         for text in (REGISTER.replace('| PA-048 | org/Proj | 45 |', '| PA-048 | org/Proj | x45 |'),
                      REGISTER.replace('Delete=false; Days=30', 'Delete; Days=30'),
+                     REGISTER.replace('| pr-policy |', '| 45, pr-policy |'),
                      REGISTER.replace('## Standing grants', '## Other')):
             with self.subTest(text=text[-120:]):
                 self.register.write_text(text, encoding='utf-8')

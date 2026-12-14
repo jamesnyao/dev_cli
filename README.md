@@ -746,21 +746,26 @@ decision, one row per grant:
 | Decision | Project | Pipelines | Branches | Parameters | Condition |
 | --- | --- | --- | --- | --- | --- |
 | PA-032 | org/Proj | 196448, 198851 | any | any | verify the run is read-only |
-| PA-048 | org/Proj | 207253 | any | Delete=false; Days=30 | previews only |
+| PA-048 | org/Proj | 207253 | any | Delete=false; Days=30, 60 | previews only |
 | PA-028 | org/Proj | pr-policy | any | any | configured defaults |
 ```
 
 A grant covers a run in its project whose pipeline it lists, whose branch
 matches one of its patterns (`any`, or `fnmatch` globs without `refs/heads/`),
-and that passes an allowed value (`A|B`) for every parameter it names; other
-parameters are free. `pr-policy` marks PR-policy evaluations, which queue
-through the PR's policy and never match a standalone run. `allowed` prints the
-covering grant and its condition, or "not authorized", exiting 1. With a
-register configured, `run` refuses an uncovered run before previewing it,
-unless `--pa` names a decision whose State in a register table with Decision
-and State columns starts with `Approved`; `--preview` still validates without
-it. A malformed or missing grants table fails closed. Without a register,
-authorization stays with the caller.
+and that passes an allowed value (`A, B`) for every parameter it names; other
+parameters are free. A grant restricted to branches covers only the branch's
+tip, never a run with `--commit`, since that commit need not be on the branch.
+A `pr-policy` row marks PR-policy evaluations, which queue through the PR's
+policy and never match a standalone run. `allowed` prints the covering grant
+and its condition, or "not authorized", exiting 1. With a register configured,
+`run` refuses an uncovered run before previewing it, unless `--pa` names a
+one-off decision: its one row in a register table with Decision, Pipeline, and
+State columns must name the run's pipeline ID and have a State that starts
+with `Approved` and is not standing, since standing approvals belong in the
+grants table. The tool cannot tell whether a one-off approval was already
+used, so mark it consumed right after its run. `--preview` still validates
+without either. A malformed or missing grants table fails closed. Without a
+register, authorization stays with the caller.
 
 ## Develop
 
