@@ -555,14 +555,15 @@ line, and the exit status is 1 when there are any:
 | Rule | Checks |
 | --- | --- |
 | `HEADING` | `work`: `# Work In Progress`, then `# Work Done since ...`; `ledger`: In Progress, Published, closeout pending, Backlog, Done, in that order |
-| `ENTRY` | `work`: `(N) <title> - id: <id> - owner: <name>`, a `(N) Backlog` bucket, and space-indented detail lines; `ledger`: `- <title> - id: <id> - owner: <name>` |
+| `ENTRY` | `work`: `(N) <title> - id: <id> - owner: <name>`, a `(N) Backlog` bucket, and space-indented detail lines; `ledger`: `- (P1|P2|P3) <title> - id: <id> - owner: <name>` |
 | `OWNER` | `work` entries in Work In Progress (not Backlog) and ledger entries in In Progress and Published name an owner |
+| `PRIORITY` | Ledger entries in In Progress and Backlog start with `(P1)`, `(P2)`, or `(P3)` |
 | `ID`, `ONE` | IDs are kebab-case and appear once per list |
 | `DOC` | In `work`, each ID has its WIP or a promoted doc |
 | `LINK` | No URLs, and in `work` no 7+ digit PR, item, or build numbers; they belong in the WIP |
 | `OPENING` | A `work` WIP opens with `## Design and goals`, holding a problem statement, a brief description, and `### Invariants` |
 | `ORPHAN` | With `--orphans`, a `work` WIP has no list entry |
-| `COVERAGE` | A `work` WIP that says it was handed to someone for the final look ("Handed to <name> for her final look") has no cell starting with `Pending` in its `## Review coverage` (or `###`) table |
+| `COVERAGE` | A `work` WIP that says it was handed to someone for the final look ("Handed to <name> for her final look") has every check cell in its `## Review coverage` (or `###`) table start with `Pass` or `N/A` |
 
 ## Pipelines
 

@@ -8,6 +8,8 @@ FORMATS = ('work', 'ledger')
 WORK_HEADINGS = ('Work In Progress', 'Work Done since')
 LEDGER_HEADINGS = ('In Progress', 'Published, closeout pending', 'Backlog', 'Done')
 OWNED_SECTIONS = ('In Progress', 'Published, closeout pending')
+RANKED_SECTIONS = ('In Progress', 'Backlog')
+LEDGER_PRIORITY = re.compile(r'^\(P[123]\) ')
 KEBAB = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*$')
 ENTRY_ID = re.compile(r' - id: (\S+)')
 URL = re.compile(r'https?://')
@@ -106,31 +108,35 @@ def check_ledger(report, path):
             continue
         if section in OWNED_SECTIONS and not entry.group(3):
             report.add(path, number, 'OWNER', f'{section} entries need "- owner: <name>"')
+        if section in RANKED_SECTIONS and not LEDGER_PRIORITY.match(entry.group(1)):
+            report.add(path, number, 'PRIORITY', f'{section} entries need "- (P1|P2|P3) <title>"')
         entries.append((number, entry.group(2)))
     _check_headings(report, path, headings, LEDGER_HEADINGS, title_allowed=True)
     _check_ids(report, path, entries, None)
 
 
-def _pending_coverage(text):
-    """Whether the WIP's Review coverage table still has a cell that starts with Pending."""
+def _unreviewed_coverage(text):
+    """Whether the WIP's Review coverage table has a check cell (any column after the box) that does not start with
+    Pass or N/A."""
     heading = COVERAGE_HEADING.search(text)
-    if not heading:
-        return False
-    for line in text[heading.end():].splitlines():
+    rows = []
+    for line in text[heading.end():].splitlines() if heading else []:
         if line.startswith('#'):
             break
-        if line.startswith('|') and any(cell.strip().casefold().startswith('pending') for cell in line.split('|')):
-            return True
-    return False
+        if line.startswith('|'):
+            rows.append([cell.strip().lstrip('*_` ').casefold() for cell in line.strip().strip('|').split('|')])
+    return any(not cell.startswith(('pass', 'n/a')) for cells in rows[1:] if not all(set(cell) <= set('-: ')
+               for cell in cells) for cell in cells[1:])
 
 
 def check_wip(report, path):
     """A WIP opens with `## Design and goals`: a problem statement, a brief description, and Invariants. Once it says
-    it was handed to someone for the final look, its Review coverage table must have no Pending cell.
+    it was handed to someone for the final look, every check cell in its Review coverage table starts with Pass or N/A.
     """
     text = path.read_text(encoding='utf-8-sig', errors='replace')
-    if HANDED_OFF.search(text) and _pending_coverage(text):
-        report.add(path, 0, 'COVERAGE', 'handed off for the final look with Pending cells in Review coverage')
+    if HANDED_OFF.search(text) and _unreviewed_coverage(text):
+        report.add(path, 0, 'COVERAGE',
+                   'handed off for the final look with Review coverage cells that are not Pass or N/A')
     sections = re.split(r'^## ', text, flags=re.MULTILINE)[1:]
     if not sections or not sections[0].startswith('Design and goals'):
         report.add(path, 0, 'OPENING', 'the first section must be "## Design and goals"')
