@@ -214,18 +214,20 @@ class TestGreet(unittest.TestCase):
         self.enterContext(patch.object(team.app_bridge, 'list_sessions', return_value=rows))
         self.enterContext(patch.object(team.app_bridge, 'settings', return_value=stored))
         self.send = self.enterContext(patch.object(team.app_bridge, 'send_message', return_value=OK))
+        busy = {'b1': {'activity': {'status': 'busy'}}}
+        self.enterContext(patch.object(team.app_bridge, 'session_status',
+                                       side_effect=lambda github, session: busy.get(session, {'activity': {'status': 'idle'}})))
 
     def greet(self, greeting):
         with redirect_stdout(io.StringIO()) as out:
             status = team.greet(self.TEAM, greeting, 'github')
         return status, out.getvalue().splitlines()
 
-    def test_everyone_but_the_excepted_gets_the_message_at_her_newest_session(self):
+    def test_each_idle_member_but_the_excepted_gets_the_message_at_her_newest_session(self):
         status, lines = self.greet(self.GREETING)
         self.assertEqual(status, 1)
-        self.assertEqual([call.args[1:] for call in self.send.call_args_list],
-                         [('a-new', self.GREETING['message']), ('b1', self.GREETING['message'])])
-        self.assertEqual(lines, ['greeted  ann  a-new', 'greeted  bea  b1', 'missed  cy  no session'])
+        self.assertEqual([call.args[1:] for call in self.send.call_args_list], [('a-new', self.GREETING['message'])])
+        self.assertEqual(lines, ['asked  ann  a-new', 'skipped  bea  b1  busy', 'missed  cy  no session'])
 
     def test_a_malformed_greeting_is_refused_before_sending(self):
         for greeting in (None, {'message': ' '}, {'message': 'hi', 'except': 'lead'}, {'message': 'hi', 'except': ['zed']}):
