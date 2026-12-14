@@ -3,3 +3,4 @@ dev text eol=lf
 ai text eol=lf
 python text eol=lf
 python3 text eol=lf
+*.md text eol=lf
