@@ -479,9 +479,11 @@ def _project_done(report, path, text, closeouts):
     return prefix + ''.join(block for _, block in blocks) + tail[:heading.end()] + ''.join(rows)
 
 
-def _sync_work(report, path):
+def _sync_work(report, path, board_check=None):
     original = path.read_bytes()
     text = original.decode('utf-8-sig')
+    if board_check:
+        report.lines.extend(board_check(path, text))
     headers, wips = _read_wip_headers(report, path)
     closeouts = _read_closeouts(report, path, {entry_id for entry_id, _ in wips})
     revised = _project_work(report, path, _project_done(report, path, text, closeouts), headers, syncing=True)
@@ -562,7 +564,7 @@ def check(lists, orphans=False, *, fetch_pr=None):
     return report.lines
 
 
-def sync(lists):
+def sync(lists, *, board_check=None):
     """Regenerate active work.txt rows from WIP headers; never write a ledger."""
     report = Report()
     work_paths = [Path(path) for path, list_format in lists.items() if list_format == 'work']
@@ -570,7 +572,7 @@ def sync(lists):
         raise ValueError('No work.txt is configured')
     for path in work_paths:
         try:
-            changed = _sync_work(report, path)
+            changed = _sync_work(report, path, board_check)
         except (OSError, ValueError) as error:
             report.add(path, 0, 'VIEW', f'not written: {error}')
             continue
@@ -665,7 +667,7 @@ def review(lists, since, roster):
     return path
 
 
-def main(options, arguments, expand, *, fetch_pr=None, roster=None):
+def main(options, arguments, expand, *, fetch_pr=None, roster=None, board_check=None):
     """Check work lists or sync work.txt from WIPs using the configured list paths."""
     parser = argparse.ArgumentParser(prog='dev work', description='Check work lists and sync the active work view.')
     actions = parser.add_subparsers(dest='action', required=True)
@@ -683,7 +685,7 @@ def main(options, arguments, expand, *, fetch_pr=None, roster=None):
             raise ValueError('Live PR checks are unavailable')
         findings = check(lists, args.orphans, fetch_pr=fetch_pr if args.live else None)
     elif args.action == 'sync':
-        findings = sync(lists)
+        findings = sync(lists, board_check=board_check)
     else:
         since = _iso_date(args.since, '--since')
         print(f'Wrote review draft: {review(lists, since, roster() if roster else {})}')

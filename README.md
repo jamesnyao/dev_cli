@@ -635,6 +635,14 @@ document and its first three evidence URLs.
 Legacy entries without a verified date or area are listed separately,
 with `Impact: unproven` when no impact was recorded.
 
+An optional `workBoard: "ORG/PROJECT"` makes `dev work sync` reconcile Azure
+Boards with the local list. It uses `az boards` with the signed-in identity
+matching `identity.creatorEmail`, derives the current cycle from dated project
+iterations, and reports assigned Started/Active items with no tracked entry
+or active entries with a closed or reassigned primary item. A tracked parent
+also covers its child tasks. Board membership never changes priority. An
+unverified board read stops sync before writing; `dev work check` stays offline.
+
 `dev work check` checks plain-text work lists against the tracking format, and
 the WIP docs beside each `work` list, without changing them. List each file and
 its format under `workLists` in your private `dev_config.json`:
