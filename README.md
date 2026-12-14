@@ -245,7 +245,8 @@ Copilot's order: `~/.copilot/agents`, the default profile, then the workspace.
 Both fields are required text. Optional `"scheduled": true` marks a member whose
 app session must keep an active automation, such as a recurring check, and
 optional `"onCall": true` a member who waits for someone between messages, such
-as a remote relay:
+as a remote relay. Optional `mode` (`interactive`, `plan`, or `autopilot`) is the
+session mode her app session must keep:
 
 ```jsonc
 "ai": {
@@ -290,8 +291,9 @@ context tier, auto-approval, remote control, or automations, so those come from 
 original is never opened, and an unreadable copy fails the command. A session
 belongs to a member only when it runs her agent; its name is James's label, so
 it never decides ownership or drifts. Her session is a busy or
-waiting one, else the newest; it drifts when its agent, model, effort, or
-context tier differs from her spec, its remote control (`/remote`) or
+waiting one, else the newest; it drifts when its agent, model, effort,
+context tier, or `mode` differs from her spec, the agent name it started with
+(from its `events.jsonl`) differs from her agent file's `name`, its remote control (`/remote`) or
 auto-approval is off, a `scheduled` member has no unpaused automation, or she
 has not acknowledged her current agent
 file with `ai team ack`: an app session keeps the agent file it started with, so

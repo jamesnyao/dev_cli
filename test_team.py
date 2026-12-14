@@ -35,7 +35,8 @@ class TestTeam(unittest.TestCase):
 
     def test_roster_needs_exactly_the_text_member_fields(self):
         for spec in ({'contextTier': 'default'}, {**ALEX, 'model': 'x'}, {**ALEX, 'kickoff': ''},
-                     {**ALEX, 'kickoff': 5}, {**ALEX, 'scheduled': 'yes'}, {**ALEX, 'onCall': 1}):
+                     {**ALEX, 'kickoff': 5}, {**ALEX, 'scheduled': 'yes'}, {**ALEX, 'onCall': 1},
+                     {**ALEX, 'mode': 'fleet'}):
             with self.subTest(spec=spec), self.assertRaisesRegex(ValueError, 'ai.team must map'):
                 ai.provider_name({'ai': {'team': {'alex': spec}}})
         self.assertEqual(ai.provider_name({'ai': {'team': {'alex': {**ALEX, 'onCall': True}, 'sam': {**SAM, 'scheduled': True}}}}),
@@ -155,6 +156,21 @@ class TestTeamCheck(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'ai.teamTables must be a list'):
             team.main(ROSTER, ['check'], '/work', [self.agents], None, str, 'team.md')
 
+    def test_a_session_started_under_an_old_agent_name_drifts_until_recreated(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        events = root / 'alex-new' / 'events.jsonl'
+        events.parent.mkdir()
+        events.write_text('{"type": "subagent.selected", "data": {"agentName": "Infra Engineer - Old"}}\nnot json\n'
+                          '{"type": "subagent.selected", "data": {"agentName": "Infra Engineer - Alex2"}}\n',
+                          encoding='utf-8')
+        with patch.object(team, '_session_root', return_value=root):
+            lines = self.check()[1]
+            self.assertIn("  agent name 'Infra Engineer - Alex2' (want 'Infra Engineer - Alex'; recreate her session)",
+                          lines)
+            events.write_text('{"type": "subagent.selected", "data": {"agentName": "Infra Engineer - Alex"}}\n',
+                              encoding='utf-8')
+            self.assertFalse(any('agent name' in line for line in self.check()[1]))
+
     def test_auto_approve_and_active_schedules_are_required_and_any_session_name_is_fine(self):
         sam = {'agent': 'sam', 'model': 'm', 'reasoning_effort': 'e', 'context_tier': 'default', 'auto_approve': 0,
                'remote_control_enabled': 1, 'is_running': 1, 'schedules': ['every 5m paused']}
@@ -163,6 +179,11 @@ class TestTeamCheck(unittest.TestCase):
                 patch.dict(self.STATUS, {'sam-1': 'busy'}):
             lines = self.check(roster={'sam': {**SAM, 'scheduled': True}})[1]
         self.assertEqual(lines[1:], ['  auto-approve off (want on)', '  no active schedule (want one)'])
+        with patch.object(team.app_bridge, 'list_sessions', return_value=[{'id': 'sam-1', 'name': 'Sam'}]), \
+                patch.object(team.app_bridge, 'settings', return_value={'sam-1': {**sam, 'mode': 'autopilot'}}), \
+                patch.dict(self.STATUS, {'sam-1': 'busy'}):
+            lines = self.check(roster={'sam': {**SAM, 'mode': 'interactive'}})[1]
+        self.assertIn('  mode autopilot (want interactive)', lines)
 
     def test_reports_drift_missing_members_and_extra_sessions(self):
         self.assertEqual(self.check(), (1, [

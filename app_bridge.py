@@ -75,7 +75,7 @@ def settings(sessions, database=None):
             connection.row_factory = sqlite3.Row
             marks = ','.join('?' * len(sessions))
             found = {row['id']: {**dict(row), 'schedules': []} for row in connection.execute(
-                'SELECT id, agent, model, reasoning_effort, context_tier, auto_approve, remote_control_enabled '
+                'SELECT id, agent, model, reasoning_effort, context_tier, mode, auto_approve, remote_control_enabled '
                 f'FROM sessions WHERE id IN ({marks})', list(sessions))}
             for row in connection.execute(f'SELECT * FROM session_automations WHERE session_id IN ({marks}) '
                                           'ORDER BY session_id, updated_at', list(sessions)):
