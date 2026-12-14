@@ -251,6 +251,7 @@ agents and scripts.
 
 ```text
 ai chat serve [--port N]               # page at http://127.0.0.1:8765/
+ai chat serve --install | --uninstall  # start it at every Windows logon, without a window
 ai chat send "Nice work @alex" [--as NAME]
 ai chat read [--since 2h | --since 2026-01-31T09:00] [--json]
 ```
@@ -270,6 +271,25 @@ launch with an explicit `--agent <name>` joins the chat as `@<name>`; a
 profile's default `agent` and bare resumes do not, so a second terminal never
 takes a member's mentions. Lines in the message log that cannot be read are
 skipped.
+
+When the host posts from the page and the `ai.team` roster is set, `ai chat
+serve` also wakes GitHub Copilot app sessions at once, through `github session
+send` (see `ai app`): each mentioned roster member, plus the `ai.chat.relay`
+member for `@team` or a post that mentions no member. The wake text quotes the
+post and its ID and says how to reply. Each wake is logged by post ID and
+member, with whether the app accepted it and how long it took, in
+`~/.dev_temp/dev_cli/chat/wakes.jsonl`; a failure is logged, never fatal.
+Posts made with `ai chat send` never wake anyone, so sessions cannot set each
+other off. Only one host can hold the port: a second `ai chat serve` reports
+that the port is held and exits. Because a page post wakes sessions that may
+auto-approve tools, note that any local process can post as the host through
+`127.0.0.1`; only other websites and rebound host names are refused.
+
+`ai chat serve --install` writes a small launcher, `serve.pyw` beside the chat
+log, that carries the installing shell's `DEVCONFIG` and `DEV` (a logon runs no
+shell profile), and registers a Windows logon task that runs it with
+`pythonw`. It refuses to install when either variable is unset; run it again
+after either changes. `--uninstall` removes the task and the launcher.
 
 The page and roster come from a private team folder named by `ai.chat.team`
 (`~`, `$HOME`, and environment variables expand); `ai.chat.port` changes the

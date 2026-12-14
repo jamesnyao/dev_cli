@@ -1,5 +1,6 @@
 """Tests for the local team chat: storage, mention delivery, the page server, and the CLI."""
 
+import errno
 from io import StringIO
 import json
 import os
@@ -170,10 +171,12 @@ class TestTeamAndServer(ChatTestCase):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 team_chat.validate(options)
         self.assertEqual(team_chat.validate({'team': 'x', 'port': 9000}), {'team': 'x', 'port': 9000})
+        with self.assertRaises(ValueError):
+            team_chat.validate({'relay': 'not a member!'})
 
-    def serve(self, folder=None):
+    def serve(self, folder=None, on_post=None):
         team = team_chat.load_team({'team': str(folder or self.write_team())})
-        httpd = team_chat.server(self.root, team, 0)
+        httpd = team_chat.server(self.root, team, 0, on_post)
         self.addCleanup(httpd.server_close)
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
@@ -236,6 +239,17 @@ class TestTeamAndServer(ChatTestCase):
         self.assertEqual([m['text'] for m in listed['messages']], ['hi @kai'])
         self.assertEqual(json.loads(self.request(base + f"/api/messages?after={listed['next']}")[1])['messages'], [])
 
+    def test_a_page_post_wakes_in_the_background_and_a_second_host_cannot_bind(self):
+        woken, done = [], threading.Event()
+        base = self.serve(on_post=lambda message: (woken.append(message['text']), done.set()))
+        status, _ = self.request(base + '/api/messages', json.dumps({'text': 'hi @kai'}).encode(),
+                                 {'Content-Type': 'application/json', 'Origin': base})
+        self.assertTrue(done.wait(10))
+        self.assertEqual((status, woken), (201, ['hi @kai']))
+        team = team_chat.load_team({'team': str(self.temp / 'team')})
+        with self.assertRaises(OSError):
+            team_chat.server(self.root, team, int(base.rsplit(':', 1)[1])).server_close()
+
     def test_other_sites_and_rebound_hosts_cannot_use_the_api(self):
         base = self.serve()
         body = json.dumps({'text': 'sneaky'}).encode()
@@ -248,6 +262,27 @@ class TestTeamAndServer(ChatTestCase):
         self.assertEqual(self.request(base + '/api/messages', json.dumps({'text': ' '}).encode(),
                                       {'Content-Type': 'application/json'})[0], 400)
         self.assertEqual(team_chat.messages(self.root), ([], 0))
+
+
+class TestWake(ChatTestCase):
+    def test_mentions_wake_members_and_team_or_no_mention_wakes_the_relay(self):
+        known = {'host', 'kai', 'mo'}
+        for text, relay, expected in (('hi @kai', 'mo', ['kai']), ('hello all', 'mo', ['mo']),
+                                      ('@team lunch', 'mo', ['mo']), ('@KAI and @team', 'mo', ['kai', 'mo']),
+                                      ('@mo hi', 'mo', ['mo']), ('@host @nobody', 'mo', ['mo']),
+                                      ('hello all', None, []), ('hello all', 'host', [])):
+            with self.subTest(text=text, relay=relay):
+                self.assertEqual(team_chat.recipients(text, 'host', relay, known), expected)
+
+    def test_each_wake_is_logged_and_a_failure_never_raises(self):
+        def send(member, text):
+            if member == 'mo':
+                raise OSError('app is closed')
+            return True, f'{member}-session'
+        team_chat.wake(self.root, {'id': 12, 'text': 'hi'}, ['kai', 'mo'], send)
+        log = [json.loads(line) for line in (self.root / team_chat.WAKES).read_text(encoding='utf-8').splitlines()]
+        self.assertEqual([(entry['post'], entry['member'], entry['ok'], entry['detail']) for entry in log],
+                         [(12, 'kai', True, 'kai-session'), (12, 'mo', False, 'app is closed')])
 
 
 class TestCommand(ChatTestCase):
@@ -266,6 +301,67 @@ class TestCommand(ChatTestCase):
         self.assertEqual([(m['from'], m['text']) for m in team_chat.messages(self.root)[0]],
                          [('mo', 'hello @team'), ('kai', 'from kai'), ('host', 'from host')])
         self.assertEqual(self.dev.emit_ok.call_args_list[0].args[0], 'Posted as Mo.')
+
+    def test_ai_chat_send_never_wakes_anyone_even_as_the_host(self):
+        send = Mock(return_value=(True, ''))
+        with patch.dict(os.environ, {'DEV_AI_AGENT': ''}):
+            team_chat.main({**self.options, 'relay': 'mo'}, ['send', '@kai', 'hi'], self.dev, send)
+        self.assertFalse((self.root / team_chat.WAKES).exists())
+        send.assert_not_called()
+
+    def test_serve_wakes_the_relay_through_the_given_function_with_reply_instructions(self):
+        wake_member = Mock(return_value=(True, 'session-1'))
+        with patch.object(team_chat, 'server') as server:
+            server.return_value.serve_forever.side_effect = KeyboardInterrupt
+            team_chat.main({**self.options, 'relay': 'mo'}, ['serve', '--port', '9'], self.dev, wake_member)
+        on_post = server.call_args.args[3]
+        on_post({'id': 5, 'text': 'hello all'})
+        member, text = wake_member.call_args.args
+        self.assertEqual(member, 'mo')
+        self.assertTrue(text.startswith('Hana posted in the team chat (message 5): hello all'))
+        self.assertIn('ai chat send --as mo', text)
+
+    @unittest.skipUnless(os.name == 'nt', 'the logon task is Windows-only')
+    def test_install_bakes_devconfig_and_dev_into_the_task_and_refuses_without_them(self):
+        run = self.enterContext(patch.object(team_chat.subprocess, 'run',
+                                             return_value=subprocess.CompletedProcess([], 0, '', '')))
+        self.dev.__file__ = str(ROOT / 'dev.py')
+        with patch.dict(os.environ, {'DEVCONFIG': 'box', 'DEV': ''}), \
+                self.assertRaisesRegex(ValueError, 'needs DEV set'):
+            team_chat.main(self.options, ['serve', '--install'], self.dev)
+        run.assert_not_called()
+        with patch.dict(os.environ, {'DEVCONFIG': 'box', 'DEV': str(self.temp)}):
+            self.assertEqual(team_chat.main(self.options, ['serve', '--install'], self.dev), 0)
+        script = self.root / 'serve.pyw'
+        self.assertIn(repr({'DEVCONFIG': 'box', 'DEV': str(self.temp)}), script.read_text(encoding='utf-8'))
+        command = run.call_args.args[0]
+        self.assertEqual(command[:3] + command[-2:-1], ['schtasks', '/Create', '/SC', '/TR'])
+        self.assertTrue(command[-1].endswith(f'"{script}"') or command[-1].endswith(str(script)))
+        team_chat.main(self.options, ['serve', '--uninstall'], self.dev)
+        self.assertEqual(run.call_args.args[0][:2], ['schtasks', '/Delete'])
+        self.assertFalse(script.exists())
+
+    def test_the_launcher_runs_the_tool_with_its_environment_even_from_an_empty_one(self):
+        tool = self.temp / 'tool' / 'tool.py'
+        tool.parent.mkdir()
+        (tool.parent / 'sibling.py').write_text('', encoding='utf-8')
+        tool.write_text('import json, os, sys\nimport sibling\n'
+                        'print(json.dumps([sys.argv[1:], os.environ.get("DEVCONFIG"), os.environ.get("DEV")]))\n',
+                        encoding='utf-8')
+        script = self.temp / 'serve.pyw'
+        script.write_text(team_chat.launcher(tool, {'DEVCONFIG': 'box', 'DEV': 'D:\\dev'}), encoding='utf-8')
+        bare = {key: value for key, value in os.environ.items() if key.upper() in ('SYSTEMROOT', 'PATH')}
+        result = subprocess.run([sys.executable, str(script), '--port', '9'], capture_output=True, text=True,
+                                env=bare, check=True)
+        self.assertEqual(json.loads(result.stdout),
+                         [['ai', '--', 'chat', 'serve', '--port', '9'], 'box', 'D:\\dev'])
+
+    def test_serve_exits_quietly_when_another_host_holds_the_port(self):
+        self.dev.emit_info = Mock()
+        busy = OSError(errno.EADDRINUSE, 'in use')
+        with patch.object(team_chat, 'server', side_effect=busy):
+            self.assertEqual(team_chat.main(self.options, ['serve', '--port', '9'], self.dev), 0)
+        self.assertIn('already held', self.dev.emit_info.call_args.args[0])
 
     def test_read_prints_names_and_filters_by_time(self):
         team_chat.post(self.root, 'kai', 'old news')
