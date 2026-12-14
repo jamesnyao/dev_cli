@@ -166,6 +166,33 @@ def _table_drift(member, spec, rows_by_file):
     return found
 
 
+def _newest_sessions(github, names):
+    """Each named member's newest app session running her agent, with its stored settings, or None."""
+    rows = app_bridge.list_sessions(github)
+    stored = app_bridge.settings([row['id'] for row in rows])
+    newest = {}
+    for row in sorted(rows, key=lambda row: row.get('created_at', '')):
+        agent = stored.get(row['id'], {}).get('agent')
+        if agent in names:
+            newest[agent] = {**row, **stored[row['id']]}
+    return {name: newest.get(name) for name in names}
+
+
+def greet(team, greeting, github):
+    """Send `ai.teamGreeting`'s message to every member but its `except` list, each at the session running her agent;
+    return 1 when any could not be reached."""
+    if not (isinstance(greeting, dict) and isinstance(greeting.get('message'), str) and greeting['message'].strip()
+            and isinstance(greeting.get('except', []), list) and set(greeting.get('except', [])) <= set(team)):
+        raise ValueError('ai.teamGreeting must be {"message": text, "except": [team member IDs]}.')
+    names = [member for member in team if member not in greeting.get('except', [])]
+    missed = 0
+    for member, row in _newest_sessions(github, names).items():
+        sent = row is not None and app_bridge.send_message(github, row['id'], greeting['message']).returncode == 0
+        print(f"{'greeted' if sent else 'missed'}  {member}  {row['id'][:8] if row else 'no session'}")
+        missed += not sent
+    return 1 if missed else 0
+
+
 def _name_drift(spec, session):
     """A drift line when the agent display name the session started with, from its events.jsonl, differs from her agent
     file's name: a session keeps the agent file it started with, so only a new session shows a renamed one."""
@@ -426,7 +453,8 @@ def stats(team, root, since=None, now=None, owners=None, unread=()):
     return 0
 
 
-def main(options, arguments, workspace, agents, work_lists=None, expand=None, team_tables=None):
+def main(options, arguments, workspace, agents, work_lists=None, expand=None, team_tables=None,  # pylint: disable=too-many-arguments
+         greeting=None):
     """Run `ai team specs|check|stats|ack|presence|watchdog`; `agents` are the agent directories in Copilot's
     precedence order,
     `work_lists` is the `workLists` config, for owner fields in stats, and `team_tables` the `ai.teamTables` files
@@ -459,6 +487,7 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
     switching.add_argument('--switch', action='store_true',
                            help='Set autopilot once he is idle, and interactive once he writes again')
     switching.add_argument('--away', action='store_true', help='Set autopilot now, after he says he is away')
+    actions.add_parser('greet', help="Send ai.teamGreeting's message to every member but its except list")
     watching = actions.add_parser('watchdog', help='Install, remove, or show the scheduled `check --repair` run')
     watching.add_argument('task', choices=['install', 'uninstall', 'status'])
     watching.add_argument('--escalate', metavar='MEMBER', help='Passed to the scheduled check --repair')
@@ -471,18 +500,16 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
         if unknown:
             raise ValueError(f"Unknown team member {', '.join(unknown)}; choose from {', '.join(team)}.")
         github = app_bridge.github_command()
-        rows = app_bridge.list_sessions(github)
-        stored = app_bridge.settings([row['id'] for row in rows])
-        sessions = {name: sorted((({**row, **stored[row['id']]}) for row in rows
-                                  if stored.get(row['id'], {}).get('agent') == name),
-                                 key=lambda row: row.get('created_at', '')) for name in [args.member, *args.via]}
+        sessions = _newest_sessions(github, [args.member, *args.via])
         if not sessions[args.member]:
             raise ValueError(f'No app session runs agent {args.member!r}.')
-        channels = [entry['id'] for name in args.via for entry in sessions[name][-1:]]
+        channels = [sessions[name]['id'] for name in args.via if sessions[name]]
         action = 'away' if args.away else 'switch' if args.switch else None
-        return team_watchdog.presence(github, args.member, sessions[args.member][-1], channels,
-                                      _session_root(),
-                                      datetime.now(timezone.utc), timedelta(minutes=args.idle), action)
+        on_back = (lambda: greet(team, greeting, github)) if greeting else None
+        return team_watchdog.presence(github, args.member, sessions[args.member], channels, _session_root(),
+                                      datetime.now(timezone.utc), timedelta(minutes=args.idle), action, on_back)
+    if args.action == 'greet':
+        return greet(team, greeting, app_bridge.github_command())
     if args.action == 'watchdog':
         return team_watchdog.watchdog(args.task, workspace, args.escalate)
     if args.action == 'ack':

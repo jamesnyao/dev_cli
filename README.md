@@ -264,6 +264,7 @@ ai team ack <member>               # record that she read and confirmed her curr
 ai team check --repair [--escalate <member>]   # also restart what is down (see below)
 ai team watchdog install|uninstall|status [--escalate <member>]
 ai team presence <member> [--via <member>] [--idle 30] [--switch | --away]
+ai team greet                      # send ai.teamGreeting's message to every member but its except list
 ```
 
 `ai team specs` prints the combined spec (`-` for an unpinned
@@ -340,6 +341,12 @@ means away. It changes nothing unless asked: `--switch` sets her session to
 autopilot once he is idle and back to interactive once he writes after that,
 and `--away` sets autopilot now, after he says he is away, holding it until he
 writes again. Each mode change is logged with the repairs.
+
+Optional `ai.teamGreeting` is `{"message": "...", "except": ["<member>"]}`.
+`ai team greet` sends that message to every roster member not in `except`, at
+the newest session running her agent, and prints `greeted` or `missed` per
+member (exit 1 when any was missed). `ai team presence --switch` runs it once
+when it switches the member back to interactive.
 
 `ai team stats [--since 2h | --since 2026-01-31T09:00]` reports, per member and
 for the team, busy and idle time, utilization, the longest idle gap, the number
