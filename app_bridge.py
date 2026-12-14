@@ -60,7 +60,7 @@ def settings(sessions, database=None):
     """Read the app's per-session settings the `github` command does not print, from a copy of its database.
 
     Returns {session ID: {agent, model, reasoning_effort, context_tier, auto_approve, remote_control_enabled,
-    is_running, schedules}}.
+    schedules}}.
     The app owns data.db, so it is copied (with its WAL files) and only the copy is opened.
     """
     database = Path(database or Path.home() / '.copilot' / 'data.db')
@@ -75,9 +75,8 @@ def settings(sessions, database=None):
             connection.row_factory = sqlite3.Row
             marks = ','.join('?' * len(sessions))
             found = {row['id']: {**dict(row), 'schedules': []} for row in connection.execute(
-                'SELECT id, agent, model, reasoning_effort, context_tier, auto_approve, remote_control_enabled, '
-                'is_running FROM sessions '
-                f'WHERE id IN ({marks})', list(sessions))}
+                'SELECT id, agent, model, reasoning_effort, context_tier, auto_approve, remote_control_enabled '
+                f'FROM sessions WHERE id IN ({marks})', list(sessions))}
             for row in connection.execute(f'SELECT * FROM session_automations WHERE session_id IN ({marks}) '
                                           'ORDER BY session_id, updated_at', list(sessions)):
                 found[row['session_id']]['schedules'].append(_schedule(row))

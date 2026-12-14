@@ -76,7 +76,8 @@ def check_work(report, path):
             if line[:1].isspace():
                 report.add(path, number, 'ENTRY', f'indent with spaces, not U+{ord(line[0]):04X}')
             else:
-                report.add(path, number, 'ENTRY', 'expected "(N) <title> - id: <id>" or an indented line')
+                report.add(path, number, 'ENTRY',
+                           'expected "(N) <title> - id: <id> - owner: <name>" or an indented line')
         if found and section:
             entries.append((number, found.group(1)))
     _check_headings(report, path, headings, WORK_HEADINGS, title_allowed=False)

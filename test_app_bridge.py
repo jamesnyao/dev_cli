@@ -128,7 +128,7 @@ class TestAppBridge(unittest.TestCase):
                 " ('s1', 'weekly', NULL, 9, 30, 1, NULL, 'now', '2');")
         self.assertEqual(app_bridge.settings(['s1', 'gone'], database), {'s1': {
             'agent': 'mike', 'model': 'm', 'reasoning_effort': 'high', 'context_tier': 'default', 'auto_approve': 1,
-            'remote_control_enabled': 1, 'is_running': 0, 'schedules': ['every 5m', 'weekly mon 09:30 paused']}})
+            'remote_control_enabled': 1, 'schedules': ['every 5m', 'weekly mon 09:30 paused']}})
         self.assertEqual(app_bridge.settings(['s1'], database.with_name('missing.db')), {})
         database.with_name('torn.db').write_bytes(b'not a database')
         with self.assertRaisesRegex(ValueError, 'Could not read app settings'):

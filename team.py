@@ -89,6 +89,11 @@ def _activity(row):
     return 'waiting' if status.get('awaiting_user_input') else status.get('activity', {}).get('status', '?')
 
 
+def _scheduled(row):
+    """Whether the session owns an unpaused automation; archiving a session deletes its automations for good."""
+    return any(not item.endswith(' paused') for item in row.get('schedules') or [])
+
+
 def _drift(member, spec, row):
     """What differs between a member's app session and her launch spec; only her title is a healthy label."""
     wanted = {'agent': member, 'model': spec['model'], 'reasoning_effort': spec['reasoningEffort'],
@@ -99,7 +104,7 @@ def _drift(member, spec, row):
         found.append('remote control off (want on)')
     if row.get('auto_approve') == 0:
         found.append('auto-approve off (want on)')
-    if spec.get('scheduled') and 'schedules' in row and all(item.endswith(' paused') for item in row['schedules']):
+    if spec.get('scheduled') and 'schedules' in row and not _scheduled(row):
         found.append('no active schedule (want one)')
     if app_bridge.label(row) != spec['title']:
         found.append(f"title {app_bridge.label(row)!r} (want {spec['title']!r})")
@@ -116,7 +121,7 @@ def _archivable(row, workspace):
     child may hold another's work.
     """
     status = row.get('status', {})
-    return (_activity(row) not in ('busy', 'waiting') and status.get('session_type') == 'folder'
+    return (_activity(row) not in ('busy', 'waiting') and not _scheduled(row) and status.get('session_type') == 'folder'
             and _same_path(row.get('path') or '', workspace)
             and not any(row.get(key) or status.get(key) for key in (
                 'creator_session_id', 'coordinating_creator_session_id', 'parent_session_id')))
@@ -143,8 +148,10 @@ def check(team, archive_stale, workspace):
         print('note: app settings unavailable; data.db was not found')
         problems += 1
     for member, spec in team.items():
-        # Her session is a busy or waiting one, else the newest; any others are stale duplicates.
-        mine = sorted(owned[member], key=lambda row: (_activity(row) in ('busy', 'waiting'), row.get('created_at', '')))
+        # Her session is a busy or waiting one, else one with an active automation, else the newest; any others are
+        # stale duplicates.
+        mine = sorted(owned[member], key=lambda row: (_activity(row) in ('busy', 'waiting'), _scheduled(row),
+                                                      row.get('created_at', '')))
         if not mine:
             print(f'{member}  missing')
             problems += 1
