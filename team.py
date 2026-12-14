@@ -64,11 +64,17 @@ def members(options, agents, selected):
     return team
 
 
-def aliases(options, agents):
-    """Map each member's ID and first name (casefolded) to her agent ID and session title, for `ai app`."""
+def identities(options, agents):
+    """Map each roster member who has an agent file to her name and title, both read from that file."""
     present = [member for member in roster(options) if front_matter(member, agents).get('name')]
-    return {alias.casefold(): (member, spec['title'])
-            for member, spec in members(options, agents, present).items() for alias in (member, spec['name'])}
+    return {member: {'name': spec['name'], 'title': spec['title']}
+            for member, spec in members(options, agents, present).items()}
+
+
+def aliases(found):
+    """Map each member's ID and first name (casefolded) to her agent ID and session title, for `ai app`."""
+    return {alias.casefold(): (member, spec['title']) for member, spec in found.items()
+            for alias in (member, spec['name'])}
 
 
 def newest_session(sessions, spec):

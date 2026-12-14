@@ -698,13 +698,15 @@ def run_chat(config, arguments, workspace, dev):
             raise ValueError(f"Workspace root does not exist or is not a directory: {workspace}")
         profiles = _profiles(config.get('ai', {}))
         if arguments[:1] in (['chat'], ['app']):
-            members = team.aliases(config.get('ai', {}).get('team', {}),
-                                   _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace))
+            found = team.identities(config.get('ai', {}).get('team', {}),
+                                    _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace))
+            members = team.aliases(found)
             if arguments[:1] == ['app']:
                 return app_bridge.main(list(arguments[1:]), dev, members)
             # The chat host wakes app sessions only for roster members, and only when the team has a roster.
             return team_chat.main(config.get('ai', {}).get('chat', {}), list(arguments[1:]), dev,
-                                  (lambda member, text: app_bridge.wake(members, member, text)) if members else None)
+                                  (lambda member, text: app_bridge.wake(members, member, text)) if members else None,
+                                  found)
         if arguments[:1] == ['team']:
             return team.main(config.get('ai', {}).get('team', {}), list(arguments[1:]), workspace, dev,
                              _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),

@@ -310,7 +310,10 @@ your user account.
 ```
 
 `avatar` is an optional PNG, JPEG, or WebP path inside the team folder, shown on
-the member's card and messages; members without one show their initials.
+the member's card and messages; members without one show their initials. A
+member in the `ai.team` roster (below) takes her name and title from her agent
+file's `name: <Title> - <Name>`, so roster.json needs `name` and `title` only
+for members without one, such as the host.
 
 ### GitHub Copilot app sessions
 

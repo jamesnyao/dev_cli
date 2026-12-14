@@ -167,6 +167,11 @@ class TestTeamAndServer(ChatTestCase):
             ('kilo', 'Engineer', 'Roster line', 'Just text.'),
             ('mo', 'Researcher', '', '')])
 
+    def test_agent_identities_win_over_the_roster_name_and_title(self):
+        team = team_chat.load_team({'team': str(self.write_team())}, {'kilo': {'name': 'Kilo', 'title': 'Infra'}})
+        self.assertEqual([(m['id'], m['name'], m['title']) for m in team['members']][:2], [
+            ('host', team['members'][0]['name'], 'Director'), ('kilo', 'Kilo', 'Infra')])
+
     def test_options_are_validated(self):
         for options in ([], {'room': 'x'}, {'team': 3}, {'port': 0}, {'port': 'x'}, {'port': True}):
             with self.subTest(options=options), self.assertRaises(ValueError):
