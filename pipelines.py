@@ -1,7 +1,8 @@
-"""`dev pipeline show|run --preview`: read an Azure Pipelines definition and dry-run a request against it.
+"""`dev pipeline show|run|cancel`: read an Azure Pipelines definition, preview or queue a run, or cancel one.
 
-Nothing here queues a build: `run` requires `--preview`, which uses the Runs API's `previewRun`, so Azure DevOps
-expands the YAML and validates the branch and parameters without creating a run.
+`run` always validates the request first with the Runs API's `previewRun`, so Azure DevOps expands the YAML and
+checks the branch and parameters without creating a run; `--preview` stops there. Otherwise it queues the run,
+re-reads the build, and cancels it at once if it differs from the request. Authorization stays with the caller.
 """
 
 import argparse
@@ -127,48 +128,105 @@ def _requested(args):
     return parameters
 
 
+def _mismatches(build, pipeline, ref, commit, parameters):
+    """How a queued build differs from the request: pipeline, branch, commit, or a requested parameter."""
+    actual = build.get('templateParameters') or {}
+    problems = []
+    if (build.get('definition') or {}).get('id') != pipeline:
+        problems.append(f"pipeline {(build.get('definition') or {}).get('id')} instead of {pipeline}")
+    if build.get('sourceBranch') != ref:
+        problems.append(f"branch {build.get('sourceBranch')} instead of {ref}")
+    if commit and not str(build.get('sourceVersion', '')).lower().startswith(commit.lower()):
+        problems.append(f"commit {build.get('sourceVersion')} instead of {commit}")
+    problems += [f'{key}={actual.get(key)} instead of {value}' for key, value in parameters.items()
+                 if not _same(actual.get(key), value)]
+    return problems
+
+
+def _same(actual, value):
+    """ADO returns parameter values as strings, and a boolean may come back as True for a requested true."""
+    if value.lower() in ('true', 'false'):
+        return str(actual).lower() == value.lower()
+    return str(actual) == value
+
+
+def _cancel(base, build, dev):
+    result = dev._ado_patch_json(f'{base}/build/builds/{build}?api-version={API}',  # pylint: disable=protected-access
+                                 {'status': 'cancelling'})
+    return isinstance(result, dict)
+
+
 def cmd_run(args, dev):
-    """Dry-run a request: Azure DevOps expands the YAML and validates it, and no run is created."""
-    if not args.preview:
-        raise ValueError('Queueing is not available yet; add --preview to validate the request without a run.')
+    """Validate a run with previewRun, then, without --preview, queue it, re-read it, and cancel any mismatch."""
     org, name = project(args, dev)
-    ref = _ref(args.branch)
+    base, ref, parameters = _base(org, name), _ref(args.branch), _requested(args)
+    url = f'{base}/pipelines/{args.pipeline}/runs?api-version={API}'
     self_repository = {'refName': ref, **({'version': args.commit} if args.commit else {})}
-    body = {'previewRun': True, 'templateParameters': _requested(args),
-            'resources': {'repositories': {'self': self_repository}}}
-    preview = dev._ado_post_json(  # pylint: disable=protected-access
-        f'{_base(org, name)}/pipelines/{args.pipeline}/runs?api-version={API}', body)
+    body = {'templateParameters': parameters, 'resources': {'repositories': {'self': self_repository}}}
+    where = f"{ref}{' at ' + args.commit if args.commit else ''}"
+    preview = dev._ado_post_json(url, {**body, 'previewRun': True})  # pylint: disable=protected-access
     if not isinstance(preview, dict) or not isinstance(preview.get('finalYaml'), str):
         dev.emit_error(f'Pipeline {args.pipeline} rejected the request on {ref}; no run was created.')
         return 1
     if args.yaml:
         print(preview['finalYaml'])
-    dev.emit_ok(f"Pipeline {args.pipeline} accepts this request on {ref}"
-                f"{' at ' + args.commit if args.commit else ''}; preview only, no run was created.")
+    if args.preview:
+        dev.emit_ok(f'Pipeline {args.pipeline} accepts this request on {where}; preview only, no run was created.')
+        return 0
+    try:
+        queued = dev._ado_post_json(url, body, timeout=60)  # pylint: disable=protected-access
+    except OSError as error:
+        dev.emit_error(f'Queueing pipeline {args.pipeline} failed ({error}), and it may have created a run; '
+                       f"check the pipeline's runs before queueing again.")
+        return 1
+    if not isinstance(queued, dict) or 'id' not in queued:
+        dev.emit_error(f'Queueing pipeline {args.pipeline} failed; no run was created.')
+        return 1
+    link = ((queued.get('_links') or {}).get('web') or {}).get('href', '')
+    build = dev._ado_get_json(f"{base}/build/builds/{queued['id']}?api-version={API}", timeout=30)  # pylint: disable=protected-access
+    problems = (['the queued build could not be re-read'] if not isinstance(build, dict)
+                else _mismatches(build, args.pipeline, ref, args.commit, parameters))
+    if problems:
+        cancelled = _cancel(base, queued['id'], dev)
+        dev.emit_error(f"Build {queued['id']} did not match the request ({'; '.join(problems)}); "
+                       f"{'cancelled it' if cancelled else 'CANCEL FAILED, cancel it now'}: {link}")
+        return 1
+    dev.emit_ok(f"Queued pipeline {args.pipeline} build {queued['id']} on {where}: {link}")
+    return 0
+
+
+def cmd_cancel(args, dev):
+    org, name = project(args, dev)
+    if not _cancel(_base(org, name), args.build, dev):
+        dev.emit_error(f'Could not cancel build {args.build}.')
+        return 1
+    dev.emit_ok(f'Cancelling build {args.build}.')
     return 0
 
 
 def main(arguments, dev):
-    """Run `dev pipeline show|run`."""
-    parser = argparse.ArgumentParser(prog='dev pipeline', description='Show a pipeline or preview a run of it.')
+    """Run `dev pipeline show|run|cancel`."""
+    parser = argparse.ArgumentParser(prog='dev pipeline', description='Show, preview, queue, or cancel pipeline runs.')
     actions = parser.add_subparsers(dest='action', required=True)
     show = actions.add_parser('show', help="Print a pipeline's repository, parameters, and variables")
     show.add_argument('pipeline', type=int, help='Pipeline (definition) ID')
     show.add_argument('--branch', '-b', help='Read parameters at this branch (default: the default branch)')
     show.add_argument('--json', action='store_true', help='Print JSON')
-    run = actions.add_parser('run', help='Validate a run request with --preview; creates no run')
+    run = actions.add_parser('run', help='Queue one build after a preview, verify it, and cancel it on mismatch')
     run.add_argument('pipeline', type=int, help='Pipeline (definition) ID')
     run.add_argument('--branch', '-b', required=True, help='Source branch (refs/heads/ is added if missing)')
     run.add_argument('--commit', help='Source commit (default: the branch tip)')
     run.add_argument('--param', action='append', metavar='NAME=VALUE', help='Template parameter (repeatable)')
-    run.add_argument('--preview', action='store_true', help='Only validate the request (required for now)')
+    run.add_argument('--preview', action='store_true', help='Only validate the request; create no run')
     run.add_argument('--yaml', action='store_true', help='Also print the expanded YAML')
-    for action in (show, run):
+    cancel = actions.add_parser('cancel', help='Cancel a build')
+    cancel.add_argument('build', type=int, help='Build (run) ID')
+    for action in (show, run, cancel):
         action.add_argument('--project', metavar='ORG/PROJECT',
                             help="ADO project (default: this repository's origin, else the only configured one)")
     args = parser.parse_args(arguments)
     try:
-        return {'show': cmd_show, 'run': cmd_run}[args.action](args, dev)
+        return {'show': cmd_show, 'run': cmd_run, 'cancel': cmd_cancel}[args.action](args, dev)
     except (OSError, ValueError) as error:
         dev.emit_error(str(error))
         return 1
