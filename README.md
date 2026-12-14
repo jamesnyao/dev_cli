@@ -573,6 +573,30 @@ a nonzero exit code; they must never be interpreted as permission to continue.
 
 ## Work lists
 
+A migrated WIP starts with a title and the following header, before
+`## Design and goals`:
+
+```markdown
+# Reduce build retries
+
+## Work tracking
+
+- Priority: P1
+- Owner: Casey
+- State: active
+- Impact: unproven
+```
+
+States are `active`, `waiting`, `review`, `shipped`, or `closed`. Impact is
+`unproven` or an observed result with a number. `dev work sync` projects
+the title, stable WIP ID, owner, and one state line into the In Progress
+view. Matched milestone and status text stays in place, even when
+its title line changes. Entries are ordered by priority within runs
+separated by non-entry blocks. Unmatched, grouped, and closed rows are
+kept and reported; Backlog, Work Done and the ledger are not rewritten.
+Owners can migrate WIPs individually without deleting old text.
+`dev work check` validates headers and flags generated rows that are stale.
+
 `dev work check` checks plain-text work lists against the tracking format, and
 the WIP docs beside each `work` list, without changing them. List each file and
 its format under `workLists` in your private `dev_config.json`:
@@ -598,7 +622,8 @@ line, and the exit status is 1 when there are any:
 | `ID`, `ONE` | IDs are kebab-case and appear once per list |
 | `DOC` | In `work`, each ID has its WIP or a promoted doc |
 | `LINK` | No URLs, and in `work` no 7+ digit PR, item, or build numbers; they belong in the WIP |
-| `OPENING` | A `work` WIP opens with `## Design and goals`, holding a problem statement, a brief description, and `### Invariants` |
+| `OPENING` | `## Design and goals` follows the optional Work tracking header and holds a problem statement, brief description, and `### Invariants` |
+| `HEADER`, `VIEW` | WIP tracking fields are valid and the active work.txt view matches them |
 | `ORPHAN` | With `--orphans`, a `work` WIP has no list entry |
 | `COVERAGE` | A `work` WIP that says it was handed to someone for the final look ("Handed to <name> for her final look") has every check cell in its `## Review coverage` (or `###`) table start with `Pass` or `N/A` |
 
