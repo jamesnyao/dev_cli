@@ -30,13 +30,13 @@ Intro text.
 
 # In Progress
 
-- Build the tool - id: build-tool - owner: Sophie
+- (P1) Build the tool - id: build-tool - owner: Sophie
   - Status line.
 
 # Published, closeout pending
 
 # Backlog
-- Someday - id: someday
+- (P2) Someday - id: someday
 
 # Done
 
@@ -82,15 +82,16 @@ class TestWorkCheck(unittest.TestCase):
         self.assertTrue(any('indent with spaces, not U+00A0' in line for line in lines))
 
     def test_ledger_rules(self):
-        self.write('team/ledger.txt', LEDGER.replace('- Build the tool - id: build-tool - owner: Sophie',
+        self.write('team/ledger.txt', LEDGER.replace('- (P1) Build the tool - id: build-tool - owner: Sophie',
                                                      '- Build the tool - id: build-tool\n- Not an entry\n'
                                                      '- Link https://example.com - id: linked - owner: Alex')
                                              .replace('# Published, closeout pending', '# Shipped'))
         (self.root / 'team' / 'wip').mkdir()
         (self.root / 'team' / 'wip' / 'wip-stray.md').write_text('# Old team WIP\n', encoding='utf-8')
         lines = work_check.check({self.root / 'team' / 'ledger.txt': 'ledger'}, orphans=True)
-        # Backlog and Done need no owner; ledger entries need no WIP, and WIPs beside the ledger are not checked.
-        self.assertEqual(rules(lines), sorted(['OWNER', 'ENTRY', 'LINK', 'HEADING']))
+        # Backlog and Done need no owner, and Done needs no priority, so only the two In Progress entries lack one.
+        # Ledger entries need no WIP, and WIPs beside the ledger are not checked.
+        self.assertEqual(rules(lines), sorted(['OWNER', 'ENTRY', 'LINK', 'HEADING', 'PRIORITY', 'PRIORITY']))
 
     def test_a_heading_suffix_still_checks_its_ledger_section(self):
         self.write('team/ledger.txt', '# In Progress (2)\n- bad entry without id\n')
@@ -123,8 +124,10 @@ class TestWorkCheck(unittest.TestCase):
                     '| Fetch | Pass | {cell} |\n\n## Tracking\n\n| Run | Pending |\n{handoff}')
         lists = {self.root / 'work.txt': 'work'}
         wip = self.root / 'wip' / 'wip-ship-thing.md'
-        for cell, handoff, expected in (('Pending (Sam)', '- Handed to Aoi for her final look.\n', ['COVERAGE']),
-                                        ('Pending (Sam)', '', []), ('Pass', '- Handed to Aoi for her final look.\n', [])):
+        handed = '- Handed to Aoi for her final look.\n'
+        for cell, handoff, expected in (('Pending (Sam)', handed, ['COVERAGE']), ('Not stated', handed, ['COVERAGE']),
+                                        ('Pending (Sam)', '', []), ('Pass (Sam)', handed, []),
+                                        ('**N/A**: untouched', handed, [])):
             with self.subTest(cell=cell, handoff=handoff):
                 wip.write_text(WIP + coverage.format(cell=cell, handoff=handoff), encoding='utf-8')
                 self.assertEqual(rules(work_check.check(lists)), expected)
