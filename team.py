@@ -186,7 +186,7 @@ def _acked(member):
 
 def _profile_drift(member, agents):
     """A drift line until the member has acknowledged her current agent file: an app session keeps the agent file
-    it started with, so she re-reads a changed one in full, confirms it to Aoi, and records `ai team ack`."""
+    it started with, so she re-reads a changed one in full, confirms it, and records `ai team ack`."""
     path = agent_file(member, agents)
     if not path:
         return []
@@ -194,7 +194,7 @@ def _profile_drift(member, agents):
     if record and record['content'] == _content_id(path):
         return []
     since = f"changed since her ack at {record['at'][:16]}" if record else 'not acknowledged'
-    return [f'agent file {since} (read it in full, confirm to Aoi, then `ai team ack {member}`)']
+    return [f'agent file {since} (read it in full, confirm it, then `ai team ack {member}`)']
 
 
 def ack(member, agents):
