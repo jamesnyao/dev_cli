@@ -1,9 +1,11 @@
 """Launch team members from the ai.team roster: print launch specs, or run members in terminals."""
 
 import argparse
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -11,6 +13,7 @@ import sys
 import app_bridge
 
 MEMBER_FIELDS = ('contextTier', 'kickoff')
+IDLE_GAP = timedelta(minutes=10)
 
 
 def _valid(spec):
@@ -200,6 +203,111 @@ def check(team, archive_stale, workspace):
     return 1 if problems else 0
 
 
+def _moment(stamp):
+    return datetime.fromisoformat(stamp.replace('Z', '+00:00'))
+
+
+def turns(path):
+    """A session's agent display name and its turns as (start, end), from its Copilot events.jsonl.
+
+    A turn spans `assistant.turn_start` to `assistant.turn_end`, tool calls included. A turn the file never closes
+    (the session is mid-turn, or it stopped) ends at the file's last write.
+    """
+    agent, spans, opened = None, [], None
+    with path.open(encoding='utf-8', errors='replace') as stream:
+        for line in stream:
+            if '"assistant.turn_' not in line and '"subagent.selected"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            kind = event.get('type')
+            if kind == 'subagent.selected':
+                agent = (event.get('data') or {}).get('agentName') or agent
+            elif kind == 'assistant.turn_start' and opened is None:
+                opened = _moment(event['timestamp'])
+            elif kind == 'assistant.turn_end' and opened is not None:
+                spans.append((opened, _moment(event['timestamp'])))
+                opened = None
+    if opened is not None:
+        spans.append((opened, datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)))
+    return agent, spans
+
+
+def _owner_of(agent, team):
+    """The member whose agent display name this is, or whose name follows its " - " (a since-retitled agent)."""
+    return next((member for member, spec in team.items()
+                 if agent and (agent == spec['agent'] or agent.rpartition(' - ')[2] == spec['name'])), None)
+
+
+def _merged(spans, start, end):
+    merged = []
+    for first, last in sorted((max(first, start), min(last, end)) for first, last in spans):
+        if last <= first:
+            continue
+        if merged and first <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], last))
+        else:
+            merged.append((first, last))
+    return merged
+
+
+def _minutes(span):
+    total = round(span.total_seconds() / 60)
+    return f'{total // 60}h{total % 60:02}m' if total >= 60 else f'{total}m'
+
+
+def _since(value, now):
+    """A duration such as 90m, 2h, or 1d before now, or an ISO time (local unless it names a zone)."""
+    match = re.fullmatch(r'(\d+)([mhd])', value)
+    if match:
+        unit = {'m': 'minutes', 'h': 'hours', 'd': 'days'}[match.group(2)]
+        return now - timedelta(**{unit: int(match.group(1))})
+    try:
+        moment = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except ValueError:
+        raise ValueError(f'--since takes a duration such as 90m, 2h, or 1d, or an ISO time, not {value!r}.') from None
+    return moment if moment.tzinfo else moment.astimezone()
+
+
+def stats(team, root, since=None, now=None):
+    """Print each member's busy and idle time in the window, from turn events; the default window is today,
+    from the team's first turn. Idle includes waiting on async shells or background agents between turns.
+    """
+    now = now or datetime.now(timezone.utc)
+    floor = since or now.astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    spans = {member: [] for member in team}
+    for path in Path(root).glob('*/events.jsonl'):
+        if datetime.fromtimestamp(path.stat().st_mtime, timezone.utc) < floor:
+            continue
+        agent, found = turns(path)
+        owner = _owner_of(agent, team)
+        if owner:
+            spans[owner] += [(first, last) for first, last in found if last > floor]
+    starts = [first for found in spans.values() for first, _ in found]
+    start = since or max(min(starts, default=now), floor)
+    window = now - start
+    print(f"Team stats {start.astimezone():%m-%d %H:%M}-{now.astimezone():%H:%M} ({_minutes(window)}),"
+          ' from Copilot session turn events')
+    total_busy = timedelta()
+    for member, found in spans.items():
+        busy_spans = _merged(found, start, now)
+        busy = sum((last - first for first, last in busy_spans), timedelta())
+        edges = [start, *[edge for span in busy_spans for edge in span], now]
+        gaps = [edges[index + 1] - edges[index] for index in range(0, len(edges), 2)]
+        total_busy += busy
+        # A running turn ends at the file's last write, seconds ago, so under a minute counts as busy now.
+        idle_now = _minutes(gaps[-1]) if gaps[-1] >= timedelta(minutes=1) else '-'
+        print(f"{member:<8} busy {_minutes(busy):>6}  idle {_minutes(window - busy):>6}  "
+              f"{busy / window * 100 if window else 0:3.0f}%  longest idle {_minutes(max(gaps)):>6}  "
+              f"idle >10m {sum(gap > IDLE_GAP for gap in gaps)}  idle now {idle_now}")
+    capacity = window * len(team)
+    print(f"{'team':<8} busy {_minutes(total_busy):>6}  idle {_minutes(capacity - total_busy):>6}  "
+          f"{total_busy / capacity * 100 if capacity else 0:3.0f}%")
+    return 0
+
+
 def main(options, arguments, workspace, dev, agents, sessions, launch):
     """Run `ai team specs|start|up|check`.
 
@@ -222,11 +330,18 @@ def main(options, arguments, workspace, dev, agents, sessions, launch):
     checking = actions.add_parser('check', help="Compare each member's GitHub Copilot app session with the roster")
     checking.add_argument('--archive-stale', action='store_true',
                           help="Archive members' extra app sessions that are not running")
+    measuring = actions.add_parser('stats', help="Each member's busy and idle time, from her sessions' turn events")
+    measuring.add_argument('--since', help='Window start: a duration such as 2h or 1d, or an ISO time '
+                                            "(default: today, from the team's first turn)")
     args = parser.parse_args(arguments)
     selected = [args.member] if args.action == 'start' else getattr(args, 'members', None) or list(roster(options))
     team = members(options, agents, selected)
     if args.action == 'check':
         return check(team, args.archive_stale, workspace)
+    if args.action == 'stats':
+        now = datetime.now(timezone.utc)
+        root = Path(os.environ.get('COPILOT_HOME') or Path.home() / '.copilot') / 'session-state'
+        return stats(team, root, _since(args.since, now) if args.since else None, now)
     if args.action == 'specs':
         if args.json:
             print(json.dumps([{'id': member, **spec} for member, spec in team.items()], indent=2))

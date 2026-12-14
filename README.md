@@ -287,6 +287,7 @@ ai team specs [--json]                       # each member's spec; JSON adds her
 ai team start <id> [--resume] [--dry-run]    # run her in this terminal
 ai team up [<id>...] [--resume] [--dry-run]  # a Windows Terminal tab per member
 ai team check [--archive-stale]              # app sessions versus the roster
+ai team stats [--since 2h|<time>]            # busy and idle time per member, from session turn events
 ```
 
 `ai team start` runs `ai --agent <id> --context <tier>`, so her agent file's
@@ -332,6 +333,17 @@ extra. `--archive-stale` archives a stale session only when it is a stopped
 folder session in the workspace root that no other session created or
 coordinates, since archiving removes a session's worktree; it prints `archived`
 for each, and reports every other stale or extra session unchanged.
+
+`ai team stats [--since 2h | --since 2026-01-31T09:00]` reports, per member and
+for the team, busy and idle time, utilization, the longest idle gap, the number
+of idle gaps over 10 minutes, and how long she has been idle now. The default
+window is today, from the team's first turn to now. Busy time is the union of a
+member's turns (`assistant.turn_start` to `assistant.turn_end`, tool calls
+included) across every session in `~/.copilot/session-state` (or
+`$COPILOT_HOME`) whose selected agent is hers, so history needs no sampling. It
+sees only this machine's sessions, counts waiting on async shells or background
+agents between turns as idle, and ends a turn the file never closed at the
+file's last write.
 
 ### AI profiles
 
