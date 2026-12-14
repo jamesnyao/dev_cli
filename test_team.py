@@ -1,8 +1,10 @@
 """Tests for launching team members from the ai.team roster, with no terminals or Copilot sessions started."""
 
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -148,6 +150,58 @@ class TestTeamCheck(unittest.TestCase):
         self.assertIn('archived  alex-old  stopped  Alex', lines)
         self.assertIn('stale  alex-child  stopped  Alex', lines)
         self.archive.assert_called_once_with('github', 'alex-old')
+
+
+class TestTeamStats(unittest.TestCase):
+    TEAM = {'alex': {'agent': 'Infra Engineer - Alex', 'name': 'Alex'},
+            'sam': {'agent': 'ES Researcher - Sam', 'name': 'Sam'}}
+    NOW = datetime(2026, 12, 14, 11, 0, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def session(self, name, agent, *turns, open_at=None):
+        """Write a session's events: (start, end) minutes past 10:00 per turn, plus a turn left open."""
+        events = [{'type': 'subagent.selected', 'data': {'agentName': agent}}]
+        stamp = lambda minute: (self.NOW - timedelta(minutes=60 - minute)).isoformat().replace('+00:00', 'Z')
+        for start, end in turns:
+            events += [{'type': 'assistant.turn_start', 'timestamp': stamp(start)},
+                       {'type': 'tool.execution_start', 'timestamp': stamp(start)},
+                       {'type': 'assistant.turn_end', 'timestamp': stamp(end)}]
+        if open_at is not None:
+            events.append({'type': 'assistant.turn_start', 'timestamp': stamp(open_at)})
+        path = self.root / name / 'events.jsonl'
+        path.parent.mkdir()
+        path.write_text('\n'.join(json.dumps(event) for event in events) + '\nnot json\n', encoding='utf-8')
+        last = (self.NOW - timedelta(minutes=60 - (open_at + 5 if open_at is not None else 59))).timestamp()
+        os.utime(path, (last, last))
+
+    def lines(self):
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(team.stats(self.TEAM, self.root, None, self.NOW), 0)
+        return {line.split()[0]: ' '.join(line.split()) for line in out.getvalue().splitlines()}
+
+    def test_busy_is_the_union_of_turns_across_a_members_sessions(self):
+        self.session('a1', 'Infra Engineer - Alex', (0, 10), (30, 40))
+        self.session('a2', 'Infra Engineer - Alex', (5, 15))
+        self.session('s1', 'Researcher - Sam', (20, 25), open_at=50)  # retitled agent, turn still open
+        self.session('x1', 'Someone Else', (0, 60))
+        lines = self.lines()
+        # The window starts at the team's first turn (10:00): Alex is busy 10:00-10:15 and 10:30-10:40.
+        self.assertEqual(lines['Team'], 'Team stats 12-14 '
+                         f"{(self.NOW - timedelta(hours=1)).astimezone():%H:%M}-{self.NOW.astimezone():%H:%M}"
+                         ' (1h00m), from Copilot session turn events')
+        self.assertEqual(lines['alex'], 'alex busy 25m idle 35m 42% longest idle 20m idle >10m 2 idle now 20m')
+        # Sam's open turn ends at the file's last write (10:55): idle 20m before, 25m between, 5m now.
+        self.assertEqual(lines['sam'], 'sam busy 10m idle 50m 17% longest idle 25m idle >10m 2 idle now 5m')
+        self.assertEqual(lines['team'], 'team busy 35m idle 1h25m 29%')
+
+    def test_since_takes_durations_and_iso_times(self):
+        self.assertEqual(team._since('90m', self.NOW), self.NOW - timedelta(minutes=90))  # pylint: disable=protected-access
+        self.assertEqual(team._since('2026-12-14T09:30:00Z', self.NOW),  # pylint: disable=protected-access
+                         datetime(2026, 12, 14, 9, 30, tzinfo=timezone.utc))
+        with self.assertRaisesRegex(ValueError, 'duration such as 90m, 2h, or 1d'):
+            team._since('bogus', self.NOW)  # pylint: disable=protected-access
 
 
 if __name__ == '__main__':
