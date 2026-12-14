@@ -170,7 +170,8 @@ Launch/manifest errors fail explicitly; inspect the result before requesting app
 ## Work lists
 
 `dev work check` is a read-only check of the plain-text work lists named in
-`workLists` (formats `work` or `ledger`) and their `wip/wip-<id>.md` docs. Run it
+`workLists` (formats `work` or `ledger`) and the `wip/wip-<id>.md` docs beside
+each `work` list; a `ledger` has no WIPs. Run it
 after editing a list or WIP and fix each `<file>:<line>: <RULE>` finding; add
 `--orphans` to list WIPs that no entry references. The README lists the rules.
 

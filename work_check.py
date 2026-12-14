@@ -1,4 +1,4 @@
-"""Check work lists (work.txt and a team ledger) and their WIPs against the tracking rules, without editing them."""
+"""Check work lists (work.txt with its WIPs, and a team ledger) against the tracking rules, without editing them."""
 
 import argparse
 from pathlib import Path
@@ -27,15 +27,15 @@ class Report:
 
 
 def _check_ids(report, path, entries, resolves):
-    """Rules shared by both lists: kebab-case IDs, each once, each with its document."""
+    """Rules shared by both lists: kebab-case IDs, each once, and each with its document when `resolves` is given."""
     seen = set()
-    for number, entry_id, section in entries:
+    for number, entry_id in entries:
         if not KEBAB.match(entry_id):
             report.add(path, number, 'ID', f"id {entry_id!r} is not kebab-case")
         if entry_id in seen:
             report.add(path, number, 'ONE', f"id {entry_id} appears more than once")
         seen.add(entry_id)
-        if not resolves(entry_id, section):
+        if resolves and not resolves(entry_id):
             report.add(path, number, 'DOC', f"id {entry_id} has no wip/wip-{entry_id}.md")
 
 
@@ -73,16 +73,16 @@ def check_work(report, path):
             else:
                 report.add(path, number, 'ENTRY', 'expected "(N) <title> - id: <id>" or an indented line')
         if found and section:
-            entries.append((number, found.group(1), section))
+            entries.append((number, found.group(1)))
     _check_headings(report, path, headings, WORK_HEADINGS, title_allowed=False)
     folder = path.parent
-    _check_ids(report, path, entries, lambda entry_id, _: (folder / 'wip' / f'wip-{entry_id}.md').is_file()
+    _check_ids(report, path, entries, lambda entry_id: (folder / 'wip' / f'wip-{entry_id}.md').is_file()
                or (folder / f'{entry_id}.md').is_file())
-    return {entry_id for _, entry_id, _ in entries}
+    return {entry_id for _, entry_id in entries}
 
 
 def check_ledger(report, path):
-    """The team ledger: owned one-line entries with indented status, a WIP until Done, and no links."""
+    """The team ledger: owned one-line entries whose indented lines carry the status; no WIPs and no links."""
     lines = path.read_text(encoding='utf-8-sig').splitlines()
     headings, entries, section = [], [], None
     for number, line in enumerate(lines, 1):
@@ -91,7 +91,7 @@ def check_ledger(report, path):
             section = next((name for name in LEDGER_HEADINGS if line[2:].startswith(name)), None)
             continue
         if URL.search(line):
-            report.add(path, number, 'LINK', 'links belong in the WIP')
+            report.add(path, number, 'LINK', 'the ledger keeps no links')
         if section is None or not line.startswith('- '):
             continue
         entry = LEDGER_ENTRY.match(line)
@@ -100,13 +100,9 @@ def check_ledger(report, path):
             continue
         if section in OWNED_SECTIONS and not entry.group(3):
             report.add(path, number, 'OWNER', f'{section} entries need "- owner: <name>"')
-        entries.append((number, entry.group(2), section))
+        entries.append((number, entry.group(2)))
     _check_headings(report, path, headings, LEDGER_HEADINGS, title_allowed=True)
-    folder = path.parent
-    _check_ids(report, path, entries,
-               lambda entry_id, entry_section: entry_section == 'Done'
-               or (folder / 'wip' / f'wip-{entry_id}.md').is_file())
-    return {entry_id for _, entry_id, _ in entries}
+    _check_ids(report, path, entries, None)
 
 
 def check_wip(report, path):
@@ -125,14 +121,17 @@ def check_wip(report, path):
 
 
 def check(lists, orphans=False):
-    """Check each configured list and the WIPs beside it; return the report's lines."""
+    """Check each configured list, and the WIPs beside each `work` list; return the report's lines."""
     report = Report()
     for path, list_format in lists.items():
         path = Path(path)
         if not path.is_file():
             report.add(path, 0, 'MISSING', 'work list not found')
             continue
-        ids = (check_work if list_format == 'work' else check_ledger)(report, path)
+        if list_format == 'ledger':
+            check_ledger(report, path)
+            continue
+        ids = check_work(report, path)
         for wip in sorted((path.parent / 'wip').glob('wip-*.md')):
             if '-review-' in wip.name:
                 continue
