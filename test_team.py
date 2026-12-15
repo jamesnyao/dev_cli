@@ -182,6 +182,12 @@ class TestTeamCheck(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, 'archived'):
             team.set_session(path, 'sam', 'stale', 'github')
         with patch.object(team.app_bridge, 'session_status', return_value={}), \
+                patch.object(team.app_bridge, 'routes_naming', return_value=['automation of lenora']), \
+                self.assertRaisesRegex(ValueError, 'still send to old: automation of lenora'):
+            team.set_session(path, 'sam', 'new', 'github')
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['sam']['session'], 'old')
+        with patch.object(team.app_bridge, 'session_status', return_value={}), \
+                patch.object(team.app_bridge, 'routes_naming', return_value=[]), \
                 redirect_stdout(io.StringIO()) as out:
             team.set_session(path, 'sam', 'new', 'github')
         self.assertIn('it replaces old', out.getvalue())
@@ -200,14 +206,22 @@ class TestTeamCheck(unittest.TestCase):
             event = {'type': 'user.message', 'data': {'content': f'{nonce}', 'source': 'agent-cloud'}}
             (root / 'lenora' / 'events.jsonl').write_text(json.dumps(event) + '\n', encoding='utf-8')
             return subprocess.CompletedProcess([], 0)
-        with patch.object(team.app_bridge, 'session_status', return_value={}), \
+        idle = {'activity': {'status': 'idle'}}
+        self.enterContext(patch.object(team.app_bridge, 'routes_naming', return_value=[]))
+        self.enterContext(patch.dict(team.os.environ, {'COPILOT_AGENT_SESSION_ID': 'me'}))
+        for reply, status, error in (('me', idle, 'yours only reads it'), ('lenora', {'activity': {'status': 'busy'}},
+                                                                            'is busy')):
+            with patch.object(team.app_bridge, 'session_status', return_value=status), \
+                    self.assertRaisesRegex(ValueError, error):
+                team.set_session(path, 'sam', 'c1', 'github', reply=reply)
+        with patch.object(team.app_bridge, 'session_status', return_value=idle), \
                 patch.object(team, 'session_root', return_value=root), \
                 patch.object(team.app_bridge, 'send_message', side_effect=send), redirect_stdout(io.StringIO()):
             team.set_session(path, 'sam', 'c1', 'github', reply='lenora')
         self.assertIn('send exactly', sent[0])
         self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['sam']['session'], 'c1')
         (root / 'lenora' / 'events.jsonl').unlink()
-        with patch.object(team.app_bridge, 'session_status', return_value={}), \
+        with patch.object(team.app_bridge, 'session_status', return_value=idle), \
                 patch.object(team, 'session_root', return_value=root), \
                 patch.object(team, 'PROBE_WAIT', timedelta(0)), \
                 patch.object(team.app_bridge, 'send_message', return_value=subprocess.CompletedProcess([], 0)), \
