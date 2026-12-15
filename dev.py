@@ -4192,7 +4192,8 @@ def main():
     team_parser = subparsers.add_parser('team', allow_abbrev=False, help='Run a team command for the active app')
     team_parser.add_argument('--app', choices=('codex', 'ghcopilot'), help='Override session detection')
     team_parser.add_argument('team_args', nargs=argparse.REMAINDER,
-                             help='Codex roster, queue, status or check. For Copilot see ai team --help.')
+                             help='specs, check, stats, ack, presence, greet, watchdog. '
+                                  'Codex also has roster, queue and status.')
 
     ai_parser = subparsers.add_parser('ai', help='Launch the configured AI with full permissions in interactive mode')
     ai_parser.add_argument('ai_args', nargs=argparse.REMAINDER,
