@@ -103,7 +103,7 @@ class TeamTests(unittest.TestCase):
 
 
 # Stand in for the app process only. Exercise the real CLI, pipes and argument handling.
-APP = """
+APP = r"""
 import json, os, sys, time
 from pathlib import Path
 if sys.argv[1] == 'queue':
@@ -112,8 +112,28 @@ if sys.argv[1] == 'queue':
     sys.exit(int(os.getenv('QUEUE_RESULT', '0')))
 assert sys.argv[1:] == ['app-server', 'proxy']
 members = json.loads(Path('team.json').read_text())['members']
-for line in sys.stdin:
-    row = json.loads(line)
+import base64, hashlib
+src, dst = sys.stdin.buffer, sys.stdout.buffer
+assert src.readline().startswith(b'GET / ')
+headers = dict(line.strip().split(b': ', 1) for line in iter(src.readline, b'\r\n'))
+key = headers[b'Sec-WebSocket-Key']
+response = base64.b64encode(hashlib.sha1(key+b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest())
+dst.write(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+          b'Sec-WebSocket-Accept: '+response+b'\r\n\r\n')
+dst.flush()
+while True:
+    op, size = src.read(2)
+    assert size & 128
+    size &= 127
+    if size == 126:
+        size = int.from_bytes(src.read(2), 'big')
+    mask = src.read(4)
+    payload = bytes(v ^ mask[i%4] for i,v in enumerate(src.read(size)))
+    if op == 138:
+        assert payload == b'ok'
+        continue
+    assert op == 129
+    row = json.loads(payload)
     method = row['method']
     if method == 'initialized':
         continue
@@ -131,7 +151,11 @@ for line in sys.stdin:
         result = {'data': [{'startedAt': end - 20, 'completedAt': end}]}
         if 'cursor' not in params or os.getenv('STUCK'):
             result['nextCursor'] = 'next'
-    print(json.dumps({'id': row['id'], 'result': result}), flush=True)
+    payload = json.dumps({'id': row['id'], 'result': result}).encode()
+    rest = payload[2:]
+    length = bytes([len(rest)]) if len(rest)<126 else b'\x7e'+len(rest).to_bytes(2,'big')
+    dst.write(b'\x01\x02'+payload[:2]+b'\x89\x02ok\x80'+length+rest)
+    dst.flush()
 """
 
 

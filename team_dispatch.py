@@ -1,6 +1,8 @@
 """Local team directory and explicit project checks."""
 
 import argparse
+import base64
+import hashlib
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
@@ -138,6 +140,73 @@ def _queue(member, message):
         raise ValueError('Queue result unknown. Reconcile before retrying.') from None
 
 
+def _upgrade(proc):
+    """The local CLI proxy transports WebSocket bytes, not line-delimited JSON."""
+    key = base64.b64encode(os.urandom(16))
+    proc.stdin.write(b'GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                     b'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ' + key + b'\r\n\r\n')
+    proc.stdin.flush()
+    if proc.stdout.readline(1024).split()[:2] != [b'HTTP/1.1', b'101']:
+        raise ValueError('Codex socket upgrade refused.')
+    headers = {}
+    for _ in range(64):
+        line = proc.stdout.readline(4096)
+        if line == b'\r\n':
+            break
+        name, value = line.split(b':', 1)
+        headers[name.lower()] = value.strip()
+    else:
+        raise ValueError('Excessive socket headers.')
+    challenge = hashlib.sha1(key + b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11', usedforsecurity=False)
+    if (headers.get(b'upgrade', b'').lower() != b'websocket'
+            or headers.get(b'sec-websocket-accept') != base64.b64encode(challenge.digest())):
+        raise ValueError('Invalid proxy handshake.')
+
+
+def _frame(payload, opcode=1):
+    size = len(payload)
+    if size > 65535:
+        raise ValueError('Oversize proxy request.')
+    length = bytes([128 + size]) if size < 126 else b'\xfe' + size.to_bytes(2, 'big')
+    mask = os.urandom(4)
+    return bytes([128 + opcode]) + length + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+
+
+def _messages(stream, write):
+    def read(size):
+        data = stream.read(size)
+        if len(data) != size:
+            raise ValueError('Truncated proxy frame.')
+        return data
+
+    parts = None
+    while True:
+        first, size = read(2)
+        final, opcode = first & 128, first & 15
+        if first & 112 or size & 128 or (opcode >= 8 and (not final or size > 125)):
+            raise ValueError('Invalid proxy frame.')
+        if size >= 126:
+            size = int.from_bytes(read(2 if size == 126 else 8), 'big')
+        if size + len(parts or b'') > 8 * 1024 * 1024:
+            raise ValueError('Oversize proxy response.')
+        data = read(size)
+        if opcode == 8:
+            return
+        if opcode == 9:
+            write(_frame(data, 10))
+            continue
+        if opcode == 10:
+            continue
+        if opcode == 1 and parts is None:
+            parts = bytearray()
+        elif opcode != 0 or parts is None:
+            raise ValueError('Unexpected proxy frame.')
+        parts.extend(data)
+        if final:
+            yield json.loads(parts)
+            parts = None
+
+
 @contextmanager
 def _proxy():
     """Read through the running app. Never start a standalone server or resume a thread."""
@@ -146,10 +215,18 @@ def _proxy():
         replies = queue.Queue()
         sequence = 0
 
+        lock = threading.Lock()
+
+        def write(data):
+            with lock:
+                proc.stdin.write(data)
+                proc.stdin.flush()
+
         def receive():
             try:
-                for line in proc.stdout:
-                    row = json.loads(line)
+                _upgrade(proc)
+                replies.put('connected')
+                for row in _messages(proc.stdout, write):
                     if isinstance(row, dict) and 'id' in row and 'method' not in row:
                         replies.put(row)
             except (OSError, ValueError):
@@ -158,8 +235,7 @@ def _proxy():
                 replies.put(None)
 
         def send(row):
-            proc.stdin.write(json.dumps(row).encode() + b'\n')
-            proc.stdin.flush()
+            write(_frame(json.dumps(row).encode()))
 
         def request(method, params):
             nonlocal sequence
@@ -181,6 +257,11 @@ def _proxy():
         reader = threading.Thread(target=receive, daemon=True)
         reader.start()
         try:
+            try:
+                if replies.get(timeout=5) != 'connected':
+                    raise ValueError('Codex proxy unavailable. Check the running daemon.')
+            except queue.Empty:
+                raise ValueError('Codex proxy handshake timed out.') from None
             request('initialize', {'clientInfo': {'name': 'dev_team', 'version': '1.0'}})
             send({'method': 'initialized', 'params': {}})
             yield request
