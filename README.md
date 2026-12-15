@@ -689,8 +689,10 @@ Draft PR build validations may require manual queueing. After confirming the
 pipeline, PR revision, and parameters, run `dev pr policy --queue [SELECTOR ...]`.
 It queues included build policies that need a run (rejected or broken, expired,
 built on an out-of-date merge, or never run) and skips running ones. Selectors
-are build definition IDs or name globs; with none, every policy that needs a run
-is queued. Each queued policy prints its run URL. A rejected request, or one
+are build definition IDs or name globs. With none, every blocking policy that
+needs a run is queued; optional ones run only when a selector picks them, and
+selected policies that are current or running are listed as such. Each queued
+policy prints its run URL. A rejected request, or one
 whose response was lost (the run may still have started), returns nonzero.
 `pr.policyQueueHold` lists build definition IDs or names that run only when a
 selector names them exactly, for example a validation that takes a shared
