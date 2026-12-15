@@ -275,6 +275,7 @@ ai team watchdog install|uninstall|status [--escalate <member>]
 ai team presence <member> [--via <member>] [--idle 30] [--switch | --away]
 ai team greet                      # send ai.teamGreeting's message to every idle member but its except list
 ai team tick                       # one line per item that needs action now; silent when all is well
+ai team downtime                   # each active task's time without progress and what it waits on, worst first
 ```
 
 `ai team specs` prints the combined spec (`-` for an unpinned
@@ -378,6 +379,17 @@ the first tick of an hour, `stats:` (the team's busy line). It needs
 lists asks as `- [open] Owner: text`, where Owner is a roster first name. A
 message from James is a return only when it is newer than the member's last
 switch to autopilot, so the message that sent her away never reads as one.
+
+`ai team downtime` measures productivity as each task's downtime. A task is a WIP
+beside the `work` list in State active, waiting, or review; its progress is the
+newest push or comment on the ADO PRs its "Work items and PRs" section links. A PR
+waits on `policy` while a blocking build or status check runs, on its owner while
+a human thread has no reply or such a check failed, on `James` while it is
+published, and on `review` while it is a draft with green checks. A WIP's
+`- Waiting on: <who> since <yyyy-mm-dd HH:MM>` line takes precedence, and an
+`upstream (<event>)` wait counts as `external`. Rows run worst first, then the
+tasks it couldn't measure, then the idle time summed by what it waits on; it exits
+1 when a PR couldn't be read.
 
 `ai team stats [--since 2h | --since 2026-01-31T09:00]` reports, per member and
 for the team, busy and idle time, utilization, the longest idle gap, the number

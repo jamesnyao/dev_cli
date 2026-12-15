@@ -544,6 +544,9 @@ def run_chat(config, arguments, workspace, dev):
         if arguments[:1] == ['app']:
             return app_bridge.main(list(arguments[1:]), dev, team.aliases(
                 config.get('ai', {}).get('team', {}), _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace)))
+        if arguments[:2] == ['team', 'downtime']:
+            import team_downtime  # pylint: disable=import-outside-toplevel
+            return team_downtime.main(config.get('workLists'), dev.expand_config_path, dev)
         if arguments[:2] == ['team', 'tick']:
             import team_tick  # pylint: disable=import-outside-toplevel
             return team_tick.main(config.get('ai', {}).get('team', {}), config.get('ai', {}).get('teamTick'),
