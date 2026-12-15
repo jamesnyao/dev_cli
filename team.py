@@ -110,6 +110,17 @@ def _scheduled(row):
     return any(not item.endswith(' paused') for item in row.get('schedules') or [])
 
 
+def _off_machine(location):
+    """Whether the app's stored execution location is a host other than this computer: 'local', or JSON whose kind
+    names the host, such as {"kind": "remote", "host_id": ...} for a GitHub sandbox chat."""
+    try:
+        location = json.loads(location)
+    except (TypeError, ValueError):
+        pass
+    kind = location.get('kind') if isinstance(location, dict) else location
+    return kind not in (None, 'local')
+
+
 def _drift(member, spec, row):
     """What differs between a member's app session and her launch spec; any session name is fine."""
     wanted = {'agent': member, 'model': spec['model'], 'reasoning_effort': spec['reasoningEffort'],
@@ -117,7 +128,7 @@ def _drift(member, spec, row):
     found = [f"{key} {row.get(key) or '-'} (want {value})" for key, value in wanted.items()
              if value and 'agent' in row and row.get(key) != value]
     cloud = spec.get('location') == 'cloud'
-    if 'execution_location' in row and cloud != ('"remote"' in (row.get('execution_location') or '')):
+    if 'execution_location' in row and cloud != _off_machine(row['execution_location']):
         found.append(f"runs {'locally' if cloud else 'on a cloud host'} (want {spec.get('location', 'local')})")
     if row.get('remote_control_enabled') == 0 and not cloud:
         found.append('remote control off (want on)')
