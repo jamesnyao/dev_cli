@@ -223,6 +223,9 @@ one call. `dev pr comments --post "<msg>"` opens a new thread (add `--resolve` t
 resolve it). Comment text without `--post` or `--reply` is an error, so a stray
 argument never posts.
 
+`dev pr link --ids <ID> ...` prints `[PR <id> <title>](<url>)` for each PR, resolved from ADO; use it
+instead of typing PR URLs.
+
 `dev pr create` and `dev pr desc` send same-project PR links as `!<id>`
 mentions; deep links such as `?_a=files&path=...` are kept as written.
 
