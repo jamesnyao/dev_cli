@@ -2952,6 +2952,17 @@ def _read_work_items(org, project, ids):
     return [rows[work_item_id] for work_item_id in ids if work_item_id in rows], missing
 
 
+def _work_item_id(value):
+    """argparse type for an ADO work item ID; one invalid ID would make ADO reject the whole batch."""
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
+    if not 1 <= number <= 2**31 - 1:
+        raise argparse.ArgumentTypeError(f'invalid work item ID: {value}')
+    return number
+
+
 def cmd_ado_wi(args):
     """Show work items by ID, or the items a flat WIQL query returns, as text or JSON."""
     import pipelines  # pylint: disable=import-outside-toplevel
@@ -4347,7 +4358,7 @@ def main():
     wi_p = ado_sub.add_parser('wi', help='Read work items by ID or flat WIQL query')
     wi_sub = wi_p.add_subparsers(dest='wi_command', required=True)
     wi_show_p = wi_sub.add_parser('show', help='Show work items with state, assignee, iteration, and linked PRs')
-    wi_show_p.add_argument('ids', nargs='+', type=int, help='Work item IDs')
+    wi_show_p.add_argument('ids', nargs='+', type=_work_item_id, help='Work item IDs')
     wi_query_p = wi_sub.add_parser('query', help='Show the work items a flat WIQL query returns')
     wi_query_p.add_argument('wiql', help='WIQL, e.g. "SELECT [System.Id] FROM WorkItems WHERE ..."')
     wi_query_p.add_argument('--top', type=int, default=50, help='Maximum items (default: 50, at most 1000)')

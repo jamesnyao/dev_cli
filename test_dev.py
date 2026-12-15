@@ -3659,6 +3659,16 @@ class TestCmdAdoWi(unittest.TestCase):
         self.assertEqual(self.run_wi('query', wiql='SELECT [System.Id] FROM WorkItemLinks'), 1)
         self.assertIn('Only flat WIQL', self.errors.getvalue())
 
+    def test_cli_rejects_ids_ado_would_fail_the_batch_for(self):
+        for bad in ('0', '99999999999', 'x'):
+            with self.subTest(bad=bad), patch('sys.argv', ['dev', 'ado', 'wi', 'show', '7', bad]), \
+                    patch('dev.trust_claude_workspace'), patch('dev.get_base_path', return_value='.'), \
+                    self.assertRaises(SystemExit) as exit_:
+                dev.main()
+            self.assertEqual(exit_.exception.code, 2)
+            self.assertIn(f'invalid work item ID: {bad}', self.errors.getvalue())
+        self.request.assert_not_called()
+
 
 class TestCmdAdoFile(unittest.TestCase):
 
