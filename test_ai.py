@@ -887,7 +887,7 @@ class TestChatCommand(unittest.TestCase):
         with patch.object(ai.team, 'main', return_value=0) as team_main:
             self.assertEqual(ai.run_chat(config, ['team', 'specs'], str(Path.cwd()), dev), 0)
         self.assertEqual(team_main.call_args.args[4:], (['work.txt'], dev.expand_config_path, ['team.md'],
-                                                             {'message': 'hi'}))
+                                                             {'message': 'hi'}, dev.OVERRIDE_CONFIG_FILE))
 
     def test_configuration_error_is_reported_without_launching(self):
         with patch('sys.argv', ['dev', 'ai']), \

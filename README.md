@@ -248,7 +248,12 @@ optional `"onCall": true` a member who waits for someone between messages, such
 as a remote relay. Optional `mode` (`interactive`, `plan`, or `autopilot`) is the
 session mode her app session must keep, and optional `"location": "cloud"` (default
 `local`) means her app chat runs on a cloud host, reachable while this computer is
-off, so it needs no remote control:
+off, so it needs no remote control. A cloud host can't load the agent files on this
+computer, so a cloud member's chat runs no custom agent: `"session"` names it by ID
+(`ai team set-session` writes both), `ai team kickoff` prints her agent file's body
+followed by her roster kickoff, with each `{session:<member>}` replaced by that
+member's live session ID, for her chat's first message, and check skips her agent
+and context tier:
 
 ```jsonc
 "ai": {
@@ -263,6 +268,8 @@ ai team specs [--json]             # each member's spec; JSON adds her "id", "ti
 ai team check [--archive-stale]    # app sessions versus the roster
 ai team stats [--since 2h|<time>]  # busy and idle time per member, from session turn events
 ai team ack <member>               # record that she read and confirmed her current agent file
+ai team kickoff <member>           # print and copy a cloud member's first message (her profile and kickoff)
+ai team set-session <member> <id>  # pin a cloud member to her app chat by ID in the roster file
 ai team check --repair [--escalate <member>]   # also restart what is down (see below)
 ai team watchdog install|uninstall|status [--escalate <member>]
 ai team presence <member> [--via <member>] [--idle 30] [--switch | --away]

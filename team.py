@@ -20,9 +20,11 @@ IDLE_GAP = timedelta(minutes=10)
 
 
 def _valid(spec):
-    allowed = {*MEMBER_FIELDS, *MEMBER_FLAGS, 'area', 'mode', 'location'}
+    allowed = {*MEMBER_FIELDS, *MEMBER_FLAGS, 'area', 'mode', 'location', 'session'}
     return (isinstance(spec, dict) and set(MEMBER_FIELDS) <= set(spec) <= allowed
             and spec.get('mode', MODES[0]) in MODES and spec.get('location', LOCATIONS[0]) in LOCATIONS
+            and (spec.get('location') == 'cloud') == (isinstance(spec.get('session'), str)
+                                                      and bool(spec.get('session')))
             and all(isinstance(spec[field], str) and spec[field] for field in MEMBER_FIELDS)
             and ('area' not in spec or (isinstance(spec['area'], str) and bool(spec['area'].strip())
                                         and len(spec['area'].splitlines()) == 1))
@@ -35,11 +37,13 @@ def roster(options):
     `scheduled: true` marks a member whose app session must keep an active automation, such as a recurring check.
     `onCall: true` marks a member who waits for someone between messages, such as a remote relay. Stats never flags
     either kind idle without a job. `mode` is the session mode her app session must keep. `location: cloud` means
-    her app chat runs on a cloud host, reachable while this computer is off, so it needs no remote control.
+    her app chat runs on a cloud host, reachable while this computer is off, so it needs no remote control; a cloud
+    host can't load our agent files, so her chat runs no custom agent and `session` names it by ID.
     """
     if not isinstance(options, dict) or not all(_valid(spec) for spec in options.values()):
         raise ValueError(f"ai.team must map agent IDs to objects with the text fields {', '.join(MEMBER_FIELDS)} "
-                         f"and optional area (text), mode ({', '.join(MODES)}), location ({', '.join(LOCATIONS)}), "
+                         f"and optional area (text), mode ({', '.join(MODES)}), "
+                         f"location ({', '.join(LOCATIONS)}; cloud needs its session ID), "
                          f"and {' and '.join(MEMBER_FLAGS)} "
                          f"(true or false).")
     return options
@@ -93,8 +97,10 @@ def aliases(options, agents):
 
 
 def _owner(row, team):
-    """The member whose agent the app session runs; its name is James's label and never decides it."""
-    return row.get('agent') if row.get('agent') in team else None
+    """The member whose `session` is this one, else whose agent it runs; its name is James's label and never
+    decides it."""
+    pinned = next((member for member, spec in team.items() if spec.get('session') == row.get('id')), None)
+    return pinned or (row.get('agent') if row.get('agent') in team else None)
 
 
 def _activity(row):
@@ -123,11 +129,12 @@ def _off_machine(location):
 
 def _drift(member, spec, row):
     """What differs between a member's app session and her launch spec; any session name is fine."""
-    wanted = {'agent': member, 'model': spec['model'], 'reasoning_effort': spec['reasoningEffort'],
-              'context_tier': spec['contextTier'], 'mode': spec.get('mode')}
+    cloud = spec.get('location') == 'cloud'
+    # A cloud chat runs no custom agent and has no context tier; her profile reaches her in the kickoff.
+    wanted = {'agent': None if cloud else member, 'model': spec['model'], 'reasoning_effort': spec['reasoningEffort'],
+              'context_tier': None if cloud else spec['contextTier'], 'mode': spec.get('mode')}
     found = [f"{key} {row.get(key) or '-'} (want {value})" for key, value in wanted.items()
              if value and 'agent' in row and row.get(key) != value]
-    cloud = spec.get('location') == 'cloud'
     if 'execution_location' in row and cloud != _off_machine(row['execution_location']):
         found.append(f"runs {'locally' if cloud else 'on a cloud host'} (want {spec.get('location', 'local')})")
     if row.get('remote_control_enabled') == 0 and not cloud:
@@ -183,15 +190,17 @@ def _table_drift(member, spec, rows_by_file):
     return found
 
 
-def _newest_sessions(github, names):
-    """Each named member's newest app session running her agent, with its stored settings, or None."""
+def _newest_sessions(github, names, team=None):
+    """Each named member's newest app session (her `session`, else one running her agent), with its stored
+    settings, or None."""
     rows = app_bridge.list_sessions(github)
     stored = app_bridge.settings([row['id'] for row in rows])
     newest = {}
     for row in sorted(rows, key=lambda row: row.get('created_at', '')):
-        agent = stored.get(row['id'], {}).get('agent')
-        if agent in names:
-            newest[agent] = {**row, **stored[row['id']]}
+        member = _owner({'id': row['id'], 'agent': stored.get(row['id'], {}).get('agent')}, team or {})
+        member = member or stored.get(row['id'], {}).get('agent')
+        if member in names:
+            newest[member] = {**row, **stored.get(row['id'], {})}
     return {name: newest.get(name) for name in names}
 
 
@@ -207,7 +216,7 @@ def greet(team, greeting, github):
     _check_greeting(team, greeting)
     names = [member for member in team if member not in greeting.get('except', [])]
     missed = 0
-    for member, row in _newest_sessions(github, names).items():
+    for member, row in _newest_sessions(github, names, team).items():
         activity = _activity({'status': app_bridge.session_status(github, row['id'])}) if row else None
         if activity and activity != 'idle':
             print(f"skipped  {member}  {row['id'][:8]}  {activity}")
@@ -264,6 +273,40 @@ def _profile_drift(member, agents):
         return []
     since = f"changed since her ack at {record['at'][:16]}" if record else 'not acknowledged'
     return [f'agent file {since} (read it in full, confirm it, then `ai team ack {member}`)']
+
+
+def kickoff(member, team, agents, github):
+    """Print, and on Windows copy, a cloud member's first message: her agent file's body, which a cloud host can't
+    load itself, then her roster kickoff with each `{session:<member>}` replaced by that member's live session ID."""
+    path = agent_file(member, agents)
+    if not path:
+        raise ValueError(f'Team member {member} has no agent file {member}.agent.md.')
+    text = path.read_text(encoding='utf-8-sig')
+    body = text.split('---', 2)[2].strip() if text.startswith('---') else text.strip()
+    names = re.findall(r'\{session:(\w+)\}', team[member]['kickoff'])
+    sessions = _newest_sessions(github, names, team) if names else {}
+    missing = [name for name in names if not sessions.get(name)]
+    if missing:
+        raise ValueError(f"No app session for {', '.join(missing)}, named in {member}'s kickoff.")
+    message = body + '\n\n' + re.sub(r'\{session:(\w+)\}', lambda match: sessions[match.group(1)]['id'],
+                                       team[member]['kickoff'])
+    print(message)
+    if os.name == 'nt':
+        subprocess.run(['clip'], input=message.encode('utf-16-le'), check=True)
+    return 0
+
+
+def set_session(path, member, session, github):
+    """Pin a cloud member to her app chat by ID in the roster file at `path`, after the app confirms the chat."""
+    app_bridge.session_status(github, session)
+    config = json.loads(Path(path).read_text(encoding='utf-8'))
+    spec = config.get('ai', {}).get('team', {}).get(member)
+    if spec is None:
+        raise ValueError(f'Unknown team member {member} in {path}.')
+    spec.update(location='cloud', session=session)
+    Path(path).write_text(json.dumps(config, indent=2, ensure_ascii=False) + '\n', encoding='utf-8', newline='\n')
+    print(f'{member} now runs as cloud chat {session} ({path}); publish the roster change.')
+    return 0
 
 
 def ack(member, agents):
@@ -479,8 +522,9 @@ def stats(team, root, since=None, now=None, owners=None, unread=()):
 
 
 def main(options, arguments, workspace, agents, work_lists=None, expand=None, team_tables=None,  # pylint: disable=too-many-arguments
-         greeting=None):
-    """Run `ai team specs|check|stats|ack|presence|watchdog`; `agents` are the agent directories in Copilot's
+         greeting=None, config_file=None):
+    """Run `ai team specs|check|stats|ack|presence|greet|kickoff|set-session|watchdog`; `config_file` is the roster's
+    file, for set-session; `agents` are the agent directories in Copilot's
     precedence order,
     `work_lists` is the `workLists` config, for owner fields in stats, and `team_tables` the `ai.teamTables` files
     that check compares; `expand` resolves both's paths."""
@@ -513,6 +557,12 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
                            help='Set autopilot once he is idle, and interactive once he writes again')
     switching.add_argument('--away', action='store_true', help='Set autopilot now, after he says he is away')
     actions.add_parser('greet', help="Send ai.teamGreeting's message to every idle member but its except list")
+    starting = actions.add_parser('kickoff', help="Print and copy a cloud member's first message: her profile and "
+                                                  'kickoff, for her new app chat')
+    starting.add_argument('member', help="The member's roster ID")
+    pinning = actions.add_parser('set-session', help='Pin a cloud member to her app chat by ID')
+    pinning.add_argument('member', help="The member's roster ID")
+    pinning.add_argument('session', help='Her app chat ID, from `github session list`')
     watching = actions.add_parser('watchdog', help='Install, remove, or show the scheduled `check --repair` run')
     watching.add_argument('task', choices=['install', 'uninstall', 'status'])
     watching.add_argument('--escalate', metavar='MEMBER', help='Passed to the scheduled check --repair')
@@ -527,7 +577,7 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
         if greeting:
             _check_greeting(team, greeting)
         github = app_bridge.github_command()
-        sessions = _newest_sessions(github, [args.member, *args.via])
+        sessions = _newest_sessions(github, [args.member, *args.via], team)
         if not sessions[args.member]:
             raise ValueError(f'No app session runs agent {args.member!r}.')
         channels = [sessions[name]['id'] for name in args.via if sessions[name]]
@@ -535,6 +585,12 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
         on_back = (lambda: greet(team, greeting, github)) if greeting else None
         return team_watchdog.presence(github, args.member, sessions[args.member], channels, _session_root(),
                                       datetime.now(timezone.utc), timedelta(minutes=args.idle), action, on_back)
+    if args.action in ('kickoff', 'set-session') and args.member not in team:
+        raise ValueError(f"Unknown team member {args.member}; choose from {', '.join(team)}.")
+    if args.action == 'kickoff':
+        return kickoff(args.member, team, agents, app_bridge.github_command())
+    if args.action == 'set-session':
+        return set_session(config_file, args.member, args.session, app_bridge.github_command())
     if args.action == 'greet':
         return greet(team, greeting, app_bridge.github_command())
     if args.action == 'watchdog':
