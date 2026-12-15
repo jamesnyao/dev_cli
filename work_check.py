@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
+import functools
 from itertools import groupby
 from pathlib import Path
 import re
@@ -312,6 +313,22 @@ def _check_closeout_age(report, path, text, fetch_pr):
         report.add(path, 0, 'CLOSEOUT', 'all non-abandoned listed PRs merged over seven days ago; closeout is pending')
 
 
+def _check_pr_work_items(report, path, text, fetch_pr):
+    """Flag each active PR linked from the WIP that has no linked ADO work item."""
+    try:
+        links = _linked_prs(text)
+    except ValueError as error:
+        report.add(path, 0, 'WORKITEM', f'could not read linked PRs: {error}')
+        return
+    for org, project, repo, pr_id in links:
+        parts = (urllib.parse.quote(urllib.parse.unquote(part), safe='') for part in (org, project, repo))
+        pr = fetch_pr(*parts, pr_id)
+        if not isinstance(pr, dict) or pr.get('pullRequestId') != pr_id or 'status' not in pr:
+            report.add(path, 0, 'WORKITEM', f'could not verify work items for PR {pr_id}')
+        elif pr['status'] == 'active' and not pr.get('workItemRefs'):
+            report.add(path, 0, 'WORKITEM', f'active PR {pr_id} has no linked work item')
+
+
 def check_wip(report, path, text=None):
     """Check the design opening after any tracking header and the coverage at final-look handoff.
     """
@@ -349,6 +366,8 @@ def _read_wip_headers(report, work_path, *, validate=False, fetch_pr=None):
             continue
         if validate:
             check_wip(report, path, text)
+            if fetch_pr:
+                _check_pr_work_items(report, path, text, fetch_pr)
         try:
             header = _tracking_header(text)
         except ValueError as error:
@@ -571,6 +590,9 @@ def configured(options, expand):
 def check(lists, orphans=False, *, fetch_pr=None):
     """Check each configured list, and the WIPs beside each `work` list; return the report's lines."""
     report = Report()
+    if fetch_pr:
+        # The work item and closeout checks read the same PRs.
+        fetch_pr = functools.lru_cache(maxsize=None)(fetch_pr)
     for path, list_format in lists.items():
         path = Path(path)
         if not path.is_file():

@@ -388,7 +388,23 @@ class TestWorkCheck(unittest.TestCase):
             fetch.assert_not_called()
             with patch('sys.argv', ['dev', 'work', 'check', '--live']):
                 dev.main()
-            fetch.assert_called_once_with('contoso', 'Platform', 'repo', 11)
+            fetch.assert_called_once_with('contoso', 'Platform', 'repo', 11, include_work_items=True)
+
+    def test_live_check_flags_active_prs_without_a_linked_work_item(self):
+        path = self.root / 'work.txt'
+        document = self.root / 'wip' / 'wip-ship-thing.md'
+        self.track('ship-thing')
+        document.write_text(document.read_text(encoding='utf-8') + '\n#### Work items and PRs\n\n'
+                            + ''.join(f'- https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/{pr_id}\n'
+                                      for pr_id in (11, 12, 13, 14)), encoding='utf-8')
+        prs = {11: {'pullRequestId': 11, 'status': 'active'},
+               12: {'pullRequestId': 12, 'status': 'active', 'workItemRefs': [{'id': '7'}]},
+               13: {'pullRequestId': 13, 'status': 'completed'}, 14: None}
+        lines = [line for line in work_check.check({path: 'work'}, fetch_pr=lambda *parts: prs[parts[-1]])
+                 if ': WORKITEM ' in line]
+        self.assertEqual(len(lines), 2)
+        self.assertIn('active PR 11 has no linked work item', lines[0])
+        self.assertIn('could not verify work items for PR 14', lines[1])
 
     def test_review_groups_dated_deduplicated_rows_by_area_and_marks_legacy_uncertain(self):
         today = date.today()
