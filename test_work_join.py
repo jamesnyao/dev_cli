@@ -193,6 +193,13 @@ class TestWorkJoin(unittest.TestCase):
         self.write('live-effort', wip(302, prs=[('repo', 11)]))
         self.assertFalse([line for line in self.run_join(Reads(self.items, [pr(11, 302)])) if 'PR 11 ' in line])
 
+    def test_items_without_a_state_or_type_are_unknown_not_open(self):
+        self.items.update({306: item('Task', None, parent=200), 402: item('Bug', ''), 997: item(None, 'Proposed')})
+        lines = self.run_join(Reads(self.items, [pr(43, 306), pr(44, 402)], cohort=[997]))
+        self.assertIn('UNKNOWN active PR 43 links a work item (or parent) that was not readable', lines)
+        self.assertIn('UNKNOWN active PR 44 links a work item (or parent) that was not readable', lines)
+        self.assertIn('UNKNOWN cohort Deliverable 997 was not readable', lines)
+
     def test_a_malformed_ado_response_is_unknown(self):
         reads = Reads(self.items, [{'id': 51}])
         self.assertTrue(self.run_join(reads)[-1].startswith('UNKNOWN could not read ADO, nothing verified live: '
