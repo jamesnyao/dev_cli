@@ -382,14 +382,15 @@ switch to autopilot, so the message that sent her away never reads as one.
 
 `ai team downtime` measures productivity as each task's downtime. A task is a WIP
 beside the `work` list in State active, waiting, or review; its progress is the
-newest push or comment on the ADO PRs its "Work items and PRs" section links. A PR
-waits on `policy` while a blocking build or status check runs, on its owner while
-a human thread has no reply or such a check failed, on `James` while it is
-published, and on `review` while it is a draft with green checks. A WIP's
-`- Waiting on: <who> since <yyyy-mm-dd HH:MM>` line takes precedence, and an
-`upstream (<event>)` wait counts as `external`. Rows run worst first, then the
-tasks it couldn't measure, then the idle time summed by what it waits on; it exits
-1 when a PR couldn't be read.
+newest push or comment on the ADO PRs its "Work items and PRs" section links, and
+its newest PR decides. A PR waits on `policy` while a queued blocking build or a
+status check is pending, on its owner while a human thread has no reply, a
+blocking build was never queued, or a check failed, on `James` while it is
+published, and on `review` while it is a draft with green checks. The header's
+`Waiting on` field takes precedence, and an `upstream (<event>)` wait counts as
+`external`. Rows run worst first, then the tasks it couldn't measure (`?`: an
+unreadable WIP or PR, or no PR section), then the idle time summed by what it
+waits on; it exits 1 when any task is `?`.
 
 `ai team stats [--since 2h | --since 2026-01-31T09:00]` reports, per member and
 for the team, busy and idle time, utilization, the longest idle gap, the number

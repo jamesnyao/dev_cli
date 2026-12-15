@@ -1,7 +1,10 @@
 """Tests for `ai team downtime`: each active task's time without progress and what it waits on."""
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
 import team_downtime
 
@@ -19,9 +22,10 @@ def _thread(*minutes, status='active', system=False):
             'comments': [{'commentType': 'text', 'publishedDate': _stamp(minute)} for minute in minutes]}
 
 
-def _policy(kind, status, blocking=True, name=None):
-    return {'status': status, 'configuration': {'isBlocking': blocking, 'type': {'displayName': kind},
-                                                'settings': {'displayName': name} if name else {}}}
+def _policy(kind, status, blocking=True, name=None, build=None):
+    return {'status': status, 'context': {'buildId': build} if build else {},
+            'configuration': {'isBlocking': blocking, 'type': {'displayName': kind},
+                              'settings': {'displayName': name} if name else {}}}
 
 
 class TestLastProgress(unittest.TestCase):
@@ -38,7 +42,9 @@ class TestWaitsOn(unittest.TestCase):
         return team_downtime.waits_on(pr or PR, list(threads), list(evaluations), 'Zoe')[0]
 
     def test_a_running_build_waits_on_policy_but_a_pending_approval_does_not(self):
-        self.assertEqual(self.waits(evaluations=[_policy('Build', 'running', name='RE Build and Test')]), 'policy')
+        self.assertEqual(self.waits(evaluations=[_policy('Build', 'running', name='RE Build and Test', build=5)]),
+                         'policy')
+        self.assertEqual(self.waits(evaluations=[_policy('Status', 'queued')]), 'policy')
         self.assertEqual(self.waits(evaluations=[_policy('Minimum number of reviewers', 'queued')]), 'review')
         self.assertEqual(self.waits(evaluations=[_policy('Build', 'running', blocking=False)]), 'review')
 
@@ -47,6 +53,8 @@ class TestWaitsOn(unittest.TestCase):
         self.assertEqual(self.waits(threads=[_thread(5, 3)]), 'review')
         self.assertEqual(self.waits(threads=[_thread(5, system=True)]), 'review')
         self.assertEqual(self.waits(evaluations=[_policy('Status', 'rejected')]), 'Zoe')
+        self.assertEqual(team_downtime.waits_on(PR, [], [_policy('Build', 'queued', name='pr_analytics')], 'Zoe'),
+                         ('Zoe', 'not queued: pr_analytics'))
 
     def test_a_published_pr_with_nothing_else_open_waits_on_james(self):
         self.assertEqual(self.waits(pr={**PR, 'isDraft': False},
@@ -54,15 +62,40 @@ class TestWaitsOn(unittest.TestCase):
 
 
 class TestTask(unittest.TestCase):
-    def test_a_waiting_on_line_wins_and_an_upstream_wait_is_external(self):
-        text = '- Waiting on: upstream (next DirectX-Headers roll) since 2026-12-14 11:46\n'
-        idle, waits, reason = team_downtime._task(text, 'Rin', None, NOW)  # pylint: disable=protected-access
-        self.assertEqual((waits, reason), ('external', 'upstream (next DirectX-Headers roll) since 2026-12-14 11:46'))
+    HEADER = {'Owner': 'Rin'}
+    SECTION = '### Work items and PRs\n\n- https://dev.azure.com/microsoft/Edge/_git/es/pullrequest/{}\n'
+
+    def task(self, text, header=None, reads=None):
+        with patch.object(team_downtime, 'read_pr', side_effect=lambda dev, org, project, repo, pr_id: reads[pr_id]):
+            return team_downtime._task(text, header or self.HEADER, None, NOW)  # pylint: disable=protected-access
+
+    def test_a_waiting_on_field_wins_and_an_upstream_wait_is_external(self):
+        header = {**self.HEADER, 'Waiting on': 'upstream (next DirectX-Headers roll) since 2026-12-14 11:46'}
+        idle, waits, reason = self.task('', header)
+        self.assertEqual((waits, reason), ('external', header['Waiting on']))
         self.assertGreater(idle, timedelta(hours=20))
 
-    def test_a_wip_with_no_open_pr_waits_on_nobody(self):
-        self.assertEqual(team_downtime._task('# T\n', 'Rin', None, NOW),  # pylint: disable=protected-access
+    def test_no_pr_section_is_unknown_but_a_section_with_no_open_pr_waits_on_nobody(self):
+        self.assertEqual(self.task('# T\n')[:2], (None, '?'))
+        self.assertEqual(self.task(self.SECTION.format(1), reads={1: None}),
                          (None, 'nobody', 'no open PR and no Waiting on line'))
+
+    def test_the_newest_pr_decides_how_long_a_task_has_been_idle(self):
+        stale = ({**PR, 'creationDate': _stamp(9000)}, [], [], [])
+        fresh = (PR, [{'createdDate': _stamp(20)}], [], [])
+        text = self.SECTION.format(1) + '- https://dev.azure.com/microsoft/Edge/_git/es/pullrequest/2\n'
+        self.assertEqual(self.task(text, reads={1: stale, 2: fresh}),
+                         (timedelta(minutes=20), 'review', '!2 draft with green checks'))
+
+
+class TestTasks(unittest.TestCase):
+    def test_a_wip_with_a_bad_header_is_a_question_mark_not_skipped(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
+        (root / 'wip').mkdir()
+        (root / 'wip' / 'wip-broken.md').write_text('# Broken\n\n## Work tracking\n\n- State: active\n',
+                                                    encoding='utf-8')
+        rows = team_downtime.tasks(root / 'work.txt', None, NOW)
+        self.assertEqual([row[:3] for row in rows], [(None, '?', 'broken')])
 
 
 class TestReport(unittest.TestCase):
@@ -72,10 +105,10 @@ class TestReport(unittest.TestCase):
                 (timedelta(hours=26), 'policy', 'c', 'Emily', '!3 running: Build'),
                 (timedelta(minutes=45), 'James', 'd', 'Penny', '!4 published')]
         self.assertEqual(team_downtime.report(rows), [
-            '  1d02h  policy   c (Emily): !3 running: Build',
-            '  0h45m  James    d (Penny): !4 published',
-            '  0h30m  James    a (Zoe): !1 published',
-            '      -  ?        b (Rin): unknown: could not read PR 2',
+            '  1d02h  policy    c (Emily): !3 running: Build',
+            '  0h45m  James     d (Penny): !4 published',
+            '  0h30m  James     a (Zoe): !1 published',
+            '      -  ?         b (Rin): unknown: could not read PR 2',
             'waiting: policy 1d02h, James 1h15m'])
 
 
