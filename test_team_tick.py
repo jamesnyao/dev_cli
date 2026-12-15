@@ -164,6 +164,34 @@ class TestFresh(unittest.TestCase):
         self.assertIn('could not record', team_tick.remember({'a': NOW.isoformat()}, self.path))
 
 
+class TestUserLines(unittest.TestCase):
+    LISTS = {Path('work.txt'): 'work'}
+
+    def test_each_open_user_thread_names_its_owner_and_a_failed_read_is_unknown(self):
+        pr = {'createdBy': {'id': 'user'}}
+
+        def thread(thread_id, content, status='active'):
+            return {'id': thread_id, 'status': status, 'comments': [
+                {'commentType': 'text', 'author': {'id': 'user'}, 'content': content}]}
+        reads = {1: (pr, [thread(7, 'Should this be\ninside network.bicep?'), thread(8, 'Code-review-bot: done'),
+                          thread(9, 'Old', status='fixed')]),
+                 2: OSError('timed out'), 3: None}
+        wips = [('a', {'Owner': 'Ann'}, '1 2'), ('b', {'Owner': 'Bea'}, '1 3'), ('c', None, 'unreadable: x')]
+
+        def read(dev, org, project, repo, pr_id):
+            if isinstance(reads[pr_id], Exception):
+                raise reads[pr_id]
+            return reads[pr_id]
+        with patch.object(team_tick.team_downtime, 'active_wips', return_value=wips), \
+                patch.object(team_tick.work_check, '_linked_prs',
+                             side_effect=lambda text: [('o', 'p', 'r', int(pr_id)) for pr_id in text.split()]), \
+                patch.object(team_tick.team_downtime, 'read_threads', side_effect=read) as reader:
+            found, failed, unknown = team_tick.user_lines(self.LISTS, None)
+        self.assertEqual(found, {'1:7': 'user: new thread 7 on !1 for Bea (b): Should this be inside network.bicep?'})
+        self.assertEqual((failed, unknown), ({2}, ['user: unknown: !2: timed out']))
+        self.assertEqual(reader.call_count, 3)
+
+
 class _Clock(datetime):
     moment = NOW
 
@@ -182,6 +210,7 @@ class TestMain(unittest.TestCase):
         self.enterContext(patch.object(team_tick.work_check, 'configured', return_value={}))
         self.enterContext(patch.object(team, 'members', return_value={'lima': {'name': 'Lima'}}))
         self.enterContext(patch.object(team_tick, 'hourly_line', return_value='hourly: downtime worst: a'))
+        self.user = self.enterContext(patch.object(team_tick, 'user_lines', return_value=({}, set(), [])))
         self.enterContext(patch.object(team_tick, 'datetime', _Clock))
         _Clock.moment = NOW.astimezone().replace(minute=50)
 
@@ -207,6 +236,27 @@ class TestMain(unittest.TestCase):
         self.assertEqual(self.run_tick('--new'), (1, 'check: lima: drift\n'))
         _Clock.moment += timedelta(minutes=5)
         self.assertEqual(self.run_tick('--new'), (1, 'hourly: downtime worst: a\n'))
+
+    def test_a_user_thread_flags_once_while_open_and_again_after_it_reopens(self):
+        thread = {'1:7': 'user: new thread 7 on !1 for Ann (x): Why here?'}
+        _Clock.moment = NOW.astimezone().replace(minute=10)
+        self.user.return_value = (thread, set(), [])
+        self.assertIn('user: new thread 7', self.run_tick()[1])
+        self.assertIn('user: new thread 7', self.run_tick('--new')[1])
+        _Clock.moment += timedelta(minutes=5)
+        self.assertEqual(self.run_tick('--new'), (0, ''))
+        self.user.return_value = ({}, {1}, ['user: unknown: !1: could not read PR 1'])
+        _Clock.moment += timedelta(minutes=5)
+        self.assertEqual(self.run_tick('--new')[1], 'user: unknown: !1: could not read PR 1\n')
+        self.user.return_value = (thread, set(), [])
+        _Clock.moment += timedelta(minutes=5)
+        self.assertEqual(self.run_tick('--new'), (0, ''))
+        self.user.return_value = ({}, set(), [])
+        _Clock.moment += timedelta(minutes=1)
+        self.run_tick('--new')
+        self.user.return_value = (thread, set(), [])
+        _Clock.moment += timedelta(minutes=1)
+        self.assertEqual(self.run_tick('--new'), (1, 'user: new thread 7 on !1 for Ann (x): Why here?\n'))
 
 
 if __name__ == '__main__':

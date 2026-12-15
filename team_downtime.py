@@ -61,15 +61,21 @@ def _policies(evaluations, states, started=None):
     return sorted(names)
 
 
+def user_threads(pr, threads):
+    """The open threads User opened. His account creates the team's PRs, so his comments are the creator's without
+    the teammate prefix."""
+    user = (pr.get('createdBy') or {}).get('id')
+    return [thread for thread in threads if thread.get('status') in ('active', 'pending')
+            and (texts := _texts(thread)) and (texts[0].get('author') or {}).get('id') == user
+            and not (texts[0].get('content') or '').lstrip().startswith(BOT_PREFIX)]
+
+
 def _user_needed(pr, threads):
-    """Why a published PR waits on User, else None. User's account creates the team's PRs, so his own comments are
-    the creator's without the teammate prefix."""
+    """Why a published PR waits on User, else None."""
     user = (pr.get('createdBy') or {}).get('id')
     if any(reviewer.get('id') == user and not reviewer.get('vote') for reviewer in pr.get('reviewers') or []):
         return 'published, his vote is requested'
-    opened = [str(thread['id']) for thread in threads if thread.get('status') in ('active', 'pending')
-              and (texts := _texts(thread)) and (texts[0].get('author') or {}).get('id') == user
-              and not (texts[0].get('content') or '').lstrip().startswith(BOT_PREFIX)]
+    opened = [str(thread['id']) for thread in user_threads(pr, threads)]
     return f"published, his thread {', '.join(opened)} is open" if opened else None
 
 
@@ -94,20 +100,32 @@ def waits_on(pr, threads, evaluations, owner):
     return 'review', 'draft with green checks'
 
 
-def read_pr(dev, org, project, repo, pr_id):
-    """(pr, iterations, threads, policy evaluations) for an active PR, None for a closed one; raises when unreadable."""
+def read_threads(dev, org, project, repo, pr_id):
+    """(pr, threads) for an active PR, None for a closed one; raises when unreadable."""
     parts = [urllib.parse.quote(urllib.parse.unquote(part), safe='') for part in (org, project, repo)]
     pr = dev._fetch_pr(*parts, pr_id)  # pylint: disable=protected-access
     if not isinstance(pr, dict) or pr.get('pullRequestId') != pr_id:
         raise ValueError(f'could not read PR {pr_id}')
     if pr.get('status') != 'active':
         return None
+    threads = dev._fetch_pr_threads(*parts, pr_id)  # pylint: disable=protected-access
+    if threads is None:
+        raise ValueError(f'could not read PR {pr_id} threads')
+    return pr, threads
+
+
+def read_pr(dev, org, project, repo, pr_id):
+    """(pr, iterations, threads, policy evaluations) for an active PR, None for a closed one; raises when unreadable."""
+    read = read_threads(dev, org, project, repo, pr_id)
+    if read is None:
+        return None
+    pr, threads = read
+    parts = [urllib.parse.quote(urllib.parse.unquote(part), safe='') for part in (org, project, repo)]
     url = (f'https://dev.azure.com/{parts[0]}/{parts[1]}/_apis/git/repositories/{parts[2]}/pullrequests/{pr_id}'
            f'/iterations?api-version={dev.ADO_API_VERSION}')
     iterations = dev._ado_get_json(url)  # pylint: disable=protected-access
-    threads = dev._fetch_pr_threads(*parts, pr_id)  # pylint: disable=protected-access
-    if not isinstance(iterations, dict) or not isinstance(iterations.get('value'), list) or threads is None:
-        raise ValueError(f'could not read PR {pr_id} iterations or threads')
+    if not isinstance(iterations, dict) or not isinstance(iterations.get('value'), list):
+        raise ValueError(f'could not read PR {pr_id} iterations')
     project_id = pr['repository']['project']['id']
     evaluations = dev._fetch_pr_policy_evaluations(parts[0], project_id, pr_id)  # pylint: disable=protected-access
     exclude = dev._pr_policy_exclusions()  # pylint: disable=protected-access
@@ -139,10 +157,9 @@ def _task(text, header, dev, now):
     return now - last_progress(pr, iterations, threads), waits, f'!{pr_id} {reason}'
 
 
-def tasks(work_path, dev, now):
-    """(idle, waits on, entry id, owner, reason) per active WIP beside `work_path`; a WIP it cannot read or whose
-    tracking header is invalid is a `?` row, never skipped."""
-    rows = []
+def active_wips(work_path):
+    """(entry, header, text) per WIP beside `work_path` in State active, waiting, or review; for a WIP it cannot read
+    or whose tracking header is invalid, header is None and text says why."""
     for path in sorted((Path(work_path).parent / 'wip').glob('wip-*.md')):
         if '-review-' in path.name:
             continue
@@ -151,11 +168,22 @@ def tasks(work_path, dev, now):
             text = path.read_text(encoding='utf-8-sig')
             header = work_check._tracking_header(text)  # pylint: disable=protected-access
         except (OSError, UnicodeDecodeError, ValueError) as error:
-            rows.append((None, '?', entry, '?', f'unreadable: {error}'))
+            yield entry, None, f'unreadable: {error}'
             continue
         if header and header['State'] in ('active', 'waiting', 'review'):
-            idle, waits, reason = _task(text, header, dev, now)
-            rows.append((idle, waits, entry, header['Owner'], reason))
+            yield entry, header, text
+
+
+def tasks(work_path, dev, now):
+    """(idle, waits on, entry id, owner, reason) per active WIP beside `work_path`; a WIP it cannot read or whose
+    tracking header is invalid is a `?` row, never skipped."""
+    rows = []
+    for entry, header, text in active_wips(work_path):
+        if header is None:
+            rows.append((None, '?', entry, '?', text))
+            continue
+        idle, waits, reason = _task(text, header, dev, now)
+        rows.append((idle, waits, entry, header['Owner'], reason))
     return rows
 
 
