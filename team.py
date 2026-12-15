@@ -339,9 +339,19 @@ def set_session(path, member, session, github, canonical=None, reply=None):  # p
     spec = config.get('ai', {}).get('team', {}).get(member)
     if spec is None:
         raise ValueError(f'Unknown team member {member} in {path}.')
-    if reply and not probe(github, session, reply, session_root()):
-        raise ValueError(f'Chat {session} did not answer the probe in session {reply}; the roster is unchanged.')
     previous = spec.get('session')
+    if previous and previous != session and (routes := app_bridge.routes_naming(previous)):
+        raise ValueError(f"Stored prompts still send to {previous}: {', '.join(routes)}. Point them at {session} "
+                         'first, then pin her.')
+    if reply:
+        if reply == os.environ.get('COPILOT_AGENT_SESSION_ID'):
+            raise ValueError('The probe reply goes to another session; yours only reads it at your next turn.')
+        activity = (app_bridge.session_status(github, reply).get('activity') or {}).get('status')
+        if activity != 'idle':
+            raise ValueError(f'Probe session {reply} is {activity or "unknown"}; pick an idle one, since a message '
+                             'reaches a busy session only at its next turn.')
+        if not probe(github, session, reply, session_root()):
+            raise ValueError(f'Chat {session} did not answer the probe in session {reply}; the roster is unchanged.')
     spec.update(location='cloud', session=session)
     Path(path).write_text(json.dumps(config, indent=2, ensure_ascii=False) + '\n', encoding='utf-8', newline='\n')
     replaced = f'; it replaces {previous}, which `ai team check --archive-stale` retires once this publishes' \
@@ -622,7 +632,8 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
     pinning.add_argument('member', help="The member's roster ID")
     pinning.add_argument('session', help='Her app chat ID, from `github session list`')
     pinning.add_argument('--config', required=True, help="A worktree's dev_config.json to edit (not the installed one)")
-    pinning.add_argument('--probe', metavar='SESSION', help='Pin only after the chat answers a probe in this session')
+    pinning.add_argument('--probe', metavar='SESSION', help='Pin only after the chat answers a probe in this idle '
+                                                            'session (not your own)')
     starting.add_argument('--send', metavar='CHAT', help='Send it to this app chat instead of printing it')
     watching = actions.add_parser('watchdog', help='Install, remove, or show the scheduled `check --repair` run')
     watching.add_argument('task', choices=['install', 'uninstall', 'status'])

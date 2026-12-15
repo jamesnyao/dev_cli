@@ -250,9 +250,10 @@ session mode her app session must keep, and optional `"location": "cloud"` (defa
 `local`) means her app chat runs on a cloud host, reachable while this computer is
 off, so it needs no remote control. A cloud host can't load the agent files on this
 computer, so a cloud member's chat runs no custom agent: `"session"` names it by ID
-(`ai team set-session` writes both; it refuses an archived chat, names the chat it
-replaces for `check --archive-stale` to retire, and with `--probe <session>` pins
-only after the chat sends a nonce back to that session), `ai team kickoff` prints her agent file's body
+(`ai team set-session` writes both; it refuses an archived chat, refuses while a
+stored automation or workflow prompt still names the chat it replaces, names that
+chat for `check --archive-stale` to retire, and with `--probe <session>` pins only
+after the chat sends a nonce back to that idle session, never your own), `ai team kickoff` prints her agent file's body
 followed by her roster kickoff, with each `{session:<member>}` replaced by that
 member's live session ID, for her chat's first message, and check skips her agent
 and context tier:

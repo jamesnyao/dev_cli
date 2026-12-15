@@ -1,6 +1,7 @@
 """Message GitHub Copilot app sessions by name through the app's own `github` command."""
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -56,6 +57,39 @@ def _schedule(row):
     return text + (' paused' if row['paused_at'] else '')
 
 
+@contextmanager
+def _snapshot(database):
+    """A read-only connection to a copy of the app's database (with its WAL files); the app owns the original."""
+    with tempfile.TemporaryDirectory() as folder:
+        for suffix in ('', '-wal', '-shm'):
+            if database.with_name(database.name + suffix).is_file():
+                shutil.copyfile(database.with_name(database.name + suffix), Path(folder) / f'data.db{suffix}')
+        connection = sqlite3.connect(Path(folder) / 'data.db')
+        try:
+            connection.row_factory = sqlite3.Row
+            yield connection
+        except sqlite3.Error as error:
+            # The app's schema is private, and a copy taken mid-write can be torn; the next run reads it again.
+            raise ValueError(f"Could not read app settings from {database}: {error}") from error
+        finally:
+            connection.close()
+
+
+def routes_naming(session, database=None):
+    """Every stored prompt that names `session`: session automations, as `automation of <session ID>`, and enabled
+    workflows, as `workflow <name>`."""
+    database = Path(database or Path.home() / '.copilot' / 'data.db')
+    if not database.is_file():
+        return []
+    pattern = f'%{session}%'
+    with _snapshot(database) as connection:
+        found = [f"automation of {row['session_id']}" for row in connection.execute(
+            'SELECT session_id FROM session_automations WHERE prompt LIKE ?', [pattern])]
+        found += [f"workflow {row['name']}" for row in connection.execute(
+            'SELECT name FROM workflows WHERE enabled AND prompt LIKE ?', [pattern])]
+    return found
+
+
 def settings(sessions, database=None):
     """Read the app's per-session settings the `github` command does not print, from a copy of its database.
 
@@ -66,26 +100,15 @@ def settings(sessions, database=None):
     database = Path(database or Path.home() / '.copilot' / 'data.db')
     if not database.is_file() or not sessions:
         return {}
-    with tempfile.TemporaryDirectory() as folder:
-        for suffix in ('', '-wal', '-shm'):
-            if database.with_name(database.name + suffix).is_file():
-                shutil.copyfile(database.with_name(database.name + suffix), Path(folder) / f'data.db{suffix}')
-        connection = sqlite3.connect(Path(folder) / 'data.db')
-        try:
-            connection.row_factory = sqlite3.Row
-            marks = ','.join('?' * len(sessions))
-            found = {row['id']: {**dict(row), 'schedules': []} for row in connection.execute(
-                'SELECT id, agent, model, reasoning_effort, context_tier, mode, auto_approve, remote_control_enabled, '
-                'interruption_reason, execution_location '
-                f'FROM sessions WHERE id IN ({marks})', list(sessions))}
-            for row in connection.execute(f'SELECT * FROM session_automations WHERE session_id IN ({marks}) '
-                                          'ORDER BY session_id, updated_at', list(sessions)):
-                found[row['session_id']]['schedules'].append(_schedule(row))
-        except sqlite3.Error as error:
-            # The app's schema is private, and a copy taken mid-write can be torn; the next run reads it again.
-            raise ValueError(f"Could not read app settings from {database}: {error}") from error
-        finally:
-            connection.close()
+    with _snapshot(database) as connection:
+        marks = ','.join('?' * len(sessions))
+        found = {row['id']: {**dict(row), 'schedules': []} for row in connection.execute(
+            'SELECT id, agent, model, reasoning_effort, context_tier, mode, auto_approve, remote_control_enabled, '
+            'interruption_reason, execution_location '
+            f'FROM sessions WHERE id IN ({marks})', list(sessions))}
+        for row in connection.execute(f'SELECT * FROM session_automations WHERE session_id IN ({marks}) '
+                                      'ORDER BY session_id, updated_at', list(sessions)):
+            found[row['session_id']]['schedules'].append(_schedule(row))
     for entry in found.values():
         del entry['id']
     return found

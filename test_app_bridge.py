@@ -143,6 +143,17 @@ class TestAppBridge(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Could not read app settings'):
             app_bridge.settings(['s1'], database.with_name('torn.db'))
 
+    def test_routes_naming_finds_automation_and_enabled_workflow_prompts(self):
+        database = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'data.db'
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.executescript(
+                'CREATE TABLE session_automations (session_id, prompt);'
+                'CREATE TABLE workflows (name, prompt, enabled);'
+                "INSERT INTO session_automations VALUES ('lima', 'message Cloud at chat-old'), ('victor', 'tick');"
+                "INSERT INTO workflows VALUES ('nightly', 'ping chat-old', 1), ('retired', 'ping chat-old', 0);")
+        self.assertEqual(app_bridge.routes_naming('chat-old', database), ['automation of lima', 'workflow nightly'])
+        self.assertEqual(app_bridge.routes_naming('chat-new', database), [])
+
 
 if __name__ == '__main__':
     unittest.main()
