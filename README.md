@@ -638,6 +638,11 @@ unavailable or malformed response returns nonzero. Branch chains and description
 links are not treated as proof of native membership. See the bundled
 [`stacked-prs` skill](skills/stacked-prs/SKILL.md) for the complete workflow.
 
+`comments --post "<text>"` opens a new thread (`--file`/`--line` anchor it), and
+`comments --reply <threadId> "<text>"` answers one; `--resolve` marks the thread
+fixed. Comment text or posting options without `--post` or `--reply` are an error,
+so a stray argument never posts. Posted comments carry a `Code-review-bot:` prefix.
+
 `comments --hash` prints only `threadId/commentId sha256` rows for live comments
 in unresolved threads, sorted by those IDs. Each hash covers canonical JSON for
 the full comment plus parent thread metadata (excluding its comments array).

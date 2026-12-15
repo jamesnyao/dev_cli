@@ -4842,6 +4842,22 @@ class TestPrCommentPosting(unittest.TestCase):
         self.assertTrue(out.startswith('Code-review-bot:'))
         self.assertIn('hello world', out)
 
+    @patch('dev._post_pr_thread_reply')
+    @patch('dev._post_pr_thread_new')
+    @patch('dev._resolve_pr_context')
+    def test_text_posts_only_with_an_explicit_post_or_reply(self, ctx, new, reply):
+        for label, options, expected in (
+                ('stray id', {'message': ['17892846']}, 'Nothing posted'),
+                ('anchored text', {'message': ['x'], 'file': 'a.cs'}, 'Nothing posted'),
+                ('post and reply', {'message': ['x'], 'post': True, 'reply': 7}, 'existing one'),
+                ('empty post', {'post': True}, 'needs comment text')):
+            with self.subTest(case=label), patch('sys.stderr', new_callable=StringIO) as errors:
+                self.assertEqual(dev.cmd_pr_comments(self._make_args(**options)), 1)
+                self.assertIn(expected, errors.getvalue())
+        ctx.assert_not_called()
+        new.assert_not_called()
+        reply.assert_not_called()
+
     def test_apply_bot_prefix_not_duplicated(self):
         already = 'Code-review-bot:\nalready stamped'
         self.assertEqual(dev._apply_bot_prefix(already), already)
@@ -4857,7 +4873,7 @@ class TestPrCommentPosting(unittest.TestCase):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'feat', 42, 'az', None)
         buf = StringIO()
         with patch('sys.stdout', buf):
-            rc = dev.cmd_pr_comments(self._make_args(message=['Code-review-bot:', 'noted']))
+            rc = dev.cmd_pr_comments(self._make_args(message=['Code-review-bot:', 'noted'], post=True))
         self.assertEqual(rc, 0)
         content = mock_new.call_args[0][4]
         self.assertEqual(content.count('Code-review-bot:'), 1)
@@ -4868,7 +4884,7 @@ class TestPrCommentPosting(unittest.TestCase):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'feat', 42, 'az', None)
         buf = StringIO()
         with patch('sys.stdout', buf):
-            rc = dev.cmd_pr_comments(self._make_args(message=['some', 'feedback']))
+            rc = dev.cmd_pr_comments(self._make_args(message=['some', 'feedback'], post=True))
         self.assertEqual(rc, 0)
         content = mock_new.call_args[0][4]
         self.assertTrue(content.startswith('Code-review-bot:'))
@@ -4893,7 +4909,7 @@ class TestPrCommentPosting(unittest.TestCase):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'feat', 42, 'az', None)
         buf = StringIO()
         with patch('sys.stdout', buf):
-            rc = dev.cmd_pr_comments(self._make_args(message=['bug here'], file='src/a.cs', line=10))
+            rc = dev.cmd_pr_comments(self._make_args(message=['bug here'], file='src/a.cs', line=10, post=True))
         self.assertEqual(rc, 0)
         self.assertEqual(mock_new.call_args[0][5], 'src/a.cs')
         self.assertEqual(mock_new.call_args[0][6], 10)
@@ -4942,7 +4958,7 @@ class TestPrCommentPosting(unittest.TestCase):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'feat', 42, 'az', None)
         buf = StringIO()
         with patch('sys.stdout', buf):
-            rc = dev.cmd_pr_comments(self._make_args(message=['summary'], resolve=True))
+            rc = dev.cmd_pr_comments(self._make_args(message=['summary'], resolve=True, post=True))
         self.assertEqual(rc, 0)
         mock_new.assert_called_once()
         self.assertEqual(mock_status.call_args[0][4], 812)

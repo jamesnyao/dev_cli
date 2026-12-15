@@ -4225,11 +4225,12 @@ def cmd_pr_comments(args):
     ``--json`` prints the listed threads (honoring ``--active``) with thread id,
     status, file anchor, and comments carrying the same hash as ``--hash``.
 
-    With a message, posts a comment. Every posted comment is stamped with the
-    ``Code-review-bot:`` prefix. Use ``--reply <threadId>`` to reply to an
-    existing thread (``--parent`` selects the in-thread parent comment, default
-    1), or ``--file``/``--line`` to open a new file-anchored thread. With neither,
-    a new PR-level thread is created.
+    With ``--post`` and text, opens a new thread; with ``--reply <threadId>``,
+    answers one. Text or posting options without either are an error, so a stray
+    argument never posts. Every posted comment is stamped with the
+    ``Code-review-bot:`` prefix. ``--parent`` selects the in-thread parent comment
+    for a reply (default 1), and ``--file``/``--line`` anchor a new thread to a file.
+    Without them, a new PR-level thread is created.
 
     Use ``--resolve`` to mark the thread ``fixed`` after posting: with
     ``--reply`` it resolves the replied-to thread (a message is optional), and
@@ -4239,11 +4240,22 @@ def cmd_pr_comments(args):
     as_json = getattr(args, 'json', False)
     history = getattr(args, 'history', False)
     last = getattr(args, 'last', None)
+    post = getattr(args, 'post', False)
     message = '\n'.join(getattr(args, 'message', None) or []).strip()
-    posting = (message or any(getattr(args, flag, None) for flag in ('reply', 'resolve', 'file', 'line'))
+    posting = (message or post or any(getattr(args, flag, None) for flag in ('reply', 'resolve', 'file', 'line'))
                or getattr(args, 'parent', 1) != 1)
     if (hash_only or as_json or history) and posting:
         emit_error("--hash, --json and --history cannot be combined with comment posting options")
+        return 1
+    # Posting is explicit so a stray argument can never become a PR comment.
+    if posting and not (post or getattr(args, 'reply', None)):
+        emit_error("Nothing posted: use --post to open a new thread or --reply THREAD_ID to answer one")
+        return 1
+    if post and getattr(args, 'reply', None):
+        emit_error("--post opens a new thread; --reply answers an existing one")
+        return 1
+    if post and not message:
+        emit_error("--post needs comment text")
         return 1
     if hash_only and as_json:
         emit_error("--hash and --json are separate read modes")
@@ -4271,7 +4283,7 @@ def cmd_pr_comments(args):
             return 1
         return 0
 
-    if message or getattr(args, 'resolve', False):
+    if posting:
         return _post_pr_comment(org, project, repo, pr_id, args, message)
 
     threads = _fetch_pr_threads(org, project, repo, pr_id)
@@ -4490,7 +4502,9 @@ def main():
                            help='Extra args for git diff (use -- before flags)')
 
     pr_comments_p = pr_sub.add_parser('comments', help='List or post PR comment threads (human and bot)')
-    pr_comments_p.add_argument('message', nargs='*', help='Comment text to post; omit to list threads')
+    pr_comments_p.add_argument('message', nargs='*',
+                               help='Comment text; needs --post (new thread) or --reply (answer); omit to list')
+    pr_comments_p.add_argument('--post', action='store_true', help='Open a new thread with the comment text')
     pr_comments_p.add_argument('--repo', '-r', help='Path to git repository (default: current directory)')
     pr_comments_p.add_argument('--branch', '-b', help='Source branch (default: current branch)')
     pr_comments_p.add_argument('--id', type=int, help='PR ID (alternative to --repo/--branch)')
