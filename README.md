@@ -817,7 +817,7 @@ line, and the exit status is 1 when there are any:
 | `HEADER`, `VIEW` | WIP tracking fields are valid and the active work.txt view matches them |
 | `IMPACT`, `CLOSEOUT` | Done lines name Impact; live checks flag overdue closeout or failed PR verification |
 | `ORPHAN` | With `--orphans`, a `work` WIP has no list entry |
-| `COVERAGE` | A `work` WIP that says it was handed to someone for the final look ("Handed to <name> for her final look") has every check cell in its `## Review coverage` (or `###`) table start with `Pass` or `N/A` |
+| `COVERAGE` | A `work` WIP that says it was handed to someone for the final look ("Handed to <name> for her final look") has every check cell start with `Pass` or `N/A` in the coverage table of the section holding that line (a `##` or `###` heading ending in "review coverage", such as `### PR 123 review coverage`), or in its only coverage table |
 
 ## Remote repository files
 

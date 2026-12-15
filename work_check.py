@@ -23,7 +23,7 @@ LONG_NUMBER = re.compile(r'(?<![\w.-])\d{7,}(?![\w.-])')
 PRIORITY = re.compile(r'^\((\d+)\) (.+)$')
 OWNER_FIELD = re.compile(r' - owner: \S')
 WORK_OWNER = re.compile(r' - owner: (\S+)')
-COVERAGE_HEADING = re.compile(r'^#{2,3} Review coverage\s*$', re.MULTILINE)
+COVERAGE_HEADING = re.compile(r'^#{2,3} (?:.*\S )?review coverage\b.*$', re.MULTILINE | re.IGNORECASE)
 HANDED_OFF = re.compile(r'\bhanded to \w+ for (?:\w+ )?final look', re.IGNORECASE)
 LEDGER_ENTRY = re.compile(r'^- (.+?) - id: (\S+)(?: - owner: (\S.*))?$')
 TRACKING_HEADING = 'Work tracking'
@@ -146,21 +146,43 @@ def check_ledger(report, path):
     _check_ids(report, path, entries, None)
 
 
-def _unreviewed_coverage(text):
-    """Whether the WIP's Review coverage table is missing, has no rows, has a row narrower or wider than its header,
-    or has a check cell (any column after the box) that does not start with Pass or N/A."""
-    heading = COVERAGE_HEADING.search(text)
-    rows = []
-    for line in text[heading.end():].splitlines() if heading else []:
-        if line.startswith('#'):
-            break
-        if line.startswith('|'):
-            rows.append([cell.strip().lstrip('*_` ').casefold() for cell in line.strip().strip('|').split('|')])
+def _coverage_sections(text):
+    """(start, end) of each Review coverage section, from its heading to the next heading."""
+    sections = []
+    for heading in COVERAGE_HEADING.finditer(text):
+        following = re.search(r'^#', text[heading.end():], re.MULTILINE)
+        sections.append((heading.start(), heading.end() + following.start() if following else len(text)))
+    return sections
+
+
+def _unreviewed_coverage(section):
+    """Whether a Review coverage section's table is missing, has no rows, has a row narrower or wider than its
+    header, or has a check cell (any column after the box) that does not start with Pass or N/A."""
+    rows = [[cell.strip().lstrip('*_` ').casefold() for cell in line.strip().strip('|').split('|')]
+            for line in section.splitlines() if line.startswith('|')]
     body = [cells for cells in rows[1:] if not all(set(cell) <= set('-: ') for cell in cells)]
     if not body:
         return True
     return any(len(cells) != len(rows[0]) or any(not cell.startswith(('pass', 'n/a')) for cell in cells[1:])
                for cells in body)
+
+
+def _check_coverage(report, path, text):
+    """At final-look handoff, the coverage table in the handoff's own section (or the WIP's only one) must pass."""
+    sections = _coverage_sections(text)
+    for handoff in HANDED_OFF.finditer(text):
+        owning = [section for section in sections if section[0] <= handoff.start() < section[1]]
+        if not owning and len(sections) == 1:
+            owning = sections
+        if not owning and len(sections) > 1:
+            report.add(path, 0, 'COVERAGE', 'handed off for the final look outside any PR\'s review coverage '
+                                            'section; put the handoff line in its coverage section')
+        elif not owning or _unreviewed_coverage(text[slice(*owning[0])]):
+            report.add(path, 0, 'COVERAGE', 'handed off for the final look, but Review coverage is missing, '
+                                            'short a cell, or not all Pass or N/A')
+        else:
+            continue
+        return
 
 
 def _wip_sections(text):
@@ -334,10 +356,7 @@ def check_wip(report, path, text=None):
     """
     if text is None:
         text = path.read_text(encoding='utf-8-sig')
-    if HANDED_OFF.search(text) and _unreviewed_coverage(text):
-        report.add(path, 0, 'COVERAGE',
-                   'handed off for the final look, but Review coverage is missing, short a cell, '
-                   'or not all Pass or N/A')
+    _check_coverage(report, path, text)
     sections = _wip_sections(text)
     if sections and sections[0].partition('\n')[0].strip() == TRACKING_HEADING:
         sections = sections[1:]
