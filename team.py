@@ -354,13 +354,13 @@ def _archivable(row, workspace):
 
 def survey(team, rows, github, agents=(), rows_by_file=None):
     """What `check` reports, as data: `note` (a problem with the app's settings, or None), each member's `row` (her
-    live session with its stored settings and status, or None), `activity`, and `drift` lines, and the `extras` (other members'
-    stale duplicates, marked `stale`, and sessions no member owns)."""
+    live session with its stored settings and status, or None), `activity`, and `drift` lines, and the `extras`
+    (other members' stale duplicates, marked `stale`, and sessions no member owns)."""
     stored = app_bridge.settings([row['id'] for row in rows])
     for row in rows:
         row.update(stored.get(row['id'], {}), status=app_bridge.session_status(github, row['id']))
     owned = {member: [] for member in team}
-    extras, members = [], {}
+    extras, found = [], {}
     for row in rows:
         owner = _owner(row, team)
         (owned[owner] if owner else extras).append(row)
@@ -370,14 +370,15 @@ def survey(team, rows, github, agents=(), rows_by_file=None):
         mine = sorted(owned[member], key=lambda row: (_activity(row) in ('busy', 'waiting'), _scheduled(row),
                                                       row.get('created_at', '')))
         if not mine:
-            members[member] = {'row': None, 'activity': None, 'drift': []}
+            found[member] = {'row': None, 'activity': None, 'drift': []}
             continue
         row = mine[-1]
-        members[member] = {'row': row, 'activity': _activity(row), 'drift': _drift(member, spec, row) + _name_drift(spec, row['id'])
-                           + _profile_drift(member, agents) + _table_drift(member, spec, rows_by_file or {})}
+        drift = (_drift(member, spec, row) + _name_drift(spec, row['id']) + _profile_drift(member, agents)
+                 + _table_drift(member, spec, rows_by_file or {}))
+        found[member] = {'row': row, 'activity': _activity(row), 'drift': drift}
         extras += [{**entry, 'stale': member} for entry in mine[:-1]]
     note = 'app settings unavailable; data.db was not found' if rows and not stored else None
-    return {'note': note, 'members': members, 'extras': extras}
+    return {'note': note, 'members': found, 'extras': extras}
 
 
 def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=False, escalate=None):
