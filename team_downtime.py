@@ -3,8 +3,9 @@
 A task is a WIP in State active, waiting, or review, with the ADO PRs its "Work items and PRs" section links; it moved
 when any of them moved, so its newest PR decides. A PR's progress is a push or a comment (`last_progress`). A PR waits
 on, in order: `policy` while a blocking build that was queued, or a status check, is pending; its owner while a human
-thread has no reply, a blocking build was never queued, or a blocking check failed; `User` while it is published;
-`review` while it is a draft with green checks. The header's `Waiting on` field takes precedence, and an
+thread has no reply, a blocking build was never queued, or a blocking check failed; once it is published, `User`
+while a thread he opened is open or his vote is requested, else `reviewers` (code owners); `review` while it is a
+draft with green checks. The header's `Waiting on` field takes precedence, and an
 `upstream (<event>)` wait counts as `external`. It only reads; a WIP or PR it cannot read, or a WIP with no PR
 section, is unknown (`?`), never idle or all clear.
 """
@@ -18,6 +19,7 @@ import work_check
 MACHINE = ('Build', 'Status')
 RUNNING = ('queued', 'running')
 FAILED = ('rejected', 'broken')
+BOT_PREFIX = 'Code-review-bot:'  # dev.BOT_COMMENT_PREFIX: a teammate's comment posted under User's account
 
 
 def _time(stamp):
@@ -59,6 +61,18 @@ def _policies(evaluations, states, started=None):
     return sorted(names)
 
 
+def _user_needed(pr, threads):
+    """Why a published PR waits on User, else None. User's account creates the team's PRs, so his own comments are
+    the creator's without the teammate prefix."""
+    user = (pr.get('createdBy') or {}).get('id')
+    if any(reviewer.get('id') == user and not reviewer.get('vote') for reviewer in pr.get('reviewers') or []):
+        return 'published, his vote is requested'
+    opened = [str(thread['id']) for thread in threads if thread.get('status') in ('active', 'pending')
+              and (texts := _texts(thread)) and (texts[0].get('author') or {}).get('id') == user
+              and not (texts[0].get('content') or '').lstrip().startswith(BOT_PREFIX)]
+    return f"published, his thread {', '.join(opened)} is open" if opened else None
+
+
 def waits_on(pr, threads, evaluations, owner):
     """(what an active PR waits on, why)."""
     running, failed = _policies(evaluations, RUNNING, started=True), _policies(evaluations, FAILED)
@@ -75,7 +89,8 @@ def waits_on(pr, threads, evaluations, owner):
     if failed:
         return owner, f"failed: {', '.join(failed)}"
     if not pr.get('isDraft'):
-        return 'User', 'published, awaiting his review'
+        reason = _user_needed(pr, threads)
+        return ('User', reason) if reason else ('reviewers', 'published, awaiting code-owner reviewers')
     return 'review', 'draft with green checks'
 
 

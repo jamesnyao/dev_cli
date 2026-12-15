@@ -1,12 +1,11 @@
 """`ai team tick`: the deterministic part of the team's 5-minute check. It reads the team's state and prints one line
 per item that needs action, so nothing is printed when all is well. With `--new`, for the scheduled caller, it holds
-back a line it printed within the last hour, so an unchanged item wakes no one again until it is an hour old; its one
+back a line it printed within the last hour, so an unchanged item wakes no one again until it is an hour old, and it
+always prints one `hourly:` line on its first run in each clock hour, so its caller wakes at least hourly; its one
 write is that hold record."""
 
 import argparse
-from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
-import io
 import json
 from pathlib import Path
 import re
@@ -14,12 +13,14 @@ import subprocess
 
 import app_bridge
 import team
+import team_downtime
 import team_watchdog
 import work_check
 
 ASKS = "## User's asks"
 REPEAT = timedelta(hours=1)
 STALL = timedelta(hours=1)
+HOURLY = 'hourly'
 DURATION = re.compile(r'\b\d+[mh]\b')
 OPEN_ASK = re.compile(r'- \[open\] (\w+): (.+)')
 
@@ -78,8 +79,7 @@ def presence(member, row, channels, root, now, idle):
 
 def tick(members, options, agents, lists, github, now):  # pylint: disable=too-many-arguments
     """Return the action lines: team check problems, work check findings, idle members with no job, idle owners whose
-    jobs have stalled, open User asks whose owner is idle, presence, and the team's stats line on the first tick of
-    each hour."""
+    jobs have stalled, open User asks whose owner is idle, and presence."""
     try:
         found = team.survey(members, app_bridge.list_sessions(github), github, agents)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
@@ -104,12 +104,35 @@ def tick(members, options, agents, lists, github, now):  # pylint: disable=too-m
         channels = [rows[name]['id'] for name in options.get('via', []) if rows.get(name)]
         lines.append(presence(options['presence'], row, channels, team.session_root(), now,
                               timedelta(minutes=options.get('idleMinutes', 30))))
-    if now.astimezone().minute < 5:
-        out = io.StringIO()
-        with redirect_stdout(out):
-            team.stats(members, team.session_root(), now=now)
-        lines += [f"stats: {line}" for line in out.getvalue().splitlines() if line.startswith('team ')]
     return [line for line in lines if line]
+
+
+def hourly_line(lists, dev, now):
+    """The `hourly:` line: the three tasks `ai team downtime` finds idle longest, or why it could not measure them."""
+    paths = [path for path, kind in lists.items() if kind == 'work']
+    if not paths:
+        return 'hourly: downtime unknown: no work list'
+    try:
+        rows = team_downtime.tasks(paths[0], dev, now)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return f'hourly: downtime unknown: {error}'
+    worst = [' '.join(line.split()) for line in team_downtime.report([row for row in rows if row[0] is not None])
+             if not line.startswith('waiting:')][:3]
+    unknown = sum(row[1] == '?' for row in rows)
+    tail = [f'{unknown} unknown'] if unknown else []
+    return 'hourly: downtime worst: ' + '; '.join((worst or ['no idle task']) + tail)
+
+
+def _hour(moment):
+    return moment.astimezone().replace(minute=0, second=0, microsecond=0)
+
+
+def _last_hourly(path):
+    """When the scheduled tick last printed its hourly line, None when the record has none or can't be read."""
+    try:
+        return datetime.fromisoformat(json.loads(path.read_text(encoding='utf-8'))[HOURLY])
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
 
 
 def fresh(lines, now, path):
@@ -136,11 +159,13 @@ def remember(record, path):
     return None
 
 
-def main(roster, options, agents, work_lists, expand, arguments=()):  # pylint: disable=too-many-arguments
-    """Run `ai team tick` from the `ai.team` roster and `ai.teamTick` options; exit 1 when it printed anything."""
+def main(roster, options, agents, work_lists, expand, arguments=(), dev=None):  # pylint: disable=too-many-arguments
+    """Run `ai team tick` from the `ai.team` roster and `ai.teamTick` options; exit 1 when it printed anything. `dev`
+    reads the PRs behind the scheduled run's hourly downtime line."""
     parser = argparse.ArgumentParser(prog='ai team tick', description='One line per team item that needs action.')
-    parser.add_argument('--new', action='store_true', help='Hold back lines printed within the last hour, and '
-                                                            'record what it prints (for the scheduled check)')
+    parser.add_argument('--new', action='store_true', help='Hold back lines printed within the last hour, print '
+                                                            'the hourly line once per clock hour, and record what it '
+                                                            'prints (for the scheduled check)')
     args = parser.parse_args(list(arguments))
     members = team.members(roster, agents, list(team.roster(roster)))
     if not (isinstance(options, dict) and set(options) <= {'state', 'presence', 'via', 'idleMinutes'}
@@ -150,11 +175,17 @@ def main(roster, options, agents, work_lists, expand, arguments=()):  # pylint: 
         raise ValueError('ai.teamTick must be {"state": path, "presence": member, "via": [members], '
                          '"idleMinutes": minutes}.')
     now = datetime.now(timezone.utc)
-    lines = tick(members, {**options, 'state': expand(options['state'])}, agents,
-                 work_check.configured(work_lists or {}, expand), app_bridge.github_command(), now)
+    lists = work_check.configured(work_lists or {}, expand)
+    lines = tick(members, {**options, 'state': expand(options['state'])}, agents, lists,
+                 app_bridge.github_command(), now)
     record, path = None, team_watchdog.state_dir() / 'tick.json'
     if args.new:
+        last = _last_hourly(path)
         lines, record = fresh(lines, now, path)
+        if last is None or _hour(last) != _hour(now):
+            lines.append(hourly_line(lists, dev, now))
+            last = now
+        record[HOURLY] = last.isoformat()
     for line in lines:
         print(line)
     failed = record is not None and remember(record, path)

@@ -551,7 +551,7 @@ def run_chat(config, arguments, workspace, dev):
             import team_tick  # pylint: disable=import-outside-toplevel
             return team_tick.main(config.get('ai', {}).get('team', {}), config.get('ai', {}).get('teamTick'),
                                   _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
-                                  config.get('workLists'), dev.expand_config_path, arguments[2:])
+                                  config.get('workLists'), dev.expand_config_path, arguments[2:], dev)
         if arguments[:1] == ['team']:
             return team.main(config.get('ai', {}).get('team', {}), list(arguments[1:]), workspace,
                              _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),

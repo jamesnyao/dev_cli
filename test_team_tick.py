@@ -109,11 +109,28 @@ class TestTick(unittest.TestCase):
                          'presence: User idle 31m: set lima to autopilot')
         self.assertIsNone(team_tick.presence('lima', row, ['cloud'], self.root, NOW - timedelta(minutes=2), idle))
 
-    def test_the_team_stats_line_comes_only_on_the_first_tick_of_an_hour(self):
-        top = NOW.astimezone().replace(minute=2)
-        with patch.object(team, 'stats', side_effect=lambda *args, **kwargs: print('Team stats\nteam     busy 1h')):
-            self.assertIn('stats: team     busy 1h', self.tick(top))
-            self.assertFalse([line for line in self.tick(top.replace(minute=7)) if line.startswith('stats')])
+
+class TestHourlyLine(unittest.TestCase):
+    LISTS = {Path('work.txt'): 'work'}
+
+    def line(self, rows=None, error=None):
+        with patch.object(team_tick.team_downtime, 'tasks', return_value=rows, side_effect=error):
+            return team_tick.hourly_line(self.LISTS, None, NOW)
+
+    def test_it_names_the_three_longest_idle_tasks_and_counts_the_unknown(self):
+        rows = [(timedelta(minutes=30), 'User', 'a', 'Zulu', '!1 published'),
+                (None, '?', 'b', 'Romeo', 'unknown: could not read PR 2'),
+                (timedelta(hours=26), 'policy', 'c', 'Echo', '!3 running: Build'),
+                (timedelta(minutes=45), 'review', 'd', 'Papa', '!4 draft'),
+                (timedelta(minutes=5), 'review', 'e', 'Alpha', '!5 draft')]
+        self.assertEqual(self.line(rows), 'hourly: downtime worst: 1d02h policy c (Echo): !3 running: Build; '
+                                          '0h45m review d (Papa): !4 draft; 0h30m User a (Zulu): !1 published; '
+                                          '1 unknown')
+
+    def test_it_still_prints_when_nothing_is_idle_or_nothing_can_be_read(self):
+        self.assertEqual(self.line([]), 'hourly: downtime worst: no idle task')
+        self.assertEqual(self.line(error=OSError('no wip folder')), 'hourly: downtime unknown: no wip folder')
+        self.assertEqual(team_tick.hourly_line({}, None, NOW), 'hourly: downtime unknown: no work list')
 
 
 class TestFresh(unittest.TestCase):
@@ -147,6 +164,14 @@ class TestFresh(unittest.TestCase):
         self.assertIn('could not record', team_tick.remember({'a': NOW.isoformat()}, self.path))
 
 
+class _Clock(datetime):
+    moment = NOW
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.moment
+
+
 class TestMain(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -154,8 +179,11 @@ class TestMain(unittest.TestCase):
         self.enterContext(patch.object(team_tick.app_bridge, 'github_command', return_value='github'))
         self.enterContext(patch.object(team_tick, 'tick', return_value=['check: lima: drift']))
         self.enterContext(patch.object(team, 'roster', return_value=['lima']))
-        self.enterContext(patch.object(team_tick.work_check, 'configured', return_value=[]))
+        self.enterContext(patch.object(team_tick.work_check, 'configured', return_value={}))
         self.enterContext(patch.object(team, 'members', return_value={'lima': {'name': 'Lima'}}))
+        self.enterContext(patch.object(team_tick, 'hourly_line', return_value='hourly: downtime worst: a'))
+        self.enterContext(patch.object(team_tick, 'datetime', _Clock))
+        _Clock.moment = NOW.astimezone().replace(minute=50)
 
     def run_tick(self, *arguments):
         with redirect_stdout(io.StringIO()) as out:
@@ -166,8 +194,19 @@ class TestMain(unittest.TestCase):
     def test_a_manual_run_records_nothing_so_the_scheduled_one_still_wakes(self):
         self.assertEqual(self.run_tick(), (1, 'check: lima: drift\n'))
         self.assertFalse((self.folder / 'tick.json').exists())
-        self.assertEqual(self.run_tick('--new'), (1, 'check: lima: drift\n'))
+        self.assertEqual(self.run_tick('--new'), (1, 'check: lima: drift\nhourly: downtime worst: a\n'))
         self.assertEqual(self.run_tick('--new'), (0, ''))
+
+    def test_the_hourly_line_prints_once_in_each_clock_hour_even_when_unchanged(self):
+        self.assertEqual(self.run_tick('--new')[1], 'check: lima: drift\nhourly: downtime worst: a\n')
+        _Clock.moment += timedelta(minutes=5)
+        self.assertEqual(self.run_tick('--new'), (0, ''))
+        _Clock.moment += timedelta(minutes=10)
+        self.assertEqual(self.run_tick('--new'), (1, 'hourly: downtime worst: a\n'))
+        _Clock.moment += timedelta(minutes=50)
+        self.assertEqual(self.run_tick('--new'), (1, 'check: lima: drift\n'))
+        _Clock.moment += timedelta(minutes=5)
+        self.assertEqual(self.run_tick('--new'), (1, 'hourly: downtime worst: a\n'))
 
 
 if __name__ == '__main__':
