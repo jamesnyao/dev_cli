@@ -2168,6 +2168,42 @@ class TestResolvePrContextById(unittest.TestCase):
         error.assert_called_once_with('PR !42 not found in known projects')
 
 
+class TestAdoPrMentions(unittest.TestCase):
+
+    URL = 'https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/123'
+
+    def mention(self, text, org='contoso', project='Platform'):
+        return dev._ado_pr_mentions(text, org, project)
+
+    def test_same_project_pr_links_become_mentions(self):
+        for label, text, expected in (
+                ('bare', f'Follows {self.URL}.', 'Follows !123.'),
+                ('trailing-slash', f'{self.URL}/', '!123'),
+                ('autolink', f'<{self.URL}>', '!123'),
+                ('labelled-with-id', f'[PR 123]({self.URL})', '!123'),
+                ('labelled', f'Stacked on [the base]({self.URL})', 'Stacked on the base (!123)'),
+                ('case-and-user', 'https://me@dev.azure.com/CONTOSO/platform/_git/repo/pullrequest/123', '!123'),
+                ('visualstudio', 'https://contoso.visualstudio.com/DefaultCollection/Platform/_git/repo/pullrequest/123',
+                 '!123'),
+                ('encoded-project', 'https://dev.azure.com/contoso/My%20Project/_git/r/pullrequest/7', '!7')):
+            with self.subTest(case=label):
+                project = 'My Project' if label == 'encoded-project' else 'Platform'
+                self.assertEqual(self.mention(text, project=project), (expected, 1))
+
+    def test_deep_links_other_projects_and_code_are_kept(self):
+        for label, text in (
+                ('files-deep-link', f'{self.URL}?_a=files&path=/dev.py'),
+                ('fragment', f'{self.URL}#discussion'),
+                ('deeper-path', f'{self.URL}/files'),
+                ('other-project', 'https://dev.azure.com/contoso/Tools/_git/repo/pullrequest/123'),
+                ('other-org', 'https://dev.azure.com/fabrikam/Platform/_git/repo/pullrequest/123'),
+                ('inline-code', f'`{self.URL}`'),
+                ('code-block', f'```\n{self.URL}\n```'),
+                ('not-a-pr', 'https://dev.azure.com/contoso/Platform/_git/repo/commit/abc')):
+            with self.subTest(case=label):
+                self.assertEqual(self.mention(text), (text, 0))
+
+
 class TestCmdPrDesc(unittest.TestCase):
 
     def _make_args(self, **kwargs):
@@ -2224,6 +2260,22 @@ class TestCmdPrDesc(unittest.TestCase):
         rc = dev.cmd_pr_desc(self._make_args(description=['# Title', 'Body', '', '- item']))
         self.assertEqual(rc, 0)
         mock_print.assert_called_once()
+
+    @patch('dev._print_pr_description', return_value=0)
+    @patch('dev._resolve_pr_context')
+    def test_description_pr_links_are_sent_as_mentions(self, mock_ctx, _print):
+        mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'main', 42, 'az', None)
+        sent = []
+
+        def run(cmd, **_kwargs):
+            with open(cmd[cmd.index('--description') + 1][1:], encoding='utf-8') as f:
+                sent.append(f.read())
+            return type('R', (), {'returncode': 0})()
+
+        with patch('subprocess.run', side_effect=run), patch('sys.stdout', new_callable=StringIO):
+            dev.cmd_pr_desc(self._make_args(
+                description=['Base: https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/41']))
+        self.assertEqual(sent, ['Base: !41'])
 
 
 class TestParseBoolArg(unittest.TestCase):
@@ -2325,6 +2377,13 @@ class TestNativePrCreate(unittest.TestCase):
         self.assertEqual(self.fetch.call_args.args[-1], 99)
         self.assertIn('/_git/repo/pullrequest/99', out.getvalue())
         self.patch.assert_not_called()
+
+    def test_description_pr_links_are_created_as_mentions(self):
+        self.args.description_file = '-'
+        text = 'After https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/42'
+        with patch('sys.stdin', StringIO(text)), patch('sys.stdout', new_callable=StringIO):
+            self.assertEqual(dev.cmd_pr_create(self.args), 0)
+        self.assertEqual(self.post.call_args.args[1]['description'], 'After !42')
 
     def test_native_creation_respects_explicit_active_and_default_title(self):
         self.args.draft = False
