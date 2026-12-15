@@ -2199,6 +2199,7 @@ class TestAdoPrMentions(unittest.TestCase):
                 ('other-org', 'https://dev.azure.com/fabrikam/Platform/_git/repo/pullrequest/123'),
                 ('inline-code', f'`{self.URL}`'),
                 ('code-block', f'```\n{self.URL}\n```'),
+                ('html-attribute', f'<a href="{self.URL}">x</a>'),
                 ('not-a-pr', 'https://dev.azure.com/contoso/Platform/_git/repo/commit/abc')):
             with self.subTest(case=label):
                 self.assertEqual(self.mention(text), (text, 0))
