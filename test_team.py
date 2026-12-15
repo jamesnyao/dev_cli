@@ -110,9 +110,11 @@ class TestTeamCheck(unittest.TestCase):
 
     def test_a_cloud_member_needs_a_cloud_host_and_no_remote_control(self):
         spec = {'model': None, 'reasoningEffort': None, 'contextTier': None, 'location': 'cloud'}
-        local = {'agent': 'cloud', 'remote_control_enabled': 0, 'execution_location': None}
-        hosted = {**local, 'execution_location': '{"kind":"remote","host_id":"h1"}'}
-        self.assertEqual(team._drift('cloud', spec, local), ['runs locally (want cloud)'])  # pylint: disable=protected-access
+        local = {'agent': 'cloud', 'remote_control_enabled': 0, 'execution_location': 'local'}
+        # The value data.db stored for a GitHub sandbox chat (ae57455e, 12-15).
+        hosted = {**local, 'execution_location': '{"kind":"remote","host_id":"aa8d0d0f-9ea8-47de-b1cf-6c8f380ec107"}'}
+        for row in (local, {**local, 'execution_location': '{"kind":"local","host_id":"remote"}'}):
+            self.assertEqual(team._drift('cloud', spec, row), ['runs locally (want cloud)'])  # pylint: disable=protected-access
         self.assertEqual(team._drift('cloud', spec, hosted), [])  # pylint: disable=protected-access
         del spec['location']
         self.assertEqual(team._drift('cloud', spec, hosted),  # pylint: disable=protected-access
