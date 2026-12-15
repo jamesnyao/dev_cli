@@ -165,6 +165,12 @@ class TestWorkCheck(unittest.TestCase):
                        f'\n### Stack PR 12 review coverage{table.format(cell="Pass")}'
                        '\n## Status\n\n- Handed to Lima for her final look.\n', encoding='utf-8')
         self.assertEqual(rules(work_check.check(lists)), ['COVERAGE'])
+        # A nested author-handoff subsection, with its own table, stays inside its PR's coverage section.
+        wip.write_text(WIP + f'\n### Module PR 11 review coverage{table.format(cell="Pass")}'
+                       '\n#### Module PR 11 author fix-pr handoff\n\n| Check | State |\n| --- | --- |\n'
+                       '| Policy | Waiting |\n\n- Handed to Lima for her final look.\n'
+                       f'\n### Stack PR 12 review coverage{table.format(cell="Waiting on staging")}', encoding='utf-8')
+        self.assertEqual(rules(work_check.check(lists)), [])
 
     def test_active_owners_reads_work_in_progress_and_owned_ledger_sections(self):
         lists = {self.root / 'work.txt': 'work', self.root / 'team' / 'ledger.txt': 'ledger',
