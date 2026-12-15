@@ -250,7 +250,9 @@ session mode her app session must keep, and optional `"location": "cloud"` (defa
 `local`) means her app chat runs on a cloud host, reachable while this computer is
 off, so it needs no remote control. A cloud host can't load the agent files on this
 computer, so a cloud member's chat runs no custom agent: `"session"` names it by ID
-(`ai team set-session` writes both), `ai team kickoff` prints her agent file's body
+(`ai team set-session` writes both; it refuses an archived chat, names the chat it
+replaces for `check --archive-stale` to retire, and with `--probe <session>` pins
+only after the chat sends a nonce back to that session), `ai team kickoff` prints her agent file's body
 followed by her roster kickoff, with each `{session:<member>}` replaced by that
 member's live session ID, for her chat's first message, and check skips her agent
 and context tier:
@@ -269,7 +271,7 @@ ai team check [--archive-stale]    # app sessions versus the roster
 ai team stats [--since 2h|<time>]  # busy and idle time per member, from session turn events
 ai team ack <member>               # record that she read and confirmed her current agent file
 ai team kickoff <member> [--send <chat>]  # a cloud member's first message: print and copy, or send it
-ai team set-session <member> <id> --config <worktree dev_config.json>  # pin her chat by ID
+ai team set-session <member> <id> --config <worktree dev_config.json> [--probe <session>]  # pin her chat by ID
 ai team check --repair [--escalate <member>]   # also restart what is down (see below)
 ai team watchdog install|uninstall|status [--escalate <member>]
 ai team presence <member> [--via <member>] [--idle 30] [--switch | --away]

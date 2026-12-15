@@ -7,7 +7,9 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
+import time
 
 import app_bridge
 import team_watchdog
@@ -17,6 +19,8 @@ MEMBER_FLAGS = ('scheduled', 'onCall')
 MODES = ('interactive', 'plan', 'autopilot')
 LOCATIONS = ('local', 'cloud')
 IDLE_GAP = timedelta(minutes=10)
+PROBE_WAIT = timedelta(minutes=5)
+PROBE_POLL = 10
 
 
 def _valid(spec):
@@ -306,19 +310,43 @@ def kickoff(member, team, agents, github, send=None):
     return 0
 
 
-def set_session(path, member, session, github, canonical=None):
-    """Pin a cloud member to her app chat by ID in the roster file at `path`, after the app confirms the chat. The
-    installed roster is refused: edit a worktree's copy and publish it."""
+def probe(github, session, reply, root):
+    """Ask the chat to send a nonce to the `reply` session and wait for it to arrive there: a message both ways."""
+    nonce = f'probe-{secrets.token_hex(4)}'
+    text = (f'Roster probe: send exactly "{nonce}" to session {reply} with send_session_message, then carry on. '
+            'Nothing else is needed.')
+    if app_bridge.send_message(github, session, text).returncode:
+        return False
+    deadline = time.monotonic() + PROBE_WAIT.total_seconds()
+    while time.monotonic() < deadline:
+        if any(nonce in str((event.get('data') or {}).get('content', ''))
+               for event in team_watchdog.session_events(root / reply / 'events.jsonl', 'user.message')):
+            return True
+        time.sleep(PROBE_POLL)
+    return False
+
+
+def set_session(path, member, session, github, canonical=None, reply=None):  # pylint: disable=too-many-arguments
+    """Pin a cloud member to her app chat by ID in the roster file at `path`. The app must list the chat, unarchived,
+    and with `reply` it must answer a probe in that session before the pin is written. The installed roster is
+    refused: edit a worktree's copy and publish it. The chat it replaces is named, not archived; `check
+    --archive-stale` retires it after the roster publishes."""
     if canonical and Path(path).resolve() == Path(canonical).resolve():
         raise ValueError(f'{path} is the installed roster; pass --config with a worktree copy and publish the change.')
-    app_bridge.session_status(github, session)
+    if app_bridge.session_status(github, session).get('archived_at'):
+        raise ValueError(f'Chat {session} is archived; restore it or pin her live chat.')
     config = json.loads(Path(path).read_text(encoding='utf-8'))
     spec = config.get('ai', {}).get('team', {}).get(member)
     if spec is None:
         raise ValueError(f'Unknown team member {member} in {path}.')
+    if reply and not probe(github, session, reply, session_root()):
+        raise ValueError(f'Chat {session} did not answer the probe in session {reply}; the roster is unchanged.')
+    previous = spec.get('session')
     spec.update(location='cloud', session=session)
     Path(path).write_text(json.dumps(config, indent=2, ensure_ascii=False) + '\n', encoding='utf-8', newline='\n')
-    print(f'{member} now runs as cloud chat {session} ({path}); publish the roster change.')
+    replaced = f'; it replaces {previous}, which `ai team check --archive-stale` retires once this publishes' \
+        if previous and previous != session else ''
+    print(f'{member} now runs as cloud chat {session} ({path}){replaced}; publish the roster change.')
     return 0
 
 
@@ -594,6 +622,7 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
     pinning.add_argument('member', help="The member's roster ID")
     pinning.add_argument('session', help='Her app chat ID, from `github session list`')
     pinning.add_argument('--config', required=True, help="A worktree's dev_config.json to edit (not the installed one)")
+    pinning.add_argument('--probe', metavar='SESSION', help='Pin only after the chat answers a probe in this session')
     starting.add_argument('--send', metavar='CHAT', help='Send it to this app chat instead of printing it')
     watching = actions.add_parser('watchdog', help='Install, remove, or show the scheduled `check --repair` run')
     watching.add_argument('task', choices=['install', 'uninstall', 'status'])
@@ -622,7 +651,8 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
     if args.action == 'kickoff':
         return kickoff(args.member, team, agents, app_bridge.github_command(), args.send)
     if args.action == 'set-session':
-        return set_session(args.config, args.member, args.session, app_bridge.github_command(), config_file)
+        return set_session(args.config, args.member, args.session, app_bridge.github_command(), config_file,
+                           args.probe)
     if args.action == 'greet':
         return greet(team, greeting, app_bridge.github_command())
     if args.action == 'watchdog':
