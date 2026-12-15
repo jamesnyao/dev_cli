@@ -153,7 +153,7 @@ def check(report, work_path, org, project, reads, today=None):
         items = reads.items(sorted(wanted))
         items.update(reads.items(sorted({fields['parent'] for fields in items.values() if fields.get('parent')}
                                         - items.keys())))
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, KeyError, TypeError) as error:
         report.add(work_path, 0, 'UNKNOWN', f'could not read ADO, nothing verified live: {error}')
         return
     leaf, matches = _current_leaf(leaves, today or date.today())
@@ -220,7 +220,7 @@ def _link_verdict(refs, primary, items):
         if kind == 'bug' and (primary is None or ref == primary):
             return 'valid'
         parent = items[ref].get('parent')
-        if kind != 'task' or not parent or (primary is not None and parent != primary):
+        if kind != 'task' or not parent or (primary is not None and primary not in (parent, ref)):
             continue
         if parent not in items:
             unknown = True

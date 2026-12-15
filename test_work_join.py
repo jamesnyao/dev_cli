@@ -189,6 +189,15 @@ class TestWorkJoin(unittest.TestCase):
         self.assertIn('LINK active PR 41 links no Task under an open Deliverable and no Bug; '
                       'it links Task 304 (Started)', lines)
 
+    def test_an_effort_whose_primary_is_a_task_accepts_prs_linking_that_task(self):
+        self.write('live-effort', wip(302, prs=[('repo', 11)]))
+        self.assertFalse([line for line in self.run_join(Reads(self.items, [pr(11, 302)])) if 'PR 11 ' in line])
+
+    def test_a_malformed_ado_response_is_unknown(self):
+        reads = Reads(self.items, [{'id': 51}])
+        self.assertTrue(self.run_join(reads)[-1].startswith('UNKNOWN could not read ADO, nothing verified live: '
+                                                            "'workItems'"))
+
     def test_unreadable_cohort_items_and_parents_are_unknown(self):
         self.items[305] = item('Task', 'Started', parent=999)
         lines = self.run_join(Reads(self.items, [pr(42, 305)], cohort=[998]))
