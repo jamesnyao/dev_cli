@@ -38,37 +38,30 @@ def open_asks(path):
     return [match.groups() for line in section.splitlines() if (match := OPEN_ASK.fullmatch(line.strip()))]
 
 
-def away_since(path):
-    """When the session last switched to autopilot, from its events.jsonl, or None."""
-    times = [event['timestamp'] for event in team_watchdog.session_events(path, 'session.mode_changed')
-             if (event.get('data') or {}).get('newMode') == 'autopilot']
-    return team.event_time(max(times)) if times else None
-
-
 def presence(member, row, channels, root, now, idle):
-    """A line when the member's mode no longer follows User: interactive while he has been idle `idle`, or autopilot
-    after he wrote again. Only a message newer than her last switch to autopilot means he is back, so the message
-    that sent her to autopilot ("I'm stepping away") never reads as a return."""
+    """A line when the member's mode no longer follows User, by `team_watchdog.wanted_mode`."""
     times = [stamp for session in [row['id'], *channels]
              if (stamp := team_watchdog.last_user_message(root / session / 'events.jsonl'))]
     last = max(times, default=None)
-    if row.get('mode') == 'interactive' and (last is None or now - last >= idle):
+    mode = row.get('mode')
+    want = team_watchdog.wanted_mode(mode, last, team_watchdog.away_since(root / row['id'] / 'events.jsonl'), now,
+                                     idle)
+    if mode not in ('interactive', 'autopilot') or want == mode:
+        return None
+    if want == 'autopilot':
         quiet = f'{int((now - last).total_seconds() // 60)}m' if last else 'all day'
         return f'presence: User idle {quiet}: set {member} to autopilot'
-    away = away_since(root / row['id'] / 'events.jsonl')
-    if row.get('mode') == 'autopilot' and last and (away is None or last > away):
-        return f'presence: User back (wrote {last.astimezone():%H:%M}): set {member} interactive and greet him'
-    return None
+    return f'presence: User back (wrote {last.astimezone():%H:%M}): set {member} interactive and greet him'
 
 
 def tick(members, options, agents, lists, github, now):  # pylint: disable=too-many-arguments
     """Return the action lines: team check problems, work check findings, idle members with no job, open User asks
     whose owner is idle, presence, and the team's stats line on the first tick of each hour."""
     try:
-        rows = app_bridge.list_sessions(github)
-        lines, activity = _check_lines(team.survey(members, rows, github, agents))
+        found = team.survey(members, app_bridge.list_sessions(github), github, agents)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         return [f'check: failed: {error}']
+    lines, activity = _check_lines(found)
     lines += [f'work: {finding}' for finding in work_check.check(lists)]
     owners, _ = work_check.active_owners(lists)
     names = {spec['name'].casefold(): member for member, spec in members.items()}
@@ -79,10 +72,10 @@ def tick(members, options, agents, lists, github, now):  # pylint: disable=too-m
         member = names.get(owner.casefold())
         if member is None or activity.get(member) == 'idle':
             lines.append(f"ask: open, {owner} {'idle' if member else 'is not on the roster'}: {text}")
-    sessions = team.newest_sessions(github, [options['presence'], *options.get('via', [])], members)
-    row = sessions[options['presence']]
+    rows = {member: entry['row'] for member, entry in found['members'].items()}
+    row = rows.get(options['presence'])
     if row:
-        channels = [sessions[name]['id'] for name in options.get('via', []) if sessions[name]]
+        channels = [rows[name]['id'] for name in options.get('via', []) if rows.get(name)]
         lines.append(presence(options['presence'], row, channels, team.session_root(), now,
                               timedelta(minutes=options.get('idleMinutes', 30))))
     if now.astimezone().minute < 5:
