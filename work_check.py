@@ -4,7 +4,7 @@ import argparse
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 import functools
-from itertools import groupby
+from itertools import groupby, takewhile
 from pathlib import Path
 import re
 import tempfile
@@ -147,19 +147,24 @@ def check_ledger(report, path):
 
 
 def _coverage_sections(text):
-    """(start, end) of each Review coverage section, from its heading to the next heading."""
+    """(start, end) of each Review coverage section, up to the next heading at its level or higher, so nested
+    subsections (such as an author's handoff) stay inside it."""
     sections = []
     for heading in COVERAGE_HEADING.finditer(text):
-        following = re.search(r'^#', text[heading.end():], re.MULTILINE)
+        level = len(heading.group(0)) - len(heading.group(0).lstrip('#'))
+        following = re.search(rf'^#{{1,{level}}} ', text[heading.end():], re.MULTILINE)
         sections.append((heading.start(), heading.end() + following.start() if following else len(text)))
     return sections
 
 
 def _unreviewed_coverage(section):
-    """Whether a Review coverage section's table is missing, has no rows, has a row narrower or wider than its
+    """Whether a Review coverage section's first table is missing, has no rows, has a row narrower or wider than its
     header, or has a check cell (any column after the box) that does not start with Pass or N/A."""
+    lines = section.splitlines()
+    first = next((index for index, line in enumerate(lines) if line.startswith('|')), len(lines))
+    table = takewhile(lambda line: line.startswith('|'), lines[first:])
     rows = [[cell.strip().lstrip('*_` ').casefold() for cell in line.strip().strip('|').split('|')]
-            for line in section.splitlines() if line.startswith('|')]
+            for line in table]
     body = [cells for cells in rows[1:] if not all(set(cell) <= set('-: ') for cell in cells)]
     if not body:
         return True
