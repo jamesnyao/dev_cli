@@ -2456,7 +2456,7 @@ def cmd_md(args):
         return 2
     config_args = ['--config', config_path] if config_path else []
     rc = subprocess.run([*command, *config_args, *paths]).returncode
-    if rc > 1:
+    if rc not in (0, 1):
         emit_error(f"markdownlint failed (exit {rc}); nothing was linted")
         return 2
     return rc

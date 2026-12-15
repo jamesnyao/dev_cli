@@ -2320,8 +2320,10 @@ class TestCmdMd(unittest.TestCase):
         self.run.assert_called_once_with(['markdownlint', str(self.tmp / 'a.md')])
 
     def test_linter_crash_is_not_linted(self):
-        self.run.return_value = Mock(returncode=4)
-        self.assertEqual(self.lint(str(self.tmp / 'a.md')), 2)
+        for code in (4, -9):
+            with self.subTest(code=code):
+                self.run.return_value = Mock(returncode=code)
+                self.assertEqual(self.lint(str(self.tmp / 'a.md')), 2)
 
     def test_linter_falls_back_to_npm_offline_and_reports_none_available(self):
         probes = []
