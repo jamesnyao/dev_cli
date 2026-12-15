@@ -361,7 +361,9 @@ when it switches the member back to interactive.
 
 `ai team tick` is the read-only core of a scheduled team check: it prints one line
 per item that needs action and nothing otherwise, exiting 1 when it printed any.
-Lines are `check:` (a member's drift, missing session, or stale session),
+A line it printed within the last hour is held back, so an unchanged item wakes
+no one again until it is an hour old; a cleared item prints at once if it
+returns, and `--all` prints every line without recording it. Lines are `check:` (a member's drift, missing session, or stale session),
 `work:` (a `dev work check` finding), `idle with no job:` (an idle member, not
 `scheduled` or `onCall`, who owns no active entry), `ask:` (an open ask whose
 owner is idle), `presence:` (the member's mode no longer follows James), and, on

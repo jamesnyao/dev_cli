@@ -1,9 +1,12 @@
 """`ai team tick`: the deterministic part of the team's 5-minute check. It only reads, and prints one line per item
-that needs action, so nothing is printed when all is well."""
+that needs action, so nothing is printed when all is well. A line already printed within the last hour is held back,
+so an unchanged item wakes no one again until it is an hour old; `--all` prints every line."""
 
+import argparse
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 import io
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -14,6 +17,7 @@ import team_watchdog
 import work_check
 
 ASKS = "## James's asks"
+REPEAT = timedelta(hours=1)
 OPEN_ASK = re.compile(r'- \[open\] (\w+): (.+)')
 
 
@@ -86,8 +90,27 @@ def tick(members, options, agents, lists, github, now):  # pylint: disable=too-m
     return [line for line in lines if line]
 
 
-def main(roster, options, agents, work_lists, expand):
+def fresh(lines, now, path):
+    """The lines not printed within `REPEAT`, recording when each current line was last printed in `path`. A line
+    that disappears is forgotten, so it prints at once if it comes back; an unreadable record prints everything."""
+    try:
+        seen = json.loads(path.read_text(encoding='utf-8'))
+        seen = {line: datetime.fromisoformat(stamp) for line, stamp in seen.items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        seen = {}
+    shown = [line for line in lines if line not in seen or now - seen[line] >= REPEAT]
+    record = {line: (now if line in shown else seen[line]).isoformat() for line in lines}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, indent=2), encoding='utf-8')
+    return shown
+
+
+def main(roster, options, agents, work_lists, expand, arguments=()):  # pylint: disable=too-many-arguments
     """Run `ai team tick` from the `ai.team` roster and `ai.teamTick` options; exit 1 when it printed anything."""
+    parser = argparse.ArgumentParser(prog='ai team tick', description='One line per team item that needs action.')
+    parser.add_argument('--all', action='store_true', help='Print every line, including ones printed in the last '
+                                                            'hour, without recording them')
+    args = parser.parse_args(list(arguments))
     members = team.members(roster, agents, list(team.roster(roster)))
     if not (isinstance(options, dict) and set(options) <= {'state', 'presence', 'via', 'idleMinutes'}
             and isinstance(options.get('state'), str) and options.get('presence') in members
@@ -95,9 +118,11 @@ def main(roster, options, agents, work_lists, expand):
             and isinstance(options.get('idleMinutes', 30), int)):
         raise ValueError('ai.teamTick must be {"state": path, "presence": member, "via": [members], '
                          '"idleMinutes": minutes}.')
+    now = datetime.now(timezone.utc)
     lines = tick(members, {**options, 'state': expand(options['state'])}, agents,
-                 work_check.configured(work_lists or {}, expand), app_bridge.github_command(),
-                 datetime.now(timezone.utc))
+                 work_check.configured(work_lists or {}, expand), app_bridge.github_command(), now)
+    if not args.all:
+        lines = fresh(lines, now, team_watchdog.state_dir() / 'tick.json')
     for line in lines:
         print(line)
     return 1 if lines else 0

@@ -104,5 +104,20 @@ class TestTick(unittest.TestCase):
             self.assertFalse([line for line in self.tick(top.replace(minute=7)) if line.startswith('stats')])
 
 
+class TestFresh(unittest.TestCase):
+    def test_an_unchanged_line_waits_an_hour_and_a_cleared_one_comes_back_at_once(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'tick.json'
+        self.assertEqual(team_tick.fresh(['a', 'b'], NOW, path), ['a', 'b'])
+        self.assertEqual(team_tick.fresh(['a', 'b', 'c'], NOW + timedelta(minutes=5), path), ['c'])
+        self.assertEqual(team_tick.fresh(['b'], NOW + timedelta(minutes=10), path), [])
+        self.assertEqual(team_tick.fresh(['a', 'b'], NOW + timedelta(minutes=15), path), ['a'])
+        self.assertEqual(team_tick.fresh(['a', 'b'], NOW + timedelta(minutes=60), path), ['b'])
+
+    def test_an_unreadable_record_prints_everything(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'tick.json'
+        path.write_text('not json', encoding='utf-8')
+        self.assertEqual(team_tick.fresh(['a'], NOW, path), ['a'])
+
+
 if __name__ == '__main__':
     unittest.main()
