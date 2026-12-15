@@ -755,7 +755,8 @@ legacy Done text, or drop active notes. `Area` is an optional header override.
 `dev work check` requires Impact on each Done line. `--live` additionally
 reads the ADO links listed under **Work items and PRs** for `shipped` WIPs and
 reports a missed closeout when all non-abandoned listed PRs merged over
-seven days ago.
+seven days ago. It also reports each active PR listed in any WIP that has no
+linked ADO work item.
 Unavailable PR reads are reported as unverified; normal checks stay offline.
 
 `dev work review --since YYYY-MM-DD` reads Work Done in the current list and

@@ -2999,10 +2999,11 @@ def cmd_ado_wi(args):
     return 0
 
 
-def _fetch_pr(org, project, repo, pr_id, api_version=ADO_API_VERSION):
+def _fetch_pr(org, project, repo, pr_id, api_version=ADO_API_VERSION, include_work_items=False):
     """Fetch PR details from ADO REST API. Returns the PR dict or None."""
     base = f'https://dev.azure.com/{org}/{project}/_apis/git/repositories'
-    return _ado_get_json(f'{base}/{repo}/pullrequests/{pr_id}?api-version={api_version}')
+    refs = '&includeWorkItemRefs=true' if include_work_items else ''
+    return _ado_get_json(f'{base}/{repo}/pullrequests/{pr_id}?api-version={api_version}{refs}')
 
 
 def _fetch_pr_threads(org, project, repo, pr_id):
@@ -4652,7 +4653,8 @@ def main():
 
                 board_check = check_board
             return work_check.main(config.get('workLists', {}), args.work_args, expand_config_path,
-                                   fetch_pr=_fetch_pr, roster=roster, board_check=board_check)
+                                   fetch_pr=partial(_fetch_pr, include_work_items=True),
+                                   roster=roster, board_check=board_check)
         except (OSError, ValueError) as error:
             emit_error(f"Work check failed: {error}")
             return 1
