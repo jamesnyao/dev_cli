@@ -153,9 +153,9 @@ class TestWorkCheck(unittest.TestCase):
         table = '\n\n| Box | Business logic |\n| --- | --- |\n| Fetch | {cell} |\n'
 
         def write(handed_section):
-            sections = [f'\n### Module PR 11 review coverage (Sophie){table.format(cell="Pass")}',
+            sections = [f'\n### Module PR 11 review coverage (Reviewer){table.format(cell="Pass")}',
                         f'\n### Stack PR 12 review coverage{table.format(cell="Waiting on staging")}']
-            sections[handed_section] += '- Handed to Lenora for her final look.\n'
+            sections[handed_section] += '- Handed to Ada for her final look.\n'
             wip.write_text(WIP + ''.join(sections), encoding='utf-8')
             return rules(work_check.check(lists))
 
@@ -163,12 +163,12 @@ class TestWorkCheck(unittest.TestCase):
         self.assertEqual(write(1), ['COVERAGE'])
         wip.write_text(WIP + f'\n### Module PR 11 review coverage{table.format(cell="Pass")}'
                        f'\n### Stack PR 12 review coverage{table.format(cell="Pass")}'
-                       '\n## Status\n\n- Handed to Lenora for her final look.\n', encoding='utf-8')
+                       '\n## Status\n\n- Handed to Ada for her final look.\n', encoding='utf-8')
         self.assertEqual(rules(work_check.check(lists)), ['COVERAGE'])
         # A nested author-handoff subsection, with its own table, stays inside its PR's coverage section.
         wip.write_text(WIP + f'\n### Module PR 11 review coverage{table.format(cell="Pass")}'
                        '\n#### Module PR 11 author fix-pr handoff\n\n| Check | State |\n| --- | --- |\n'
-                       '| Policy | Waiting |\n\n- Handed to Lenora for her final look.\n'
+                       '| Policy | Waiting |\n\n- Handed to Ada for her final look.\n'
                        f'\n### Stack PR 12 review coverage{table.format(cell="Waiting on staging")}', encoding='utf-8')
         self.assertEqual(rules(work_check.check(lists)), [])
 
