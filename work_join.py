@@ -153,6 +153,8 @@ def check(report, work_path, org, project, reads, today=None):
         items = reads.items(sorted(wanted))
         items.update(reads.items(sorted({fields['parent'] for fields in items.values() if fields.get('parent')}
                                         - items.keys())))
+        # An item without its type or state can't be classified, so it counts as unread.
+        items = {item: fields for item, fields in items.items() if fields.get('type') and fields.get('state')}
     except (OSError, ValueError, KeyError, TypeError) as error:
         report.add(work_path, 0, 'UNKNOWN', f'could not read ADO, nothing verified live: {error}')
         return
