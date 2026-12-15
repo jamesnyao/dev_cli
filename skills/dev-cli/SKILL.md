@@ -166,6 +166,13 @@ It never opens commit-message tabs, modifies input files or global editor settin
 or commits/pushes. Keep generated workspace files until the review window is no longer needed.
 Launch/manifest errors fail explicitly; inspect the result before requesting approval.
 
+## Markdown lint
+
+Use `dev md lint <files, directories, or globs>` for Markdown checks. It runs
+markdownlint offline with `markdown.lintConfig` (or `--config`). Exit 2 means
+nothing was linted (no matching path, missing config, or no offline linter); it
+is never a pass. `dev init` caches the linter when npm is available.
+
 ## Work lists
 
 `dev work check` is a read-only check of the plain-text work lists named in

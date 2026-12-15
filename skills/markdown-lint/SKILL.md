@@ -103,22 +103,16 @@ the entire file must be clean. Prioritize:
 
 ## Running Checks
 
-Prefer the repository's existing Markdown check or an installed `markdownlint`.
-Do not download packages just to edit Markdown. If the linter is already in npm's
-cache, run it offline:
+Prefer the repository's existing Markdown check; otherwise run
+`dev md lint <files-or-globs>`. It runs an installed or npm-cached markdownlint
+offline with the configured workspace config (`--config <path>` overrides it).
+Exit 0 is clean, 1 is lint violations, and 2 means nothing was linted. Treat 2 as
+"automated lint unavailable", never as a pass.
 
-```shell
-npm exec --offline --yes --package=markdownlint-cli -- markdownlint --config <config-path> <file-or-glob>
-```
-
-Pass the repository or workspace markdownlint config explicitly when present;
-omit `--config <config-path>` only when there is no config.
-
-`--offline` is required: `--no-install` alone can still contact the configured
-registry. Do not fall back to bare `npx`, package downloads, or registry and
-authentication changes for Markdown-only work. If no installed or cached linter
-is available, report automated lint as unavailable and review the changed lines
-against the rules above; do not claim the automated check passed.
+Do not download packages just to edit Markdown. Do not fall back to bare `npx`,
+package downloads, or registry and authentication changes for Markdown-only work.
+If no offline linter is available, report automated lint as unavailable and review
+the changed lines against the rules above; do not claim the automated check passed.
 
 When wrapping long lines with URLs, put the descriptive link text inline and let
 the URL be the only long element. Never shorten link text to generic words like

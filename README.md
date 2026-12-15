@@ -527,6 +527,24 @@ Sync can commit and push changes in the bootstrap repository. Commit and push
 tool submodule changes separately; dirty or unpublished submodules stop sync.
 Run `dev <command> -h` for options.
 
+## Markdown lint
+
+`dev md lint <files, directories, or globs>` runs markdownlint without network
+access: an installed `markdownlint`, or `markdownlint-cli` from npm's cache.
+`dev init` caches it when npm is available; failure there only warns. The config
+is `--config`, else `markdown.lintConfig` in the private override (for example
+`"$DEV/docs/.markdownlint.json"`), else markdownlint's own defaults.
+
+Exit codes: 0 clean, 1 lint violations, 2 nothing was linted (no matching path,
+missing config, or no offline linter). markdownlint alone exits 0 for a missing
+path or unmatched glob, so this command checks paths first. In WSL, Windows tools
+reached through interop are ignored because they misread Linux paths.
+
+```text
+dev md lint docs/*.md
+dev md lint --config .markdownlint.json README.md
+```
+
 ## Local diff reviews
 
 `dev diff --review-file review.json` opens up to eight ordered diff pairs in one
