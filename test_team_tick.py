@@ -3,6 +3,8 @@
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+from contextlib import redirect_stdout
+import io
 import subprocess
 import tempfile
 import unittest
@@ -60,7 +62,17 @@ class TestTick(unittest.TestCase):
         self.state.write_text("## James's asks\n\n- [open] Alex: ship tick\n", encoding='utf-8')
         self.survey.return_value = {**SURVEY, 'members': {**SURVEY['members'], 'alex': {
             'row': {'id': '407e8143'}, 'activity': 'busy', 'drift': []}}, 'extras': [{'id': 'f00d'}]}
+        for session in ('lenora', '6dbd86b4'):
+            self.write(session, [_event('assistant.turn_end', NOW - timedelta(minutes=10))])
         self.assertEqual(self.tick(), [])
+
+    def test_an_idle_owner_with_no_turn_for_an_hour_has_stalled(self):
+        self.owners.return_value = ({'lenora': ['x'], 'zoe': ['y', 'z']}, [])
+        self.write('lenora', [_event('assistant.turn_end', NOW - timedelta(minutes=59))])
+        self.write('6dbd86b4', [_event('assistant.turn_end', NOW - timedelta(minutes=75))])
+        lines = self.tick()
+        self.assertIn('stalled: zoe idle 75m with y, z', lines)
+        self.assertFalse([line for line in lines if line.startswith('stalled: lenora')])
 
     def test_a_member_without_a_session_and_a_settings_note_are_lines(self):
         self.survey.return_value = {**SURVEY, 'note': 'app settings unavailable',
@@ -105,18 +117,57 @@ class TestTick(unittest.TestCase):
 
 
 class TestFresh(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'state' / 'tick.json'
+
+    def fresh(self, lines, minutes):
+        shown, record = team_tick.fresh(lines, NOW + timedelta(minutes=minutes), self.path)
+        self.assertIsNone(team_tick.remember(record, self.path))
+        return shown
+
     def test_an_unchanged_line_waits_an_hour_and_a_cleared_one_comes_back_at_once(self):
-        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'tick.json'
-        self.assertEqual(team_tick.fresh(['a', 'b'], NOW, path), ['a', 'b'])
-        self.assertEqual(team_tick.fresh(['a', 'b', 'c'], NOW + timedelta(minutes=5), path), ['c'])
-        self.assertEqual(team_tick.fresh(['b'], NOW + timedelta(minutes=10), path), [])
-        self.assertEqual(team_tick.fresh(['a', 'b'], NOW + timedelta(minutes=15), path), ['a'])
-        self.assertEqual(team_tick.fresh(['a', 'b'], NOW + timedelta(minutes=60), path), ['b'])
+        self.assertEqual(self.fresh(['a', 'b'], 0), ['a', 'b'])
+        self.assertEqual(self.fresh(['a', 'b', 'c'], 5), ['c'])
+        self.assertEqual(self.fresh(['b'], 10), [])
+        self.assertEqual(self.fresh(['a', 'b'], 15), ['a'])
+        self.assertEqual(self.fresh(['a', 'b'], 60), ['b'])
+
+    def test_a_line_whose_minutes_grow_is_the_same_item(self):
+        self.assertEqual(self.fresh(['presence: James idle 31m: set lenora to autopilot'], 0), [
+            'presence: James idle 31m: set lenora to autopilot'])
+        self.assertEqual(self.fresh(['presence: James idle 36m: set lenora to autopilot'], 5), [])
 
     def test_an_unreadable_record_prints_everything(self):
-        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'tick.json'
-        path.write_text('not json', encoding='utf-8')
-        self.assertEqual(team_tick.fresh(['a'], NOW, path), ['a'])
+        self.path.parent.mkdir()
+        self.path.write_text('not json', encoding='utf-8')
+        self.assertEqual(self.fresh(['a'], 0), ['a'])
+
+    def test_an_unwritable_record_is_a_line_not_a_crash(self):
+        self.path.parent.write_text('a file, not a folder', encoding='utf-8')
+        self.assertIn('could not record', team_tick.remember({'a': NOW.isoformat()}, self.path))
+
+
+class TestMain(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(team_tick.team_watchdog, 'state_dir', return_value=self.folder))
+        self.enterContext(patch.object(team_tick.app_bridge, 'github_command', return_value='github'))
+        self.enterContext(patch.object(team_tick, 'tick', return_value=['check: lenora: drift']))
+        self.enterContext(patch.object(team, 'roster', return_value=['lenora']))
+        self.enterContext(patch.object(team_tick.work_check, 'configured', return_value=[]))
+        self.enterContext(patch.object(team, 'members', return_value={'lenora': {'name': 'Lenora'}}))
+
+    def run_tick(self, *arguments):
+        with redirect_stdout(io.StringIO()) as out:
+            status = team_tick.main({'lenora': {}}, {'state': 's.md', 'presence': 'lenora'}, [], {}, str,
+                                    arguments)
+        return status, out.getvalue()
+
+    def test_a_manual_run_records_nothing_so_the_scheduled_one_still_wakes(self):
+        self.assertEqual(self.run_tick(), (1, 'check: lenora: drift\n'))
+        self.assertFalse((self.folder / 'tick.json').exists())
+        self.assertEqual(self.run_tick('--new'), (1, 'check: lenora: drift\n'))
+        self.assertEqual(self.run_tick('--new'), (0, ''))
 
 
 if __name__ == '__main__':
