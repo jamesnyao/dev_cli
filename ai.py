@@ -548,7 +548,7 @@ def run_chat(config, arguments, workspace, dev):
             return team.main(config.get('ai', {}).get('team', {}), list(arguments[1:]), workspace,
                              _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
                              config.get('workLists'), dev.expand_config_path, config.get('ai', {}).get('teamTables'),
-                             config.get('ai', {}).get('teamGreeting'))
+                             config.get('ai', {}).get('teamGreeting'), dev.OVERRIDE_CONFIG_FILE)
         if arguments[:1] == ['--add-env']:
             return add_profile(config, list(arguments), dev)
         requested, arguments = _profile_argument(list(arguments), profiles)

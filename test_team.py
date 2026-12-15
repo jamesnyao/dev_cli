@@ -122,6 +122,43 @@ class TestTeamCheck(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'location'):
             team.roster({'alpha': {**ALPHA, 'location': 'moon'}})
 
+    def test_a_cloud_member_is_found_by_her_pinned_chat_not_an_agent(self):
+        team_ = {'alpha': {}, 'cloud': {'location': 'cloud', 'session': 'c1'}}
+        self.assertEqual(team._owner({'id': 'c1', 'agent': None}, team_), 'cloud')  # pylint: disable=protected-access
+        self.assertEqual(team._owner({'id': 'a1', 'agent': 'alpha'}, team_), 'alpha')  # pylint: disable=protected-access
+        for spec in ({**ALPHA, 'location': 'cloud'}, {**ALPHA, 'session': 'c1'},
+                     {**ALPHA, 'location': 'cloud', 'session': ''}):
+            with self.subTest(spec=spec), self.assertRaisesRegex(ValueError, 'cloud needs its session ID'):
+                team.roster({'alpha': spec})
+        spec = {'model': 'opus', 'reasoningEffort': 'high', 'contextTier': 'default', 'location': 'cloud'}
+        chat = {'agent': None, 'model': 'opus', 'reasoning_effort': 'high', 'context_tier': None,
+                'execution_location': '{"kind":"remote","host_id":"h"}', 'remote_control_enabled': 0}
+        self.assertEqual(team._drift('cloud', spec, chat), [])  # pylint: disable=protected-access
+
+    def test_kickoff_carries_her_profile_and_live_session_ids(self):
+        roster = {**ROSTER, 'mike': {**MIKE, 'kickoff': 'Reach Alpha at {session:alpha}.'}}
+        found = {'alpha': {'id': 'alpha-live'}}
+        with patch.object(team, '_newest_sessions', return_value=found), \
+                patch.object(team.subprocess, 'run') as run, redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(team.kickoff('mike', roster, [self.agents], 'github'), 0)
+        self.assertEqual(out.getvalue(), '\n\nReach Alpha at alpha-live.\n')
+        self.assertEqual(run.called, os.name == 'nt')
+        with patch.object(team, '_newest_sessions', return_value={'alpha': None}), \
+                self.assertRaisesRegex(ValueError, 'No app session for alpha'):
+            team.kickoff('mike', roster, [self.agents], 'github')
+
+    def test_set_session_pins_a_confirmed_chat_in_the_roster_file(self):
+        path = self.acks / 'dev_config.json'
+        path.write_text(json.dumps({'ai': {'team': {'mike': dict(MIKE)}}}), encoding='utf-8')
+        with patch.object(team.app_bridge, 'session_status', side_effect=ValueError('no such chat')), \
+                self.assertRaisesRegex(ValueError, 'no such chat'):
+            team.set_session(path, 'mike', 'c1', 'github')
+        self.assertNotIn('session', path.read_text(encoding='utf-8'))
+        with patch.object(team.app_bridge, 'session_status', return_value={}), redirect_stdout(io.StringIO()):
+            team.set_session(path, 'mike', 'c1', 'github')
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['mike'],
+                         {**MIKE, 'location': 'cloud', 'session': 'c1'})
+
     def test_drift_shows_until_her_ack_matches_the_current_agent_file(self):
         def drift(lines):
             return [line.strip() for line in lines if 'agent file' in line]
