@@ -4150,6 +4150,78 @@ class TestCmdPrShow(unittest.TestCase):
         self.assertIn('Cannot read PR !42', self.errors.getvalue())
 
 
+class TestPrPolicyQueue(unittest.TestCase):
+
+    def setUp(self):
+        self.pr = {'repository': {'project': {'id': 'project-id'}}}
+        self.enterContext(patch('dev._resolve_pr_context', return_value=(
+            'contoso', 'Platform', 'repo', 'feature', 42, 'az', None)))
+        self.config = self.enterContext(patch('dev.load_config', return_value={}))
+        self.fetch = self.enterContext(patch('dev._fetch_pr_policy_evaluations', return_value=[]))
+        self.output = self.enterContext(patch('sys.stdout', new_callable=StringIO))
+        self.errors = self.enterContext(patch('sys.stderr', new_callable=StringIO))
+        self.request = self.enterContext(patch('dev._ado_request', return_value={
+            'status': 'queued', 'context': {'buildId': 900}}))
+
+    _policy = staticmethod(TestCmdPrPolicy._policy)
+
+    def _build(self, definition, status='approved', name=None, **context):
+        record = self._policy(definition, status, buildDefinitionId=definition,
+                              **({'displayName': name} if name else {}))
+        record['configuration']['type'] = {'displayName': 'Build'}
+        record['context'] = {'buildId': definition + 100, **context}
+        return record
+
+    def queue(self, *selectors):
+        return dev.cmd_pr_policy(argparse.Namespace(id=42, repo=None, branch=None, resolved_pr=self.pr,
+                                                    json=False, queue=list(selectors)))
+
+    def queued(self):
+        return [call.args[1].split('/evaluations/')[1].split('?')[0] for call in self.request.call_args_list]
+
+    def test_queues_only_build_policies_that_need_a_run_and_holds_configured_ones(self):
+        self.config.return_value = {'pr': {'policyQueueHold': [198012]}}
+        status = self._policy(9, 'rejected')
+        status['configuration']['type'] = {'displayName': 'Status'}
+        never_run = self._build(4, 'queued')
+        never_run['context'] = {}
+        self.fetch.return_value = [
+            self._build(1, 'rejected', 'Validation'), self._build(2, isExpired=True),
+            self._build(3, buildIsNotCurrent=True), never_run,
+            self._build(5, 'running'), self._build(6), status, self._build(198012, 'rejected'),
+        ]
+        self.assertEqual(self.queue(), 0)
+        self.assertEqual(self.queued(), ['evaluation-1', 'evaluation-2', 'evaluation-3', 'evaluation-4'])
+        self.assertEqual(self.request.call_args.args[0], 'PATCH')
+        self.assertIn('Queued Validation (definition 1): https://dev.azure.com/contoso/Platform/_build/results'
+                      '?buildId=900', self.output.getvalue())
+        self.assertIn('Held: Build (definition 198012)', self.output.getvalue())
+
+    def test_selectors_pick_by_definition_or_name_and_release_a_held_policy_only_when_exact(self):
+        self.config.return_value = {'pr': {'policyQueueHold': [198012]}}
+        self.fetch.return_value = [self._build(35537, 'rejected', 'Integration Pump Validation'),
+                                   self._build(58946, 'rejected', 'pr_checks - PR validation'),
+                                   self._build(198012, 'rejected')]
+        self.assertEqual(self.queue('integration*', '*'), 0)
+        self.assertEqual(self.queued(), ['evaluation-35537', 'evaluation-58946'])
+        self.request.reset_mock()
+        self.assertEqual(self.queue('198012'), 0)
+        self.assertEqual(self.queued(), ['evaluation-198012'])
+
+    def test_failed_requests_return_nonzero_and_say_whether_a_run_may_have_started(self):
+        self.fetch.return_value = [self._build(1, 'rejected', 'A'), self._build(2, 'rejected', 'B')]
+        self.request.side_effect = [dev.AdoError('ADO PATCH failed (403)', 403), OSError('timed out')]
+        self.assertEqual(self.queue(), 1)
+        self.assertIn('A (definition 1) was rejected', self.errors.getvalue())
+        self.assertIn('B (definition 2) failed; it may still have started', self.errors.getvalue())
+
+    def test_json_and_queue_are_exclusive_before_any_read(self):
+        args = argparse.Namespace(id=42, repo=None, branch=None, resolved_pr=self.pr, json=True, queue=[])
+        self.assertEqual(dev.cmd_pr_policy(args), 1)
+        self.fetch.assert_not_called()
+        self.request.assert_not_called()
+
+
 class TestPrPolicyAndTagWiring(unittest.TestCase):
 
     def test_pr_list_accepts_project_and_json_without_a_pr_id(self):

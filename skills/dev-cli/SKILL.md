@@ -252,7 +252,8 @@ No bodies, session flags, or WIP flags are stored/required. Recover observations
 from history on resume, but still read unfamiliar live feedback.
 
 `dev pr policy` prints only deduplicated run links for pending/failed PR policy
-evaluations with build IDs. It does not fetch build details or queue anything.
+evaluations with build IDs. It does not fetch build details or queue anything
+unless `--queue` is given.
 Successful and unrun checks have no output; an empty list is not a completion gate.
 `dev pr policy --json` lists every included evaluation with its status, blocking
 flag, and run link, and `dev pr show [--json]` prints a PR's live state: draft,
@@ -260,9 +261,10 @@ refs and revisions, merge status, tags, work items, and reviewer votes.
 `pr.policyExclude` in the private configuration supplies case-insensitive
 name patterns; the public default excludes nothing.
 
-Draft checks may need explicit queueing. With the user's authorization, use
-`az repos pr policy queue --id <PR_ID> --evaluation-id <ID> --org <ORG_URL>`,
-then verify the evaluation's resulting build and PR merge revision. Do not
+Draft checks may need explicit queueing. With the user's authorization, run
+`dev pr policy --queue [DEFINITION_ID or name glob ...]`: it queues build policies
+that need a run, skips running ones, and holds `pr.policyQueueHold` entries unless
+named exactly. Then verify each printed run and its PR merge revision. Do not
 substitute an unrelated branch build, activate the PR, or modify policies.
 
 `dev pr tag --json` lists tag names. `--add <NAME>` and `--remove <NAME>` change
