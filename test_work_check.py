@@ -422,13 +422,20 @@ class TestWorkCheck(unittest.TestCase):
         options = {'workLists': {str(self.root / 'work.txt'): 'work'}}
         with patch('dev.trust_claude_workspace'), patch('dev.load_config', return_value=options), \
                 patch('dev._fetch_pr', return_value={'pullRequestId': 11, 'status': 'active'}) as fetch, \
-                redirect_stdout(io.StringIO()):
+                patch('work_join.check') as join, redirect_stdout(io.StringIO()), \
+                patch('sys.stderr', new_callable=io.StringIO) as errors:
             with patch('sys.argv', ['dev', 'work', 'check']):
                 dev.main()
             fetch.assert_not_called()
             with patch('sys.argv', ['dev', 'work', 'check', '--live']):
+                self.assertEqual(dev.main(), 1)
+            self.assertIn('Live checks need workBoard', errors.getvalue())
+            fetch.assert_not_called()
+            options['workBoard'] = 'contoso/Platform'
+            with patch('sys.argv', ['dev', 'work', 'check', '--live']):
                 dev.main()
             fetch.assert_called_once_with('contoso', 'Platform', 'repo', 11)
+            self.assertEqual(join.call_args.args[2:4], ('contoso', 'Platform'))
 
     def test_review_groups_dated_deduplicated_rows_by_area_and_marks_legacy_uncertain(self):
         today = date.today()

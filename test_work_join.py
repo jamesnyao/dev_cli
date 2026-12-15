@@ -108,7 +108,7 @@ class TestWorkJoin(unittest.TestCase):
                               self.run_join(Reads(self.items)))
 
     def test_pr_listing_and_native_links_are_checked_independently(self):
-        prs = [pr(11, 301, 302), pr(12, 301), pr(13), pr(14, 401), pr(15, 999)]
+        prs = [pr(11, 301, 302), pr(12, 301, repo='other-repo'), pr(13), pr(14, 401), pr(15, 999)]
         lines = self.run_join(Reads(self.items, prs))
         # 11 keeps a closed historical Task beside the valid one under the active successor Deliverable.
         self.assertFalse([line for line in lines if 'PR 11 ' in line])
@@ -117,13 +117,13 @@ class TestWorkJoin(unittest.TestCase):
         self.assertIn('LINK active PR 13 has no linked work item', lines)
         self.assertEqual([line for line in lines if 'PR 14 ' in line],
                          ['UNLISTED active PR 14 (repo) is not listed under Work items and PRs in any WIP'])
-        self.assertIn('UNKNOWN active PR 15 links a work item that was not readable', lines)
+        self.assertIn('UNKNOWN active PR 15 links a work item (or parent) that was not readable', lines)
 
     def test_a_listed_pr_must_link_a_task_under_its_own_efforts_deliverable(self):
         self.items[303] = item('Task', 'Started', parent=100)
         self.items[100] = item('Deliverable', 'Started')
         lines = self.run_join(Reads(self.items, [pr(11, 303)]))
-        self.assertIn("LINK active PR 11 links no Task under live-effort's Deliverable 200 (or its Bug); "
+        self.assertIn("LINK active PR 11 links no Task under live-effort's open Deliverable 200 (or its Bug); "
                       'it links Task 303 (Started)', lines)
 
     def test_nested_wips_join_their_parent_and_bad_nesting_or_duplicates_are_reported(self):
@@ -171,6 +171,30 @@ class TestWorkJoin(unittest.TestCase):
         self.assertIn('UNKNOWN 2 dated iterations contain today; iteration not verified', lines)
         self.assertIn('UNKNOWN old-sprint primary item 210 was not readable', lines)
         self.assertFalse(self.rules(lines, 'ITERATION'))
+
+    def test_a_listing_under_the_wrong_repository_does_not_claim_the_pr(self):
+        self.write('live-effort', wip(200, prs=[('wrong-repo', 11)]))
+        lines = self.run_join(Reads(self.items, [pr(11, 302, repo='right-repo')]))
+        self.assertIn('UNLISTED active PR 11 (right-repo) is not listed under Work items and PRs in any WIP', lines)
+
+    def test_two_efforts_cannot_share_a_primary_item(self):
+        self.write('old-sprint', wip(200))
+        lines = self.run_join(Reads(self.items))
+        self.assertIn('PRIMARY item 200 is the primary of live-effort, old-sprint; one effort owns it '
+                      '(nest the others under it)', lines)
+
+    def test_a_task_under_a_closed_deliverable_is_not_a_valid_link(self):
+        self.items[304] = item('Task', 'Started', parent=100)
+        lines = self.run_join(Reads(self.items, [pr(41, 304)]))
+        self.assertIn('LINK active PR 41 links no Task under an open Deliverable and no Bug; '
+                      'it links Task 304 (Started)', lines)
+
+    def test_unreadable_cohort_items_and_parents_are_unknown(self):
+        self.items[305] = item('Task', 'Started', parent=999)
+        lines = self.run_join(Reads(self.items, [pr(42, 305)], cohort=[998]))
+        self.assertIn('UNKNOWN cohort Deliverable 998 was not readable', lines)
+        self.assertIn('UNKNOWN active PR 42 links a work item (or parent) that was not readable', lines)
+        self.assertFalse([line for line in lines if line.startswith('LINK active PR 42')])
 
 
 if __name__ == '__main__':
