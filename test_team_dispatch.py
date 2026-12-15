@@ -47,6 +47,14 @@ class TeamTests(unittest.TestCase):
             self.assertEqual(status, 1)
             self.assertIn('scripts/team.py', output)
 
+    def test_project_dispatch(self):
+        for args in [('ack', 'writer', '--version', 'a b'), ('watchdog', 'status', '--project'),
+                     ('watchdog', 'start'), ('watchdog', 'end')]:
+            with patch('subprocess.run') as run:
+                run.return_value.returncode = 73
+                self.assertEqual(self.invoke('--app', 'codex', *args)[0], 73)
+                run.assert_called_once_with([sys.executable, str(self.script), *args])
+
     def test_private_directory(self):
         with patch('subprocess.run') as run:
             self.assertEqual(self.invoke('roster'), (0, 'writer\tExample\n'))
@@ -66,7 +74,7 @@ class TeamTests(unittest.TestCase):
             run.return_value.returncode = 17
             self.assertEqual(self.invoke('queue', 'Writer', '--message', 'test & more'), (17, ''))
             run.assert_called_once_with([str(binary), 'queue', '--thread', self.member['thread_id'],
-                                         '--message', 'test & more'], cwd=Path.home())
+                                         '--message', 'test & more'], cwd=Path.home(), timeout=30)
 
     def test_existing_commands(self):
         with patch.object(dev, 'load_config', return_value={}), patch.object(dev, 'get_base_path'), \
@@ -83,7 +91,7 @@ class TeamTests(unittest.TestCase):
         with patch.dict(os.environ, CODEX_THREAD_ID='thread'), patch('subprocess.run') as run:
             self.assertEqual(self.invoke('roster')[0], 0)
             with self.assertRaises(SystemExit):
-                self.invoke('check')
+                self.invoke('unknown')
             with patch.dict(os.environ, COPILOT_AGENT_SESSION_ID='agent'):
                 self.assertEqual(self.invoke('queue', 'writer', '--message', 'test')[0], 1)
                 self.assertEqual(self.invoke('--app', 'codex', 'roster')[0], 0)
@@ -92,3 +100,99 @@ class TeamTests(unittest.TestCase):
                     self.assertEqual(self.invoke('--app', 'ghcopilot', 'stats')[0], 27)
                     self.assertEqual(chat.call_args.args[1], ['team', 'stats'])
             run.assert_not_called()
+
+
+# Stand in for the app process only. Exercise the real CLI, pipes and argument handling.
+APP = """
+import json, os, sys, time
+from pathlib import Path
+if sys.argv[1] == 'queue':
+    with Path('queued').open('a') as file:
+        print(json.dumps(sys.argv[2:]), file=file)
+    sys.exit(int(os.getenv('QUEUE_RESULT', '0')))
+assert sys.argv[1:] == ['app-server', 'proxy']
+members = json.loads(Path('team.json').read_text())['members']
+for line in sys.stdin:
+    row = json.loads(line)
+    method = row['method']
+    if method == 'initialized':
+        continue
+    params = row['params']
+    if method == 'initialize':
+        result = {}
+    elif method == 'thread/read':
+        assert params['includeTurns'] is False
+        key = params['threadId']
+        state = next(m['state'] for m in members if m['thread_id'] == key)
+        result = {'thread': {'id': os.getenv('BAD_ID', key), 'status': {'type': state}}}
+    else:
+        assert method == 'thread/turns/list' and params['itemsView'] == 'notLoaded'
+        end = int(os.environ['FIXED_TIME']) - (15 if 'cursor' in params else 5)
+        result = {'data': [{'startedAt': end - 20, 'completedAt': end}]}
+        if 'cursor' not in params or os.getenv('STUCK'):
+            result['nextCursor'] = 'next'
+    print(json.dumps({'id': row['id'], 'result': result}), flush=True)
+"""
+
+
+class TeamWorkflow(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.members = [dict(name=role.title(), role=role, state=state, thread_id=str(uuid4()))
+                        for role, state in [('writer', 'idle'), ('editor', 'idle'), ('artist', 'active'),
+                                            ('reader', 'idle')]]
+        import time
+        self.timestamp = str(int(time.time()))
+        self.config = self.home / 'team.json'
+        self.save()
+        self.env = {k: v for k, v in os.environ.items() if k.upper() in ('SYSTEMROOT', 'WINDIR', 'PATH')}
+        self.env.update(FIXED_TIME=self.timestamp, HOME=str(self.home), USERPROFILE=str(self.home), DEV_TEAM_FILE=str(self.config),
+                        CODEX_THREAD_ID=self.members[0]['thread_id'])
+        (self.home / 'app.py').write_text(APP)
+
+    def save(self):
+        greeting = dict(message='A & B', **{'except': ['reader']})
+        self.config.write_text(json.dumps(dict(members=self.members, teamGreeting=greeting)))
+
+    def cli(self, *args, code=0):
+        import subprocess
+        entry = ("import sys;sys.path.insert(0,sys.argv.pop(1));import dev,team_dispatch;"
+                 "team_dispatch._command=lambda:[sys.executable,'app.py'];sys.exit(dev.main())")
+        result = subprocess.run([sys.executable, '-B', '-c', entry, str(Path(dev.__file__).parent), 'team', *args],
+                                env=self.env, cwd=self.home, text=True, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, code, result.stderr)
+        for row in self.members:
+            self.assertNotIn(row['thread_id'], result.stdout)
+        return result.stdout
+
+    def test_specs_and_presence(self):
+        self.assertEqual(json.loads(self.cli('specs', '--json'))[0], {'name': 'Writer', 'role': 'writer'})
+        self.assertEqual(self.cli('watchdog', 'status'), self.cli('check'))
+        self.assertEqual(self.cli('presence', 'writer', '--via', 'artist'), 'writer  idle\nartist  active\n')
+        self.cli('ack', 'writer', code=1)
+        self.cli('watchdog', 'install', code=1)
+
+    def test_page_merge_and_incomplete_stats(self):
+        self.assertEqual(self.cli('stats', '--since', '1h').count('busy 30s  idle 3570s'), 4)
+        self.env['STUCK'] = 'yes'
+        self.assertEqual(self.cli('stats', code=1).count('unknown'), 4)
+
+    def test_greet_and_queue(self):
+        queued = self.home / 'queued'
+        self.assertIn('would queue', self.cli('greet', '--dry-run'))
+        self.assertFalse(queued.exists())
+        self.cli('greet')
+        self.assertEqual(json.loads(queued.read_text()), ['--thread', self.members[1]['thread_id'],
+                                                          '--message', 'A & B'])
+        self.cli('queue', 'artist', '--message', 'later')
+        self.env['QUEUE_RESULT'] = '9'
+        self.assertIn('unconfirmed', self.cli('greet', code=1))
+        self.assertEqual(len(queued.read_text().splitlines()), 3)
+
+    def test_unknown_is_never_idle(self):
+        self.members[1]['state'] = 'notLoaded'
+        self.save()
+        self.assertIn('notLoaded', self.cli('greet', code=1))
+        self.env['BAD_ID'] = str(uuid4())
+        self.assertIn('unknown', self.cli('greet', code=1))
+        self.assertFalse((self.home / 'queued').exists())

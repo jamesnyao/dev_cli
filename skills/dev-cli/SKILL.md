@@ -278,23 +278,36 @@ synchronization, AI installation, or authentication as an automated test fixture
 ## Team commands
 
 `dev team` detects Codex from `CODEX_THREAD_ID` and GitHub Copilot from
-`COPILOT_AGENT_SESSION_ID`. When both are set, select one explicitly.
-`dev team --app ghcopilot` forwards to the existing `ai team` commands
-(`specs`, `check`, `stats`, `ack`, `presence`, `greet`, `watchdog`).
-Outside a session these default to Copilot, except `check --shift`.
+`COPILOT_AGENT_SESSION_ID`. If both are set, select the app explicitly.
+Use `dev team --app ghcopilot` for the existing `ai team` commands. Outside
+a session shared commands default to Copilot. Select Codex explicitly in scripts.
 
 ```text
-dev team stats
-dev team --app codex roster
-dev team queue writer --message "Check the example"
-dev team status --shift example
-dev team check --shift example
+dev team --app codex specs --json
+dev team --app codex check
+dev team --app codex stats --since 2h
+dev team --app codex presence writer --via editor
+dev team --app codex greet --dry-run
+dev team --app codex queue writer --message "Check the example"
 ```
 
-Outside a session the last four examples select Codex. Keep the roster in
-`~/dev_env/team.json` or an absolute `DEV_TEAM_FILE` outside the repository.
-Use a `members` array with a unique `role`, display `name` and unique UUID
-`thread_id` per entry. Queue once and reconcile uncertain results before retrying.
-Queue acceptance alone does not prove work started. Run Codex `status` and
-`check` only from a trusted project root. Both execute its `scripts/team.py`
-with the action and shift, and `check` may perform work.
+Keep the private roster in `~/dev_env/team.json` or point `DEV_TEAM_FILE` to
+an absolute path outside source control. Each entry in `members` has a unique
+`role`, display `name` and unique UUID `thread_id`. Keep profiles and policies
+in the private project. Both `roster` and `specs` show existing bindings by
+role and name only. Optional `teamGreeting` takes `message` and an `except`
+list of lowercase roles. Only use `greet` with permission to queue that message.
+It skips the caller, excluded roles and any session without confirmed idle
+status. A queue receipt does not establish that work started. Reconcile any
+partial or uncertain result before retrying.
+
+Codex uses the running app-server proxy. Plain `check` and `watchdog status`
+inspect session health. `presence` shows thread state, never human availability.
+`stats` merges recorded turn intervals for the last day by default, using
+metadata only. Idle is time outside recorded turns. Unavailable or incomplete
+history reports unknown. None of these commands start a session or a timer.
+
+Run `ack`, `status`, project-specific `check` options and other `watchdog`
+actions only from a trusted project root. They execute its `scripts/team.py`
+with the original arguments and return its exit code. That adapter owns
+authorization, profile verification, scheduling and any side effects.
