@@ -196,3 +196,24 @@ class TeamWorkflow(unittest.TestCase):
         self.env['BAD_ID'] = str(uuid4())
         self.assertIn('unknown', self.cli('greet', code=1))
         self.assertFalse((self.home / 'queued').exists())
+
+    def test_file_input_is_exact_and_respects_exclusions(self):
+        path = self.home / 'message with spaces.txt'
+        message = 'First & second\r\n"quoted" $HOME \u2605\n'
+        path.write_bytes(message.encode('utf-8-sig'))
+        queued = self.home / 'queued'
+        self.assertIn('would queue', self.cli('greet', '--dry-run', '--msg-path', path.name))
+        self.assertFalse(queued.exists())
+        self.cli('greet', '--msg-path', path.name)
+        self.cli('queue', 'artist', '--msg-path', str(path))
+        self.assertEqual([json.loads(line) for line in queued.read_text().splitlines()],
+                         [['--thread', self.members[index]['thread_id'], '--message', message] for index in (1, 2)])
+
+    def test_bad_file_never_falls_back(self):
+        path = self.home / 'message.txt'
+        self.cli('greet', '--msg-path', path.name, code=1)
+        for bad in (b' ', b'\xff', b'no\0', b'a'*65537):
+            path.write_bytes(bad)
+            self.cli('greet', '--msg-path', path.name, code=1)
+        self.cli('queue', 'editor', '--message', 'inline', '--msg-path', path.name, code=2)
+        self.assertFalse((self.home / 'queued').exists())
