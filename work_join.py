@@ -6,6 +6,7 @@ native PR links. `check` reports where they disagree, and reports UNKNOWN instea
 
 from datetime import date
 import re
+import urllib.parse
 
 import work_board
 import work_check
@@ -85,8 +86,16 @@ def load(report, work_path, org, project):
         elif effort.section != 'done':
             report.add(work_path, effort.line, 'ROW', f'{effort.id} has no WIP or promoted document')
     for effort in efforts.values():
-        for pr_id in effort.prs:
-            owners.setdefault(pr_id, set()).add(effort.id)
+        for key in effort.prs:
+            owners.setdefault(key, set()).add(effort.id)
+    primaries = {}
+    for effort in efforts.values():
+        if effort.primary and effort.section != 'done':
+            primaries.setdefault(effort.primary, []).append(effort.id)
+    for item, ids in sorted(primaries.items()):
+        if len(ids) > 1:
+            report.add(work_path, 0, 'PRIMARY', f'item {item} is the primary of {", ".join(sorted(ids))}; '
+                                                'one effort owns it (nest the others under it)')
     return efforts, owners
 
 
@@ -98,12 +107,17 @@ def _read(report, path):
         return None
 
 
+def pr_key(org, project, repo, pr_id):
+    """A PR's canonical identity: normalized organization, project and repository, plus its ID."""
+    return (*(urllib.parse.unquote(part).casefold() for part in (org, project, repo)), int(pr_id))
+
+
 def _read_effort(report, effort, path, org, project, nested=False):
     text = _read(report, path)
     if text is None:
         return
     try:
-        effort.prs.update(pr_id for *_, pr_id in work_check._linked_prs(text))  # pylint: disable=protected-access
+        effort.prs.update(pr_key(*link) for link in work_check._linked_prs(text))  # pylint: disable=protected-access
     except ValueError as error:
         report.add(path, 0, 'ROW', str(error))
     if nested:
@@ -147,7 +161,7 @@ def check(report, work_path, org, project, reads, today=None):
         report.add(work_path, 0, 'UNKNOWN', f'{matches} dated iterations contain today; iteration not verified')
     _check_rows(report, work_path, efforts, items, leaf)
     _check_cohort(report, work_path, efforts, cohort, items)
-    _check_prs(report, work_path, efforts, owners, authored, items)
+    _check_prs(report, work_path, efforts, owners, authored, items, org, project)
 
 
 def _kind(fields):
@@ -165,13 +179,11 @@ def _check_rows(report, work_path, efforts, items, leaf):
         kind, state = _kind(fields)
         allowed = {'active': ACTIVE_STATES, 'backlog': BACKLOG_STATES, 'done': DONE_STATES}[effort.section]
         if kind not in allowed:
-            report.add(work_path, effort.line, 'STATE',
-                       f'{effort.id} primary item {effort.primary} is a {fields["type"]}; '
-                                                       'expected a Deliverable, Task or Bug')
+            report.add(work_path, effort.line, 'STATE', f'{effort.id} primary item {effort.primary} is a '
+                                                       f'{fields["type"]}; expected a Deliverable, Task or Bug')
         elif state not in allowed[kind]:
-            report.add(work_path, effort.line, 'STATE',
-                       f'{effort.id} is a {effort.section} row but its {fields["type"]} '
-                                                       f'{effort.primary} is {fields["state"]}')
+            report.add(work_path, effort.line, 'STATE', f'{effort.id} is a {effort.section} row but its '
+                                                       f'{fields["type"]} {effort.primary} is {fields["state"]}')
         elif effort.section == 'active' and leaf and fields.get('iteration') != leaf:
             report.add(work_path, effort.line, 'ITERATION', f'{effort.id} item {effort.primary} is in '
                                                            f'{fields.get("iteration")}, not the current {leaf}')
@@ -183,7 +195,10 @@ def _check_cohort(report, work_path, efforts, cohort, items):
         if effort.primary:
             sections.setdefault(effort.primary, set()).add(effort.section)
     for item in sorted(cohort):
-        state = (items.get(item) or {}).get('state', '').casefold()
+        if item not in items:
+            report.add(work_path, 0, 'UNKNOWN', f'cohort Deliverable {item} was not readable')
+            continue
+        state = _kind(items[item])[1]
         rows = sections.get(item, set())
         if state == 'proposed' and 'backlog' not in rows:
             report.add(work_path, 0, 'COHORT', f'Proposed Deliverable {item} has no Backlog row')
@@ -193,25 +208,31 @@ def _check_cohort(report, work_path, efforts, cohort, items):
             report.add(work_path, 0, 'COHORT', f'Committed Deliverable {item} has no row')
 
 
-def _valid_link(refs, primary, items):
-    """Whether the PR links a Task under the primary Deliverable, or the primary Bug (any primary when unlisted)."""
+def _link_verdict(refs, primary, items):
+    """'valid' when an open Task under an open Deliverable (the primary one, when the PR has an owning effort) or
+    an open Bug (the primary one, likewise) is linked; 'unknown' when only an unreadable parent could make it valid;
+    otherwise 'invalid'. Closed historical links beside a valid one don't matter."""
+    unknown = False
     for ref in refs:
-        kind, state = _kind(items.get(ref, {}))
+        kind, state = _kind(items[ref])
         if state in TERMINAL_STATES:
             continue
-        parent = items.get(ref, {}).get('parent')
         if kind == 'bug' and (primary is None or ref == primary):
-            return True
-        if (kind == 'task' and _kind(items.get(parent, {}))[0] == 'deliverable'
-                and (primary is None or parent == primary)):
-            return True
-    return False
+            return 'valid'
+        parent = items[ref].get('parent')
+        if kind != 'task' or not parent or (primary is not None and parent != primary):
+            continue
+        if parent not in items:
+            unknown = True
+        elif _kind(items[parent])[0] == 'deliverable' and _kind(items[parent])[1] not in TERMINAL_STATES:
+            return 'valid'
+    return 'unknown' if unknown else 'invalid'
 
 
-def _check_prs(report, work_path, efforts, owners, authored, items):
+def _check_prs(report, work_path, efforts, owners, authored, items, org, project):
     for pr in authored:
         pr_id, refs = pr['id'], pr['workItems']
-        owning = sorted(owners.get(pr_id, ()))
+        owning = sorted(owners.get(pr_key(org, project, pr['repository'], pr_id), ()))
         if not owning:
             report.add(work_path, 0, 'UNLISTED', f'active PR {pr_id} ({pr["repository"]}) is not listed under '
                                                  'Work items and PRs in any WIP')
@@ -219,18 +240,20 @@ def _check_prs(report, work_path, efforts, owners, authored, items):
             report.add(work_path, 0, 'DUPLICATE', f'active PR {pr_id} is listed by {", ".join(owning)}; '
                                                   'one effort owns it, others cite it outside Work items and PRs')
         primary = efforts[owning[0]].primary if len(owning) == 1 else None
-        if any(ref not in items for ref in refs):
-            report.add(work_path, 0, 'UNKNOWN', f'active PR {pr_id} links a work item that was not readable')
-        elif not refs:
+        verdict = 'unknown' if any(ref not in items for ref in refs) else _link_verdict(refs, primary, items)
+        if not refs:
             report.add(work_path, 0, 'LINK', f'active PR {pr_id} has no linked work item')
-        elif not _valid_link(refs, primary, items):
+        elif verdict == 'unknown':
+            report.add(work_path, 0, 'UNKNOWN',
+                       f'active PR {pr_id} links a work item (or parent) that was not readable')
+        elif verdict == 'invalid':
             linked = ', '.join(f"{items[ref].get('type')} {ref} ({items[ref].get('state')})" for ref in sorted(refs))
             if all(_kind(items[ref])[1] in TERMINAL_STATES for ref in refs):
                 detail = 'links only closed or cut items'
             elif primary:
-                detail = f'links no Task under {owning[0]}\'s Deliverable {primary} (or its Bug)'
+                detail = f'links no Task under {owning[0]}\'s open Deliverable {primary} (or its Bug)'
             else:
-                detail = 'links no Task under a Deliverable and no Bug'
+                detail = 'links no Task under an open Deliverable and no Bug'
             report.add(work_path, 0, 'LINK', f'active PR {pr_id} {detail}; it links {linked}')
         if pr['draft'] and len(owning) == 1 and not efforts[owning[0]].owner:
             report.add(work_path, 0, 'OWNER', f'draft PR {pr_id} has no confirmed owner in {owning[0]}\'s WIP')

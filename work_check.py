@@ -745,8 +745,8 @@ def main(options, arguments, expand, *, fetch_pr=None, roster=None, board_check=
     args = parser.parse_args(arguments)
     lists = configured(options, expand)
     if args.action == 'check':
-        if args.live and fetch_pr is None:
-            raise ValueError('Live PR checks are unavailable')
+        if args.live and (fetch_pr is None or join is None):
+            raise ValueError('Live checks need workBoard ("ORG/PROJECT") in dev_config.json to join with ADO')
         findings = check(lists, args.orphans, fetch_pr=fetch_pr if args.live else None,
                          join=join if args.live else None)
     elif args.action == 'sync':

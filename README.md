@@ -777,7 +777,8 @@ and PRs** for `shipped` WIPs and reports a missed closeout when all non-abandone
 listed PRs merged over seven days ago.
 Unavailable PR reads are reported as unverified; normal checks stay offline.
 
-With `workBoard` set, `--live` also joins the first work list with ADO, read-only.
+`--live` needs `workBoard` and also joins the first work list with ADO, read-only.
+PRs match by organization, project, repository and ID, not by ID alone.
 The WIP owns each effort's short ID, its one primary work item (a `Primary work
 item:`, `Work item:`, `Deliverable:`, `Bug:` or `Task:` line under **Work items and
 PRs**), its owner and its listed PRs; ADO owns item type, state, iteration and
@@ -787,12 +788,12 @@ reports:
 
 | Rule | Finding |
 | --- | --- |
-| `PRIMARY` | An active or Backlog row without exactly one primary item |
+| `PRIMARY` | An active or Backlog row without exactly one primary item, or two such rows sharing one |
 | `STATE` | A row whose primary item's state doesn't fit its section: active rows need Started (Deliverable, Task) or Active (Bug); Backlog rows Proposed or Committed, or an Active Bug; Done rows Completed or Closed (Cut and Resolved are not shipped) |
 | `ITERATION` | An active row's item outside the one dated iteration containing today |
 | `COHORT` | A Proposed Deliverable assigned to you under `workBoardArea` with no Backlog row, a Started one with no active row, or a Committed one with no row |
 | `UNLISTED` | An active PR you authored (drafts included) that no WIP lists |
-| `LINK` | An active PR with no work item, only closed or cut ones, or no Task under its effort's primary Deliverable (or that effort's Bug); an unlisted PR needs some open Task under a Deliverable, or an open Bug |
+| `LINK` | An active PR with no work item, only closed or cut ones, or no open Task under its effort's open primary Deliverable (or that effort's Bug); an unlisted PR needs some open Task under an open Deliverable, or an open Bug |
 | `DUPLICATE` | A PR listed by more than one effort; one owns it, others cite it elsewhere |
 | `OWNER` | A draft PR whose owning WIP names no owner |
 | `NESTED` / `UNCLASSIFIED` | A nesting line that leads to no row (or cycles) or sits in a WIP with its own row; a headerless WIP with neither a row nor a nesting line |
