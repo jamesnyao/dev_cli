@@ -64,9 +64,11 @@ class TestWorkCheck(unittest.TestCase):
     def write(self, name, text):
         (self.root / name).write_text(text, encoding='utf-8')
 
-    def track(self, entry_id, title='New title', priority='P2', owner='Alpha', state='waiting', impact='unproven'):
+    def track(self, entry_id, title='New title', priority='P2', owner='Alpha', state='waiting', impact='unproven',
+              waiting_on='User since 2026-12-01 09:00'):
+        waiting = f'- Waiting on: {waiting_on}\n' if waiting_on and state == 'waiting' else ''
         header = (f'# {title}\n\n## Work tracking\n\n- Priority: {priority}\n- Owner: {owner}\n'
-                  f'- State: {state}\n- Impact: {impact}\n\n')
+                  f'- State: {state}\n- Impact: {impact}\n{waiting}\n')
         self.write(f'wip/wip-{entry_id}.md', header + WIP.split('\n\n', 1)[1])
 
     def test_lists_that_follow_the_rules_have_no_findings(self):
@@ -243,6 +245,42 @@ class TestWorkCheck(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(rules(work_check.sync({path: 'work'})), ['HEADER', 'RETAINED'])
         self.assertEqual(path.read_bytes(), before)
+
+    def test_waiting_on_is_required_exactly_when_waiting_and_never_in_the_future(self):
+        path = self.root / 'work.txt'
+        future = (datetime.now() + timedelta(days=1)).strftime('%Y-%m-%d %H:%M')
+        matching = {'title': 'Ship the thing', 'priority': 'P1', 'owner': 'Echo'}
+        self.track('ship-thing', state='waiting', **matching)
+        self.assertEqual(work_check.check({path: 'work'}), [])
+        for label, state, waiting_on, message in (
+                ('missing', 'waiting', None, 'exactly when State is waiting'),
+                ('not waiting', 'active', 'User since 2026-12-01 09:00', 'exactly when State is waiting'),
+                ('no time', 'waiting', 'User', 'must be "<who> since <yyyy-mm-dd HH:MM>"'),
+                ('impossible time', 'waiting', 'User since 2026-13-01 09:00', 'must be "<who>'),
+                ('future', 'waiting', f'policy since {future}', 'must not be in the future')):
+            with self.subTest(label=label):
+                self.track('ship-thing', state=state, waiting_on=waiting_on, **matching)
+                if label == 'not waiting':
+                    document = self.root / 'wip' / 'wip-ship-thing.md'
+                    document.write_text(document.read_text(encoding='utf-8').replace(
+                        '- Impact: unproven\n', f'- Impact: unproven\n- Waiting on: {waiting_on}\n'), encoding='utf-8')
+                findings = work_check.check({path: 'work'})
+                self.assertEqual(rules(findings), ['HEADER'])
+                self.assertIn(message, findings[0])
+
+    def test_ledger_waiting_on_is_checked_when_present_under_in_progress_only(self):
+        path = self.root / 'team' / 'ledger.txt'
+        future = (datetime.now() + timedelta(days=1)).strftime('%Y-%m-%d %H:%M')
+        self.write('team/ledger.txt', LEDGER.replace('  - Status line.', '  - Waiting on: Sierra since 2026-12-01 09:00'))
+        self.assertEqual(work_check.check({path: 'ledger'}), [])
+        ledger = LEDGER.replace('  - Status line.', f'  - Waiting on: staging-lock since {future}\n  - Waiting on: User')
+        ledger = ledger.replace('- (P2) Someday - id: someday', '- (P2) Someday - id: someday\n  - Waiting on: User since 2026-12-01 09:00')
+        self.write('team/ledger.txt', ledger)
+        findings = work_check.check({path: 'ledger'})
+        self.assertEqual(rules(findings), ['WAITING', 'WAITING', 'WAITING'])
+        self.assertIn('must not be in the future', findings[0])
+        self.assertIn('must be "<who> since', findings[1])
+        self.assertIn('only under In Progress', findings[2])
 
     def test_sync_refuses_to_overwrite_an_edit_arriving_during_sync(self):
         path = self.root / 'work.txt'
