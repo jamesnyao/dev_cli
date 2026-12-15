@@ -170,7 +170,8 @@ Launch/manifest errors fail explicitly; inspect the result before requesting app
 
 Use `dev md lint <files, directories, or globs>` for Markdown checks. It runs
 markdownlint offline with `markdown.lintConfig` (or `--config`). Exit 2 means
-nothing was linted (no matching path, missing config, or no offline linter); it
+nothing was linted (no matching path, missing config, no offline linter, or a
+markdownlint failure such as a malformed config); it
 is never a pass. `dev init` caches the linter when npm is available.
 
 ## Work lists
