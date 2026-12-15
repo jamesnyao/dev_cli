@@ -108,6 +108,18 @@ class TestTeamCheck(unittest.TestCase):
             status = team.main(roster, ['check', *flags], '/work', [self.agents])
         return status, out.getvalue().splitlines()
 
+    def test_a_cloud_member_needs_a_cloud_host_and_no_remote_control(self):
+        spec = {'model': None, 'reasoningEffort': None, 'contextTier': None, 'location': 'cloud'}
+        local = {'agent': 'cloud', 'remote_control_enabled': 0, 'execution_location': None}
+        hosted = {**local, 'execution_location': '{"kind":"remote","host_id":"h1"}'}
+        self.assertEqual(team._drift('cloud', spec, local), ['runs locally (want cloud)'])  # pylint: disable=protected-access
+        self.assertEqual(team._drift('cloud', spec, hosted), [])  # pylint: disable=protected-access
+        del spec['location']
+        self.assertEqual(team._drift('cloud', spec, hosted),  # pylint: disable=protected-access
+                         ['runs on a cloud host (want local)', 'remote control off (want on)'])
+        with self.assertRaisesRegex(ValueError, 'location'):
+            team.roster({'alex': {**ALEX, 'location': 'moon'}})
+
     def test_drift_shows_until_her_ack_matches_the_current_agent_file(self):
         def drift(lines):
             return [line.strip() for line in lines if 'agent file' in line]
