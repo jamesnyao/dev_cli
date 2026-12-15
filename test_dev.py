@@ -1223,17 +1223,26 @@ class TestCmdInit(unittest.TestCase):
             self.assertEqual(dev._init_tool_link(), 1)
             error.assert_called_once()
 
+    def _managed_tool_link(self, target):
+        # Exercise the same junction fallback as installation on unprivileged Windows.
+        with patch('dev.checkouts.resolve_context', return_value=Mock(primary_root=target)):
+            self.assertEqual(dev._init_tool_link(), 0)
+        self.assertEqual((self.home / '.dev_cli').resolve(), target.resolve())
+
     def test_tool_link_retargets_managed_home_dev_cli_link(self):
         old_target = self.home / 'dev_cli'
         old_target.mkdir()
-        (self.home / '.dev_cli').symlink_to(old_target, target_is_directory=True)
+        self._managed_tool_link(old_target)
         self.assertEqual(dev._init_tool_link(), 0)
         expected = checkouts.resolve_context(dev.SCRIPT_DIR).primary_root.resolve()
         self.assertEqual((self.home / '.dev_cli').resolve(), expected)
 
     def test_tool_link_repairs_broken_managed_link(self):
-        (self.home / '.dev_cli').symlink_to(
-            self.home / 'missing-old-tool', target_is_directory=True)
+        old_target = self.home / 'missing-old-tool'
+        old_target.mkdir()
+        self._managed_tool_link(old_target)
+        old_target.rmdir()
+        self.assertFalse((self.home / '.dev_cli').exists())
         self.assertEqual(dev._init_tool_link(), 0)
         self.assertEqual(
             (self.home / '.dev_cli').resolve(),

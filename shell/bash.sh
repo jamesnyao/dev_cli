@@ -46,6 +46,15 @@ dev_cached() {
     fi
     local key="${_dev_cli_root}_${DEVCONFIG}_$*"
     local cache="$HOME/.dev_temp/dev_cli/profile-cache/${key//[^A-Za-z0-9._-]/_}"
+    # Git Bash can create paths that native Windows tools cannot remove.
+    if (( ${#cache} >= 240 || ${#key} >= 240 )); then
+        local digest
+        if ! digest="$(printf '%s' "$key" | sha256sum 2>/dev/null)" || [[ ! "$digest" =~ ^[a-f0-9]{64} ]]; then
+            dev "$@"
+            return
+        fi
+        cache="${cache%/*}/${digest:0:64}"
+    fi
     if [[ -f "$cache" && ! "$_dev_private_root/dev_config.json" -nt "$cache"
           && ! "$_dev_cli_root/dev_config.json" -nt "$cache" ]]; then
         printf '%s\n' "$(<"$cache")"
