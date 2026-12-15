@@ -4,8 +4,10 @@ from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -271,11 +273,29 @@ class TestScheduledTask(unittest.TestCase):
             return team_watchdog.watchdog(*arguments)
 
     def test_install_registers_a_windowless_task_every_ten_minutes_and_at_logon(self):
-        self.assertEqual(self.watchdog('install', 'D:\\dev', 'lenora'), 0)
+        with patch.dict(team_watchdog.os.environ, {'DEV': 'D:\\dev\\', 'DEVCONFIG': 'box'}):
+            self.assertEqual(self.watchdog('install', 'D:\\dev', 'lenora'), 0)
         self.assertEqual(self.calls[0][:3], ['schtasks', '/Create', '/TN'])
         for part in ('<LogonTrigger>', '<Interval>PT10M</Interval>', '<MultipleInstancesPolicy>IgnoreNew',
+                     'team_watchdog.py&quot; --env &quot;DEV=D:\\dev&quot; --env &quot;DEVCONFIG=box&quot; '
                      'ai team check --repair --escalate lenora', '<WorkingDirectory>D:\\dev</WorkingDirectory>'):
             self.assertIn(part, self.xml)
+
+    def test_install_refuses_without_the_dev_shell_context(self):
+        with patch.dict(team_watchdog.os.environ, {'DEV': 'D:\\dev'}, clear=True), \
+                self.assertRaisesRegex(ValueError, 'DEVCONFIG is not set'):
+            self.watchdog('install', 'D:\\dev')
+        self.assertEqual(self.calls, [])
+
+    def test_the_scheduled_entry_replays_the_context_then_runs_dev(self):
+        with patch.dict(team_watchdog.os.environ, {}, clear=True), patch.object(sys, 'argv', []), \
+                patch.object(team_watchdog.runpy, 'run_path') as run:
+            team_watchdog.scheduled(['--env', 'DEV=D:\\dev', '--env', 'DEVCONFIG=box', 'ai', 'team', 'check',
+                                     '--repair'])
+            self.assertEqual((os.environ['DEV'], os.environ['DEVCONFIG']), ('D:\\dev', 'box'))
+            self.assertEqual(sys.argv[1:], ['ai', 'team', 'check', '--repair'])
+        self.assertTrue(run.call_args.args[0].endswith('dev.py'))
+        self.assertEqual(run.call_args.kwargs, {'run_name': '__main__'})
 
     def test_status_and_uninstall_query_and_delete_the_task(self):
         self.watchdog('status', 'D:\\dev')

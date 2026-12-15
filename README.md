@@ -341,8 +341,11 @@ command line, so the team's own scheduled checks cover that. Each repair is
 appended to `~/.dev_temp/dev_cli/team-watchdog/repairs.log`, and every
 `ai team check` lists the last day's as `repaired` lines. `ai team watchdog
 install` registers a Windows scheduled task, run windowless through `pythonw`
-every 10 minutes and at logon, that runs `ai team check --repair`;
-`uninstall` removes it and `status` shows it.
+every 10 minutes and at logon, that runs `ai team check --repair`. A scheduled
+run gets none of a dev shell's environment, so install records the shell's
+`DEV` and `DEVCONFIG` (and refuses without them) and the task replays them;
+its output goes to `scheduled.log` in the same folder. `uninstall` removes it
+and `status` shows it.
 
 `ai team presence lenora --via cloud` reports whether James is present: his
 newest message in her session and the `--via` sessions is a `user.message`

@@ -13,6 +13,7 @@ import html
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,8 @@ WAKE = 'Watchdog: your last turn was interrupted and you are idle; resume your q
 SW_SHOWMINNOACTIVE = 7
 WINDOWS = os.name == 'nt'
 ADO_RESOURCE = '499b84ac-1321-427f-aa17-267ca6975798'
+# The shell context a dev shell sets and a Task Scheduler run lacks: the workspace root and the machine config.
+CONTEXT = ('DEV', 'DEVCONFIG')
 
 
 def state_dir():
@@ -353,7 +356,8 @@ def _status(result, now):
 
 def watchdog(action, workspace, escalate=None):
     """Install, uninstall, or show the scheduled task that runs `ai team check --repair` every 10 minutes and at
-    logon, windowless through pythonw."""
+    logon, windowless through pythonw. Install records the installing shell's `CONTEXT`, which the task replays
+    through `scheduled`, since a scheduled run gets none of a dev shell's environment."""
     if not WINDOWS:
         raise ValueError('ai team watchdog uses Windows Task Scheduler; elsewhere, schedule '
                          '`ai team check --repair` with cron.')
@@ -364,8 +368,13 @@ def watchdog(action, workspace, escalate=None):
     else:
         python = Path(sys.executable)
         command = python.with_name('pythonw.exe') if python.with_name('pythonw.exe').is_file() else python
-        dev = Path(__file__).resolve().with_name('dev.py')
-        arguments = f'"{dev}" ai team check --repair' + (f' --escalate {escalate}' if escalate else '')
+        missing = [name for name in CONTEXT if not os.environ.get(name)]
+        if missing:
+            raise ValueError(f"Install the watchdog from a dev shell; {', '.join(missing)} is not set.")
+        # A trailing backslash would escape the closing quote in Windows argv parsing.
+        context = ' '.join(f'--env "{name}={os.environ[name].rstrip(chr(92))}"' for name in CONTEXT)
+        arguments = (f'"{Path(__file__).resolve()}" {context} ai team check --repair'
+                     + (f' --escalate {escalate}' if escalate else ''))
         user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}".lstrip('\\')
         with tempfile.TemporaryDirectory() as folder:
             definition = Path(folder) / 'task.xml'
@@ -373,3 +382,22 @@ def watchdog(action, workspace, escalate=None):
             result = _schtasks('/Create', '/TN', TASK, '/XML', str(definition), '/F')
     print((result.stdout or result.stderr).strip())
     return result.returncode
+
+def scheduled(arguments):
+    """The scheduled task's entry point: apply its leading `--env NAME=VALUE` pairs, then run dev with the rest.
+    pythonw gives it no console, so its output and any traceback go to `scheduled.log` in the state folder."""
+    if sys.stdout is None:
+        folder = state_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        sys.stdout = sys.stderr = (folder / 'scheduled.log').open('w', encoding='utf-8')  # pylint: disable=consider-using-with
+    while arguments[:1] == ['--env'] and len(arguments) > 1:
+        name, _, value = arguments[1].partition('=')
+        os.environ[name] = value
+        arguments = arguments[2:]
+    dev = str(Path(__file__).with_name('dev.py'))
+    sys.argv = [dev, *arguments]
+    runpy.run_path(dev, run_name='__main__')
+
+
+if __name__ == '__main__':
+    scheduled(sys.argv[1:])
