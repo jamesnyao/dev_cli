@@ -138,25 +138,25 @@ class TestTeamCheck(unittest.TestCase):
     def test_kickoff_carries_her_profile_and_live_session_ids(self):
         roster = {**ROSTER, 'sam': {**SAM, 'kickoff': 'Reach Alex at {session:alex}.'}}
         found = {'alex': {'id': 'alex-live'}}
-        with patch.object(team, '_newest_sessions', return_value=found), \
+        with patch.object(team, 'newest_sessions', return_value=found), \
                 patch.object(team.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run, \
                 redirect_stdout(io.StringIO()) as out:
             self.assertEqual(team.kickoff('sam', roster, [self.agents], 'github'), 0)
         self.assertEqual(out.getvalue(), '\n\nReach Alex at alex-live.\n')
         if os.name == 'nt':
             self.assertTrue(run.call_args.kwargs['input'].startswith('\ufeff'.encode('utf-16-le')))
-            with patch.object(team, '_newest_sessions', return_value=found), \
+            with patch.object(team, 'newest_sessions', return_value=found), \
                     patch.object(team.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)), \
                     redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(team.kickoff('sam', roster, [self.agents], 'github'), 0)
             self.assertIn('clipboard is unavailable', out.getvalue())
-        with patch.object(team, '_newest_sessions', return_value=found), \
+        with patch.object(team, 'newest_sessions', return_value=found), \
                 patch.object(team.app_bridge, 'send_message',
                              return_value=subprocess.CompletedProcess([], 0)) as send, \
                 redirect_stdout(io.StringIO()):
             self.assertEqual(team.kickoff('sam', roster, [self.agents], 'github', send='chat-9'), 0)
         self.assertEqual(send.call_args.args[1:], ('chat-9', '\n\nReach Alex at alex-live.'))
-        with patch.object(team, '_newest_sessions', return_value={'alex': None}), \
+        with patch.object(team, 'newest_sessions', return_value={'alex': None}), \
                 self.assertRaisesRegex(ValueError, 'No app session for alex'):
             team.kickoff('sam', roster, [self.agents], 'github')
 
@@ -236,7 +236,7 @@ class TestTeamCheck(unittest.TestCase):
         events.write_text('{"type": "subagent.selected", "data": {"agentName": "Infra Engineer - Old"}}\nnot json\n'
                           '{"type": "subagent.selected", "data": {"agentName": "Infra Engineer - Alex2"}}\n',
                           encoding='utf-8')
-        with patch.object(team, '_session_root', return_value=root):
+        with patch.object(team, 'session_root', return_value=root):
             lines = self.check()[1]
             self.assertIn("  agent name 'Infra Engineer - Alex2' (want 'Infra Engineer - Alex'; recreate her session)",
                           lines)

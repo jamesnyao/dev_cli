@@ -190,7 +190,7 @@ def _table_drift(member, spec, rows_by_file):
     return found
 
 
-def _newest_sessions(github, names, team=None):
+def newest_sessions(github, names, team=None):
     """Each named member's newest app session (her `session`, else one running her agent), with its stored
     settings, or None."""
     rows = app_bridge.list_sessions(github)
@@ -216,7 +216,7 @@ def greet(team, greeting, github):
     _check_greeting(team, greeting)
     names = [member for member in team if member not in greeting.get('except', [])]
     missed = 0
-    for member, row in _newest_sessions(github, names, team).items():
+    for member, row in newest_sessions(github, names, team).items():
         activity = _activity({'status': app_bridge.session_status(github, row['id'])}) if row else None
         if activity and activity != 'idle':
             print(f"skipped  {member}  {row['id'][:8]}  {activity}")
@@ -231,14 +231,14 @@ def _name_drift(spec, session):
     """A drift line when the agent display name the session started with, from its events.jsonl, differs from her agent
     file's name: a session keeps the agent file it started with, so only a new session shows a renamed one."""
     name = None
-    for event in team_watchdog.session_events(_session_root() / session / 'events.jsonl', 'subagent.selected'):
+    for event in team_watchdog.session_events(session_root() / session / 'events.jsonl', 'subagent.selected'):
         name = (event.get('data') or {}).get('agentName') or name
     if name and name != spec['agent']:
         return [f"agent name {name!r} (want {spec['agent']!r}; recreate her session)"]
     return []
 
 
-def _session_root():
+def session_root():
     return Path(os.environ.get('COPILOT_HOME') or Path.home() / '.copilot') / 'session-state'
 
 
@@ -285,7 +285,7 @@ def kickoff(member, team, agents, github, send=None):
     text = path.read_text(encoding='utf-8-sig')
     body = text.split('---', 2)[2].strip() if text.startswith('---') else text.strip()
     names = re.findall(r'\{session:(\w+)\}', team[member]['kickoff'])
-    sessions = _newest_sessions(github, names, team) if names else {}
+    sessions = newest_sessions(github, names, team) if names else {}
     missing = [name for name in names if not sessions.get(name)]
     if missing:
         raise ValueError(f"No app session for {', '.join(missing)}, named in {member}'s kickoff.")
@@ -352,6 +352,34 @@ def _archivable(row, workspace):
                 'creator_session_id', 'coordinating_creator_session_id', 'parent_session_id')))
 
 
+def survey(team, rows, github, agents=(), rows_by_file=None):
+    """What `check` reports, as data: `note` (a problem with the app's settings, or None), each member's `row` (her
+    live session with its stored settings and status, or None), `activity`, and `drift` lines, and the `extras` (other members'
+    stale duplicates, marked `stale`, and sessions no member owns)."""
+    stored = app_bridge.settings([row['id'] for row in rows])
+    for row in rows:
+        row.update(stored.get(row['id'], {}), status=app_bridge.session_status(github, row['id']))
+    owned = {member: [] for member in team}
+    extras, members = [], {}
+    for row in rows:
+        owner = _owner(row, team)
+        (owned[owner] if owner else extras).append(row)
+    for member, spec in team.items():
+        # Her session is a busy or waiting one, else one with an active automation, else the newest; any others are
+        # stale duplicates.
+        mine = sorted(owned[member], key=lambda row: (_activity(row) in ('busy', 'waiting'), _scheduled(row),
+                                                      row.get('created_at', '')))
+        if not mine:
+            members[member] = {'row': None, 'activity': None, 'drift': []}
+            continue
+        row = mine[-1]
+        members[member] = {'row': row, 'activity': _activity(row), 'drift': _drift(member, spec, row) + _name_drift(spec, row['id'])
+                           + _profile_drift(member, agents) + _table_drift(member, spec, rows_by_file or {})}
+        extras += [{**entry, 'stale': member} for entry in mine[:-1]]
+    note = 'app settings unavailable; data.db was not found' if rows and not stored else None
+    return {'note': note, 'members': members, 'extras': extras}
+
+
 def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=False, escalate=None):
     """Print each member's live app session and its drift from the roster; return 1 when anything is off.
 
@@ -372,31 +400,17 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
         return 1
     if repair:
         team_watchdog.app_up()
-    stored = app_bridge.settings([row['id'] for row in rows])
-    for row in rows:
-        row.update(stored.get(row['id'], {}), status=app_bridge.session_status(github, row['id']))
-    owned = {member: [] for member in team}
-    extras, primaries = [], {}
-    for row in rows:
-        owner = _owner(row, team)
-        (owned[owner] if owner else extras).append(row)
+    found = survey(team, rows, github, agents, rows_by_file)
     problems = 0
-    if rows and not stored:
-        print('note: app settings unavailable; data.db was not found')
+    if found['note']:
+        print(f"note: {found['note']}")
         problems += 1
-    for member, spec in team.items():
-        # Her session is a busy or waiting one, else one with an active automation, else the newest; any others are
-        # stale duplicates.
-        mine = sorted(owned[member], key=lambda row: (_activity(row) in ('busy', 'waiting'), _scheduled(row),
-                                                      row.get('created_at', '')))
-        if not mine:
+    for member, entry in found['members'].items():
+        row, drift = entry['row'], entry['drift']
+        if not row:
             print(f'{member}  missing')
             problems += 1
             continue
-        row, stale = mine[-1], mine[:-1]
-        primaries[member] = row
-        drift = (_drift(member, spec, row) + _name_drift(spec, row['id']) + _profile_drift(member, agents)
-                 + _table_drift(member, spec, rows_by_file or {}))
         print('  '.join([member, 'drift' if drift else 'ok', row['id'][:8], _activity(row),
                          row.get('model') or '?', row.get('reasoning_effort') or '?', row.get('context_tier') or '?',
                          'auto-approve ' + {1: 'on', 0: 'off'}.get(row.get('auto_approve'), '?'),
@@ -404,8 +418,9 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
                          'schedule ' + (', '.join(row.get('schedules') or []) or '-'), app_bridge.label(row)]))
         for item in drift:
             print(f'  {item}')
-        extras += [{**entry, 'stale': member} for entry in stale]
         problems += len(drift)
+    primaries = {member: entry['row'] for member, entry in found['members'].items() if entry['row']}
+    extras = found['extras']
     for row in extras:
         stale = row.get('stale') and _archivable(row, str(workspace))
         archived = stale and archive_stale and app_bridge.archive(github, row['id']).returncode == 0
@@ -420,7 +435,7 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
     return 1 if problems else 0
 
 
-def _moment(stamp):
+def event_time(stamp):
     return datetime.fromisoformat(stamp.replace('Z', '+00:00'))
 
 
@@ -436,9 +451,9 @@ def turns(path):
         if kind == 'subagent.selected':
             agent = (event.get('data') or {}).get('agentName') or agent
         elif kind == 'assistant.turn_start' and opened is None:
-            opened = _moment(event['timestamp'])
+            opened = event_time(event['timestamp'])
         elif kind == 'assistant.turn_end' and opened is not None:
-            spans.append((opened, _moment(event['timestamp'])))
+            spans.append((opened, event_time(event['timestamp'])))
             opened = None
     if opened is not None:
         spans.append((opened, datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)))
@@ -536,7 +551,8 @@ def stats(team, root, since=None, now=None, owners=None, unread=()):
 
 def main(options, arguments, workspace, agents, work_lists=None, expand=None, team_tables=None,  # pylint: disable=too-many-arguments
          greeting=None, config_file=None):
-    """Run `ai team specs|check|stats|ack|presence|greet|kickoff|set-session|watchdog`; `config_file` is the roster's
+    """Run `ai team specs|check|stats|ack|presence|greet|kickoff|set-session|watchdog` (`ai team tick` is
+    team_tick.main); `config_file` is the roster's
     file, for set-session; `agents` are the agent directories in Copilot's
     precedence order,
     `work_lists` is the `workLists` config, for owner fields in stats, and `team_tables` the `ai.teamTables` files
@@ -592,13 +608,13 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
         if greeting:
             _check_greeting(team, greeting)
         github = app_bridge.github_command()
-        sessions = _newest_sessions(github, [args.member, *args.via], team)
+        sessions = newest_sessions(github, [args.member, *args.via], team)
         if not sessions[args.member]:
             raise ValueError(f'No app session runs agent {args.member!r}.')
         channels = [sessions[name]['id'] for name in args.via if sessions[name]]
         action = 'away' if args.away else 'switch' if args.switch else None
         on_back = (lambda: greet(team, greeting, github)) if greeting else None
-        return team_watchdog.presence(github, args.member, sessions[args.member], channels, _session_root(),
+        return team_watchdog.presence(github, args.member, sessions[args.member], channels, session_root(),
                                       datetime.now(timezone.utc), timedelta(minutes=args.idle), action, on_back)
     if args.action in ('kickoff', 'set-session') and args.member not in team:
         raise ValueError(f"Unknown team member {args.member}; choose from {', '.join(team)}.")
@@ -625,7 +641,7 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
         return status
     if args.action == 'stats':
         now = datetime.now(timezone.utc)
-        root = _session_root()
+        root = session_root()
         import work_check  # pylint: disable=import-outside-toplevel
         owners, unread = work_check.active_owners(work_check.configured(work_lists, expand)) if work_lists else (
             None, [])

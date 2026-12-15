@@ -274,6 +274,7 @@ ai team check --repair [--escalate <member>]   # also restart what is down (see 
 ai team watchdog install|uninstall|status [--escalate <member>]
 ai team presence <member> [--via <member>] [--idle 30] [--switch | --away]
 ai team greet                      # send ai.teamGreeting's message to every idle member but its except list
+ai team tick                       # one line per item that needs action now; silent when all is well
 ```
 
 `ai team specs` prints the combined spec (`-` for an unpinned
@@ -357,6 +358,19 @@ Optional `ai.teamGreeting` is `{"message": "...", "except": ["<member>"]}`.
 at the newest session running her agent, and prints `asked`, `skipped` (busy, so
 not interrupted) or `missed` per member (exit 1 when any was missed). `ai team presence --switch` runs it once
 when it switches the member back to interactive.
+
+`ai team tick` is the read-only core of a scheduled team check: it prints one line
+per item that needs action and nothing otherwise, exiting 1 when it printed any.
+Lines are `check:` (a member's drift, missing session, or stale session),
+`work:` (a `dev work check` finding), `idle with no job:` (an idle member, not
+`scheduled` or `onCall`, who owns no active entry), `ask:` (an open ask whose
+owner is idle), `presence:` (the member's mode no longer follows James), and, on
+the first tick of an hour, `stats:` (the team's busy line). It needs
+`ai.teamTick`: `{"state": "<path>", "presence": "<member>", "via": ["<member>"],
+"idleMinutes": 30}`. `state` is a Markdown file whose `## James's asks` section
+lists asks as `- [open] Owner: text`, where Owner is a roster first name. A
+message from James is a return only when it is newer than the member's last
+switch to autopilot, so the message that sent her away never reads as one.
 
 `ai team stats [--since 2h | --since 2026-01-31T09:00]` reports, per member and
 for the team, busy and idle time, utilization, the longest idle gap, the number
