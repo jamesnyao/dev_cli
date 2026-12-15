@@ -1,21 +1,20 @@
 """`ai team downtime`: how long each active task has gone without progress, and what it waits on now.
 
-A task is a WIP in State active, waiting, or review, with the ADO PRs its "Work items and PRs" section links. A PR's
-progress is a push or a comment (`last_progress`). A PR waits on, in order: `policy` while a blocking policy is queued
-or running; its owner while a human thread has no reply or a blocking policy failed; `User` while it is published;
-`review` while it is a draft with green policies. A WIP's `- Waiting on: <who> since <yyyy-mm-dd HH:MM>` line takes
-precedence, since its owner wrote down what she waits on; a WIP with neither waits on nobody. It only reads; a PR it
-cannot read makes its task unknown, never idle.
+A task is a WIP in State active, waiting, or review, with the ADO PRs its "Work items and PRs" section links; it moved
+when any of them moved, so its newest PR decides. A PR's progress is a push or a comment (`last_progress`). A PR waits
+on, in order: `policy` while a blocking build that was queued, or a status check, is pending; its owner while a human
+thread has no reply, a blocking build was never queued, or a blocking check failed; `User` while it is published;
+`review` while it is a draft with green checks. The header's `Waiting on` field takes precedence, and an
+`upstream (<event>)` wait counts as `external`. It only reads; a WIP or PR it cannot read, or a WIP with no PR
+section, is unknown (`?`), never idle or all clear.
 """
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-import re
 import urllib.parse
 
 import work_check
 
-WAITING_ON = re.compile(r'^- Waiting on: (\S.*?) since (\d{4}-\d{2}-\d{2} \d{2}:\d{2})\s*$', re.MULTILINE)
 MACHINE = ('Build', 'Status')
 RUNNING = ('queued', 'running')
 FAILED = ('rejected', 'broken')
@@ -43,22 +42,27 @@ def last_progress(pr, iterations, threads):
     return max(stamps, default=_time(pr['creationDate']))
 
 
-def _policies(evaluations, states):
-    """The blocking machine checks (builds and status checks) in `states`. Reviewer policies are approvals, which a
-    published PR waits on User for, and others resolve at completion."""
+def _policies(evaluations, states, started=None):
+    """The blocking machine checks (builds and status checks) in `states`; with `started`, only builds that have
+    (True) or have not (False) been queued. Reviewer policies are approvals, which a published PR waits on User for,
+    and others resolve at completion."""
     names = set()
     for item in evaluations:
         config = item.get('configuration') or {}
         kind = (config.get('type') or {}).get('displayName')
-        if config.get('isBlocking') and kind in MACHINE and item.get('status') in states:
-            names.add((config.get('settings') or {}).get('displayName') or (config.get('settings') or {}).get(
-                'statusName') or kind)
+        if not (config.get('isBlocking') and kind in MACHINE and item.get('status') in states):
+            continue
+        if started is not None and kind == 'Build' and bool((item.get('context') or {}).get('buildId')) != started:
+            continue
+        settings = config.get('settings') or {}
+        names.add(settings.get('displayName') or settings.get('statusName') or kind)
     return sorted(names)
 
 
 def waits_on(pr, threads, evaluations, owner):
     """(what an active PR waits on, why)."""
-    running, failed = _policies(evaluations, RUNNING), _policies(evaluations, FAILED)
+    running, failed = _policies(evaluations, RUNNING, started=True), _policies(evaluations, FAILED)
+    unqueued = [name for name in _policies(evaluations, RUNNING, started=False) if name not in running]
     unanswered = [str(thread['id']) for thread in threads
                   if thread.get('status') in ('active', 'pending')
                   and not (thread.get('properties') or {}).get('CodeReviewThreadType') and len(_texts(thread)) == 1]
@@ -66,11 +70,13 @@ def waits_on(pr, threads, evaluations, owner):
         return 'policy', f"running: {', '.join(running)}"
     if unanswered:
         return owner, f"unanswered thread {', '.join(unanswered)}"
+    if unqueued:
+        return owner, f"not queued: {', '.join(unqueued)}"
     if failed:
         return owner, f"failed: {', '.join(failed)}"
     if not pr.get('isDraft'):
         return 'User', 'published, awaiting his review'
-    return 'review', 'draft with green policies'
+    return 'review', 'draft with green checks'
 
 
 def read_pr(dev, org, project, repo, pr_id):
@@ -94,13 +100,17 @@ def read_pr(dev, org, project, repo, pr_id):
     return pr, iterations['value'], threads, included
 
 
-def _task(text, owner, dev, now):
-    """(idle, waits on, reason) for one WIP's text; idle is None when it waits on nobody or is unknown."""
-    waiting = WAITING_ON.search(text)
+def _task(text, header, dev, now):
+    """(idle, waits on, reason) for one WIP. Idle is None when it waits on nobody (its PR section lists no open PR)
+    or is unknown (`?`: no PR section, or a PR it could not read). A task moved when any of its PRs moved, so its idle
+    time and what it waits on come from its newest PR."""
+    waiting = header.get('Waiting on')
     if waiting:
-        since = datetime.strptime(waiting[2], '%Y-%m-%d %H:%M').astimezone()
-        who = 'external' if waiting[1].startswith('upstream') else waiting[1]
-        return now - since, who, f'{waiting[1]} since {waiting[2]}'
+        who, since = work_check.WAITING_ON.fullmatch(waiting).groups()
+        idle = now - datetime.strptime(since, '%Y-%m-%d %H:%M').astimezone()
+        return idle, 'external' if who.startswith('upstream') else who, waiting
+    if not work_check.PR_SECTION.search(text):
+        return None, '?', 'no "Work items and PRs" section to measure'
     try:
         links = work_check._linked_prs(text)  # pylint: disable=protected-access
         found = [(link[3], read) for link in links if (read := read_pr(dev, *link))]
@@ -108,35 +118,38 @@ def _task(text, owner, dev, now):
         return None, '?', f'unknown: {error}'
     if not found:
         return None, 'nobody', 'no open PR and no Waiting on line'
-    pr_id, (pr, iterations, threads, evaluations) = min(
+    pr_id, (pr, iterations, threads, evaluations) = max(
         found, key=lambda item: last_progress(item[1][0], item[1][1], item[1][2]))
-    waits, reason = waits_on(pr, threads, evaluations, owner)
+    waits, reason = waits_on(pr, threads, evaluations, header['Owner'])
     return now - last_progress(pr, iterations, threads), waits, f'!{pr_id} {reason}'
 
 
 def tasks(work_path, dev, now):
-    """(idle, waits on, entry id, owner, reason) per active WIP beside `work_path`."""
+    """(idle, waits on, entry id, owner, reason) per active WIP beside `work_path`; a WIP it cannot read or whose
+    tracking header is invalid is a `?` row, never skipped."""
     rows = []
     for path in sorted((Path(work_path).parent / 'wip').glob('wip-*.md')):
         if '-review-' in path.name:
             continue
-        text = path.read_text(encoding='utf-8-sig')
+        entry = path.stem[len('wip-'):]
         try:
+            text = path.read_text(encoding='utf-8-sig')
             header = work_check._tracking_header(text)  # pylint: disable=protected-access
-        except ValueError:
+        except (OSError, UnicodeDecodeError, ValueError) as error:
+            rows.append((None, '?', entry, '?', f'unreadable: {error}'))
             continue
         if header and header['State'] in ('active', 'waiting', 'review'):
-            idle, waits, reason = _task(text, header['Owner'], dev, now)
-            rows.append((idle, waits, path.stem[len('wip-'):], header['Owner'], reason))
+            idle, waits, reason = _task(text, header, dev, now)
+            rows.append((idle, waits, entry, header['Owner'], reason))
     return rows
 
 
 def report(rows):
     """Worst first, then the unmeasured tasks, then the idle time summed by what it waits on."""
     known = sorted((row for row in rows if row[0] is not None), key=lambda row: row[0], reverse=True)
-    lines = [f'{_duration(idle):>7}  {waits:<7}  {entry} ({owner}): {reason}' for idle, waits, entry, owner, reason
+    lines = [f'{_duration(idle):>7}  {waits:<8}  {entry} ({owner}): {reason}' for idle, waits, entry, owner, reason
              in known]
-    lines += [f"{'-':>7}  {waits:<7}  {entry} ({owner}): {reason}" for idle, waits, entry, owner, reason in rows
+    lines += [f"{'-':>7}  {waits:<8}  {entry} ({owner}): {reason}" for idle, waits, entry, owner, reason in rows
               if idle is None]
     totals = {}
     for idle, waits, *_ in known:
