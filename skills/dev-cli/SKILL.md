@@ -280,6 +280,11 @@ text without a checkout. `REF` can be a branch, `refs/tags/<tag>`, or a full
 commit SHA; omitting it uses the remote default branch. Use `--json` to get
 item metadata instead of content.
 
+`dev ado wi show ID...` and `dev ado wi query "<flat WIQL>"` read work items
+(type, state, title, assignee, iteration, linked PR IDs, URL; `--json` for
+scripts) instead of hand-written `_apis/wit` calls. A missing or unreadable ID
+returns nonzero; it never means the item does not exist.
+
 Git flags before the Git subcommand do not need an extra `--`; an explicit
 separator remains supported. A leading `-h` or `--help` shows the wrapper's help.
 

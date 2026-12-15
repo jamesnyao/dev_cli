@@ -812,6 +812,20 @@ requesting content. This also works for directories and binary items. Text
 output is not a binary download or a directory listing. Unavailable content
 or a ref mismatch returns nonzero without printing a file.
 
+## Work items
+
+```text
+dev ado wi show ID [ID ...] [--project ORG/PROJECT] [--json]
+dev ado wi query "SELECT [System.Id] FROM WorkItems WHERE ..." [--top N] [--project ORG/PROJECT] [--json]
+```
+
+Both print each work item's type, state, title, assignee, iteration, linked PR
+IDs (native artifact links), and web URL. `--json` adds `reason`, `area`, and
+`parent`. `query` runs flat WIQL (`FROM WorkItems`, default 50 items, at most
+1000) and reads the items it returns; link queries are rejected. Any ID that
+is missing or not readable is named on stderr and returns nonzero, after the
+readable items are printed. Both commands are read-only.
+
 ## Build inspection
 
 ```text

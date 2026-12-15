@@ -2910,6 +2910,84 @@ def cmd_ado_file(args):
     return 0
 
 
+def _work_item_row(org, project, item):
+    """The fields people read from a work item, plus the PR IDs linked through its native artifact links."""
+    fields = item.get('fields') or {}
+    prs = []
+    for relation in item.get('relations') or []:
+        url = urllib.parse.unquote(relation.get('url') or '')
+        if relation.get('rel') == 'ArtifactLink' and url.startswith('vstfs:///Git/PullRequestId/'):
+            prs.append(int(url.rsplit('/', 1)[-1]))
+    return {
+        'id': item['id'],
+        'type': fields.get('System.WorkItemType'),
+        'state': fields.get('System.State'),
+        'reason': fields.get('System.Reason'),
+        'title': fields.get('System.Title'),
+        'assignedTo': (fields.get('System.AssignedTo') or {}).get('displayName'),
+        'iteration': fields.get('System.IterationPath'),
+        'area': fields.get('System.AreaPath'),
+        'parent': fields.get('System.Parent'),
+        'prs': sorted(prs),
+        'url': f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_workitems/edit/'
+               f'{item["id"]}',
+    }
+
+
+def _read_work_items(org, project, ids):
+    """Read work items with their relations; raise naming any ID that is missing or not readable."""
+    rows = {}
+    base = f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_apis/wit/workitems'
+    for start in range(0, len(ids), 200):
+        chunk = ids[start:start + 200]
+        query = urllib.parse.urlencode({'ids': ','.join(map(str, chunk)), '$expand': 'relations',
+                                        'errorPolicy': 'omit', 'api-version': ADO_API_VERSION})
+        data = _ado_request('GET', f'{base}?{query}')
+        if not isinstance(data, dict) or not isinstance(data.get('value'), list):
+            raise ValueError('Invalid work item response')
+        for item in data['value']:
+            if isinstance(item, dict) and item.get('id') in chunk:
+                rows[item['id']] = _work_item_row(org, project, item)
+    missing = [work_item_id for work_item_id in ids if work_item_id not in rows]
+    return [rows[work_item_id] for work_item_id in ids if work_item_id in rows], missing
+
+
+def cmd_ado_wi(args):
+    """Show work items by ID, or the items a flat WIQL query returns, as text or JSON."""
+    import pipelines  # pylint: disable=import-outside-toplevel
+    try:
+        org, project = pipelines.project(args, sys.modules[__name__])
+        if args.wi_command == 'query':
+            if not 1 <= args.top <= 1000:
+                raise ValueError('--top must be between 1 and 1000')
+            base = f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_apis/wit'
+            result = _ado_request('POST', f'{base}/wiql?$top={args.top}&api-version={ADO_API_VERSION}',
+                                  {'query': args.wiql})
+            if not isinstance(result, dict) or result.get('queryResultType') != 'workItem':
+                raise ValueError('Only flat WIQL queries (FROM WorkItems) are supported')
+            ids = [item['id'] for item in result.get('workItems') or []]
+        else:
+            ids = list(dict.fromkeys(args.ids))
+        rows, missing = _read_work_items(org, project, ids) if ids else ([], [])
+    except (OSError, ValueError) as error:
+        emit_error(f'Cannot read work items: {error}')
+        return 1
+    if args.json:
+        print(json.dumps(rows, indent=2))
+    else:
+        for row in rows:
+            print(f"{row['id']} {row['type']} [{row['state']}] {row['title']}")
+            print(f"  {row['assignedTo'] or 'unassigned'} | {row['iteration']} | {row['url']}")
+            if row['prs']:
+                print(f"  PRs: {', '.join(map(str, row['prs']))}")
+        if not rows and not missing:
+            print('No work items.')
+    if missing:
+        emit_error(f"Not found or not readable: {', '.join(map(str, missing))}")
+        return 1
+    return 0
+
+
 def _fetch_pr(org, project, repo, pr_id, api_version=ADO_API_VERSION):
     """Fetch PR details from ADO REST API. Returns the PR dict or None."""
     base = f'https://dev.azure.com/{org}/{project}/_apis/git/repositories'
@@ -4266,6 +4344,19 @@ def main():
                         help="ADO project (default: this repository's origin, else the only configured one)")
     file_p.add_argument('--json', action='store_true', help='Print Git Item metadata instead of file content')
 
+    wi_p = ado_sub.add_parser('wi', help='Read work items by ID or flat WIQL query')
+    wi_sub = wi_p.add_subparsers(dest='wi_command', required=True)
+    wi_show_p = wi_sub.add_parser('show', help='Show work items with state, assignee, iteration, and linked PRs')
+    wi_show_p.add_argument('ids', nargs='+', type=int, help='Work item IDs')
+    wi_query_p = wi_sub.add_parser('query', help='Show the work items a flat WIQL query returns')
+    wi_query_p.add_argument('wiql', help='WIQL, e.g. "SELECT [System.Id] FROM WorkItems WHERE ..."')
+    wi_query_p.add_argument('--top', type=int, default=50, help='Maximum items (default: 50, at most 1000)')
+    for parser_ in (wi_show_p, wi_query_p):
+        parser_.add_argument('--project', metavar='ORG/PROJECT',
+                             help="ADO project (default: this repository's origin, else the only configured one)")
+        parser_.add_argument('--json', action='store_true',
+                             help='Print id, type, state, reason, title, assignedTo, iteration, area, parent, prs, url')
+
     cred_p = ado_sub.add_parser('credential-helper',
                                 help='git credential helper (internal; supplies ADO token)')
     cred_p.add_argument('op', nargs='?', default='get',
@@ -4498,6 +4589,7 @@ def main():
             'git': cmd_ado_git,
             'token': cmd_ado_token,
             'file': cmd_ado_file,
+            'wi': cmd_ado_wi,
             'credential-helper': cmd_ado_credential_helper,
         }
         if args.ado_command in cmd_map:

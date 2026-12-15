@@ -3613,6 +3613,53 @@ class TestCmdPrDiff(unittest.TestCase):
         self.assertIn('origin/main...origin/feat', ' '.join(diff_call[-1][0][0]))
 
 
+class TestCmdAdoWi(unittest.TestCase):
+
+    def setUp(self):
+        self.request = self.enterContext(patch('dev._ado_request'))
+        self.output = self.enterContext(patch('sys.stdout', new_callable=StringIO))
+        self.errors = self.enterContext(patch('sys.stderr', new_callable=StringIO))
+        self.item = {'id': 7, 'fields': {
+            'System.WorkItemType': 'Bug', 'System.State': 'Active', 'System.Title': 'Fix it',
+            'System.AssignedTo': {'displayName': 'Ada'}, 'System.IterationPath': 'Team\\S1', 'System.Parent': 3,
+        }, 'relations': [
+            {'rel': 'ArtifactLink', 'url': 'vstfs:///Git/PullRequestId/p%2Fr%2F42'},
+            {'rel': 'ArtifactLink', 'url': 'vstfs:///Git/Commit/p%2Fr%2Fabc'},
+            {'rel': 'System.LinkTypes.Hierarchy-Reverse', 'url': 'https://x/_apis/wit/workItems/3'},
+        ]}
+
+    def run_wi(self, command, **options):
+        return dev.cmd_ado_wi(argparse.Namespace(**({
+            'wi_command': command, 'ids': [], 'wiql': '', 'top': 50, 'project': 'contoso/Team Project',
+            'json': True} | options)))
+
+    def test_show_reads_relations_and_reports_unreadable_ids(self):
+        self.request.return_value = {'value': [self.item, None]}
+        self.assertEqual(self.run_wi('show', ids=[7, 8, 7]), 1)
+        method, url = self.request.call_args.args
+        parsed = urlsplit(url)
+        self.assertEqual((method, parsed.path), ('GET', '/contoso/Team%20Project/_apis/wit/workitems'))
+        self.assertEqual(parse_qs(parsed.query)['ids'], ['7,8'])
+        self.assertEqual(parse_qs(parsed.query)['errorPolicy'], ['omit'])
+        [row] = json.loads(self.output.getvalue())
+        self.assertEqual((row['id'], row['state'], row['assignedTo'], row['parent'], row['prs']),
+                         (7, 'Active', 'Ada', 3, [42]))
+        self.assertTrue(row['url'].endswith('/contoso/Team%20Project/_workitems/edit/7'))
+        self.assertIn('Not found or not readable: 8', self.errors.getvalue())
+
+    def test_query_reads_flat_wiql_results_and_rejects_link_queries(self):
+        self.request.side_effect = [{'queryResultType': 'workItem', 'workItems': [{'id': 7}]},
+                                    {'value': [self.item]}]
+        self.assertEqual(self.run_wi('query', wiql='SELECT [System.Id] FROM WorkItems', top=5), 0)
+        method, url, body = self.request.call_args_list[0].args
+        self.assertEqual((method, body), ('POST', {'query': 'SELECT [System.Id] FROM WorkItems'}))
+        self.assertIn('$top=5', url)
+        self.assertEqual([row['id'] for row in json.loads(self.output.getvalue())], [7])
+        self.request.side_effect = [{'queryResultType': 'workItemLink', 'workItemRelations': []}]
+        self.assertEqual(self.run_wi('query', wiql='SELECT [System.Id] FROM WorkItemLinks'), 1)
+        self.assertIn('Only flat WIQL', self.errors.getvalue())
+
+
 class TestCmdAdoFile(unittest.TestCase):
 
     def setUp(self):
