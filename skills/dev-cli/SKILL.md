@@ -230,6 +230,11 @@ Recheck hashes after reading before saving the reviewed map. Every scan is fresh
 never replace a saved map on failure or treat unchanged feedback as resolved.
 Hash mode is read-only and cannot be combined with posting options.
 
+`dev pr comments --json` (with optional `--active`) prints the listed review
+threads as JSON: thread `id`, `status`, `resolved`, `file`, `line`, and
+`comments` (`id`, `parentId`, `author`, `published`, `type`, `content`, and the
+same `hash` as `--hash`). Use it instead of hand-written thread REST calls.
+
 `dev pr comments --history --last 10` shows recent successful read snapshots:
 UTC timestamp, PR source commit, hashes, and the automatically inherited
 `COPILOT_AGENT_SESSION_ID` (empty outside an agent). The default is 10, newest first;
