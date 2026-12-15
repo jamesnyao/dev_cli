@@ -56,9 +56,20 @@ class TestWaitsOn(unittest.TestCase):
         self.assertEqual(team_downtime.waits_on(PR, [], [_policy('Build', 'queued', name='pr_analytics')], 'Zoe'),
                          ('Zoe', 'not queued: pr_analytics'))
 
-    def test_a_published_pr_with_nothing_else_open_waits_on_james(self):
-        self.assertEqual(self.waits(pr={**PR, 'isDraft': False},
-                                    evaluations=[_policy('Required reviewers', 'queued')]), 'James')
+    def test_a_published_pr_waits_on_reviewers_unless_james_has_an_open_thread_or_a_requested_vote(self):
+        published = {**PR, 'isDraft': False, 'createdBy': {'id': 'james'}, 'reviewers': [{'id': 'owners', 'vote': 0}]}
+
+        def opened(content, status='active'):
+            thread = _thread(9, 5, status=status)
+            thread['comments'][0].update(author={'id': 'james'}, content=content)
+            return thread
+        self.assertEqual(self.waits(pr=published, evaluations=[_policy('Required reviewers', 'queued')]), 'reviewers')
+        self.assertEqual(self.waits(pr=published, threads=[opened('Code-review-bot: noted')]), 'reviewers')
+        self.assertEqual(self.waits(pr=published, threads=[opened('Why here?', status='fixed')]), 'reviewers')
+        self.assertEqual(team_downtime.waits_on(published, [opened('Why here?')], [], 'Zoe'),
+                         ('James', 'published, his thread 7 is open'))
+        self.assertEqual(self.waits(pr={**published, 'reviewers': [{'id': 'james', 'vote': 0}]}), 'James')
+        self.assertEqual(self.waits(pr={**published, 'reviewers': [{'id': 'james', 'vote': 10}]}), 'reviewers')
 
 
 class TestTask(unittest.TestCase):

@@ -375,8 +375,10 @@ it returns; its hold record is the one file it writes. Lines are `check:` (a mem
 `work:` (a `dev work check` finding), `idle with no job:` (an idle member, not
 `scheduled` or `onCall`, who owns no active entry), `stalled:` (an idle member
 who owns active entries and has had no turn for an hour), `ask:` (an open ask whose
-owner is idle), `presence:` (the member's mode no longer follows James), and, on
-the first tick of an hour, `stats:` (the team's busy line). It needs
+owner is idle), and `presence:` (the member's mode no longer follows James). With
+`--new` it also prints one `hourly:` line on its first run in each clock hour,
+even when nothing changed, so its caller wakes at least hourly: the three tasks
+`ai team downtime` finds idle longest, and how many it couldn't measure. It needs
 `ai.teamTick`: `{"state": "<path>", "presence": "<member>", "via": ["<member>"],
 "idleMinutes": 30}`. `state` is a Markdown file whose `## James's asks` section
 lists asks as `- [open] Owner: text`, where Owner is a roster first name. A
@@ -388,8 +390,11 @@ beside the `work` list in State active, waiting, or review; its progress is the
 newest push or comment on the ADO PRs its "Work items and PRs" section links, and
 its newest PR decides. A PR waits on `policy` while a queued blocking build or a
 status check is pending, on its owner while a human thread has no reply, a
-blocking build was never queued, or a check failed, on `James` while it is
-published, and on `review` while it is a draft with green checks. The header's
+blocking build was never queued, or a check failed; once it is published, on
+`James` while a thread he opened is open or his vote is requested, else on
+`reviewers` (code owners); and on `review` while it is a draft with green checks.
+James is the PR's creator; a comment with the `Code-review-bot:` prefix is a
+teammate's, not his. The header's
 `Waiting on` field takes precedence, and an `upstream (<event>)` wait counts as
 `external`. Rows run worst first, then the tasks it couldn't measure (`?`: an
 unreadable WIP or PR, or no PR section), then the idle time summed by what it
