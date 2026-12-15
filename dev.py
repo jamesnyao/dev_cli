@@ -4257,6 +4257,9 @@ def cmd_pr_comments(args):
     if post and not message:
         emit_error("--post needs comment text")
         return 1
+    if getattr(args, 'reply', None) and not message and not getattr(args, 'resolve', False):
+        emit_error("--reply needs comment text or --resolve")
+        return 1
     if hash_only and as_json:
         emit_error("--hash and --json are separate read modes")
         return 1

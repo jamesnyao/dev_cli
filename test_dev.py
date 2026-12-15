@@ -4850,7 +4850,8 @@ class TestPrCommentPosting(unittest.TestCase):
                 ('stray id', {'message': ['17892846']}, 'Nothing posted'),
                 ('anchored text', {'message': ['x'], 'file': 'a.cs'}, 'Nothing posted'),
                 ('post and reply', {'message': ['x'], 'post': True, 'reply': 7}, 'existing one'),
-                ('empty post', {'post': True}, 'needs comment text')):
+                ('empty post', {'post': True}, 'needs comment text'),
+                ('empty reply', {'reply': 7}, '--reply needs comment text or --resolve')):
             with self.subTest(case=label), patch('sys.stderr', new_callable=StringIO) as errors:
                 self.assertEqual(dev.cmd_pr_comments(self._make_args(**options)), 1)
                 self.assertIn(expected, errors.getvalue())
