@@ -551,6 +551,7 @@ dev pr create --base-pr 12345 --title "Next layer"
 dev pr stack --id 12345
 dev pr stack --id 12345 --json
 dev pr comments --id 12345 --hash
+dev pr comments --id 12345 --active --json
 dev pr comments --id 12345 --history --last 10
 dev pr policy --id 12345
 dev pr policy --id 12345 --json
@@ -611,6 +612,14 @@ Compare the whole ID-to-hash map to detect additions, changes, and removals.
 Use `comments --active` to read changed content and scan hashes again before
 accepting the reviewed snapshot. Do not permanently ignore resolved IDs: a
 reopened thread reappears. Never replace a saved map after an unsuccessful scan.
+
+`comments --json` prints the same review threads as the listing (all, or only
+unresolved with `--active`) as a JSON array. Each thread has `id`, `status`,
+`resolved`, `file` and `line` (null for PR-level threads), and `comments`, each
+with `id`, `parentId`, `author`, `published`, `type`, `content`, and the `hash`
+that `--hash` prints. Deleted comments and system-activity threads are omitted.
+It is read-only and cannot be combined with `--hash`, `--history`, or posting
+options.
 
 `comments --history` shows the latest 10 successful comment reads, newest first;
 `--last <N>` changes the count. Each entry contains UTC time, the ADO-reported PR

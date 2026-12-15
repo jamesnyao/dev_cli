@@ -4159,6 +4159,35 @@ class TestPrCommentHashes(unittest.TestCase):
 
     _real_fetch = staticmethod(dev._fetch_pr_threads)
 
+    def _json(self, threads, **options):
+        self.fetch.return_value = threads
+        self.output.seek(0)
+        self.output.truncate()
+        self.assertEqual(dev.cmd_pr_comments(self._args(hash=False, json=True, **options)), 0)
+        return json.loads(self.output.getvalue())
+
+    def test_json_lists_threads_with_the_hash_mode_digests(self):
+        self.thread['threadContext']['rightFileStart'] = {'line': 7}
+        self.thread['comments'].append({'id': 2, 'parentCommentId': 1, 'content': 'Fixed', 'commentType': 'text'})
+        resolved = {'id': 200, 'status': 'fixed', 'comments': [{'id': 1, 'content': 'Done'}]}
+        hashes = self._scan([self.thread, resolved])
+        rows = self._json([self.thread, resolved])
+        self.assertEqual([(row['id'], row['status'], row['resolved'], row['file'], row['line']) for row in rows],
+                         [(100, 'active', False, '/src/a.py', 7), (200, 'fixed', True, None, None)])
+        self.assertEqual([(c['id'], c['parentId'], c['author'], c['content']) for c in rows[0]['comments']],
+                         [(1, None, 'Reviewer', 'Original feedback'), (2, 1, None, 'Fixed')])
+        self.assertEqual({f"100/{c['id']}": c['hash'] for c in rows[0]['comments']}, hashes)
+        self.assertEqual([row['id'] for row in self._json([self.thread, resolved], active=True)], [100])
+
+    def test_json_rejects_hash_history_and_posting_without_reading(self):
+        for options in ({'hash': True}, {'hash': False, 'history': True},
+                        {'hash': False, 'message': ['reply']}, {'hash': False, 'reply': 100}):
+            with self.subTest(options=options):
+                self.assertEqual(dev.cmd_pr_comments(self._args(**{'json': True, **options})), 1)
+        self.ctx.assert_not_called()
+        self.fetch.assert_not_called()
+        self.post.assert_not_called()
+
     def test_cli_hash_flag(self):
         with patch('sys.argv', ['dev', 'pr', 'comments', '--id', '42', '--hash']), \
                 patch('dev.trust_claude_workspace'), patch('dev.get_base_path', return_value='.'), \

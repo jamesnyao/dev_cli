@@ -3816,6 +3816,41 @@ def _pr_comment_hash(thread, comment):
     return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
 
 
+def _pr_thread_anchor(thread):
+    """Return ``(filePath, line)`` for a file-anchored thread, or ``(None, None)`` for a PR-level one."""
+    context = thread.get('threadContext') or {}
+    file_path = context.get('filePath')
+    if not file_path:
+        return None, None
+    anchor = context.get('rightFileStart') or context.get('leftFileStart') or {}
+    return file_path, anchor.get('line')
+
+
+def _pr_comment_threads_json(threads, active_only):
+    """Visible review threads as JSON rows; each comment's ``hash`` matches ``--hash``."""
+    rows = []
+    for thread, comments in _visible_pr_comment_threads(threads, active_only):
+        file_path, line = _pr_thread_anchor(thread)
+        status = thread.get('status') or 'open'
+        rows.append({
+            'id': thread.get('id'),
+            'status': status,
+            'resolved': status in PR_RESOLVED_THREAD_STATUSES,
+            'file': file_path,
+            'line': line,
+            'comments': [{
+                'id': comment.get('id'),
+                'parentId': comment.get('parentCommentId') or None,
+                'author': (comment.get('author') or {}).get('displayName'),
+                'published': comment.get('publishedDate'),
+                'type': comment.get('commentType', 'text'),
+                'content': comment.get('content') or '',
+                'hash': _pr_comment_hash(thread, comment),
+            } for comment in comments],
+        })
+    return rows
+
+
 def _pr_comment_hash_rows(threads):
     hashes = []
     for thread, comments in _visible_pr_comment_threads(threads, active_only=True):
@@ -3941,6 +3976,9 @@ def cmd_pr_comments(args):
     commit, and the inherited agent session ID. ``--history --last 10`` shows
     recent snapshots without fetching comments or recording another entry.
 
+    ``--json`` prints the listed threads (honoring ``--active``) with thread id,
+    status, file anchor, and comments carrying the same hash as ``--hash``.
+
     With a message, posts a comment. Every posted comment is stamped with the
     ``Code-review-bot:`` prefix. Use ``--reply <threadId>`` to reply to an
     existing thread (``--parent`` selects the in-thread parent comment, default
@@ -3952,15 +3990,19 @@ def cmd_pr_comments(args):
     without ``--reply`` it resolves the newly created thread.
     """
     hash_only = getattr(args, 'hash', False)
+    as_json = getattr(args, 'json', False)
     history = getattr(args, 'history', False)
     last = getattr(args, 'last', None)
     message = '\n'.join(getattr(args, 'message', None) or []).strip()
     posting = (message or any(getattr(args, flag, None) for flag in ('reply', 'resolve', 'file', 'line'))
                or getattr(args, 'parent', 1) != 1)
-    if (hash_only or history) and posting:
-        emit_error("--hash and --history cannot be combined with comment posting options")
+    if (hash_only or as_json or history) and posting:
+        emit_error("--hash, --json and --history cannot be combined with comment posting options")
         return 1
-    if history and (hash_only or getattr(args, 'active', False)):
+    if hash_only and as_json:
+        emit_error("--hash and --json are separate read modes")
+        return 1
+    if history and (hash_only or as_json or getattr(args, 'active', False)):
         emit_error("--history cannot be combined with other read modes")
         return 1
     if last is not None and (not history or last < 1):
@@ -4002,6 +4044,10 @@ def cmd_pr_comments(args):
             print(f"{thread_id}/{comment_id} {digest}")
         return 0
 
+    if as_json:
+        print(json.dumps(_pr_comment_threads_json(threads, getattr(args, 'active', False)), indent=2))
+        return 0
+
     print(f"{Colors.BLUE}PR !{pr_id}{Colors.NC} {Colors.GREY}({org}/{project}/{repo}){Colors.NC}")
     print()
 
@@ -4010,11 +4056,8 @@ def cmd_pr_comments(args):
     for thread, comments in _visible_pr_comment_threads(threads, active_only):
         status = thread.get('status') or 'open'
 
-        tc = thread.get('threadContext') or {}
-        file_path = tc.get('filePath')
+        file_path, line = _pr_thread_anchor(thread)
         if file_path:
-            anchor = tc.get('rightFileStart') or tc.get('leftFileStart') or {}
-            line = anchor.get('line')
             loc = f"{file_path}:{line}" if line else file_path
         else:
             loc = '(PR-level)'
@@ -4202,6 +4245,8 @@ def main():
                                help='When listing, show only active (unresolved) threads')
     pr_comments_p.add_argument('--hash', action='store_true',
                                help='Print thread/comment IDs and JSON hashes for unresolved comments (read-only)')
+    pr_comments_p.add_argument('--json', action='store_true',
+                               help='Print review threads (id, status, file, line, comments with hashes) as JSON')
     pr_comments_p.add_argument('--history', action='store_true',
                                help='Show saved comment-read snapshots, newest first (default: last 10)')
     pr_comments_p.add_argument('--last', type=int, metavar='N', help='Number of snapshots to show with --history')
