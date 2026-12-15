@@ -139,10 +139,23 @@ class TestTeamCheck(unittest.TestCase):
         roster = {**ROSTER, 'sam': {**SAM, 'kickoff': 'Reach Alex at {session:alex}.'}}
         found = {'alex': {'id': 'alex-live'}}
         with patch.object(team, '_newest_sessions', return_value=found), \
-                patch.object(team.subprocess, 'run') as run, redirect_stdout(io.StringIO()) as out:
+                patch.object(team.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run, \
+                redirect_stdout(io.StringIO()) as out:
             self.assertEqual(team.kickoff('sam', roster, [self.agents], 'github'), 0)
         self.assertEqual(out.getvalue(), '\n\nReach Alex at alex-live.\n')
-        self.assertEqual(run.called, os.name == 'nt')
+        if os.name == 'nt':
+            self.assertTrue(run.call_args.kwargs['input'].startswith('\ufeff'.encode('utf-16-le')))
+            with patch.object(team, '_newest_sessions', return_value=found), \
+                    patch.object(team.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)), \
+                    redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(team.kickoff('sam', roster, [self.agents], 'github'), 0)
+            self.assertIn('clipboard is unavailable', out.getvalue())
+        with patch.object(team, '_newest_sessions', return_value=found), \
+                patch.object(team.app_bridge, 'send_message',
+                             return_value=subprocess.CompletedProcess([], 0)) as send, \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(team.kickoff('sam', roster, [self.agents], 'github', send='chat-9'), 0)
+        self.assertEqual(send.call_args.args[1:], ('chat-9', '\n\nReach Alex at alex-live.'))
         with patch.object(team, '_newest_sessions', return_value={'alex': None}), \
                 self.assertRaisesRegex(ValueError, 'No app session for alex'):
             team.kickoff('sam', roster, [self.agents], 'github')
@@ -158,6 +171,8 @@ class TestTeamCheck(unittest.TestCase):
             team.set_session(path, 'sam', 'c1', 'github')
         self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['sam'],
                          {**SAM, 'location': 'cloud', 'session': 'c1'})
+        with self.assertRaisesRegex(ValueError, 'installed roster'):
+            team.set_session(path, 'sam', 'c2', 'github', canonical=str(path))
 
     def test_drift_shows_until_her_ack_matches_the_current_agent_file(self):
         def drift(lines):

@@ -268,8 +268,8 @@ ai team specs [--json]             # each member's spec; JSON adds her "id", "ti
 ai team check [--archive-stale]    # app sessions versus the roster
 ai team stats [--since 2h|<time>]  # busy and idle time per member, from session turn events
 ai team ack <member>               # record that she read and confirmed her current agent file
-ai team kickoff <member>           # print and copy a cloud member's first message (her profile and kickoff)
-ai team set-session <member> <id>  # pin a cloud member to her app chat by ID in the roster file
+ai team kickoff <member> [--send <chat>]  # a cloud member's first message: print and copy, or send it
+ai team set-session <member> <id> --config <worktree dev_config.json>  # pin her chat by ID
 ai team check --repair [--escalate <member>]   # also restart what is down (see below)
 ai team watchdog install|uninstall|status [--escalate <member>]
 ai team presence <member> [--via <member>] [--idle 30] [--switch | --away]
