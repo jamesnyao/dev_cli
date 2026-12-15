@@ -530,8 +530,11 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
         repair = args.repair and team_watchdog.running(work_lists, expand)
         if args.repair and not repair:
             print('repairs paused: the team ledger does not say State: running')
-        return check(team, args.archive_stale, workspace, agents,
-                     tables(team_tables, expand) if team_tables is not None else None, repair, args.escalate)
+        status = check(team, args.archive_stale, workspace, agents,
+                       tables(team_tables, expand) if team_tables is not None else None, repair, args.escalate)
+        if args.repair:
+            team_watchdog.mark_checked(datetime.now(timezone.utc))
+        return status
     if args.action == 'stats':
         now = datetime.now(timezone.utc)
         root = _session_root()

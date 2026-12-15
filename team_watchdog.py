@@ -8,7 +8,7 @@ line, so the team's scheduled checks own that case. It also confirms the credent
 token from `az`, and `gh`'s sign-in.
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import html
 import json
 import os
@@ -327,21 +327,29 @@ def _schtasks(*arguments):
                           check=False)
 
 
-def _status(result):
-    """One line: not installed, or installed with its state, last run, last result and next run; exit 0 only when the
-    task is enabled and its last run started it (a check that found drift exits 1 and still counts as a run)."""
+def mark_checked(now):
+    """Record that a `check --repair` run finished, drift or not; a crashed run never gets here."""
+    folder = state_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / 'last-check.txt').write_text(now.isoformat(), encoding='utf-8')
+
+
+def _status(result, now):
+    """One line: not installed, or installed with its state and when a scheduled check last finished; exit 0 only
+    when the task is enabled and a check finished within the last 25 minutes (it runs every 10). A run that crashes
+    leaves no completion stamp, whatever exit code Task Scheduler records."""
     if result.returncode:
         print(f'{TASK}: not installed ({(result.stderr or result.stdout).strip()})')
         return 1
-    fields = {}
-    for line in result.stdout.splitlines():
-        key, _, value = line.partition(':')
-        fields.setdefault(key.strip(), value.strip())
-    state, last = fields.get('Scheduled Task State', '?'), fields.get('Last Run Time', '?')
-    code = fields.get('Last Result', '?')
-    print(f"{TASK}: installed, {state}; last run {last} (result {code}); next run {fields.get('Next Run Time', '?')}")
-    ran = code in ('0', '1') and not last.startswith(('N/A', '11/30/1999'))
-    return 0 if state == 'Enabled' and ran else 1
+    state = next((line.partition(':')[2].strip() for line in result.stdout.splitlines()
+                  if line.partition(':')[0].strip() == 'Scheduled Task State'), '?')
+    try:
+        finished = datetime.fromisoformat((state_dir() / 'last-check.txt').read_text(encoding='utf-8').strip())
+    except (OSError, ValueError):
+        finished = None
+    age = f"{int((now - finished).total_seconds() // 60)}m ago" if finished else 'never'
+    print(f'{TASK}: installed, {state}; last completed check {age}')
+    return 0 if state == 'Enabled' and finished and now - finished <= timedelta(minutes=25) else 1
 
 
 def watchdog(action, workspace, escalate=None):
@@ -351,7 +359,7 @@ def watchdog(action, workspace, escalate=None):
         raise ValueError('ai team watchdog uses Windows Task Scheduler; elsewhere, schedule '
                          '`ai team check --repair` with cron.')
     if action == 'status':
-        return _status(_schtasks('/Query', '/TN', TASK, '/V', '/FO', 'LIST'))
+        return _status(_schtasks('/Query', '/TN', TASK, '/V', '/FO', 'LIST'), datetime.now(timezone.utc))
     if action == 'uninstall':
         result = _schtasks('/Delete', '/TN', TASK, '/F')
     else:
