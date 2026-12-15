@@ -406,6 +406,27 @@ class TestWorkCheck(unittest.TestCase):
         self.assertIn('active PR 11 has no linked work item', lines[0])
         self.assertIn('could not verify work items for PR 14', lines[1])
 
+    def test_live_check_flags_active_authored_prs_that_no_wip_lists(self):
+        path = self.root / 'work.txt'
+        document = self.root / 'wip' / 'wip-ship-thing.md'
+        self.track('ship-thing')
+        document.write_text(document.read_text(encoding='utf-8') + '\nProse mentions PR 12 only here: '
+                            'https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/12\n'
+                            '\n#### Work items and PRs\n\n'
+                            '- https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/11\n', encoding='utf-8')
+
+        def unlisted(list_prs):
+            return [line for line in work_check.check({path: 'work'}, list_prs=list_prs) if ': UNLISTED ' in line]
+
+        lines = unlisted(lambda: [('repo', 11), ('repo', 12)])
+        self.assertEqual(len(lines), 1)
+        self.assertIn('active PR 12 (repo) is not listed under Work items and PRs in any WIP', lines[0])
+
+        def failed():
+            raise OSError('timed out')
+        self.assertIn('could not list active authored PRs', unlisted(failed)[0])
+        self.assertEqual(unlisted(None), [])
+
     def test_review_groups_dated_deduplicated_rows_by_area_and_marks_legacy_uncertain(self):
         today = date.today()
         since = today - timedelta(days=14)
