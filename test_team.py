@@ -174,6 +174,47 @@ class TestTeamCheck(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'installed roster'):
             team.set_session(path, 'mike', 'c2', 'github', canonical=str(path))
 
+    def test_set_session_refuses_an_archived_chat_and_names_the_one_it_replaces(self):
+        path = self.acks / 'dev_config.json'
+        path.write_text(json.dumps({'ai': {'team': {'mike': {**MIKE, 'location': 'cloud', 'session': 'old'}}}}),
+                        encoding='utf-8')
+        with patch.object(team.app_bridge, 'session_status', return_value={'archived_at': '2026-12-15'}), \
+                self.assertRaisesRegex(ValueError, 'archived'):
+            team.set_session(path, 'mike', 'stale', 'github')
+        with patch.object(team.app_bridge, 'session_status', return_value={}), \
+                redirect_stdout(io.StringIO()) as out:
+            team.set_session(path, 'mike', 'new', 'github')
+        self.assertIn('it replaces old', out.getvalue())
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['mike']['session'], 'new')
+
+    def test_set_session_with_a_probe_pins_only_after_the_nonce_comes_back(self):
+        path = self.acks / 'dev_config.json'
+        path.write_text(json.dumps({'ai': {'team': {'mike': dict(MIKE)}}}), encoding='utf-8')
+        root = self.acks / 'sessions'
+        (root / 'lima').mkdir(parents=True)
+        sent = []
+
+        def send(github, session, text):
+            sent.append(text)
+            nonce = text.split('"')[1]
+            event = {'type': 'user.message', 'data': {'content': f'{nonce}', 'source': 'agent-cloud'}}
+            (root / 'lima' / 'events.jsonl').write_text(json.dumps(event) + '\n', encoding='utf-8')
+            return subprocess.CompletedProcess([], 0)
+        with patch.object(team.app_bridge, 'session_status', return_value={}), \
+                patch.object(team, 'session_root', return_value=root), \
+                patch.object(team.app_bridge, 'send_message', side_effect=send), redirect_stdout(io.StringIO()):
+            team.set_session(path, 'mike', 'c1', 'github', reply='lima')
+        self.assertIn('send exactly', sent[0])
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['mike']['session'], 'c1')
+        (root / 'lima' / 'events.jsonl').unlink()
+        with patch.object(team.app_bridge, 'session_status', return_value={}), \
+                patch.object(team, 'session_root', return_value=root), \
+                patch.object(team, 'PROBE_WAIT', timedelta(0)), \
+                patch.object(team.app_bridge, 'send_message', return_value=subprocess.CompletedProcess([], 0)), \
+                self.assertRaisesRegex(ValueError, 'did not answer'):
+            team.set_session(path, 'mike', 'c2', 'github', reply='lima')
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['mike']['session'], 'c1')
+
     def test_drift_shows_until_her_ack_matches_the_current_agent_file(self):
         def drift(lines):
             return [line.strip() for line in lines if 'agent file' in line]
