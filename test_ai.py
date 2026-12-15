@@ -882,12 +882,15 @@ class TestChatCommand(unittest.TestCase):
                 trust.assert_not_called()
 
     def test_team_leaves_work_lists_to_stats_so_a_malformed_config_cannot_break_specs(self):
-        config = {'ai': {'provider': 'ghcopilot', 'teamTables': ['team.md'], 'teamGreeting': {'message': 'hi'}},
-                  'workLists': ['work.txt']}
+        config = {'ai': {'provider': 'ghcopilot', 'teamTables': ['team.md'], 'teamGreeting': {'message': 'hi'},
+                         'teamTick': {'state': 's.md'}}, 'workLists': ['work.txt']}
         with patch.object(ai.team, 'main', return_value=0) as team_main:
             self.assertEqual(ai.run_chat(config, ['team', 'specs'], str(Path.cwd()), dev), 0)
         self.assertEqual(team_main.call_args.args[4:], (['work.txt'], dev.expand_config_path, ['team.md'],
                                                              {'message': 'hi'}, dev.OVERRIDE_CONFIG_FILE))
+        with patch('team_tick.main', return_value=0) as tick_main:
+            self.assertEqual(ai.run_chat(config, ['team', 'tick'], str(Path.cwd()), dev), 0)
+        self.assertEqual(tick_main.call_args.args[1], {'state': 's.md'})
 
     def test_configuration_error_is_reported_without_launching(self):
         with patch('sys.argv', ['dev', 'ai']), \

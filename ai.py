@@ -21,7 +21,7 @@ MODE_FLAGS = {'--mode', '--autopilot', '--plan'}
 PROMPT_FLAGS = {'-p', '--prompt'}
 MODEL_TIERS = {'auto': 'auto'}
 AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles', 'team', 'teamTables',
-              'teamGreeting'}
+              'teamGreeting', 'teamTick'}
 PROFILE_OPTIONS = {'command', 'addWorkspace', 'defaultModel', 'agent', 'env', 'flags'}
 DEFAULT_PROFILE = 'default'
 PROFILE_NAME = re.compile(r'^[A-Za-z0-9_-]+$')
@@ -544,6 +544,11 @@ def run_chat(config, arguments, workspace, dev):
         if arguments[:1] == ['app']:
             return app_bridge.main(list(arguments[1:]), dev, team.aliases(
                 config.get('ai', {}).get('team', {}), _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace)))
+        if arguments[:2] == ['team', 'tick']:
+            import team_tick  # pylint: disable=import-outside-toplevel
+            return team_tick.main(config.get('ai', {}).get('team', {}), config.get('ai', {}).get('teamTick'),
+                                  _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
+                                  config.get('workLists'), dev.expand_config_path)
         if arguments[:1] == ['team']:
             return team.main(config.get('ai', {}).get('team', {}), list(arguments[1:]), workspace,
                              _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),

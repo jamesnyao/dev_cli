@@ -2407,7 +2407,8 @@ def cmd_test(args):
     lint = subprocess.run(
         [sys.executable, '-u', '-m', 'pylint', 'dev.py', 'checkouts.py', 'configuration.py',
          'environments.py', 'runtime.py', 'ai.py', 'terminal.py', 'diff_view.py',
-         'parallel_tests.py', 'app_bridge.py', 'team.py', 'team_dispatch.py', 'team_watchdog.py',
+         'parallel_tests.py', 'app_bridge.py', 'team.py', 'team_dispatch.py', 'team_tick.py',
+         'team_watchdog.py',
          'work_check.py', 'work_board.py',
          'pipelines.py', 'builds.py'],
         cwd=str(SCRIPT_DIR))

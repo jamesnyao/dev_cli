@@ -65,6 +65,7 @@ class BootstrapFixture(unittest.TestCase):
             'app_bridge.py': (source_path.parent / 'app_bridge.py').read_text(encoding='utf-8'),
             'team.py': (source_path.parent / 'team.py').read_text(encoding='utf-8'),
             'team_dispatch.py': (source_path.parent / 'team_dispatch.py').read_text(encoding='utf-8'),
+            'team_tick.py': (source_path.parent / 'team_tick.py').read_text(encoding='utf-8'),
             'team_watchdog.py': (source_path.parent / 'team_watchdog.py').read_text(encoding='utf-8'),
             # Provisioning has its own suite; sync fixtures never install a runtime.
             'runtime.py': self.RUNTIME,
