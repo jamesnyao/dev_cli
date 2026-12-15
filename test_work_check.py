@@ -147,6 +147,25 @@ class TestWorkCheck(unittest.TestCase):
                 wip.write_text(text, encoding='utf-8')
                 self.assertEqual(rules(work_check.check(lists)), ['COVERAGE'])
 
+    def test_multi_pr_coverage_is_judged_in_the_handoff_section(self):
+        lists = {self.root / 'work.txt': 'work'}
+        wip = self.root / 'wip' / 'wip-ship-thing.md'
+        table = '\n\n| Box | Business logic |\n| --- | --- |\n| Fetch | {cell} |\n'
+
+        def write(handed_section):
+            sections = [f'\n### Module PR 11 review coverage (Sophie){table.format(cell="Pass")}',
+                        f'\n### Stack PR 12 review coverage{table.format(cell="Waiting on staging")}']
+            sections[handed_section] += '- Handed to Lenora for her final look.\n'
+            wip.write_text(WIP + ''.join(sections), encoding='utf-8')
+            return rules(work_check.check(lists))
+
+        self.assertEqual(write(0), [])
+        self.assertEqual(write(1), ['COVERAGE'])
+        wip.write_text(WIP + f'\n### Module PR 11 review coverage{table.format(cell="Pass")}'
+                       f'\n### Stack PR 12 review coverage{table.format(cell="Pass")}'
+                       '\n## Status\n\n- Handed to Lenora for her final look.\n', encoding='utf-8')
+        self.assertEqual(rules(work_check.check(lists)), ['COVERAGE'])
+
     def test_active_owners_reads_work_in_progress_and_owned_ledger_sections(self):
         lists = {self.root / 'work.txt': 'work', self.root / 'team' / 'ledger.txt': 'ledger',
                  self.root / 'missing.txt': 'work'}
