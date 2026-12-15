@@ -2206,6 +2206,24 @@ class TestAdoPrMentions(unittest.TestCase):
                 self.assertEqual(self.mention(text), (text, 0))
 
 
+class TestCmdPrLink(unittest.TestCase):
+
+    def test_links_use_each_prs_resolved_repository_and_report_missing_ones(self):
+        def resolve(args):
+            if args.id == 99:
+                return None
+            args.resolved_pr = {'title': 'Fix [it]'}
+            return ('contoso', 'My Project', {1: 'tools.infra', 2: 'tools'}[args.id], 'b', args.id, 'az', None)
+
+        with patch('dev._resolve_pr_context', side_effect=resolve), \
+                patch('sys.stdout', new_callable=StringIO) as out:
+            rc = dev.cmd_pr_link(argparse.Namespace(id=1, ids=[2, 1, 99]))
+        self.assertEqual(rc, 1)
+        self.assertEqual(out.getvalue().splitlines(), [
+            r'[PR 1 Fix \[it\]](https://dev.azure.com/contoso/My%20Project/_git/tools.infra/pullrequest/1)',
+            r'[PR 2 Fix \[it\]](https://dev.azure.com/contoso/My%20Project/_git/tools/pullrequest/2)'])
+
+
 class TestCmdPrDesc(unittest.TestCase):
 
     def _make_args(self, **kwargs):

@@ -3357,6 +3357,27 @@ def _print_pr_show(entry):
     print(f"  {entry['url']}")
 
 
+def cmd_pr_link(args):
+    """Print a Markdown link for each PR, with its repository and URL resolved from ADO, never typed by hand."""
+    ids = list(dict.fromkeys([*([args.id] if args.id else []), *(args.ids or [])]))
+    if not ids:
+        emit_error("Give --id or --ids")
+        return 1
+    status = 0
+    for pr_id in ids:
+        lookup = argparse.Namespace(id=pr_id, resolved_pr=None)
+        ctx = _resolve_pr_context(lookup)
+        if not ctx:
+            status = 1
+            continue
+        org, project, repo = ctx[:3]
+        url = (f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_git/'
+               f'{urllib.parse.quote(repo, safe="")}/pullrequest/{pr_id}')
+        label = re.sub(r'([][])', r'\\\1', f"PR {pr_id} {(lookup.resolved_pr or {}).get('title', '')}".rstrip())
+        print(f'[{label}]({url})')
+    return status
+
+
 def cmd_pr_show(args):
     """Print one PR's live state: status, draft, refs and revisions, merge, reviewers, labels, work items."""
     ctx = _resolve_pr_context(args)
@@ -4532,6 +4553,9 @@ def main():
     pr_show_p = pr_sub.add_parser('show', help="Print a PR's live state: draft, refs and revisions, merge, "
                                                  'reviewers, labels, and work items (read-only)')
     pr_show_p.add_argument('--json', action='store_true', help='Print JSON')
+    pr_link_p = pr_sub.add_parser('link', help='Print "[PR <id> <title>](<url>)" for each PR, resolved from ADO')
+    pr_link_p.add_argument('--id', type=int, help='PR ID')
+    pr_link_p.add_argument('--ids', type=int, nargs='+', metavar='ID', help='Several PR IDs')
     pr_policy_p = pr_sub.add_parser(
         'policy', help='Print links to pending or failed PR policy runs, or queue build policies with --queue')
     pr_policy_p.add_argument('--json', action='store_true',
@@ -4721,6 +4745,7 @@ def main():
             'comments': cmd_pr_comments,
             'policy': cmd_pr_policy,
             'show': cmd_pr_show,
+            'link': cmd_pr_link,
             'tag': cmd_pr_tag,
         }
         if args.pr_command in cmd_map:

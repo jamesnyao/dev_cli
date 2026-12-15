@@ -593,6 +593,7 @@ override these).
 ```text
 dev pr list --project contoso/platform --json
 dev pr show --id 12345 --json
+dev pr link --ids 12345 12346
 dev pr create --base-pr 12345 --title "Next layer"
 dev pr stack --id 12345
 dev pr stack --id 12345 --json
@@ -619,6 +620,10 @@ printing a list. If only an evaluation lookup fails, the command reports it,
 keeps the discovered PRs with `policies: null` for the affected PR, and returns
 nonzero. An empty policy count means no included evaluations, not policy
 success.
+
+`link --id <PR_ID>` (or `--ids` for several) prints `[PR <id> <title>](<url>)`
+for each PR, with the title and repository resolved from ADO rather than typed. An ID that no known project has is reported and returns
+nonzero after the other links print.
 
 `show` prints one PR's live state: status and draft flag, source and target refs
 at their last merge revisions, merge status and merge commit, auto-complete,
