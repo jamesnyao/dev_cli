@@ -213,6 +213,9 @@ branch. `dev pr create` opens a draft unless `--draft false` is passed, and
 one call. Without `--reply`, `--resolve "<msg>"` resolves the newly created
 thread.
 
+`dev pr create` and `dev pr desc` send same-project PR links as `!<id>`
+mentions; deep links such as `?_a=files&path=...` are kept as written.
+
 For native ADO stacks, use the bundled `stacked-prs` skill.
 `dev pr create --base-pr <PR_ID>` sets the native parent at creation and keeps the
 base PR's ultimate target. `dev pr stack --id <PR_ID> --json` reads the native

@@ -3514,6 +3514,7 @@ def cmd_pr_create(args):
     if not ctx:
         return 1
     org, project, repo, branch, pr_id, az_cmd, git = ctx
+    description = _with_ado_pr_mentions(description, org, project)
 
     if getattr(args, 'base_pr', None) is not None:
         return _create_stacked_pr(args, ctx, description)
@@ -3585,6 +3586,7 @@ def cmd_pr_desc(args):
     if not description:
         return _print_pr_description(org, project, repo, pr_id)
 
+    description = _with_ado_pr_mentions(description, org, project)
     az_cmd = shutil.which('az') or 'az'
     with _description_as_file_arg(description) as desc_arg:
         result = subprocess.run([
@@ -3598,6 +3600,62 @@ def cmd_pr_desc(args):
         return result.returncode
 
     return _print_pr_description(org, project, repo, pr_id)
+
+
+_ADO_PR_URL = re.compile(
+    r'https://(?:[^/@\s]+@)?(?:dev\.azure\.com/(?P<org>[^/\s]+)|(?P<vs_org>[^./\s]+)\.visualstudio\.com'
+    r'(?:/DefaultCollection)?)/(?P<project>[^/\s]+)/_git/(?:[^/\s]+/)?pullrequest/(?P<id>\d+)/?',
+    re.IGNORECASE)
+_MARKDOWN_CODE = re.compile(r'(```.*?```|`[^`\n]*`)', re.DOTALL)
+_LINK = re.compile(r'\[(?P<label>[^\]\n]*)\]\(\s*(?P<target>https://[^\s)]+)\s*\)'
+                   r'|<(?P<auto>https://[^\s>]+)>'
+                   r'|(?P<bare>https://[^\s<>()\[\]`"\']+)')
+
+
+def _ado_pr_mentions(text, org, project):
+    """Rewrite links to PRs in ``org``/``project`` as ADO's native ``!<id>`` mention.
+
+    Only a plain PR page link is rewritten; deep links (a query, fragment, or deeper path such as
+    ``?_a=files&path=...``), other projects, and code spans or blocks are left as written.
+    Returns ``(text, count)``.
+    """
+    count = 0
+
+    def pr_id(url):
+        m = _ADO_PR_URL.fullmatch(url)
+        if not m:
+            return None
+        same_org = (m['org'] or m['vs_org']).lower() == org.lower()
+        same_project = urllib.parse.unquote(m['project']).lower() == urllib.parse.unquote(project).lower()
+        return m['id'] if same_org and same_project else None
+
+    def mention(match):
+        nonlocal count
+        url = match['target'] or match['auto'] or match['bare']
+        trail = ''
+        if match['bare']:
+            trail = url[len(url.rstrip('.,;:!?')):]
+            url = url[:len(url) - len(trail)]
+        number = pr_id(url)
+        if number is None:
+            return match[0]
+        count += 1
+        label = (match['label'] or '').strip()
+        if label and not re.search(rf'(?<!\d){number}(?!\d)', label):
+            return f'{label} (!{number})'
+        return f'!{number}{trail}'
+
+    parts = _MARKDOWN_CODE.split(text)
+    parts[::2] = [_LINK.sub(mention, part) for part in parts[::2]]
+    return ''.join(parts), count
+
+
+def _with_ado_pr_mentions(description, org, project):
+    """Apply ``_ado_pr_mentions`` and say how many links it rewrote."""
+    description, count = _ado_pr_mentions(description, org, project)
+    if count:
+        print(f"{Colors.CYAN}[i]{Colors.NC} Rewrote {count} PR link(s) as !<id> mentions")
+    return description
 
 
 @contextmanager
