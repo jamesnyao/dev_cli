@@ -403,7 +403,11 @@ its newest PR decides. A PR waits on `policy` while a queued blocking build or a
 status check is pending, on its owner while a human thread has no reply, a
 blocking build was never queued, or a check failed; once it is published, on
 `James` while a thread he opened is open or his vote is requested, else on
-`reviewers` (code owners); and on `review` while it is a draft with green checks.
+`reviewers` (code owners). A draft with green checks waits, per the WIP's Review
+coverage section for that PR (the one whose heading names it, or the only one), on
+`James` once a `Ready for James: ... head <sha>` line names its current head, on
+`final look` once every cell passes and a "Handed to ... for ... final look" line
+is there, and otherwise on `review`.
 James is the PR's creator; a comment with the `Code-review-bot:` prefix is a
 teammate's, not his. The header's
 `Waiting on` field takes precedence, and an `upstream (<event>)` wait counts as

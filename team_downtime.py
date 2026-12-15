@@ -4,14 +4,17 @@ A task is a WIP in State active, waiting, or review, with the ADO PRs its "Work 
 when any of them moved, so its newest PR decides. A PR's progress is a push or a comment (`last_progress`). A PR waits
 on, in order: `policy` while a blocking build that was queued, or a status check, is pending; its owner while a human
 thread has no reply, a blocking build was never queued, or a blocking check failed; once it is published, `James`
-while a thread he opened is open or his vote is requested, else `reviewers` (code owners); `review` while it is a
-draft with green checks. The header's `Waiting on` field takes precedence, and an
+while a thread he opened is open or his vote is requested, else `reviewers` (code owners). A draft with green checks
+waits, from the WIP's Review coverage section for that PR, on `James` once a `Ready for James:` line names its current
+head, on `final look` once every cell passes and it was handed off for the final look, else on `review`. The header's
+`Waiting on` field takes precedence, and an
 `upstream (<event>)` wait counts as `external`. It only reads; a WIP or PR it cannot read, or a WIP with no PR
 section, is unknown (`?`), never idle or all clear.
 """
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import re
 import urllib.parse
 
 import work_check
@@ -20,6 +23,8 @@ MACHINE = ('Build', 'Status')
 RUNNING = ('queued', 'running')
 FAILED = ('rejected', 'broken')
 BOT_PREFIX = 'Code-review-bot:'  # dev.BOT_COMMENT_PREFIX: a teammate's comment posted under James's account
+READY = re.compile(r'Ready for James: [^\n]*?head `?([0-9a-f]{7,40})', re.IGNORECASE)
+HEAD = re.compile(r'\bhead `?([0-9a-f]{7,40})', re.IGNORECASE)
 
 
 def _time(stamp):
@@ -154,7 +159,32 @@ def _task(text, header, dev, now):
     pr_id, (pr, iterations, threads, evaluations) = max(
         found, key=lambda item: last_progress(item[1][0], item[1][1], item[1][2]))
     waits, reason = waits_on(pr, threads, evaluations, header['Owner'])
+    if waits == 'review':
+        waits, reason = review_stage(text, pr_id, pr)
     return now - last_progress(pr, iterations, threads), waits, f'!{pr_id} {reason}'
+
+
+def review_stage(text, pr_id, pr):
+    """(waits on, why) for a draft with green checks, from the WIP's Review coverage section for this PR (its heading
+    names the PR, or it is the WIP's only one): `James` once a `Ready for James:` line names the PR's current head,
+    `final look` once every cell passes and it was handed off for the final look, else `review`."""
+    sections = [text[start:end] for start, end in work_check._coverage_sections(text)]  # pylint: disable=protected-access
+    own = [section for section in sections if str(pr_id) in section.splitlines()[0]]
+    if not own and len(sections) == 1:
+        own = sections
+    if not own:
+        return 'review', 'draft with green checks'
+    section = own[0]
+    head = (pr.get('lastMergeSourceCommit') or {}).get('commitId', '')
+    ready = READY.findall(section)
+    if ready and head and head.startswith(ready[-1]):
+        return 'James', 'ready (draft), waiting for publish'
+    if work_check.HANDED_OFF.search(section) and not work_check._unreviewed_coverage(section):  # pylint: disable=protected-access
+        handoff = [line for line in section.splitlines() if work_check.HANDED_OFF.search(line)][-1]
+        pinned = HEAD.search(handoff)
+        if not (pinned and head and not head.startswith(pinned.group(1))):
+            return 'final look', 'every cell passes, waiting for the final look'
+    return 'review', 'draft with green checks, review cells open'
 
 
 def active_wips(work_path):
