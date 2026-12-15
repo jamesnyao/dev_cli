@@ -1,0 +1,236 @@
+"""Join local tracking (work.txt rows and WIPs) with Azure DevOps facts, read-only.
+
+WIPs own each effort's short ID, primary work item, owner and intent; ADO owns item type, state, iteration and
+native PR links. `check` reports where they disagree, and reports UNKNOWN instead of passing when a read fails.
+"""
+
+from datetime import date
+import re
+
+import work_board
+import work_check
+
+NESTED_UNDER = re.compile(r'^Nested under ([a-z0-9]+(?:-[a-z0-9]+)*)\b', re.MULTILINE)
+TRACKED = re.compile(r'^## Work tracking\s*$', re.MULTILINE)
+# Native states per type: what each work.txt section accepts, and which states are shipped.
+ACTIVE_STATES = {'deliverable': {'started'}, 'task': {'started'}, 'bug': {'active'}}
+BACKLOG_STATES = {'deliverable': {'proposed', 'committed'}, 'task': {'proposed', 'committed'}, 'bug': {'active'}}
+DONE_STATES = {'deliverable': {'completed'}, 'task': {'completed'}, 'bug': {'closed'}}
+TERMINAL_STATES = {'completed', 'cut', 'closed', 'removed'}
+
+
+def _rows(text):
+    """(line, id, section) for each work.txt row; section is active, backlog or done."""
+    rows, section = [], None
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.startswith('# '):
+            heading = line[2:]
+            section = ('active' if heading.startswith(work_check.WORK_HEADINGS[0])
+                       else 'done' if heading.startswith(work_check.WORK_HEADINGS[1]) else None)
+            continue
+        priority = work_check.PRIORITY.match(line)
+        if section == 'active' and priority and priority[2].strip() == 'Backlog':
+            section = 'backlog'
+            continue
+        entry = work_check.ENTRY_ID.search(line)
+        if section and entry and work_check.KEBAB.fullmatch(entry[1]):
+            rows.append((number, entry[1], section))
+    return rows
+
+
+class Effort:
+    """One work.txt row and the WIP documents (its own and any nested ones) that describe it."""
+
+    def __init__(self, line, entry_id, section, document):
+        self.line, self.id, self.section, self.document = line, entry_id, section, document
+        self.owner = self.primary = None
+        self.prs = set()
+
+
+def load(report, work_path, org, project):
+    """Local side of the join: efforts by ID, and each listed PR's owning effort IDs. Reports local problems."""
+    text = work_path.read_bytes().decode('utf-8-sig')
+    wip_dir = work_path.parent / 'wip'
+    efforts, owners = {}, {}
+    for line, entry_id, section in _rows(text):
+        if entry_id in efforts:
+            report.add(work_path, line, 'ROW', f'{entry_id} appears in more than one work.txt row')
+            continue
+        wip = wip_dir / f'wip-{entry_id}.md'
+        document = wip if wip.exists() else work_path.parent / f'{entry_id}.md'
+        efforts[entry_id] = Effort(line, entry_id, section, document)
+    nested = {}
+    for path in sorted(wip_dir.glob('wip-*.md')):
+        entry_id = path.stem[len('wip-'):]
+        if '-review-' in path.name or entry_id in efforts:
+            continue
+        text = _read(report, path) or ''
+        parent = NESTED_UNDER.search(text)
+        if parent:
+            nested[entry_id] = (path, parent[1])
+        elif not TRACKED.search(text):
+            report.add(path, 0, 'UNCLASSIFIED', 'headerless WIP with no work.txt row and no "Nested under <id>" line')
+    for entry_id, (path, parent) in nested.items():
+        target, seen = parent, {entry_id}
+        while target in nested and target not in seen:
+            seen.add(target)
+            target = nested[target][1]
+        if target not in efforts:
+            report.add(path, 0, 'NESTED', f'parent {parent} does not lead to a work.txt row (missing or cyclic)')
+            continue
+        _read_effort(report, efforts[target], path, org, project, nested=True)
+    for effort in efforts.values():
+        if effort.document.exists():
+            _read_effort(report, effort, effort.document, org, project)
+        elif effort.section != 'done':
+            report.add(work_path, effort.line, 'ROW', f'{effort.id} has no WIP or promoted document')
+    for effort in efforts.values():
+        for pr_id in effort.prs:
+            owners.setdefault(pr_id, set()).add(effort.id)
+    return efforts, owners
+
+
+def _read(report, path):
+    try:
+        return path.read_text(encoding='utf-8-sig')
+    except (OSError, UnicodeDecodeError) as error:
+        report.add(path, 0, 'ROW', f'could not read: {error}')
+        return None
+
+
+def _read_effort(report, effort, path, org, project, nested=False):
+    text = _read(report, path)
+    if text is None:
+        return
+    try:
+        effort.prs.update(pr_id for *_, pr_id in work_check._linked_prs(text))  # pylint: disable=protected-access
+    except ValueError as error:
+        report.add(path, 0, 'ROW', str(error))
+    if nested:
+        return
+    if NESTED_UNDER.search(text):
+        report.add(path, 0, 'NESTED', f'{effort.id} has its own work.txt row, so it cannot also be nested')
+    try:
+        header = work_check._tracking_header(text)  # pylint: disable=protected-access
+    except ValueError:
+        header = None  # The offline WIP checks already report a malformed header.
+    effort.owner = (header or {}).get('Owner')
+    _, primary = work_board._item_ids(text, org, project)  # pylint: disable=protected-access
+    if len(primary) == 1:
+        effort.primary = primary.pop()
+    elif effort.section != 'done':
+        report.add(path, 0, 'PRIMARY', f'{effort.id} needs exactly one primary work item line; found {len(primary)}')
+
+
+def _current_leaf(leaves, today):
+    current = [path for path, start, finish in leaves if start <= today <= finish]
+    return current[0] if len(current) == 1 else None, len(current)
+
+
+def check(report, work_path, org, project, reads, today=None):
+    """Join the local efforts with ADO; every read failure becomes an UNKNOWN finding, never a pass."""
+    efforts, owners = load(report, work_path, org, project)
+    try:
+        authored = reads.authored_prs()
+        cohort = reads.cohort()
+        leaves = reads.iterations()
+        wanted = {effort.primary for effort in efforts.values() if effort.primary} | set(cohort)
+        wanted |= {item for pr in authored for item in pr['workItems']}
+        items = reads.items(sorted(wanted))
+        items.update(reads.items(sorted({fields['parent'] for fields in items.values() if fields.get('parent')}
+                                        - items.keys())))
+    except (OSError, ValueError) as error:
+        report.add(work_path, 0, 'UNKNOWN', f'could not read ADO, nothing verified live: {error}')
+        return
+    leaf, matches = _current_leaf(leaves, today or date.today())
+    if leaf is None:
+        report.add(work_path, 0, 'UNKNOWN', f'{matches} dated iterations contain today; iteration not verified')
+    _check_rows(report, work_path, efforts, items, leaf)
+    _check_cohort(report, work_path, efforts, cohort, items)
+    _check_prs(report, work_path, efforts, owners, authored, items)
+
+
+def _kind(fields):
+    return (fields.get('type') or '').casefold(), (fields.get('state') or '').casefold()
+
+
+def _check_rows(report, work_path, efforts, items, leaf):
+    for effort in efforts.values():
+        if not effort.primary:
+            continue
+        fields = items.get(effort.primary)
+        if fields is None:
+            report.add(work_path, effort.line, 'UNKNOWN', f'{effort.id} primary item {effort.primary} was not readable')
+            continue
+        kind, state = _kind(fields)
+        allowed = {'active': ACTIVE_STATES, 'backlog': BACKLOG_STATES, 'done': DONE_STATES}[effort.section]
+        if kind not in allowed:
+            report.add(work_path, effort.line, 'STATE',
+                       f'{effort.id} primary item {effort.primary} is a {fields["type"]}; '
+                                                       'expected a Deliverable, Task or Bug')
+        elif state not in allowed[kind]:
+            report.add(work_path, effort.line, 'STATE',
+                       f'{effort.id} is a {effort.section} row but its {fields["type"]} '
+                                                       f'{effort.primary} is {fields["state"]}')
+        elif effort.section == 'active' and leaf and fields.get('iteration') != leaf:
+            report.add(work_path, effort.line, 'ITERATION', f'{effort.id} item {effort.primary} is in '
+                                                           f'{fields.get("iteration")}, not the current {leaf}')
+
+
+def _check_cohort(report, work_path, efforts, cohort, items):
+    sections = {}
+    for effort in efforts.values():
+        if effort.primary:
+            sections.setdefault(effort.primary, set()).add(effort.section)
+    for item in sorted(cohort):
+        state = (items.get(item) or {}).get('state', '').casefold()
+        rows = sections.get(item, set())
+        if state == 'proposed' and 'backlog' not in rows:
+            report.add(work_path, 0, 'COHORT', f'Proposed Deliverable {item} has no Backlog row')
+        elif state == 'started' and 'active' not in rows:
+            report.add(work_path, 0, 'COHORT', f'Started Deliverable {item} has no active row')
+        elif state == 'committed' and not rows:
+            report.add(work_path, 0, 'COHORT', f'Committed Deliverable {item} has no row')
+
+
+def _valid_link(refs, primary, items):
+    """Whether the PR links a Task under the primary Deliverable, or the primary Bug (any primary when unlisted)."""
+    for ref in refs:
+        kind, state = _kind(items.get(ref, {}))
+        if state in TERMINAL_STATES:
+            continue
+        parent = items.get(ref, {}).get('parent')
+        if kind == 'bug' and (primary is None or ref == primary):
+            return True
+        if (kind == 'task' and _kind(items.get(parent, {}))[0] == 'deliverable'
+                and (primary is None or parent == primary)):
+            return True
+    return False
+
+
+def _check_prs(report, work_path, efforts, owners, authored, items):
+    for pr in authored:
+        pr_id, refs = pr['id'], pr['workItems']
+        owning = sorted(owners.get(pr_id, ()))
+        if not owning:
+            report.add(work_path, 0, 'UNLISTED', f'active PR {pr_id} ({pr["repository"]}) is not listed under '
+                                                 'Work items and PRs in any WIP')
+        elif len(owning) > 1:
+            report.add(work_path, 0, 'DUPLICATE', f'active PR {pr_id} is listed by {", ".join(owning)}; '
+                                                  'one effort owns it, others cite it outside Work items and PRs')
+        primary = efforts[owning[0]].primary if len(owning) == 1 else None
+        if any(ref not in items for ref in refs):
+            report.add(work_path, 0, 'UNKNOWN', f'active PR {pr_id} links a work item that was not readable')
+        elif not refs:
+            report.add(work_path, 0, 'LINK', f'active PR {pr_id} has no linked work item')
+        elif not _valid_link(refs, primary, items):
+            linked = ', '.join(f"{items[ref].get('type')} {ref} ({items[ref].get('state')})" for ref in sorted(refs))
+            if all(_kind(items[ref])[1] in TERMINAL_STATES for ref in refs):
+                detail = 'links only closed or cut items'
+            elif primary:
+                detail = f'links no Task under {owning[0]}\'s Deliverable {primary} (or its Bug)'
+            else:
+                detail = 'links no Task under a Deliverable and no Bug'
+            report.add(work_path, 0, 'LINK', f'active PR {pr_id} {detail}; it links {linked}')
+        if pr['draft'] and len(owning) == 1 and not efforts[owning[0]].owner:
+            report.add(work_path, 0, 'OWNER', f'draft PR {pr_id} has no confirmed owner in {owning[0]}\'s WIP')

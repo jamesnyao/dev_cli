@@ -26,7 +26,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
@@ -2488,7 +2488,7 @@ def cmd_test(args):
          'environments.py', 'runtime.py', 'ai.py', 'terminal.py', 'diff_view.py',
          'parallel_tests.py', 'app_bridge.py', 'team.py', 'team_dispatch.py', 'team_downtime.py', 'team_tick.py',
          'team_watchdog.py',
-         'work_check.py', 'work_board.py',
+         'work_check.py', 'work_board.py', 'work_join.py',
          'pipelines.py', 'builds.py'],
         cwd=str(SCRIPT_DIR))
     return test_status or lint.returncode
@@ -2961,6 +2961,60 @@ def _work_item_id(value):
     if not 1 <= number <= 2**31 - 1:
         raise argparse.ArgumentTypeError(f'invalid work item ID: {value}')
     return number
+
+
+class _WorkReads:
+    """ADO reads for `dev work check --live`'s join; each raises OSError or ValueError instead of partial data."""
+
+    def __init__(self, org, project, area):
+        self.org, self.project, self.area = org, project, area
+        self.base = f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_apis'
+
+    def items(self, ids):
+        rows, _ = _read_work_items(self.org, self.project, list(ids)) if ids else ([], [])
+        return {row['id']: row for row in rows}
+
+    def iterations(self):
+        """(iteration path, start, finish) for every dated leaf, from the project's iteration tree."""
+        tree = _ado_request('GET', f'{self.base}/wit/classificationnodes/Iterations'
+                            f'?$depth=10&api-version={ADO_API_VERSION}')
+        if not isinstance(tree, dict) or not tree.get('name'):
+            raise ValueError('Invalid iteration tree')
+        leaves, pending = [], [(tree, tree['name'])]
+        while pending:
+            node, path = pending.pop()
+            children = node.get('children') or []
+            pending.extend((child, f"{path}\\{child['name']}") for child in children)
+            dates = node.get('attributes') or {}
+            if not children and dates.get('startDate') and dates.get('finishDate'):
+                leaves.append((path, date.fromisoformat(dates['startDate'][:10]),
+                               date.fromisoformat(dates['finishDate'][:10])))
+        return leaves
+
+    def cohort(self):
+        """Proposed, Committed and Started Deliverables assigned to the user under the configured area."""
+        if not self.area:
+            raise ValueError('workBoardArea is not configured')
+        area = self.area.replace("'", "''")
+        result = _ado_request('POST', f'{self.base}/wit/wiql?api-version={ADO_API_VERSION}', {'query': (
+            "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project "
+            "AND [System.WorkItemType] = 'Deliverable' AND [System.AssignedTo] = @Me "
+            f"AND [System.State] IN ('Proposed', 'Committed', 'Started') AND [System.AreaPath] UNDER '{area}'")})
+        if not isinstance(result, dict) or not isinstance(result.get('workItems'), list):
+            raise ValueError('Invalid WIQL response')
+        return [item['id'] for item in result['workItems']]
+
+    def authored_prs(self):
+        """The user's active PRs (drafts included) with their linked work item IDs."""
+        prs = []
+        for _, entry in _discover_authored_prs(self.org, self.project):
+            pr = _fetch_pr(self.org, self.project, urllib.parse.quote(entry['repository'], safe=''), entry['id'],
+                           include_work_items=True)
+            if not isinstance(pr, dict) or pr.get('pullRequestId') != entry['id']:
+                raise OSError(f"could not read PR {entry['id']}")
+            prs.append({'id': entry['id'], 'repository': entry['repository'], 'draft': entry['draft'],
+                        'workItems': [int(ref['id']) for ref in pr.get('workItemRefs') or []]})
+        return prs
 
 
 def cmd_ado_wi(args):
@@ -4682,9 +4736,10 @@ def main():
                 return team.roster((config.get('ai') or {}).get('team', {}))
 
             board = config.get('workBoard')
-            board_check = authored_prs = None
+            board_check = join = None
             if board is not None:
                 import work_board  # pylint: disable=import-outside-toplevel
+                import work_join  # pylint: disable=import-outside-toplevel
                 identity = config.get('identity') or {}
 
                 def check_board(path, text):
@@ -4692,14 +4747,13 @@ def main():
                         raise ValueError('workBoard needs identity.creatorEmail')
                     return work_board.check(path, text, board, identity.get('creatorEmail'))
 
-                def list_prs():
+                def join_board(report, path):
                     org, _, project = board.partition('/')
-                    return [(entry['repository'], entry['id']) for _, entry in _discover_authored_prs(org, project)]
+                    work_join.check(report, path, org, project, _WorkReads(org, project, config.get('workBoardArea')))
 
-                board_check, authored_prs = check_board, list_prs
+                board_check, join = check_board, join_board
             return work_check.main(config.get('workLists', {}), args.work_args, expand_config_path,
-                                   fetch_pr=partial(_fetch_pr, include_work_items=True),
-                                   roster=roster, board_check=board_check, list_prs=authored_prs)
+                                   fetch_pr=_fetch_pr, roster=roster, board_check=board_check, join=join)
         except (OSError, ValueError) as error:
             emit_error(f"Work check failed: {error}")
             return 1

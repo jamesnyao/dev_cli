@@ -1,0 +1,177 @@
+"""Tests for the read-only join of local tracking with Azure DevOps."""
+
+from datetime import date
+from pathlib import Path
+import tempfile
+import unittest
+
+import work_check
+import work_join
+
+TODAY = date(2026, 12, 15)
+CURRENT = 'Platform\\26-C5\\S6'
+WORK = """# Work In Progress
+
+(1) Live effort - id: live-effort - owner: Ada
+(2) Old sprint effort - id: old-sprint - owner: Ada
+(3) Backlog
+- Parked work - id: parked
+- Shipped but open - id: shipped-open
+
+# Work Done since > Last Connect 12-1
+
+2026-12-10 Finished work. Impact: unproven - id: finished
+"""
+
+
+def wip(primary=None, prs=(), owner='Ada', nested=None):
+    lines = ['# An effort', '']
+    lines += [f'Nested under {nested}', ''] if nested else []
+    if owner:
+        lines += ['## Work tracking', '', '- Priority: P1', f'- Owner: {owner}', '- State: active',
+                  '- Impact: unproven', '']
+    lines += ['## Design and goals', '', '#### Work items and PRs', '']
+    if primary:
+        lines.append(f'- Primary work item: https://dev.azure.com/contoso/Platform/_workitems/edit/{primary}')
+    lines += [f'- PR: https://dev.azure.com/contoso/Platform/_git/{repo}/pullrequest/{pr_id}' for repo, pr_id in prs]
+    return '\n'.join(lines) + '\n'
+
+
+class Reads:
+    def __init__(self, items, prs=(), cohort=(), leaves=((CURRENT, date(2026, 12, 7), date(2026, 12, 20)),)):
+        self.data, self.prs, self.ids, self.leaves = items, list(prs), list(cohort), list(leaves)
+        self.fail = None
+
+    def items(self, ids):
+        if self.fail:
+            raise OSError(self.fail)
+        return {item: self.data[item] for item in ids if item in self.data}
+
+    def iterations(self):
+        return self.leaves
+
+    def cohort(self):
+        return self.ids
+
+    def authored_prs(self):
+        return self.prs
+
+
+def item(kind, state, iteration=CURRENT, parent=None):
+    return {'type': kind, 'state': state, 'iteration': iteration, 'parent': parent}
+
+
+def pr(pr_id, *refs, draft=False, repo='repo'):
+    return {'id': pr_id, 'repository': repo, 'draft': draft, 'workItems': list(refs)}
+
+
+class TestWorkJoin(unittest.TestCase):
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.root / 'wip').mkdir()
+        (self.root / 'work.txt').write_text(WORK, encoding='utf-8')
+        self.write('live-effort', wip(200, prs=[('repo', 11), ('other-repo', 12)]))
+        self.write('old-sprint', wip(210))
+        self.write('parked', wip(220, owner=None))
+        self.write('shipped-open', wip(230, owner=None))
+        self.items = {
+            100: item('Deliverable', 'Completed'), 200: item('Deliverable', 'Started'),
+            210: item('Bug', 'Active', iteration='Platform\\26-C5\\S5'), 220: item('Bug', 'Active', iteration=None),
+            230: item('Deliverable', 'Completed'), 301: item('Task', 'Completed', parent=100),
+            302: item('Task', 'Started', parent=200), 401: item('Bug', 'Active'),
+        }
+
+    def write(self, entry_id, text):
+        (self.root / 'wip' / f'wip-{entry_id}.md').write_text(text, encoding='utf-8')
+
+    def run_join(self, reads):
+        report = work_check.Report()
+        work_join.check(report, self.root / 'work.txt', 'contoso', 'Platform', reads, today=TODAY)
+        return [line.split(': ', 1)[1] for line in report.lines]
+
+    def rules(self, lines, rule):
+        return [line for line in lines if line.startswith(f'{rule} ')]
+
+    def test_row_states_and_the_current_iteration_follow_each_items_native_type(self):
+        lines = self.run_join(Reads(self.items))
+        self.assertEqual(self.rules(lines, 'ITERATION'),
+                         ['ITERATION old-sprint item 210 is in Platform\\26-C5\\S5, not the current Platform\\26-C5\\S6'])
+        self.assertEqual(self.rules(lines, 'STATE'),
+                         ['STATE shipped-open is a backlog row but its Deliverable 230 is Completed'])
+        # A Resolved Bug or a Cut Deliverable is not shipped, so it can't sit under Done.
+        (self.root / 'finished.md').write_text(wip(240), encoding='utf-8')
+        for state, kind in (('Resolved', 'Bug'), ('Cut', 'Deliverable')):
+            with self.subTest(state=state):
+                self.items[240] = item(kind, state)
+                self.assertIn(f'STATE finished is a done row but its {kind} 240 is {state}',
+                              self.run_join(Reads(self.items)))
+
+    def test_pr_listing_and_native_links_are_checked_independently(self):
+        prs = [pr(11, 301, 302), pr(12, 301), pr(13), pr(14, 401), pr(15, 999)]
+        lines = self.run_join(Reads(self.items, prs))
+        # 11 keeps a closed historical Task beside the valid one under the active successor Deliverable.
+        self.assertFalse([line for line in lines if 'PR 11 ' in line])
+        self.assertIn("LINK active PR 12 links only closed or cut items; it links Task 301 (Completed)", lines)
+        self.assertIn('UNLISTED active PR 13 (repo) is not listed under Work items and PRs in any WIP', lines)
+        self.assertIn('LINK active PR 13 has no linked work item', lines)
+        self.assertEqual([line for line in lines if 'PR 14 ' in line],
+                         ['UNLISTED active PR 14 (repo) is not listed under Work items and PRs in any WIP'])
+        self.assertIn('UNKNOWN active PR 15 links a work item that was not readable', lines)
+
+    def test_a_listed_pr_must_link_a_task_under_its_own_efforts_deliverable(self):
+        self.items[303] = item('Task', 'Started', parent=100)
+        self.items[100] = item('Deliverable', 'Started')
+        lines = self.run_join(Reads(self.items, [pr(11, 303)]))
+        self.assertIn("LINK active PR 11 links no Task under live-effort's Deliverable 200 (or its Bug); "
+                      'it links Task 303 (Started)', lines)
+
+    def test_nested_wips_join_their_parent_and_bad_nesting_or_duplicates_are_reported(self):
+        self.write('stack-layer', wip(prs=[('repo', 21)], owner=None, nested='live-effort'))
+        self.write('lost-layer', wip(prs=[('repo', 22)], owner=None, nested='no-such-effort'))
+        self.write('headerless', wip(owner=None))
+        self.write('parked', wip(220, owner=None, prs=[('repo', 11)]))
+        lines = self.run_join(Reads(self.items, [pr(21, 302), pr(22, 302), pr(11, 302)]))
+        self.assertFalse([line for line in lines if 'PR 21 ' in line])
+        self.assertIn('UNLISTED active PR 22 (repo) is not listed under Work items and PRs in any WIP', lines)
+        self.assertIn('NESTED parent no-such-effort does not lead to a work.txt row (missing or cyclic)', lines)
+        self.assertIn('UNCLASSIFIED headerless WIP with no work.txt row and no "Nested under <id>" line', lines)
+        self.assertIn('DUPLICATE active PR 11 is listed by live-effort, parked; one effort owns it, others cite it '
+                      'outside Work items and PRs', lines)
+        self.write('cycle-a', wip(owner=None, nested='cycle-b'))
+        self.write('cycle-b', wip(owner=None, nested='cycle-a'))
+        self.assertEqual(len(self.rules(self.run_join(Reads(self.items)), 'NESTED')), 3)
+
+    def test_drafts_need_a_confirmed_owner_in_their_owning_wip(self):
+        self.write('parked', wip(220, owner=None, prs=[('repo', 31)]))
+        lines = self.run_join(Reads(self.items, [pr(31, 401, draft=True), pr(11, 302, draft=True)]))
+        self.assertEqual(self.rules(lines, 'OWNER'), ["OWNER draft PR 31 has no confirmed owner in parked's WIP"])
+
+    def test_the_deliverable_cohort_matches_backlog_and_active_rows_both_ways(self):
+        self.items.update({500: item('Deliverable', 'Proposed'), 501: item('Deliverable', 'Started'),
+                           502: item('Deliverable', 'Committed'), 220: item('Deliverable', 'Proposed')})
+        lines = self.run_join(Reads(self.items, cohort=[200, 220, 500, 501, 502]))
+        self.assertEqual(self.rules(lines, 'COHORT'), ['COHORT Proposed Deliverable 500 has no Backlog row',
+                                                        'COHORT Started Deliverable 501 has no active row',
+                                                        'COHORT Committed Deliverable 502 has no row'])
+
+    def test_rows_need_exactly_one_primary_item(self):
+        self.write('old-sprint', wip())
+        lines = self.run_join(Reads(self.items))
+        self.assertIn('PRIMARY old-sprint needs exactly one primary work item line; found 0', lines)
+
+    def test_failed_or_ambiguous_reads_are_unknown_never_a_pass(self):
+        reads = Reads(self.items)
+        reads.fail = 'timed out'
+        self.assertEqual(self.run_join(reads)[-1], 'UNKNOWN could not read ADO, nothing verified live: timed out')
+        del self.items[210]
+        two = Reads(self.items, leaves=[(CURRENT, date(2026, 12, 7), date(2026, 12, 20)),
+                                        ('Platform\\Other', date(2026, 12, 14), date(2026, 12, 16))])
+        lines = self.run_join(two)
+        self.assertIn('UNKNOWN 2 dated iterations contain today; iteration not verified', lines)
+        self.assertIn('UNKNOWN old-sprint primary item 210 was not readable', lines)
+        self.assertFalse(self.rules(lines, 'ITERATION'))
+
+
+if __name__ == '__main__':
+    unittest.main()
