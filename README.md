@@ -838,9 +838,16 @@ dev team --app codex specs --json
 dev team --app codex check
 dev team --app codex stats --since 2h
 dev team --app codex presence writer --via editor
-dev team --app codex greet --dry-run
+dev team --app codex greet --msg-path "local note.txt" --dry-run
+dev team --app codex queue writer --msg-path "local note.txt"
 dev team --app codex queue writer --message "Check the example"
 ```
+
+Use a private UTF-8 file (up to 64 KiB) for multiline messages. Paths resolve
+from the current directory. Queue accepts exactly one of `--message` and
+`--msg-path`. For greetings the file overrides the configured message once
+and keeps exclusions. The CLI reads the file once and sends the text through
+the local Codex command line. Keep credentials out of messages.
 
 Keep the private roster in `~/dev_env/team.json` or point `DEV_TEAM_FILE` to
 an absolute path outside source control. Each entry in `members` has a unique

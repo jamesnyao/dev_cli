@@ -50,7 +50,9 @@ def run(arguments):
     actions.add_parser('roster', help='List names and roles from the private team file')
     enqueue = actions.add_parser('queue', help='Queue one message without resuming a session', allow_abbrev=False)
     enqueue.add_argument('role')
-    enqueue.add_argument('--message', required=True)
+    source = enqueue.add_mutually_exclusive_group(required=True)
+    source.add_argument('--message')
+    source.add_argument('--msg-path', type=Path, help='Read one UTF-8 message from this file')
     specs = actions.add_parser('specs', help='Describe existing role bindings without exposing session IDs')
     specs.add_argument('--json', action='store_true')
     actions.add_parser('check', help='Inspect sessions. Additional project options go to scripts/team.py.')
@@ -60,7 +62,9 @@ def run(arguments):
     present = actions.add_parser('presence', help='Inspect thread state, not human presence')
     present.add_argument('member')
     present.add_argument('--via', action='append', default=[])
-    actions.add_parser('greet').add_argument('--dry-run', action='store_true')
+    greet = actions.add_parser('greet', allow_abbrev=False)
+    greet.add_argument('--dry-run', action='store_true')
+    greet.add_argument('--msg-path', type=Path, help='Use this UTF-8 message and preserve roster exclusions')
     return _dispatch(parser.parse_args(arguments))
 
 
@@ -105,6 +109,23 @@ def _command():
         if executable.is_absolute() and executable.is_file() and os.access(executable, os.X_OK):
             return [str(executable)]
     raise ValueError('Codex CLI was not found on PATH.')
+
+
+def _read_message(path):
+    path = path.expanduser()
+    if not path.is_file():
+        raise ValueError('Expected an existing message file.')
+    with path.open('rb') as source:
+        data = source.read(65537)
+    if len(data) > 65536:
+        raise ValueError('Message files are limited to 64 KiB.')
+    try:
+        message = data.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        raise ValueError('Message files must be UTF-8.') from None
+    if not message.strip() or '\0' in message:
+        raise ValueError('Expected nonempty text without NUL characters.')
+    return message
 
 
 def _queue(member, message):
@@ -231,6 +252,10 @@ def _inspect(args, members, greeting):
     if args.action == 'presence':
         members = {name.casefold(): _member(members, name) for name in [args.member, *args.via]}
     if args.action == 'greet':
+        if args.msg_path is not None:
+            if greeting is not None and not isinstance(greeting, dict):
+                raise ValueError('Invalid teamGreeting configuration.')
+            greeting = {**(greeting or {}), 'message': _read_message(args.msg_path)}
         team._check_greeting(members, greeting)  # pylint: disable=protected-access
         members = {k: v for k, v in members.items() if k not in greeting.get('except', [])
                    and v['thread_id'] != os.getenv('CODEX_THREAD_ID')}
@@ -265,5 +290,6 @@ def _dispatch(args):
                 print(f"{row['role']}\t{row['name']}")
         return 0
     if args.action == 'queue':
-        return _queue(_member(members, args.role), args.message)
+        member = _member(members, args.role)
+        return _queue(member, _read_message(args.msg_path) if args.msg_path is not None else args.message)
     return _inspect(args, members, greeting)
