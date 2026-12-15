@@ -72,6 +72,32 @@ class TestWaitsOn(unittest.TestCase):
         self.assertEqual(self.waits(pr={**published, 'reviewers': [{'id': 'user', 'vote': 10}]}), 'reviewers')
 
 
+class TestReviewStage(unittest.TestCase):
+    PR = {'lastMergeSourceCommit': {'commitId': 'abc1234def'}}
+    TABLE = '| Box | Check |\n| --- | --- |\n| Site | {} |\n'
+
+    def stage(self, text, pr_id=5):
+        return team_downtime.review_stage(text, pr_id, self.PR)[0]
+
+    def test_open_cells_wait_on_review_and_a_passing_handoff_waits_on_the_final_look(self):
+        section = '## Review coverage\n\n' + self.TABLE
+        self.assertEqual(self.stage(section.format('Waiting')), 'review')
+        self.assertEqual(self.stage(section.format('Pass') + '\nHanded to Ann for her final look.\n'), 'final look')
+        stale = '\nHanded to Ann for her final look (head `{}`).\n'
+        self.assertEqual(self.stage(section.format('Pass') + stale.format('abc1234')), 'final look')
+        self.assertEqual(self.stage(section.format('Pass') + stale.format('0000000')), 'review')
+        self.assertEqual(self.stage(section.format('Needs work') + '\nHanded to Ann for her final look.\n'), 'review')
+        self.assertEqual(self.stage('# T\n'), 'review')
+
+    def test_ready_for_user_counts_only_at_the_current_head_and_in_the_prs_own_section(self):
+        ready = '\nHanded to Ann for her final look. Ready for User: 2026-12-15 14:36 PST, head `{}`.\n'
+        other = '### PR 4 review coverage\n\n' + self.TABLE.format('Pass') + ready.format('abc1234')
+        own = '### PR 5 review coverage\n\n' + self.TABLE.format('Pass')
+        self.assertEqual(self.stage(own + ready.format('abc1234')), 'User')
+        self.assertEqual(self.stage(own + ready.format('0000000')), 'review')
+        self.assertEqual(self.stage(other + own), 'review')
+
+
 class TestTask(unittest.TestCase):
     HEADER = {'Owner': 'Theta'}
     SECTION = '### Work items and PRs\n\n- https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/{}\n'
