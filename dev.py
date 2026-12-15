@@ -3199,8 +3199,78 @@ def cmd_pr_list(args):
     return result
 
 
+def _pr_policy_queue_hold():
+    """`pr.policyQueueHold`: build definition IDs or names that `--queue` runs only when selected exactly."""
+    hold = (load_config().get('pr') or {}).get('policyQueueHold', [])
+    if not isinstance(hold, list) or not all(
+            (isinstance(item, int) and not isinstance(item, bool)) or (isinstance(item, str) and item.strip())
+            for item in hold):
+        raise ValueError("pr.policyQueueHold must be a list of build definition IDs or names")
+    return {str(item).casefold() for item in hold}
+
+
+def _pr_policy_needs_run(record):
+    """A build evaluation needs a run when it failed, expired, is out of date, or never started."""
+    context = record.get('context') or {}
+    if record.get('status') in ('rejected', 'broken') or context.get('isExpired') or context.get('buildIsNotCurrent'):
+        return True
+    return record.get('status') == 'queued' and not context.get('buildId')
+
+
+def _queue_pr_policies(org, project, project_id, records, exclude, selectors):
+    """Queue matching build evaluations; return 0, or 1 when any request failed."""
+    hold = _pr_policy_queue_hold()
+    exact = {selector.casefold() for selector in selectors}
+    status, queued = 0, 0
+    for record in records:
+        config = record['configuration']
+        if (config.get('type') or {}).get('displayName') != 'Build' or not _pr_policy_included(record, exclude):
+            continue
+        definition = str((config.get('settings') or {}).get('buildDefinitionId', ''))
+        # The type name ("Build") is shared by every build policy, so only display and status names select.
+        display = [name for name in _pr_policy_names(record)[:2] if name]
+        names = [name.casefold() for name in display]
+        keys = {definition.casefold(), *names}
+        if selectors and not any(selector.casefold() == definition or any(
+                fnmatch.fnmatchcase(name, selector.casefold()) for name in names) for selector in selectors):
+            continue
+        label = f"{display[0] if display else 'Build'} (definition {definition})"
+        if not _pr_policy_needs_run(record):
+            continue
+        if keys & hold and not keys & exact:
+            emit_skip(f"Held: {label}; select it by definition ID to queue it")
+            continue
+        try:
+            result = _ado_request('PATCH', f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}/'
+                                  f'{urllib.parse.quote(project_id, safe="")}/_apis/policy/evaluations/'
+                                  f'{urllib.parse.quote(record["evaluationId"], safe="")}'
+                                  f'?api-version={ADO_API_VERSION}-preview.1')
+        except AdoError as error:
+            emit_error(f"Queue request for {label} was rejected: {error}")
+            status = 1
+            continue
+        except OSError as error:
+            emit_error(f"Queue request for {label} failed; it may still have started: {error}")
+            status = 1
+            continue
+        build_id = ((result or {}).get('context') or {}).get('buildId')
+        queued += 1
+        print(f"Queued {label}: " + (f'https://dev.azure.com/{org}/{project}/_build/results?buildId={build_id}'
+                                     if build_id else (result or {}).get('status', 'requested')))
+    if not queued and not status:
+        print("No selected build policy needs a run.")
+    return status
+
+
 def cmd_pr_policy(args):
-    """Print links to pending or failed PR policy runs, or with --json every included evaluation; never queue."""
+    """Print links to pending or failed PR policy runs, or with --json every included evaluation.
+
+    ``--queue [SELECTOR ...]`` queues included build policies that need a run, selected by build definition ID or
+    name glob; ``pr.policyQueueHold`` entries run only when a selector names them exactly.
+    """
+    if args.json and getattr(args, 'queue', None) is not None:
+        emit_error("--json and --queue are separate modes")
+        return 1
     ctx = _resolve_pr_context(args)
     if not ctx:
         return 1
@@ -3216,6 +3286,8 @@ def cmd_pr_policy(args):
     try:
         exclude = _pr_policy_exclusions()
         records = _fetch_pr_policy_evaluations(org, project_id, pr_id)
+        if getattr(args, 'queue', None) is not None:
+            return _queue_pr_policies(org, project, project_id, records, exclude, args.queue)
         if args.json:
             output = json.dumps([_pr_policy_entry(org, project, record) for record in records
                                  if _pr_policy_included(record, exclude)], indent=2)
@@ -4437,9 +4509,13 @@ def main():
     pr_show_p = pr_sub.add_parser('show', help="Print a PR's live state: draft, refs and revisions, merge, "
                                                  'reviewers, labels, and work items (read-only)')
     pr_show_p.add_argument('--json', action='store_true', help='Print JSON')
-    pr_policy_p = pr_sub.add_parser('policy', help='Print links to pending or failed PR policy runs (read-only)')
+    pr_policy_p = pr_sub.add_parser(
+        'policy', help='Print links to pending or failed PR policy runs, or queue build policies with --queue')
     pr_policy_p.add_argument('--json', action='store_true',
                              help='Print every included evaluation (name, status, blocking, run link) as JSON')
+    pr_policy_p.add_argument('--queue', nargs='*', metavar='SELECTOR',
+                             help='Queue build policies that need a run (failed, expired, out of date, or never '
+                                  'run); select by build definition ID or name glob (default: all, except held)')
     pr_tag_p = pr_sub.add_parser('tag', help='List, add, or remove PR tags')
     for command_parser in (pr_show_p, pr_stack_p, pr_policy_p, pr_tag_p):
         command_parser.add_argument('--repo', '-r', help='Path to git repository (default: current directory)')

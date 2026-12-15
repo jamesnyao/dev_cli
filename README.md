@@ -686,9 +686,15 @@ Exact names match only that name; `*` and `?` explicitly enable wildcards.
 The default is an empty list.
 
 Draft PR build validations may require manual queueing. After confirming the
-pipeline, PR revision, and parameters, use the existing
-`az repos pr policy queue --id <PR_ID> --evaluation-id <ID> --org <ORG_URL>`.
-Inspect the resulting evaluation and build to verify the correct PR merge
+pipeline, PR revision, and parameters, run `dev pr policy --queue [SELECTOR ...]`.
+It queues included build policies that need a run (rejected or broken, expired,
+built on an out-of-date merge, or never run) and skips running ones. Selectors
+are build definition IDs or name globs; with none, every policy that needs a run
+is queued. Each queued policy prints its run URL. A rejected request, or one
+whose response was lost (the run may still have started), returns nonzero.
+`pr.policyQueueHold` lists build definition IDs or names that run only when a
+selector names them exactly, for example a validation that takes a shared
+deployment lock. Inspect the resulting build to verify the correct PR merge
 revision was validated; an unrelated branch build is not policy evidence.
 Listing policies never queues, retries, activates a PR, or changes policy settings.
 
