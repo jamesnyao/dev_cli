@@ -756,7 +756,9 @@ legacy Done text, or drop active notes. `Area` is an optional header override.
 reads the ADO links listed under **Work items and PRs** for `shipped` WIPs and
 reports a missed closeout when all non-abandoned listed PRs merged over
 seven days ago. It also reports each active PR listed in any WIP that has no
-linked ADO work item.
+linked ADO work item and, when `workBoard` names the project, each active PR
+you authored there that no WIP lists under **Work items and PRs** (a mention
+elsewhere in a WIP does not count).
 Unavailable PR reads are reported as unverified; normal checks stay offline.
 
 `dev work review --since YYYY-MM-DD` reads Work Done in the current list and

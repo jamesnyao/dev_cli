@@ -4641,7 +4641,7 @@ def main():
                 return team.roster((config.get('ai') or {}).get('team', {}))
 
             board = config.get('workBoard')
-            board_check = None
+            board_check = authored_prs = None
             if board is not None:
                 import work_board  # pylint: disable=import-outside-toplevel
                 identity = config.get('identity') or {}
@@ -4651,10 +4651,14 @@ def main():
                         raise ValueError('workBoard needs identity.creatorEmail')
                     return work_board.check(path, text, board, identity.get('creatorEmail'))
 
-                board_check = check_board
+                def list_prs():
+                    org, _, project = board.partition('/')
+                    return [(entry['repository'], entry['id']) for _, entry in _discover_authored_prs(org, project)]
+
+                board_check, authored_prs = check_board, list_prs
             return work_check.main(config.get('workLists', {}), args.work_args, expand_config_path,
                                    fetch_pr=partial(_fetch_pr, include_work_items=True),
-                                   roster=roster, board_check=board_check)
+                                   roster=roster, board_check=board_check, list_prs=authored_prs)
         except (OSError, ValueError) as error:
             emit_error(f"Work check failed: {error}")
             return 1
