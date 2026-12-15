@@ -591,7 +591,7 @@ The command never relinks, abandons or recreates existing PRs automatically.
 ADO's native `!<id>` mention, which renders the PR's title and status. A linked
 label is kept beside the mention unless it already names the PR. Deep links (a
 query, fragment, or deeper path such as `?_a=files&path=...`), other projects,
-and code spans or blocks are sent as written.
+HTML attribute values, inline code, and fenced code blocks are sent as written.
 
 `stack` reads ADO's native stack membership in server order; `--json` preserves the
 native response for automation. A standalone PR is reported explicitly, while an

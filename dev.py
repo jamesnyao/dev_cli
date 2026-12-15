@@ -3609,14 +3609,15 @@ _ADO_PR_URL = re.compile(
 _MARKDOWN_CODE = re.compile(r'(```.*?```|`[^`\n]*`)', re.DOTALL)
 _LINK = re.compile(r'\[(?P<label>[^\]\n]*)\]\(\s*(?P<target>https://[^\s)]+)\s*\)'
                    r'|<(?P<auto>https://[^\s>]+)>'
-                   r'|(?P<bare>https://[^\s<>()\[\]`"\']+)')
+                   r'|(?<!=["\'])(?P<bare>https://[^\s<>()\[\]`"\']+)')
 
 
 def _ado_pr_mentions(text, org, project):
     """Rewrite links to PRs in ``org``/``project`` as ADO's native ``!<id>`` mention.
 
     Only a plain PR page link is rewritten; deep links (a query, fragment, or deeper path such as
-    ``?_a=files&path=...``), other projects, and code spans or blocks are left as written.
+    ``?_a=files&path=...``), other projects, HTML attribute values, inline code, and fenced code blocks
+    are left as written.
     Returns ``(text, count)``.
     """
     count = 0
