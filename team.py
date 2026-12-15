@@ -15,13 +15,14 @@ import team_watchdog
 MEMBER_FIELDS = ('contextTier', 'kickoff')
 MEMBER_FLAGS = ('scheduled', 'onCall')
 MODES = ('interactive', 'plan', 'autopilot')
+LOCATIONS = ('local', 'cloud')
 IDLE_GAP = timedelta(minutes=10)
 
 
 def _valid(spec):
-    allowed = {*MEMBER_FIELDS, *MEMBER_FLAGS, 'area', 'mode'}
+    allowed = {*MEMBER_FIELDS, *MEMBER_FLAGS, 'area', 'mode', 'location'}
     return (isinstance(spec, dict) and set(MEMBER_FIELDS) <= set(spec) <= allowed
-            and spec.get('mode', MODES[0]) in MODES
+            and spec.get('mode', MODES[0]) in MODES and spec.get('location', LOCATIONS[0]) in LOCATIONS
             and all(isinstance(spec[field], str) and spec[field] for field in MEMBER_FIELDS)
             and ('area' not in spec or (isinstance(spec['area'], str) and bool(spec['area'].strip())
                                         and len(spec['area'].splitlines()) == 1))
@@ -33,11 +34,13 @@ def roster(options):
 
     `scheduled: true` marks a member whose app session must keep an active automation, such as a recurring check.
     `onCall: true` marks a member who waits for someone between messages, such as a remote relay. Stats never flags
-    either kind idle without a job. `mode` is the session mode her app session must keep.
+    either kind idle without a job. `mode` is the session mode her app session must keep. `location: cloud` means
+    her app chat runs on a cloud host, reachable while this computer is off, so it needs no remote control.
     """
     if not isinstance(options, dict) or not all(_valid(spec) for spec in options.values()):
         raise ValueError(f"ai.team must map agent IDs to objects with the text fields {', '.join(MEMBER_FIELDS)} "
-                         f"and optional area (text), mode ({', '.join(MODES)}), and {' and '.join(MEMBER_FLAGS)} "
+                         f"and optional area (text), mode ({', '.join(MODES)}), location ({', '.join(LOCATIONS)}), "
+                         f"and {' and '.join(MEMBER_FLAGS)} "
                          f"(true or false).")
     return options
 
@@ -113,7 +116,10 @@ def _drift(member, spec, row):
               'context_tier': spec['contextTier'], 'mode': spec.get('mode')}
     found = [f"{key} {row.get(key) or '-'} (want {value})" for key, value in wanted.items()
              if value and 'agent' in row and row.get(key) != value]
-    if row.get('remote_control_enabled') == 0:
+    cloud = spec.get('location') == 'cloud'
+    if 'execution_location' in row and cloud != ('"remote"' in (row.get('execution_location') or '')):
+        found.append(f"runs {'locally' if cloud else 'on a cloud host'} (want {spec.get('location', 'local')})")
+    if row.get('remote_control_enabled') == 0 and not cloud:
         found.append('remote control off (want on)')
     if row.get('auto_approve') == 0:
         found.append('auto-approve off (want on)')
