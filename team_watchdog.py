@@ -242,6 +242,25 @@ def last_user_message(path):
     return datetime.fromisoformat(newest.replace('Z', '+00:00')) if newest else None
 
 
+def away_since(path):
+    """When the session last switched to autopilot, from its events.jsonl (any switch: ours, or the member's own
+    `github session set --mode`), or None."""
+    times = [event['timestamp'] for event in session_events(path, 'session.mode_changed')
+             if (event.get('data') or {}).get('newMode') == 'autopilot']
+    return datetime.fromisoformat(max(times).replace('Z', '+00:00')) if times else None
+
+
+def wanted_mode(mode, last, away, now, idle):
+    """The mode that follows James: interactive when he wrote within `idle` and after her last switch to autopilot
+    (`away`), so the message that sent her away never reads as a return; autopilot once he has been quiet `idle`
+    or never wrote; otherwise her current `mode`."""
+    if last and now - last < idle and (away is None or last > away):
+        return 'interactive'
+    if last is None or now - last >= idle:
+        return 'autopilot'
+    return mode
+
+
 def presence(github, member, row, channels, root, now, idle, action, on_back=None):  # pylint: disable=too-many-arguments
     """Report whether James is present, from his newest message in the member's session and her channel sessions,
     and with `action` keep her mode with it: `switch` sets autopilot once he has been idle `idle` and interactive once
@@ -250,35 +269,15 @@ def presence(github, member, row, channels, root, now, idle, action, on_back=Non
     times = [stamp for session in [row['id'], *channels]
              if (stamp := last_user_message(root / session / 'events.jsonl'))]
     last = max(times) if times else None
-    state = _load()
-    entry = state.get(f'presence:{member}') if isinstance(state.get(f'presence:{member}'), dict) else {}
-    try:
-        away_at = datetime.fromisoformat(entry['awayAt']) if entry.get('awayAt') else None
-    except (TypeError, ValueError):
-        away_at = None
     mode = row.get('mode') or '?'
-    if action == 'away':
-        want = 'autopilot'
-    elif last and now - last < idle and (away_at is None or last > away_at):
-        want = 'interactive'
-    elif last is None or now - last >= idle:
-        want = 'autopilot'
-    else:
-        want = mode
+    want = 'autopilot' if action == 'away' else wanted_mode(mode, last, away_since(root / row['id'] / 'events.jsonl'),
+                                                            now, idle)
     minutes = f'{int((now - last).total_seconds() // 60)}m ago' if last else 'never'
     print(f"James last wrote {minutes}: {'present' if want == 'interactive' else 'away'}; {member} is {mode}")
     if action and want != mode:
         done = set_mode_logged(github, member, row['id'], want, now)
-        if done and want == 'autopilot':
-            entry['awayAt'] = now.isoformat()
-        elif done:
-            entry.pop('awayAt', None)
-            if on_back:
-                on_back()
-        state[f'presence:{member}'] = entry
-        folder = state_dir()
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / 'state.json').write_text(json.dumps(state, indent=2), encoding='utf-8')
+        if done and want == 'interactive' and on_back:
+            on_back()
         return 0 if done else 1
     return 0
 

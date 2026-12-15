@@ -144,21 +144,31 @@ class TestPresence(unittest.TestCase):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = self.folder / 'sessions'
         self.enterContext(patch.object(team_watchdog, 'state_dir', return_value=self.folder / 'state'))
-        self.set_mode = self.enterContext(patch.object(team_watchdog.app_bridge, 'set_mode', return_value=OK))
-        self.mode = 'interactive'
+        self.set_mode = self.enterContext(patch.object(team_watchdog.app_bridge, 'set_mode', side_effect=self.switch))
+        self.mode, self.now, self.messages, self.switches = 'interactive', NOW, {}, []
         self.write('l1', [])
         self.write('c1', [])
 
+    def switch(self, _github, _session, mode):
+        """The app records a mode change in the session's events, as `github session set --mode` does."""
+        self.switches.append((self.now, mode))
+        self.write('l1', self.messages.get('l1', []))
+        return OK
+
     def write(self, session, messages):
+        self.messages[session] = messages
         folder = self.root / session
         folder.mkdir(parents=True, exist_ok=True)
         lines = [json.dumps({'type': 'user.message', 'timestamp': (NOW + timedelta(minutes=minute)).isoformat()
                              .replace('+00:00', 'Z'), 'data': {**({'source': source} if source else {}),
                                                               'content': text}})
                  for minute, source, text in messages]
+        lines += [json.dumps({'type': 'session.mode_changed', 'timestamp': at.isoformat().replace('+00:00', 'Z'),
+                              'data': {'newMode': mode}}) for at, mode in (self.switches if session == 'l1' else [])]
         (folder / 'events.jsonl').write_text('\n'.join(lines + ['not json']) + '\n', encoding='utf-8')
 
     def presence(self, minutes, action=None):
+        self.now = NOW + timedelta(minutes=minutes)
         with redirect_stdout(io.StringIO()) as out:
             status = team_watchdog.presence('github', 'lenora', {'id': 'l1', 'mode': self.mode}, ['c1'], self.root,
                                             NOW + timedelta(minutes=minutes), timedelta(minutes=30), action)
@@ -184,6 +194,7 @@ class TestPresence(unittest.TestCase):
         self.assertEqual(self.set_mode.call_count, 1)
         self.write('c1', [(45, None, 'im back')])
         back = unittest.mock.Mock()
+        self.now = NOW + timedelta(minutes=46)
         with redirect_stdout(io.StringIO()):
             team_watchdog.presence('github', 'lenora', {'id': 'l1', 'mode': self.mode}, ['c1'], self.root,
                                    NOW + timedelta(minutes=46), timedelta(minutes=30), 'switch', back)
@@ -201,6 +212,13 @@ class TestPresence(unittest.TestCase):
         self.assertEqual(self.mode, 'interactive')
         log = (self.folder / 'state' / 'repairs.log').read_text(encoding='utf-8')
         self.assertEqual(log.count('\tlenora\tmode '), 2)
+
+    def test_a_message_after_the_switch_that_is_already_idle_old_is_not_a_return(self):
+        self.write('l1', [(0, None, 'hi')])
+        self.presence(31, 'switch')
+        self.write('l1', [(0, None, 'hi'), (32, None, 'one more thing')])
+        self.presence(70, 'switch')
+        self.assertEqual((self.mode, self.set_mode.call_count), ('autopilot', 1))
 
 
 class TestGreet(unittest.TestCase):

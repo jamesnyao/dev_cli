@@ -15,7 +15,7 @@ NOW = datetime(2026, 12, 14, 23, 47, tzinfo=timezone.utc)
 MEMBERS = {'lenora': {'name': 'Lenora'}, 'alex': {'name': 'Alex'}, 'zoe': {'name': 'Zoe'},
            'vivian': {'name': 'Vivian', 'scheduled': True}}
 SURVEY = {'note': None, 'members': {
-    'lenora': {'row': {'id': '5a3dc625'}, 'activity': 'idle', 'drift': []},
+    'lenora': {'row': {'id': 'lenora', 'mode': 'autopilot'}, 'activity': 'idle', 'drift': []},
     'alex': {'row': {'id': '407e8143'}, 'activity': 'busy', 'drift': ['model claude (want gpt)']},
     'zoe': {'row': {'id': '6dbd86b4'}, 'activity': 'idle', 'drift': []},
     'vivian': {'row': {'id': '63ea895a'}, 'activity': 'idle', 'drift': []}},
@@ -40,9 +40,7 @@ class TestTick(unittest.TestCase):
         self.enterContext(patch.object(team_tick.work_check, 'check', return_value=[]))
         self.owners = self.enterContext(patch.object(team_tick.work_check, 'active_owners',
                                                      return_value=({'alex': ['tick']}, [])))
-        self.rows = {'lenora': {'id': 'lenora', 'mode': 'autopilot'}, 'cloud': None}
-        self.enterContext(patch.object(team, 'newest_sessions', side_effect=lambda github, names, team: {
-            name: self.rows.get(name) for name in names}))
+        self.rows = {'lenora': {'id': 'lenora', 'mode': 'autopilot'}}
 
     def write(self, session, events):
         folder = self.root / session
