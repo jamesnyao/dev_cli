@@ -219,8 +219,9 @@ return nonzero. A null policy summary or empty counts do not establish readiness
 Commands on one PR accept `--id <PR_ID>` or infer the PR from the current repository and
 branch. `dev pr create` opens a draft unless `--draft false` is passed, and
 `dev pr comments --reply <threadId> --resolve "<msg>"` replies and resolves in
-one call. Without `--reply`, `--resolve "<msg>"` resolves the newly created
-thread.
+one call. `dev pr comments --post "<msg>"` opens a new thread (add `--resolve` to
+resolve it). Comment text without `--post` or `--reply` is an error, so a stray
+argument never posts.
 
 `dev pr create` and `dev pr desc` send same-project PR links as `!<id>`
 mentions; deep links such as `?_a=files&path=...` are kept as written.
