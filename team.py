@@ -275,9 +275,10 @@ def _profile_drift(member, agents):
     return [f'agent file {since} (read it in full, confirm it, then `ai team ack {member}`)']
 
 
-def kickoff(member, team, agents, github):
-    """Print, and on Windows copy, a cloud member's first message: her agent file's body, which a cloud host can't
-    load itself, then her roster kickoff with each `{session:<member>}` replaced by that member's live session ID."""
+def kickoff(member, team, agents, github, send=None):
+    """A cloud member's first message: her agent file's body, which a cloud host can't load itself, then her roster
+    kickoff with each `{session:<member>}` replaced by that member's live session ID. Send it to the `send` chat, or
+    print it and, on Windows, copy it to the clipboard when the clipboard is available."""
     path = agent_file(member, agents)
     if not path:
         raise ValueError(f'Team member {member} has no agent file {member}.agent.md.')
@@ -290,14 +291,26 @@ def kickoff(member, team, agents, github):
         raise ValueError(f"No app session for {', '.join(missing)}, named in {member}'s kickoff.")
     message = body + '\n\n' + re.sub(r'\{session:(\w+)\}', lambda match: sessions[match.group(1)]['id'],
                                        team[member]['kickoff'])
+    if send:
+        result = app_bridge.send_message(github, send, message)
+        print(f'sent {member} her kickoff at {send}' if result.returncode == 0 else
+              f'could not send {member} her kickoff at {send}: {(result.stderr or result.stdout).strip()}')
+        return result.returncode
     print(message)
     if os.name == 'nt':
-        subprocess.run(['clip'], input=message.encode('utf-16-le'), check=True)
+        # The BOM marks the bytes as UTF-16 for clip, so curly quotes and dashes survive the paste.
+        copied = subprocess.run(['clip'], input=('\ufeff' + message).encode('utf-16-le'), capture_output=True,
+                                check=False)
+        if copied.returncode:
+            print('(the clipboard is unavailable here; copy the text above)')
     return 0
 
 
-def set_session(path, member, session, github):
-    """Pin a cloud member to her app chat by ID in the roster file at `path`, after the app confirms the chat."""
+def set_session(path, member, session, github, canonical=None):
+    """Pin a cloud member to her app chat by ID in the roster file at `path`, after the app confirms the chat. The
+    installed roster is refused: edit a worktree's copy and publish it."""
+    if canonical and Path(path).resolve() == Path(canonical).resolve():
+        raise ValueError(f'{path} is the installed roster; pass --config with a worktree copy and publish the change.')
     app_bridge.session_status(github, session)
     config = json.loads(Path(path).read_text(encoding='utf-8'))
     spec = config.get('ai', {}).get('team', {}).get(member)
@@ -563,6 +576,8 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
     pinning = actions.add_parser('set-session', help='Pin a cloud member to her app chat by ID')
     pinning.add_argument('member', help="The member's roster ID")
     pinning.add_argument('session', help='Her app chat ID, from `github session list`')
+    pinning.add_argument('--config', required=True, help="A worktree's dev_config.json to edit (not the installed one)")
+    starting.add_argument('--send', metavar='CHAT', help='Send it to this app chat instead of printing it')
     watching = actions.add_parser('watchdog', help='Install, remove, or show the scheduled `check --repair` run')
     watching.add_argument('task', choices=['install', 'uninstall', 'status'])
     watching.add_argument('--escalate', metavar='MEMBER', help='Passed to the scheduled check --repair')
@@ -588,9 +603,9 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
     if args.action in ('kickoff', 'set-session') and args.member not in team:
         raise ValueError(f"Unknown team member {args.member}; choose from {', '.join(team)}.")
     if args.action == 'kickoff':
-        return kickoff(args.member, team, agents, app_bridge.github_command())
+        return kickoff(args.member, team, agents, app_bridge.github_command(), args.send)
     if args.action == 'set-session':
-        return set_session(config_file, args.member, args.session, app_bridge.github_command())
+        return set_session(args.config, args.member, args.session, app_bridge.github_command(), config_file)
     if args.action == 'greet':
         return greet(team, greeting, app_bridge.github_command())
     if args.action == 'watchdog':
