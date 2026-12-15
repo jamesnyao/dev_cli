@@ -825,3 +825,27 @@ subdirectories and clean up on completion, so an interrupted run does not add
 untracked fixture directories to the repository root.
 
 [MIT license](LICENSE).
+
+## Team commands
+
+`dev team` detects Codex from `CODEX_THREAD_ID` and GitHub Copilot from
+`COPILOT_AGENT_SESSION_ID`. When both are set, select one explicitly.
+`dev team --app ghcopilot` forwards to the existing `ai team` commands
+(`specs`, `check`, `stats`, `ack`, `presence`, `greet`, `watchdog`).
+Outside a session these default to Copilot, except `check --shift`.
+
+```text
+dev team stats
+dev team --app codex roster
+dev team queue writer --message "Check the example"
+dev team status --shift example
+dev team check --shift example
+```
+
+Outside a session the last four examples select Codex. Keep the roster in
+`~/dev_env/team.json` or an absolute `DEV_TEAM_FILE` outside the repository.
+Use a `members` array with a unique `role`, display `name` and unique UUID
+`thread_id` per entry. Queue once and reconcile uncertain results before retrying.
+Queue acceptance alone does not prove work started. Run Codex `status` and
+`check` only from a trusted project root. Both execute its `scripts/team.py`
+with the action and shift, and `check` may perform work.

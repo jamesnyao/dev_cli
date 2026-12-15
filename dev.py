@@ -31,6 +31,7 @@ from functools import partial
 from pathlib import Path
 
 import ai
+import team_dispatch
 import checkouts
 import configuration
 import diff_view
@@ -2406,7 +2407,8 @@ def cmd_test(args):
     lint = subprocess.run(
         [sys.executable, '-u', '-m', 'pylint', 'dev.py', 'checkouts.py', 'configuration.py',
          'environments.py', 'runtime.py', 'ai.py', 'terminal.py', 'diff_view.py',
-         'parallel_tests.py', 'app_bridge.py', 'team.py', 'team_watchdog.py', 'work_check.py', 'work_board.py',
+         'parallel_tests.py', 'app_bridge.py', 'team.py', 'team_dispatch.py', 'team_watchdog.py',
+         'work_check.py', 'work_board.py',
          'pipelines.py', 'builds.py'],
         cwd=str(SCRIPT_DIR))
     return test_status or lint.returncode
@@ -4187,6 +4189,11 @@ def main():
     # Init command
     subparsers.add_parser('init', help='Set up pinned Python, shell profiles, and custom hooks')
 
+    team_parser = subparsers.add_parser('team', allow_abbrev=False, help='Run a team command for the active app')
+    team_parser.add_argument('--app', choices=('codex', 'ghcopilot'), help='Override session detection')
+    team_parser.add_argument('team_args', nargs=argparse.REMAINDER,
+                             help='Codex roster, queue, status or check. For Copilot see ai team --help.')
+
     ai_parser = subparsers.add_parser('ai', help='Launch the configured AI with full permissions in interactive mode')
     ai_parser.add_argument('ai_args', nargs=argparse.REMAINDER,
                            help='AI CLI arguments (use -- before flags)')
@@ -4221,7 +4228,16 @@ def main():
     if getattr(args, 'no_color', False):
         Colors.configure(False)
 
-    if args.command == 'ai':
+    if args.command == 'team':
+        try:
+            if team_dispatch.use_codex(args.app, args.team_args):
+                return team_dispatch.run(args.team_args)
+        except (ValueError, OSError) as error:
+            emit_error(str(error))
+            return 1
+        args.ai_args = ['team', *args.team_args]
+
+    if args.command in ('ai', 'team'):
         arguments = args.ai_args[1:] if args.ai_args[:1] == ['--'] else args.ai_args
         try:
             config = load_config()
