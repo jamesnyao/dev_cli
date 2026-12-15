@@ -375,8 +375,11 @@ it returns; its hold record is the one file it writes. Lines are `check:` (a mem
 `work:` (a `dev work check` finding), `idle with no job:` (an idle member, not
 `scheduled` or `onCall`, who owns no active entry), `stalled:` (an idle member
 who owns active entries and has had no turn for an hour), `ask:` (an open ask whose
-owner is idle), and `presence:` (the member's mode no longer follows James). With
-`--new` it also prints one `hourly:` line on its first run in each clock hour,
+owner is idle), `presence:` (the member's mode no longer follows James), and
+`james:` (an open thread James opened on an open PR that an active WIP lists,
+named with the WIP's owner; `unknown` when a PR can't be read). With `--new`,
+each James thread prints once while it stays open, and again if it is resolved
+and reopened, and it also prints one `hourly:` line on its first run in each clock hour,
 even when nothing changed, so its caller wakes at least hourly: the three tasks
 `ai team downtime` finds idle longest, and how many it couldn't measure. It needs
 `ai.teamTick`: `{"state": "<path>", "presence": "<member>", "via": ["<member>"],

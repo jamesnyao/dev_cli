@@ -1,8 +1,9 @@
 """`ai team tick`: the deterministic part of the team's 5-minute check. It reads the team's state and prints one line
-per item that needs action, so nothing is printed when all is well. With `--new`, for the scheduled caller, it holds
-back a line it printed within the last hour, so an unchanged item wakes no one again until it is an hour old, and it
-always prints one `hourly:` line on its first run in each clock hour, so its caller wakes at least hourly; its one
-write is that hold record."""
+per item that needs action, so nothing is printed when all is well, including a `james:` line for each open thread
+James opened on an open PR an active WIP lists. With `--new`, for the scheduled caller, it holds back a line it printed
+within the last hour, so an unchanged item wakes no one again until it is an hour old, flags each James thread once
+(again only if it is resolved and reopened), and always prints one `hourly:` line on its first run in each clock hour,
+so its caller wakes at least hourly; its one write is that hold record."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -21,6 +22,7 @@ ASKS = "## James's asks"
 REPEAT = timedelta(hours=1)
 STALL = timedelta(hours=1)
 HOURLY = 'hourly'
+JAMES = 'james '  # tick.json key prefix for a James thread already flagged: "james <pr>:<thread>"
 DURATION = re.compile(r'\b\d+[mh]\b')
 OPEN_ASK = re.compile(r'- \[open\] (\w+): (.+)')
 
@@ -107,6 +109,45 @@ def tick(members, options, agents, lists, github, now):  # pylint: disable=too-m
     return [line for line in lines if line]
 
 
+def james_lines(lists, dev):
+    """({"<pr>:<thread>": line} for each open thread James opened on an open PR that an active WIP lists, the PR IDs
+    it could not read, and a line for each read that failed). A PR two WIPs list is read once."""
+    paths = [path for path, kind in lists.items() if kind == 'work']
+    found, failed, unknown, reads = {}, set(), [], {}
+    for entry, header, text in team_downtime.active_wips(paths[0]) if paths else ():
+        if header is None:
+            continue
+        try:
+            links = work_check._linked_prs(text)  # pylint: disable=protected-access
+        except ValueError as error:
+            unknown.append(f'james: unknown: {entry}: {error}')
+            continue
+        for link in links:
+            pr_id = link[3]
+            if pr_id not in reads:
+                try:
+                    reads[pr_id] = team_downtime.read_threads(dev, *link)
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    reads[pr_id] = None
+                    failed.add(pr_id)
+                    unknown.append(f'james: unknown: !{pr_id}: {error}')
+            for thread in team_downtime.james_threads(*reads[pr_id]) if reads[pr_id] else ():
+                first = ' '.join((thread['comments'][0].get('content') or '').split())[:100]
+                found[f"{pr_id}:{thread['id']}"] = (f"james: new thread {thread['id']} on !{pr_id} for "
+                                                    f"{header['Owner']} ({entry}): {first}")
+    return found, failed, unknown
+
+
+def _flag_new(found, failed, saved, now):
+    """(the James threads not flagged before, the record entries to keep). A flagged thread stays flagged while it is
+    open, or while its PR could not be read; once it closes it is forgotten, so it flags again if it reopens."""
+    flagged = {key[len(JAMES):]: stamp for key, stamp in saved.items() if key.startswith(JAMES)}
+    keep = {key: flagged.get(key, now.isoformat()) for key in found}
+    keep.update({key: stamp for key, stamp in flagged.items() if int(key.split(':')[0]) in failed})
+    new = [line for key, line in found.items() if key not in flagged]
+    return new, {JAMES + key: stamp for key, stamp in keep.items()}
+
+
 def hourly_line(lists, dev, now):
     """The `hourly:` line: the three tasks `ai team downtime` finds idle longest, or why it could not measure them."""
     paths = [path for path, kind in lists.items() if kind == 'work']
@@ -127,11 +168,20 @@ def _hour(moment):
     return moment.astimezone().replace(minute=0, second=0, microsecond=0)
 
 
-def _last_hourly(path):
-    """When the scheduled tick last printed its hourly line, None when the record has none or can't be read."""
+def _saved(path):
+    """The record the last scheduled tick saved, empty when it can't be read."""
     try:
-        return datetime.fromisoformat(json.loads(path.read_text(encoding='utf-8'))[HOURLY])
-    except (OSError, ValueError, TypeError, KeyError):
+        record = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def _last_hourly(saved):
+    """When the scheduled tick last printed its hourly line, None when the record has none."""
+    try:
+        return datetime.fromisoformat(saved[HOURLY])
+    except (ValueError, TypeError, KeyError):
         return None
 
 
@@ -161,7 +211,7 @@ def remember(record, path):
 
 def main(roster, options, agents, work_lists, expand, arguments=(), dev=None):  # pylint: disable=too-many-arguments
     """Run `ai team tick` from the `ai.team` roster and `ai.teamTick` options; exit 1 when it printed anything. `dev`
-    reads the PRs behind the scheduled run's hourly downtime line."""
+    reads the PRs behind the James thread lines and the scheduled run's hourly downtime line."""
     parser = argparse.ArgumentParser(prog='ai team tick', description='One line per team item that needs action.')
     parser.add_argument('--new', action='store_true', help='Hold back lines printed within the last hour, print '
                                                             'the hourly line once per clock hour, and record what it '
@@ -178,14 +228,22 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None):  
     lists = work_check.configured(work_lists or {}, expand)
     lines = tick(members, {**options, 'state': expand(options['state'])}, agents, lists,
                  app_bridge.github_command(), now)
+    found, unread, unknown = james_lines(lists, dev)
+    lines += unknown
     record, path = None, team_watchdog.state_dir() / 'tick.json'
     if args.new:
-        last = _last_hourly(path)
+        saved = _saved(path)
+        last = _last_hourly(saved)
         lines, record = fresh(lines, now, path)
+        new, flagged = _flag_new(found, unread, saved, now)
+        lines += new
+        record.update(flagged)
         if last is None or _hour(last) != _hour(now):
             lines.append(hourly_line(lists, dev, now))
             last = now
         record[HOURLY] = last.isoformat()
+    else:
+        lines += found.values()
     for line in lines:
         print(line)
     failed = record is not None and remember(record, path)
