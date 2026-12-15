@@ -326,6 +326,21 @@ class TestWorkCheck(unittest.TestCase):
                    f'- Closed: {closed}\n- Outcome: Reduced retries on the build.\n\n'
                    '## Evidence\n\nThe evidence stays here.\n')
 
+    def test_check_reports_every_closeout_sync_would_reject(self):
+        path = self.root / 'work.txt'
+        self.promote('archived-item', date.today())
+        document = self.root / 'archived-item.md'
+        for label, bad in (('url', 'Outcome: See https://example.test/run.'), ('long number', 'Outcome: Run 1234567 passed.'),
+                           ('extra field', 'Outcome: Done.\n- Owner: someone')):
+            with self.subTest(case=label):
+                document.write_text(document.read_text(encoding='utf-8').split('- Outcome:')[0] + f'- {bad}\n',
+                                    encoding='utf-8')
+                with redirect_stdout(io.StringIO()):
+                    synced = [line for line in work_check.sync({path: 'work'}) if ': CLOSEOUT ' in line]
+                checked = [line for line in work_check.check({path: 'work'}) if ': CLOSEOUT ' in line]
+                self.assertTrue(synced)
+                self.assertEqual(checked, synced)
+
     def test_sync_projects_dated_closeout_once_without_rewriting_legacy_done(self):
         path = self.root / 'work.txt'
         connect = date.today() - timedelta(days=1)
@@ -413,44 +428,7 @@ class TestWorkCheck(unittest.TestCase):
             fetch.assert_not_called()
             with patch('sys.argv', ['dev', 'work', 'check', '--live']):
                 dev.main()
-            fetch.assert_called_once_with('contoso', 'Platform', 'repo', 11, include_work_items=True)
-
-    def test_live_check_flags_active_prs_without_a_linked_work_item(self):
-        path = self.root / 'work.txt'
-        document = self.root / 'wip' / 'wip-ship-thing.md'
-        self.track('ship-thing')
-        document.write_text(document.read_text(encoding='utf-8') + '\n#### Work items and PRs\n\n'
-                            + ''.join(f'- https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/{pr_id}\n'
-                                      for pr_id in (11, 12, 13, 14)), encoding='utf-8')
-        prs = {11: {'pullRequestId': 11, 'status': 'active'},
-               12: {'pullRequestId': 12, 'status': 'active', 'workItemRefs': [{'id': '7'}]},
-               13: {'pullRequestId': 13, 'status': 'completed'}, 14: None}
-        lines = [line for line in work_check.check({path: 'work'}, fetch_pr=lambda *parts: prs[parts[-1]])
-                 if ': WORKITEM ' in line]
-        self.assertEqual(len(lines), 2)
-        self.assertIn('active PR 11 has no linked work item', lines[0])
-        self.assertIn('could not verify work items for PR 14', lines[1])
-
-    def test_live_check_flags_active_authored_prs_that_no_wip_lists(self):
-        path = self.root / 'work.txt'
-        document = self.root / 'wip' / 'wip-ship-thing.md'
-        self.track('ship-thing')
-        document.write_text(document.read_text(encoding='utf-8') + '\nProse mentions PR 12 only here: '
-                            'https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/12\n'
-                            '\n#### Work items and PRs\n\n'
-                            '- https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/11\n', encoding='utf-8')
-
-        def unlisted(list_prs):
-            return [line for line in work_check.check({path: 'work'}, list_prs=list_prs) if ': UNLISTED ' in line]
-
-        lines = unlisted(lambda: [('repo', 11), ('repo', 12)])
-        self.assertEqual(len(lines), 1)
-        self.assertIn('active PR 12 (repo) is not listed under Work items and PRs in any WIP', lines[0])
-
-        def failed():
-            raise OSError('timed out')
-        self.assertIn('could not list active authored PRs', unlisted(failed)[0])
-        self.assertEqual(unlisted(None), [])
+            fetch.assert_called_once_with('contoso', 'Platform', 'repo', 11)
 
     def test_review_groups_dated_deduplicated_rows_by_area_and_marks_legacy_uncertain(self):
         today = date.today()

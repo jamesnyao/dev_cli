@@ -3,7 +3,6 @@
 import argparse
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
-import functools
 from itertools import groupby, takewhile
 from pathlib import Path
 import re
@@ -340,22 +339,6 @@ def _check_closeout_age(report, path, text, fetch_pr):
         report.add(path, 0, 'CLOSEOUT', 'all non-abandoned listed PRs merged over seven days ago; closeout is pending')
 
 
-def _check_pr_work_items(report, path, text, fetch_pr):
-    """Flag each active PR linked from the WIP that has no linked ADO work item."""
-    try:
-        links = _linked_prs(text)
-    except ValueError as error:
-        report.add(path, 0, 'WORKITEM', f'could not read linked PRs: {error}')
-        return
-    for org, project, repo, pr_id in links:
-        parts = (urllib.parse.quote(urllib.parse.unquote(part), safe='') for part in (org, project, repo))
-        pr = fetch_pr(*parts, pr_id)
-        if not isinstance(pr, dict) or pr.get('pullRequestId') != pr_id or 'status' not in pr:
-            report.add(path, 0, 'WORKITEM', f'could not verify work items for PR {pr_id}')
-        elif pr['status'] == 'active' and not pr.get('workItemRefs'):
-            report.add(path, 0, 'WORKITEM', f'active PR {pr_id} has no linked work item')
-
-
 def check_wip(report, path, text=None):
     """Check the design opening after any tracking header and the coverage at final-look handoff.
     """
@@ -390,8 +373,6 @@ def _read_wip_headers(report, work_path, *, validate=False, fetch_pr=None):
             continue
         if validate:
             check_wip(report, path, text)
-            if fetch_pr:
-                _check_pr_work_items(report, path, text, fetch_pr)
         try:
             header = _tracking_header(text)
         except ValueError as error:
@@ -611,35 +592,12 @@ def configured(options, expand):
     return {expand(path): list_format for path, list_format in options.items()}
 
 
-def _check_unlisted_prs(report, work_paths, list_prs):
-    """Report each active authored PR that no WIP lists under Work items and PRs."""
-    listed = set()
-    for work_path in work_paths:
-        for wip in (work_path.parent / 'wip').glob('wip-*.md'):
-            if '-review-' in wip.name:
-                continue
-            try:
-                listed.update(pr_id for *_, pr_id in _linked_prs(wip.read_text(encoding='utf-8-sig')))
-            except (OSError, UnicodeDecodeError, ValueError):
-                continue  # The WIP checks already report an unreadable WIP or link.
-    where = work_paths[0]
-    try:
-        authored = list_prs()
-    except (OSError, ValueError) as error:
-        report.add(where, 0, 'UNLISTED', f'could not list active authored PRs: {error}')
-        return
-    for repo, pr_id in authored:
-        if pr_id not in listed:
-            report.add(where, 0, 'UNLISTED', f'active PR {pr_id} ({repo}) is not listed under Work items and PRs '
-                                              'in any WIP')
+def check(lists, orphans=False, *, fetch_pr=None, join=None):
+    """Check each configured list, and the WIPs beside each `work` list; return the report's lines.
 
-
-def check(lists, orphans=False, *, fetch_pr=None, list_prs=None):
-    """Check each configured list, and the WIPs beside each `work` list; return the report's lines."""
+    `join(report, work_path)`, given for live checks, joins the first work list with ADO.
+    """
     report = Report()
-    if fetch_pr:
-        # The work item and closeout checks read the same PRs.
-        fetch_pr = functools.lru_cache(maxsize=None)(fetch_pr)
     work_paths = []
     for path, list_format in lists.items():
         path = Path(path)
@@ -655,13 +613,16 @@ def check(lists, orphans=False, *, fetch_pr=None, list_prs=None):
         for entry_id, wip in wips:
             if orphans and entry_id not in ids:
                 report.add(wip, 0, 'ORPHAN', f'no entry in {path.name}')
+        text = path.read_bytes().decode('utf-8-sig')
+        # The same closeout parsing and Done projection sync uses, so check never passes what sync rejects.
+        _project_done(report, path, text, _read_closeouts(report, path, {entry_id for entry_id, _ in wips}))
         if headers:
             try:
-                _project_work(report, path, path.read_bytes().decode('utf-8-sig'), headers)
+                _project_work(report, path, text, headers)
             except ValueError as error:
                 report.add(path, 0, 'VIEW', str(error))
-    if list_prs and work_paths:
-        _check_unlisted_prs(report, work_paths, list_prs)
+    if join and work_paths:
+        join(report, work_paths[0])
     return report.lines
 
 
@@ -768,15 +729,15 @@ def review(lists, since, roster):
     return path
 
 
-def main(options, arguments, expand, *, fetch_pr=None, roster=None, board_check=None, list_prs=None):
+def main(options, arguments, expand, *, fetch_pr=None, roster=None, board_check=None, join=None):
     """Check work lists or sync work.txt from WIPs using the configured list paths."""
     parser = argparse.ArgumentParser(prog='dev work', description='Check work lists and sync the active work view.')
     actions = parser.add_subparsers(dest='action', required=True)
     checking = actions.add_parser('check', help='Report entries and WIPs that break the tracking rules')
     checking.add_argument('--orphans', action='store_true', help='Also report WIPs with no list entry')
     checking.add_argument('--live', action='store_true',
-                          help='Also check PRs with ADO reads: closeout age, linked work items, and active '
-                               'authored PRs that no WIP lists')
+                          help='Also join WIPs and rows with ADO: closeout age, row item states and iterations, '
+                               "the Deliverable cohort, and each active PR's listing and work-item link")
     actions.add_parser('sync', help='Regenerate active work.txt rows from WIP headers without dropping legacy rows')
     drafting = actions.add_parser('review', help='Write a review draft from current and snapshotted Done rows')
     drafting.add_argument('--since', required=True, metavar='YYYY-MM-DD',
@@ -787,7 +748,7 @@ def main(options, arguments, expand, *, fetch_pr=None, roster=None, board_check=
         if args.live and fetch_pr is None:
             raise ValueError('Live PR checks are unavailable')
         findings = check(lists, args.orphans, fetch_pr=fetch_pr if args.live else None,
-                         list_prs=list_prs if args.live else None)
+                         join=join if args.live else None)
     elif args.action == 'sync':
         findings = sync(lists, board_check=board_check)
     else:

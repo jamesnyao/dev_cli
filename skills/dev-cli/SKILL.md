@@ -184,9 +184,11 @@ after editing a list or WIP and fix each `<file>:<line>: <RULE>` finding; add
 
 `dev work sync` regenerates active rows from WIP headers and dated Done rows
 from promoted Closeout records. It preserves entries it cannot project.
-`dev work check --live` verifies merge age for shipped WIPs, flags any active
-WIP-linked PR without a linked work item, and flags your active PRs in the
-`workBoard` project that no WIP lists; the default check is offline.
+`dev work check --live` verifies merge age for shipped WIPs and, with `workBoard`
+set, joins rows and WIPs with ADO read-only: row item states and iterations, the
+Deliverable cohort under `workBoardArea`, and each active PR's WIP listing and
+native work-item link (independently). Failed reads are UNKNOWN, never a pass.
+The default check is offline.
 
 `dev work review --since YYYY-MM-DD` writes a draft from dated Done records
 and connect snapshots. It groups by the owner's `ai.team` area or the WIP's
