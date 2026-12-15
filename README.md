@@ -665,7 +665,11 @@ A migrated WIP starts with a title and the following header, before
 ```
 
 States are `active`, `waiting`, `review`, `shipped`, or `closed`. Impact is
-`unproven` or an observed result with a number. `dev work sync` projects
+`unproven` or an observed result with a number. A `waiting` WIP adds
+`- Waiting on: <who> since <yyyy-mm-dd HH:MM>` (local time, not in the future);
+other states must not have it. A ledger entry under In Progress can carry the
+same text as an indented `- Waiting on:` detail line, checked when present.
+`dev work sync` projects
 the title, stable WIP ID, owner, and one state line into the In Progress
 view. Matched milestone and status text stays in place, even when
 its title line changes. Entries are ordered by priority within runs

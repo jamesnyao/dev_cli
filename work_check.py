@@ -28,6 +28,8 @@ LEDGER_ENTRY = re.compile(r'^- (.+?) - id: (\S+)(?: - owner: (\S.*))?$')
 TRACKING_HEADING = 'Work tracking'
 TRACKING_FIELDS = ('Priority', 'Owner', 'State', 'Impact')
 TRACKING_STATES = ('active', 'waiting', 'review', 'shipped', 'closed')
+WAITING_ON = re.compile(r'^(\S.*?) since (\d{4}-\d{2}-\d{2} \d{2}:\d{2})$')
+LEDGER_WAITING_ON = re.compile(r'^\s+- Waiting on: (.*)$')
 DONE_HEADING = re.compile(r'^# Work Done since[^\r\n]*', re.MULTILINE)
 DATED_DONE = re.compile(r'^\d{4}-\d{2}-\d{2} .+ Impact: .+ - id: [a-z0-9-]+$')
 PR_SECTION = re.compile(r'^#{3,5} Work items and PRs[ \t]*\n(.*?)(?=^#{1,6} |\Z)', re.MULTILINE | re.DOTALL)
@@ -120,6 +122,14 @@ def check_ledger(report, path):
             continue
         if URL.search(line):
             report.add(path, number, 'LINK', 'the ledger keeps no links')
+        waiting = LEDGER_WAITING_ON.match(line)
+        if waiting:
+            if section != 'In Progress':
+                report.add(path, number, 'WAITING', 'Waiting on belongs only under In Progress entries')
+            try:
+                _waiting_since(waiting.group(1).strip())
+            except ValueError as error:
+                report.add(path, number, 'WAITING', str(error))
         if section is None or not line.startswith('- '):
             continue
         entry = LEDGER_ENTRY.match(line)
@@ -170,6 +180,20 @@ def _iso_date(value, field):
     return day
 
 
+def _waiting_since(value):
+    """The local time in a `<who> since <yyyy-mm-dd HH:MM>` value, which must not be in the future."""
+    match = WAITING_ON.fullmatch(value)
+    try:
+        since = datetime.strptime(match.group(2), '%Y-%m-%d %H:%M') if match else None
+    except ValueError:
+        since = None
+    if since is None:
+        raise ValueError('Waiting on must be "<who> since <yyyy-mm-dd HH:MM>"')
+    if since > datetime.now():
+        raise ValueError('Waiting on time must not be in the future')
+    return since
+
+
 def _fields(section, name, required, optional=()):
     fields = {}
     for line in section.splitlines()[1:]:
@@ -194,11 +218,15 @@ def _tracking_header(text):
     title = text.splitlines()[0].removeprefix('# ').strip()
     if not text.startswith('# ') or not title:
         raise ValueError('Work tracking needs a document title')
-    fields = _fields(sections[0], TRACKING_HEADING, TRACKING_FIELDS, ('Area',))
+    fields = _fields(sections[0], TRACKING_HEADING, TRACKING_FIELDS, ('Area', 'Waiting on'))
     if fields['Priority'] not in ('P1', 'P2', 'P3'):
         raise ValueError('Work tracking Priority must be P1, P2, or P3')
     if fields['State'] not in TRACKING_STATES:
         raise ValueError(f"Work tracking State must be one of {', '.join(TRACKING_STATES)}")
+    if (fields['State'] == 'waiting') != ('Waiting on' in fields):
+        raise ValueError('Work tracking needs Waiting on exactly when State is waiting')
+    if 'Waiting on' in fields:
+        _waiting_since(fields['Waiting on'])
     if not _has_impact(fields['Impact']):
         raise ValueError('Work tracking Impact needs an observed number or unproven')
     for value in (title, fields['Owner']):
