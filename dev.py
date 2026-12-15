@@ -7,6 +7,7 @@ import argparse
 import base64
 import fnmatch
 import getpass
+import glob
 import hashlib
 import http.client
 import io
@@ -2313,6 +2314,7 @@ def cmd_init(args):
     rc = _init_ai()
     if rc != 0:
         return rc
+    _init_markdownlint()
     emit_ok(f"Default Python: {python}")
     hooks = [str(_env_path())]
     if system == 'windows' and config.get('defaultShell', 'system') == 'bash':
@@ -2381,6 +2383,79 @@ def _test_wsl():
               'python3 -u -m unittest discover -p "test_*.py" -b')
     return subprocess.run(['wsl', '-e', 'bash', '-c', script],
                           input=_working_tree_tar(SCRIPT_DIR), check=False).returncode
+
+
+MARKDOWNLINT_OFFLINE = ['exec', '--offline', '--yes', '--package=markdownlint-cli', '--', 'markdownlint']
+
+
+def _native_tool(name):
+    """Find ``name`` on PATH, ignoring Windows binaries seen through WSL interop (they misread Linux paths)."""
+    path = shutil.which(name)
+    if path and get_os_type() != 'windows' and re.match(r'/mnt/[a-z]/', path):
+        return None
+    return path
+
+
+def _markdownlint_command():
+    """Return an installed or npm-cached markdownlint that runs offline, or None."""
+    installed = _native_tool('markdownlint')
+    npm = _native_tool('npm')
+    candidates = ([[installed]] if installed else []) + ([[npm, *MARKDOWNLINT_OFFLINE]] if npm else [])
+    for command in candidates:
+        try:
+            probe = subprocess.run([*command, '--version'], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if probe.returncode == 0:
+            return command
+    return None
+
+
+def _init_markdownlint():
+    """Cache markdownlint for offline `dev md lint`; it is optional, so failures only warn."""
+    if _markdownlint_command():
+        emit_ok("Markdown lint available offline")
+        return
+    npm = _native_tool('npm')
+    if not npm:
+        emit_warn("npm not found; dev md lint is unavailable until markdownlint or Node.js is installed")
+        return
+    try:
+        subprocess.run([npm, 'exec', '--yes', '--package=markdownlint-cli', '--', 'markdownlint', '--version'],
+                       check=True, capture_output=True, timeout=300)
+    except (OSError, subprocess.SubprocessError) as error:
+        emit_warn(f"Could not cache markdownlint-cli from npm: {error}")
+        return
+    if _markdownlint_command():
+        emit_ok("Markdown lint cached for offline use")
+    else:
+        emit_warn("markdownlint-cli was fetched but does not run offline")
+
+
+def cmd_md(args):
+    """Lint Markdown offline. Exit 0 clean, 1 violations, 2 when nothing could be linted."""
+    config_path = args.config or (load_config().get('markdown') or {}).get('lintConfig')
+    if config_path:
+        config_path = expand_config_path(config_path)
+        if not Path(config_path).is_file():
+            emit_error(f"Markdown lint config not found: {config_path}")
+            return 2
+    paths = []
+    for pattern in args.paths:
+        # markdownlint prints usage and exits 0 for a missing path or an unmatched glob.
+        matches = sorted(glob.glob(pattern, recursive=True)) if glob.has_magic(pattern) else (
+            [pattern] if Path(pattern).exists() else [])
+        if not matches:
+            emit_error(f"No Markdown files match: {pattern}")
+            return 2
+        paths.extend(matches)
+    command = _markdownlint_command()
+    if command is None:
+        emit_error("Markdown lint unavailable: no installed markdownlint and none cached for npm offline use. "
+                   "Run dev init online to cache it; until then this is not a pass.")
+        return 2
+    config_args = ['--config', config_path] if config_path else []
+    return subprocess.run([*command, *config_args, *paths]).returncode
 
 
 def cmd_test(args):
@@ -4309,6 +4384,13 @@ def main():
     python_sub.add_parser('path', help='Print the managed Python directory for PATH')
     python_sub.add_parser('update', help='Install the exact pythonVersion in dev_config.json')
 
+    md_parser = subparsers.add_parser('md', help='Lint Markdown offline with markdownlint')
+    md_sub = md_parser.add_subparsers(dest='md_command', required=True)
+    md_lint_p = md_sub.add_parser(
+        'lint', help='Lint files, directories, or globs; exit 0 clean, 1 violations, 2 not linted')
+    md_lint_p.add_argument('paths', nargs='+', help='Markdown files, directories, or globs')
+    md_lint_p.add_argument('--config', help='markdownlint config (default: markdown.lintConfig in dev_config.json)')
+
     # Test command
     test_parser = subparsers.add_parser('test', help='Run unit tests and pylint')
     test_parser.add_argument('--serial', action='store_true',
@@ -4391,6 +4473,8 @@ def main():
         return cmd_diff(args)
     elif args.command == 'python':
         return cmd_python(args)
+    elif args.command == 'md':
+        return cmd_md(args)
     elif args.command == 'config':
         if args.config_command == 'get':
             return cmd_config_get(args)
