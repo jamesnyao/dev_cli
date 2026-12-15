@@ -2455,7 +2455,11 @@ def cmd_md(args):
                    "Run dev init online to cache it; until then this is not a pass.")
         return 2
     config_args = ['--config', config_path] if config_path else []
-    return subprocess.run([*command, *config_args, *paths]).returncode
+    rc = subprocess.run([*command, *config_args, *paths]).returncode
+    if rc > 1:
+        emit_error(f"markdownlint failed (exit {rc}); nothing was linted")
+        return 2
+    return rc
 
 
 def cmd_test(args):

@@ -536,7 +536,8 @@ is `--config`, else `markdown.lintConfig` in the private override (for example
 `"$DEV/docs/.markdownlint.json"`), else markdownlint's own defaults.
 
 Exit codes: 0 clean, 1 lint violations, 2 nothing was linted (no matching path,
-missing config, or no offline linter). markdownlint alone exits 0 for a missing
+missing config, no offline linter, or markdownlint itself failed, such as on a
+malformed config). markdownlint alone exits 0 for a missing
 path or unmatched glob, so this command checks paths first. In WSL, Windows tools
 reached through interop are ignored because they misread Linux paths.
 
