@@ -4197,6 +4197,17 @@ class TestPrPolicyQueue(unittest.TestCase):
                       '?buildId=900', self.output.getvalue())
         self.assertIn('Held: Build (definition 198012)', self.output.getvalue())
 
+    def test_bare_queue_skips_optional_builds_that_a_selector_can_still_pick(self):
+        optional = self._build(86064, 'rejected', 'Integration Tests')
+        optional['configuration']['isBlocking'] = False
+        self.fetch.return_value = [self._build(1, 'rejected', 'Validation'), optional, self._build(2, name='Lint')]
+        self.assertEqual(self.queue(), 0)
+        self.assertEqual(self.queued(), ['evaluation-1'])
+        self.request.reset_mock()
+        self.assertEqual(self.queue('86064', 'Lint'), 0)
+        self.assertEqual(self.queued(), ['evaluation-86064'])
+        self.assertIn('Current or running: Lint (definition 2)', self.output.getvalue())
+
     def test_selectors_pick_by_definition_or_name_and_release_a_held_policy_only_when_exact(self):
         self.config.return_value = {'pr': {'policyQueueHold': [198012]}}
         self.fetch.return_value = [self._build(35537, 'rejected', 'Integration Pump Validation'),

@@ -3235,7 +3235,12 @@ def _queue_pr_policies(org, project, project_id, records, exclude, selectors):
                 fnmatch.fnmatchcase(name, selector.casefold()) for name in names) for selector in selectors):
             continue
         label = f"{display[0] if display else 'Build'} (definition {definition})"
+        # A bare --queue runs only blocking builds; optional ones run when a selector picks them.
+        if not selectors and not config.get('isBlocking'):
+            continue
         if not _pr_policy_needs_run(record):
+            if selectors:
+                emit_skip(f"Current or running: {label}")
             continue
         if keys & hold and not keys & exact:
             emit_skip(f"Held: {label}; select it by definition ID to queue it")
