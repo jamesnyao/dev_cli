@@ -327,6 +327,23 @@ def _schtasks(*arguments):
                           check=False)
 
 
+def _status(result):
+    """One line: not installed, or installed with its state, last run, last result and next run; exit 0 only when the
+    task is enabled and its last run started it (a check that found drift exits 1 and still counts as a run)."""
+    if result.returncode:
+        print(f'{TASK}: not installed ({(result.stderr or result.stdout).strip()})')
+        return 1
+    fields = {}
+    for line in result.stdout.splitlines():
+        key, _, value = line.partition(':')
+        fields.setdefault(key.strip(), value.strip())
+    state, last = fields.get('Scheduled Task State', '?'), fields.get('Last Run Time', '?')
+    code = fields.get('Last Result', '?')
+    print(f"{TASK}: installed, {state}; last run {last} (result {code}); next run {fields.get('Next Run Time', '?')}")
+    ran = code in ('0', '1') and not last.startswith(('N/A', '11/30/1999'))
+    return 0 if state == 'Enabled' and ran else 1
+
+
 def watchdog(action, workspace, escalate=None):
     """Install, uninstall, or show the scheduled task that runs `ai team check --repair` every 10 minutes and at
     logon, windowless through pythonw."""
@@ -334,8 +351,8 @@ def watchdog(action, workspace, escalate=None):
         raise ValueError('ai team watchdog uses Windows Task Scheduler; elsewhere, schedule '
                          '`ai team check --repair` with cron.')
     if action == 'status':
-        result = _schtasks('/Query', '/TN', TASK, '/V', '/FO', 'LIST')
-    elif action == 'uninstall':
+        return _status(_schtasks('/Query', '/TN', TASK, '/V', '/FO', 'LIST'))
+    if action == 'uninstall':
         result = _schtasks('/Delete', '/TN', TASK, '/F')
     else:
         python = Path(sys.executable)

@@ -265,6 +265,23 @@ class TestScheduledTask(unittest.TestCase):
         self.assertEqual([call[1] for call in self.calls], ['/Query', '/Delete'])
         self.assertTrue(all(team_watchdog.TASK in call for call in self.calls))
 
+    def test_status_says_whether_the_task_is_installed_enabled_and_has_run(self):
+        listing = ('Scheduled Task State: {state}\r\nLast Run Time: {last}\r\nLast Result: {code}\r\n'
+                   'Next Run Time: 12/15/2026 11:30:00 AM\r\n')
+        cases = [(subprocess.CompletedProcess([], 1, '', 'ERROR: The system cannot find the file specified.'), 1,
+                  'not installed'),
+                 (subprocess.CompletedProcess([], 0, listing.format(state='Enabled', last='12/15/2026 11:21:40 AM',
+                                                                    code='1'), ''), 0, 'installed, Enabled'),
+                 (subprocess.CompletedProcess([], 0, listing.format(state='Enabled', last='11/30/1999 12:00:00 AM',
+                                                                    code='267011'), ''), 1, 'result 267011'),
+                 (subprocess.CompletedProcess([], 0, listing.format(state='Disabled', last='12/15/2026 11:21:40 AM',
+                                                                    code='0'), ''), 1, 'installed, Disabled')]
+        for result, status, text in cases:
+            with self.subTest(text=text), patch.object(team_watchdog, '_schtasks', return_value=result), \
+                    redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(team_watchdog.watchdog('status', 'D:\\work'), status)
+                self.assertIn(text, out.getvalue())
+
     def test_only_windows_has_a_scheduled_task(self):
         with patch.object(team_watchdog, 'WINDOWS', False), self.assertRaisesRegex(ValueError, 'cron'):
             self.watchdog('install', '/work')
