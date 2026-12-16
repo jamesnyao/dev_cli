@@ -727,7 +727,7 @@ def cost(team, root, since=None, now=None):
 
 
 def main(options, arguments, workspace, agents, work_lists=None, expand=None, team_tables=None,  # pylint: disable=too-many-arguments
-         greeting=None, config_file=None):
+         greeting=None, config_file=None, metrics=None):
     """Run `ai team specs|check|stats|ack|presence|greet|kickoff|set-session|copilot-keepalive` (`ai team tick` is
     team_tick.main); `config_file` is the roster's
     file, for set-session; `agents` are the agent directories in Copilot's
@@ -829,7 +829,10 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
         import work_check  # pylint: disable=import-outside-toplevel
         owners, unread = work_check.active_owners(work_check.configured(work_lists, expand)) if work_lists else (
             None, [])
-        return stats(team, root, _since(args.since, now) if args.since else None, now, owners, unread)
+        status = stats(team, root, _since(args.since, now) if args.since else None, now, owners, unread)
+        for line in metrics(now) if metrics else ():
+            print(f'metrics  {line}')
+        return status
     if args.action == 'cost':
         now = datetime.now(timezone.utc)
         return cost(team, session_root(), _since(args.since, now) if args.since else None, now)

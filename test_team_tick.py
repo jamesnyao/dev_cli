@@ -357,6 +357,13 @@ class TestMain(unittest.TestCase):
         _Clock.moment += timedelta(minutes=5)
         self.assertEqual(self.run_tick('--new'), (1, 'hourly: downtime worst: a\n'))
 
+    def test_the_hourly_metrics_line_follows_the_downtime_line(self):
+        with redirect_stdout(io.StringIO()) as out:
+            team_tick.main({'delta': {}}, {'state': 's.md', 'presence': 'delta'}, [], {}, str, ['--new'],
+                           metrics=lambda now: ['corrections 12-16 3', 'goals P1-P2 2: 2 confirmed'])
+        self.assertEqual(out.getvalue(), 'check: delta: drift\nhourly: downtime worst: a\n'
+                                         'hourly: metrics: corrections 12-16 3; goals P1-P2 2: 2 confirmed\n')
+
     def test_a_user_thread_flags_once_while_open_and_again_after_it_reopens(self):
         thread = {'1:7': 'user: new thread 7 on !1 for Ann (x): Why here?'}
         _Clock.moment = NOW.astimezone().replace(minute=10)
