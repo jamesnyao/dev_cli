@@ -99,7 +99,7 @@ def agent(session, meta, state_dir=None):
             for line in reversed(lines):
                 if b'"type":"subagent.' in line:
                     event = _json(line.decode('utf-8', 'replace')) or {}
-                    if event.get('type') == 'subagent.selected':
+                    if event.get('type') == 'subagent.selected' and event.get('__copilotSelectedAgentBuiltin') is False:
                         return (event.get('data') or {}).get('agentDisplayName') or 'unnamed'
                     if event.get('type') == 'subagent.deselected':
                         return None

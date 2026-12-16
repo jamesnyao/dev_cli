@@ -243,8 +243,12 @@ def greet(team, greeting, github):
 
 
 def _agent_name(event):
-    """A subagent.selected event's agent display name. VS Code logs its own agent ID (`vscode-agent-<sha1>`) as
-    agentName and the name as agentDisplayName; the app logs the name as agentName."""
+    """A subagent.selected event's agent display name, or None when the event selects a built-in agent, such as the
+    explore agent a task tool starts, rather than the session's custom profile; only a custom selection carries
+    `__copilotSelectedAgentBuiltin: false`. VS Code logs its own agent ID (`vscode-agent-<sha1>`) as agentName and the
+    name as agentDisplayName; the app logs the name as agentName."""
+    if event.get('__copilotSelectedAgentBuiltin') is not False:
+        return None
     data = event.get('data') or {}
     return data.get('agentDisplayName') or data.get('agentName')
 

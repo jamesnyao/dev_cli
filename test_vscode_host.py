@@ -68,7 +68,8 @@ class TestAgent(unittest.TestCase):
             '\n'.join(json.dumps(event, separators=(',', ':')) for event in events), encoding='utf-8')
         return root
 
-    selected = {'type': 'subagent.selected', 'data': {'agentDisplayName': 'Infra Engineer - Alfa'}}
+    selected = {'__copilotSelectedAgentBuiltin': False, 'type': 'subagent.selected',
+                'data': {'agentDisplayName': 'Infra Engineer - Alfa'}}
     deselected = {'type': 'subagent.deselected', 'data': {}}
     meta = {'defaultChatProviderData': '{"sdkSessionId": "cli1"}'}
 
