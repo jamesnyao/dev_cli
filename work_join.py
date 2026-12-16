@@ -18,6 +18,8 @@ ACTIVE_STATES = {'deliverable': {'started'}, 'task': {'started'}, 'bug': {'activ
 BACKLOG_STATES = {'deliverable': {'proposed', 'committed'}, 'task': {'proposed', 'committed'}, 'bug': {'active'}}
 DONE_STATES = {'deliverable': {'completed'}, 'task': {'completed'}, 'bug': {'closed'}}
 TERMINAL_STATES = {'completed', 'cut', 'closed', 'removed'}
+# At most this many fix-squad PRs (the researcher's proactive finds) are open at once.
+FIX_SQUAD_CAP = 5
 
 
 def _rows(text):
@@ -39,12 +41,12 @@ def _rows(text):
     return rows
 
 
-class Effort:
+class Effort:  # pylint: disable=too-many-instance-attributes
     """One work.txt row and the WIP documents (its own and any nested ones) that describe it."""
 
     def __init__(self, line, entry_id, section, document):
         self.line, self.id, self.section, self.document = line, entry_id, section, document
-        self.owner = self.primary = None
+        self.owner = self.primary = self.kind = None
         self.prs = set()
 
 
@@ -143,7 +145,7 @@ def _read_effort(report, effort, path, org, project, nested=False):
         header = work_check._tracking_header(text)  # pylint: disable=protected-access
     except ValueError:
         header = None  # The offline WIP checks already report a malformed header.
-    effort.owner = (header or {}).get('Owner')
+    effort.owner, effort.kind = (header or {}).get('Owner'), (header or {}).get('Kind')
     _, primary = work_board._item_ids(text, org, project)  # pylint: disable=protected-access
     if len(primary) == 1:
         effort.primary = primary.pop()
@@ -181,6 +183,7 @@ def check(report, work_path, org, project, reads, today=None, excluded=frozenset
     _check_rows(report, work_path, efforts, items, leaf)
     _check_cohort(report, work_path, efforts, cohort, items)
     _check_prs(report, work_path, efforts, owners, authored, items, org, project)
+    _check_fix_squad(report, work_path, efforts, owners, authored, org, project)
     linked = {effort.primary for effort in efforts.values()} | set(cohort) | {
         item for pr in authored for item in pr['workItems']}
     linked |= {items[item].get('parent') for item in linked if item in items and _kind(items[item])[0] == 'task'}
@@ -300,3 +303,29 @@ def _check_prs(report, work_path, efforts, owners, authored, items, org, project
             report.add(work_path, 0, 'LINK', f'active PR {pr_id} {detail}; it links {linked}')
         if pr['draft'] and len(owning) == 1 and not efforts[owning[0]].owner:
             report.add(work_path, 0, 'OWNER', f'draft PR {pr_id} has no confirmed owner in {owning[0]}\'s WIP')
+
+
+def _check_fix_squad(report, work_path, efforts, owners, authored, org, project):
+    """Cap the open fix-squad PRs, drafts and published together, each open child included. A PR whose origin
+    isn't classified (unlisted, or its effort has no Kind) counts as unknown, never as a free slot."""
+    confirmed, unknown, unclassified = set(), set(), set()
+    for pr in authored:
+        owning = owners.get(pr_key(org, project, pr['repository'], pr['id']), set())
+        kinds = {efforts[entry_id].kind for entry_id in owning}
+        if 'fix-squad' in kinds:
+            confirmed.add(pr['id'])
+        elif not owning or None in kinds:
+            unknown.add(pr['id'])
+            unclassified.update(entry_id for entry_id in owning if efforts[entry_id].kind is None)
+    for entry_id in sorted(unclassified):
+        report.add(efforts[entry_id].document, 0, 'KIND',
+                   f'{entry_id} has an active PR but no Kind (fix-squad or requested); its PRs count as unknown '
+                   'toward the fix-squad cap')
+    if len(confirmed) + len(unknown) < FIX_SQUAD_CAP:
+        return
+    listed = f"{len(confirmed)} open fix-squad PRs ({', '.join(map(str, sorted(confirmed))) or 'none'})"
+    if unknown:
+        listed += f" and {len(unknown)} of unknown origin ({', '.join(map(str, sorted(unknown)))})"
+    verdict = (f'OVER CAP: {listed} exceed' if len(confirmed) > FIX_SQUAD_CAP else f'HOLD: {listed} reach')
+    report.add(work_path, 0, 'FIXSQUAD', f'{verdict} the cap of {FIX_SQUAD_CAP}; no new fix-squad proposal until '
+                                         f'one lands and the confirmed count is below {FIX_SQUAD_CAP}')

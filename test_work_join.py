@@ -24,12 +24,13 @@ WORK = """# Work In Progress
 """
 
 
-def wip(primary=None, prs=(), owner='Ada', nested=None, state='active'):
+def wip(primary=None, prs=(), owner='Ada', nested=None, state='active', kind=None):
     lines = ['# An effort', '']
     lines += [f'Nested under {nested}', ''] if nested else []
     if owner or state == 'backlog':
         lines += ['## Work tracking', '', *(['- Priority: P1'] if state != 'backlog' else []),
-                  *([f'- Owner: {owner}'] if owner else []), f'- State: {state}', '- Impact: unproven', '']
+                  *([f'- Owner: {owner}'] if owner else []), f'- State: {state}', '- Impact: unproven',
+                  *([f'- Kind: {kind}'] if kind else []), '']
     lines += ['## Design and goals', '', '#### Work items and PRs', '']
     if primary:
         lines.append(f'- Primary work item: https://dev.azure.com/contoso/Platform/_workitems/edit/{primary}')
@@ -155,6 +156,26 @@ class TestWorkJoin(unittest.TestCase):
                          ["OWNER draft PR 32 has no confirmed owner in shipped-open's WIP"])
         self.write('shipped-open', wip(230, owner=None, state='backlog'))
         self.assertEqual(self.rules(self.run_join(Reads(self.items, [pr(31, 220, draft=True)])), 'OWNER'), [])
+
+    def test_open_fix_squad_prs_are_capped_and_an_unclassified_origin_is_never_a_free_slot(self):
+        self.write('live-effort', wip(200, prs=[('repo', 11), ('repo', 12), ('repo', 13)], kind='fix-squad'))
+        self.write('stack-layer', wip(prs=[('repo', 14)], owner=None, nested='live-effort'))
+        self.write('old-sprint', wip(210, prs=[('repo', 15)], kind='requested'))
+        prs = [pr(11, 302), pr(12, 302, draft=True), pr(13, 302), pr(14, 302), pr(15, 210)]
+        self.assertEqual(self.rules(self.run_join(Reads(self.items, prs)), 'FIXSQUAD'), [])
+        self.write('parked', wip(220, prs=[('repo', 16)]))
+        lines = self.run_join(Reads(self.items, [*prs, pr(16, 220)]))
+        self.assertEqual(self.rules(lines, 'KIND'), ['KIND parked has an active PR but no Kind (fix-squad or '
+                                                     'requested); its PRs count as unknown toward the fix-squad cap'])
+        self.assertEqual(self.rules(lines, 'FIXSQUAD'), [
+            'FIXSQUAD HOLD: 4 open fix-squad PRs (11, 12, 13, 14) and 1 of unknown origin (16) reach the cap of 5; '
+            'no new fix-squad proposal until one lands and the confirmed count is below 5'])
+        self.write('parked', wip(220, prs=[('repo', 16), ('repo', 17)], kind='fix-squad'))
+        lines = self.run_join(Reads(self.items, [*prs, pr(16, 220), pr(17, 220), pr(18, 220)]))
+        self.assertEqual(self.rules(lines, 'KIND'), [])
+        self.assertEqual(self.rules(lines, 'FIXSQUAD'), [
+            'FIXSQUAD OVER CAP: 6 open fix-squad PRs (11, 12, 13, 14, 16, 17) and 1 of unknown origin (18) exceed '
+            'the cap of 5; no new fix-squad proposal until one lands and the confirmed count is below 5'])
 
     def test_excluded_prs_are_skipped_by_their_canonical_identity_only(self):
         excluded = work_join.excluded_prs(['https://dev.azure.com/contoso/Platform/_git/Repo/pullrequest/51'])

@@ -29,6 +29,8 @@ LEDGER_ENTRY = re.compile(r'^- (.+?) - id: (\S+)(?: - owner: (\S.*))?$')
 TRACKING_HEADING = 'Work tracking'
 TRACKING_FIELDS = ('Priority', 'Owner', 'State', 'Impact')
 TRACKING_STATES = ('active', 'waiting', 'review', 'shipped', 'closed', 'backlog')
+# An effort's origin: fix-squad when the researcher's proactive discovery started it, requested otherwise.
+TRACKING_KINDS = ('fix-squad', 'requested')
 WAITING_ON = re.compile(r'^(\S.*?) since (\d{4}-\d{2}-\d{2} \d{2}:\d{2})$')
 LEDGER_WAITING_ON = re.compile(r'^\s+- Waiting on: (.*)$')
 DONE_HEADING = re.compile(r'^# Work Done since[^\r\n]*', re.MULTILINE)
@@ -248,7 +250,8 @@ def _tracking_header(text):
     title = text.splitlines()[0].removeprefix('# ').strip()
     if not text.startswith('# ') or not title:
         raise ValueError('Work tracking needs a document title')
-    fields = _fields(sections[0], TRACKING_HEADING, ('State', 'Impact'), ('Priority', 'Owner', 'Area', 'Waiting on'))
+    fields = _fields(sections[0], TRACKING_HEADING, ('State', 'Impact'),
+                     ('Priority', 'Owner', 'Area', 'Waiting on', 'Kind'))
     if fields['State'] not in TRACKING_STATES:
         raise ValueError(f"Work tracking State must be one of {', '.join(TRACKING_STATES)}")
     # A backlog idea may be unprioritized and unassigned. A closed record needs no Priority, and no Owner when its
@@ -258,6 +261,8 @@ def _tracking_header(text):
     missing = [key for key in TRACKING_FIELDS if key not in fields and key not in optional]
     if missing:
         raise ValueError(f"Work tracking lacks {', '.join(missing)}")
+    if 'Kind' in fields and fields['Kind'] not in TRACKING_KINDS:
+        raise ValueError(f"Work tracking Kind must be one of {', '.join(TRACKING_KINDS)}")
     if 'Priority' in fields and fields['Priority'] not in ('P1', 'P2', 'P3'):
         raise ValueError('Work tracking Priority must be P1, P2, or P3')
     if (fields['State'] == 'waiting') != ('Waiting on' in fields):
