@@ -329,7 +329,7 @@ def remember(record, path):
     return None
 
 
-def main(roster, options, agents, work_lists, expand, arguments=(), dev=None):  # pylint: disable=too-many-arguments
+def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, metrics=None):  # pylint: disable=too-many-arguments
     """Run `ai team tick` from the `ai.team` roster and `ai.teamTick` options; exit 1 when it printed anything. `dev`
     reads the PRs behind the James thread lines and the scheduled run's hourly downtime line."""
     parser = argparse.ArgumentParser(prog='ai team tick', description='One line per team item that needs action.')
@@ -368,6 +368,8 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None):  
         record.update(flagged)
         if last is None or _hour(last) != _hour(now):
             lines.append(hourly_line(lists, dev, now))
+            if metrics:
+                lines.append('hourly: metrics: ' + '; '.join(metrics(now)))
             last = now
         record[HOURLY] = last.isoformat()
     else:

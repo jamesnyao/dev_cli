@@ -3127,6 +3127,21 @@ def _work_item_id(value):
     return number
 
 
+def fix_squad_reader(config):
+    """A `work_path -> (fix-squad PR IDs, unknown-origin PR IDs)` reader for the configured `workBoard`, or None
+    without one; a malformed `workExcludePRs` or a failed read raises when it is called."""
+    board = config.get('workBoard')
+    if board is None:
+        return None
+
+    def read(work_path):
+        import work_join  # pylint: disable=import-outside-toplevel
+        org, _, project = board.partition('/')
+        return work_join.fix_squad(work_path, org, project, _WorkReads(org, project, config.get('workBoardArea')),
+                                   work_join.excluded_prs(config.get('workExcludePRs', [])))
+    return read
+
+
 class _WorkReads:
     """ADO reads for `dev work check --live`'s join; each raises OSError or ValueError instead of partial data."""
 

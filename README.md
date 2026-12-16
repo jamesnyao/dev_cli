@@ -280,7 +280,7 @@ words, such as `["cloud"]`, and skips them.
 ```shell
 ai team specs [--json]             # each member's spec; JSON adds her "id", "title", and "sessionName"
 ai team check [--archive-stale]    # app sessions versus the roster
-ai team stats [--since 2h|<time>]  # busy and idle time per member, from session turn events
+ai team stats [--since 2h|<time>]  # busy and idle time per member, then the improvement metrics
 ai team ack <member>               # record that she read and confirmed her current agent file
 ai team kickoff <member> [--send <chat>]  # a cloud member's first message: print and copy, or send it
 ai team set-session <member> <id> --config <worktree dev_config.json> [--probe <session>]  # pin her chat by ID
@@ -469,6 +469,29 @@ fields `dev work check` enforces, or `job ?` when a list could not be read, whic
 a `job ?` line names), and a last line names the members idle in turn history
 with no job, to confirm live with `ai team check`. It leaves out `scheduled` and
 `onCall` members, who wait for their automation or for someone.
+
+Then `metrics` lines report the team's improvement measures, each from its
+source, and the scheduled tick adds them as one `hourly: metrics:` line after
+the downtime line. Optional `ai.teamLogs` maps `corrections`, `handbacks`, and
+`manualAsks` to dated Markdown logs: a `## yyyy-mm-dd` heading per day with one
+`- ` line per event.
+
+- Corrections: today's and yesterday's counts, leaving out lines marked
+  `(self-caught)`, and `not halved` once today's passes half of yesterday's.
+- Handbacks (`- <Name> HH:MM: ...`): today's count per member, naming those at 3
+  or more.
+- Manual asks (`- HH:MM <change>: ...`): changes asked about more than once in
+  the whole log.
+- Goals: among active P1 and P2 WIPs, those with a `Goal (<who>): <text>` line,
+  those whose text starts with `unconfirmed`, and those missing one, by ID.
+- Shipped: today's and yesterday's Done lines by the Impact's evidence kind:
+  `unproven`, `none`, or `modeled` by prefix, otherwise `observed` when it has a
+  number.
+- Fix-squad: with `workBoard`, the open fix-squad and unknown-origin PRs that
+  `dev work check --live` counts, and its verdict.
+
+A source that can't be read shows `unknown`, never zero; one that isn't
+configured is left out.
 
 ### AI profiles
 

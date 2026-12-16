@@ -5,6 +5,7 @@ native PR links. `check` reports where they disagree, and reports UNKNOWN instea
 """
 
 from datetime import date
+from pathlib import Path
 import re
 import urllib.parse
 
@@ -305,9 +306,23 @@ def _check_prs(report, work_path, efforts, owners, authored, items, org, project
             report.add(work_path, 0, 'OWNER', f'draft PR {pr_id} has no confirmed owner in {owning[0]}\'s WIP')
 
 
-def _check_fix_squad(report, work_path, efforts, owners, authored, org, project):
-    """Cap the open fix-squad PRs, drafts and published together, each open child included. A PR whose origin
-    isn't classified (unlisted, or its effort has no Kind) counts as unknown, never as a free slot."""
+def fix_squad(work_path, org, project, reads, excluded=frozenset()):
+    """(fix-squad PR IDs, PR IDs of unknown origin) among your active authored PRs, for metrics; a failed ADO read
+    raises rather than returning a count."""
+    efforts, owners = load(work_check.Report(), Path(work_path), org, project)
+    authored = [pr for pr in reads.authored_prs() if pr_key(org, project, pr['repository'], pr['id']) not in excluded]
+    confirmed, unknown, _ = _fix_squad_counts(efforts, owners, authored, org, project)
+    return confirmed, unknown
+
+
+def fix_squad_verdict(confirmed, unknown):
+    """OVER CAP when the fix-squad PRs alone exceed the cap, HOLD when they and unknown-origin PRs reach it."""
+    if len(confirmed) > FIX_SQUAD_CAP:
+        return 'OVER CAP'
+    return 'HOLD' if len(confirmed) + len(unknown) >= FIX_SQUAD_CAP else None
+
+
+def _fix_squad_counts(efforts, owners, authored, org, project):
     confirmed, unknown, unclassified = set(), set(), set()
     for pr in authored:
         owning = owners.get(pr_key(org, project, pr['repository'], pr['id']), set())
@@ -317,15 +332,23 @@ def _check_fix_squad(report, work_path, efforts, owners, authored, org, project)
         elif not owning or None in kinds:
             unknown.add(pr['id'])
             unclassified.update(entry_id for entry_id in owning if efforts[entry_id].kind is None)
+    return confirmed, unknown, unclassified
+
+
+def _check_fix_squad(report, work_path, efforts, owners, authored, org, project):
+    """Cap the open fix-squad PRs, drafts and published together, each open child included. A PR whose origin
+    isn't classified (unlisted, or its effort has no Kind) counts as unknown, never as a free slot."""
+    confirmed, unknown, unclassified = _fix_squad_counts(efforts, owners, authored, org, project)
     for entry_id in sorted(unclassified):
         report.add(efforts[entry_id].document, 0, 'KIND',
                    f'{entry_id} has an active PR but no Kind (fix-squad or requested); its PRs count as unknown '
                    'toward the fix-squad cap')
-    if len(confirmed) + len(unknown) < FIX_SQUAD_CAP:
+    verdict = fix_squad_verdict(confirmed, unknown)
+    if not verdict:
         return
     listed = f"{len(confirmed)} open fix-squad PRs ({', '.join(map(str, sorted(confirmed))) or 'none'})"
     if unknown:
         listed += f" and {len(unknown)} of unknown origin ({', '.join(map(str, sorted(unknown)))})"
-    verdict = (f'OVER CAP: {listed} exceed' if len(confirmed) > FIX_SQUAD_CAP else f'HOLD: {listed} reach')
-    report.add(work_path, 0, 'FIXSQUAD', f'{verdict} the cap of {FIX_SQUAD_CAP}; no new fix-squad proposal until '
-                                         f'one lands and the confirmed count is below {FIX_SQUAD_CAP}')
+    report.add(work_path, 0, 'FIXSQUAD', f"{verdict}: {listed} {'exceed' if verdict == 'OVER CAP' else 'reach'} the "
+                                         f'cap of {FIX_SQUAD_CAP}; no new fix-squad proposal until one lands and '
+                                         f'the confirmed count is below {FIX_SQUAD_CAP}')

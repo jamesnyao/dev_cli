@@ -21,7 +21,7 @@ MODE_FLAGS = {'--mode', '--autopilot', '--plan'}
 PROMPT_FLAGS = {'-p', '--prompt'}
 MODEL_TIERS = {'auto': 'auto'}
 AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles', 'team', 'teamTables',
-              'teamGreeting', 'teamTick', 'publicNameExempt', 'teamHost'}
+              'teamGreeting', 'teamTick', 'teamLogs', 'publicNameExempt', 'teamHost'}
 PROFILE_OPTIONS = {'command', 'addWorkspace', 'defaultModel', 'agent', 'env', 'flags'}
 DEFAULT_PROFILE = 'default'
 PROFILE_NAME = re.compile(r'^[A-Za-z0-9_-]+$')
@@ -257,6 +257,16 @@ def _profile_env(name, directory, profile, workspace):
         else:
             env[variable] = value
     return env
+
+
+def _team_metrics(config, dev):
+    """`now -> lines` of the team's improvement metrics (`team_metrics`), from `ai.teamLogs`, the work lists, and the
+    live fix-squad reader."""
+    def collect(now):
+        import team_metrics  # pylint: disable=import-outside-toplevel
+        return team_metrics.collect(config.get('workLists'), config.get('ai', {}).get('teamLogs'),
+                                    dev.expand_config_path, dev.fix_squad_reader(config), now)
+    return collect
 
 
 def _profiles(options):
@@ -561,12 +571,14 @@ def run_chat(config, arguments, workspace, dev):
             import team_tick  # pylint: disable=import-outside-toplevel
             return team_tick.main(config.get('ai', {}).get('team', {}), config.get('ai', {}).get('teamTick'),
                                   _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
-                                  config.get('workLists'), dev.expand_config_path, arguments[2:], dev)
+                                  config.get('workLists'), dev.expand_config_path, arguments[2:], dev,
+                                  metrics=_team_metrics(config, dev))
         if arguments[:1] == ['team']:
             return team.main(config.get('ai', {}).get('team', {}), list(arguments[1:]), workspace,
                              _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
                              config.get('workLists'), dev.expand_config_path, config.get('ai', {}).get('teamTables'),
-                             config.get('ai', {}).get('teamGreeting'), dev.OVERRIDE_CONFIG_FILE)
+                             config.get('ai', {}).get('teamGreeting'), dev.OVERRIDE_CONFIG_FILE,
+                             metrics=_team_metrics(config, dev))
         if arguments[:1] == ['--add-env']:
             return add_profile(config, list(arguments), dev)
         requested, arguments = _profile_argument(list(arguments), profiles)
