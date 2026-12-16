@@ -245,7 +245,8 @@ Copilot's order: `~/.copilot/agents`, the default profile, then the workspace.
 Both fields are required text. Optional `"scheduled": true` marks a member whose
 app session must keep an active automation, such as a recurring check, and
 optional `"onCall": true` a member who waits for someone between messages, such
-as a remote relay. Optional `mode` (`interactive`, `plan`, or `autopilot`) is the
+as a remote relay. A local member's session keeps remote control off unless
+optional `"remoteControl": true` turns it on. Optional `mode` (`interactive`, `plan`, or `autopilot`) is the
 session mode her app session must keep, and optional `"location": "cloud"` (default
 `local`) means her app chat runs on a cloud host, reachable while this computer is
 off, so it needs no remote control. A cloud host can't load the agent files on this
@@ -302,8 +303,8 @@ spec, one line per member, for scheduled checks. Each line shows the session's f
 messaging tools such as `send_message` (`ahp-session:/<id>`) need:
 
 ```text
-beta  drift  2f3ebf89-0c4d-4e3a-9a1b-5d6e7f8a9b0c  busy  <model>  xhigh  long_context  auto-approve on  remote off  schedule -  Research - Beta
-  remote control off (want on)                         # each drift, under its member
+beta  drift  2f3ebf89-0c4d-4e3a-9a1b-5d6e7f8a9b0c  busy  <model>  xhigh  long_context  auto-approve on  remote on  schedule -  Research - Beta
+  remote control on (want off)                         # each drift, under its member
 gamma  missing
 stale  <id>  idle  Gamma                               # her older, extra session
 extra  <id>  idle  Scratch chat                        # not a roster member's
@@ -319,7 +320,8 @@ it never decides ownership or drifts. Her session is a busy or
 waiting one, else the newest; it drifts when its agent, model, effort,
 context tier, or `mode` differs from her spec, the agent name it started with
 (from its `events.jsonl`) differs from her agent file's `name`, it runs locally or on a
-cloud host against her `location`, its remote control (`/remote`, local members only) or
+cloud host against her `location`, its remote control (`/remote`, local members only) is
+on while her spec doesn't set `remoteControl: true` (or off while it does), its
 auto-approval is off, a `scheduled` member has no unpaused automation, or she
 has not acknowledged her current agent
 file with `ai team ack`: an app session keeps the agent file it started with, so

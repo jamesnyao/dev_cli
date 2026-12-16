@@ -16,7 +16,7 @@ import team_watchdog
 
 MEMBER_FIELDS = ('contextTier', 'kickoff')
 HOST = 'app'  # ai.teamHost: the GitHub Copilot app, or 'vscode', the VS Code agent host
-MEMBER_FLAGS = ('scheduled', 'onCall')
+MEMBER_FLAGS = ('scheduled', 'onCall', 'remoteControl')
 MODES = ('interactive', 'plan', 'autopilot')
 LOCATIONS = ('local', 'cloud')
 IDLE_GAP = timedelta(minutes=10)
@@ -41,7 +41,8 @@ def roster(options):
 
     `scheduled: true` marks a member whose app session must keep an active automation, such as a recurring check.
     `onCall: true` marks a member who waits for someone between messages, such as a remote relay. Stats never flags
-    either kind idle without a job. `mode` is the session mode her app session must keep. `location: cloud` means
+    either kind idle without a job. A local member's app session keeps remote control off unless `remoteControl:
+    true` turns it on. `mode` is the session mode her app session must keep. `location: cloud` means
     her app chat runs on a cloud host, reachable while this computer is off, so it needs no remote control; a cloud
     host can't load our agent files, so her chat runs no custom agent and `session` names it by ID.
     """
@@ -150,8 +151,9 @@ def _drift(member, spec, row):
              if value and 'agent' in row and row.get(key) != value]
     if 'execution_location' in row and cloud != _off_machine(row['execution_location']):
         found.append(f"runs {'locally' if cloud else 'on a cloud host'} (want {spec.get('location', 'local')})")
-    if row.get('remote_control_enabled') == 0 and not cloud:
-        found.append('remote control off (want on)')
+    want_remote = bool(spec.get('remoteControl'))
+    if row.get('remote_control_enabled') in (0, 1) and bool(row['remote_control_enabled']) != want_remote and not cloud:
+        found.append(f"remote control {'off' if want_remote else 'on'} (want {'on' if want_remote else 'off'})")
     if row.get('auto_approve') == 0:
         found.append('auto-approve off (want on)')
     if spec.get('scheduled') and 'schedules' in row and not _scheduled(row):
