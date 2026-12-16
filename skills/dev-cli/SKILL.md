@@ -263,7 +263,10 @@ evaluations with build IDs. It does not fetch build details or queue anything
 unless `--queue` is given.
 Successful and unrun checks have no output; an empty list is not a completion gate.
 `dev pr policy --json` lists every included evaluation with its status, blocking
-flag, and run link, and `dev pr show [--json]` prints a PR's live state: draft,
+flag, run link, build definition and build IDs, and, for a build policy,
+`needsRun`: true when the run failed, expired, is out of date or never started,
+which `--queue` would run. An out-of-date pass still reads `approved`, so check
+`needsRun` rather than the status alone. `dev pr show [--json]` prints a PR's live state: draft,
 refs and revisions, merge status, tags, work items, and reviewer votes.
 `pr.policyExclude` in the private configuration supplies case-insensitive
 name patterns; the public default excludes nothing.

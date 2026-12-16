@@ -3303,14 +3303,19 @@ def _pr_policy_included(record, exclude):
 
 
 def _pr_policy_entry(org, project, record):
-    """One included evaluation for `dev pr policy --json`: name, status, whether it blocks, and its run link."""
+    """One included evaluation for `dev pr policy --json`: name, status, whether it blocks, its build definition and
+    run, and for a build policy whether it needs a run (as `--queue` decides), since an out-of-date pass is still
+    `approved`."""
     status = record.get('status')
     if not isinstance(status, str) or not status.strip():
         raise ValueError('Missing policy status')
     build_id = (record.get('context') or {}).get('buildId')
+    definition_id = (record['configuration'].get('settings') or {}).get('buildDefinitionId')
     return {'name': next((name for name in _pr_policy_names(record) if name), None), 'status': status,
             'blocking': record['configuration'].get('isBlocking') is True,
-            'url': f'https://dev.azure.com/{org}/{project}/_build/results?buildId={build_id}' if build_id else None}
+            'url': f'https://dev.azure.com/{org}/{project}/_build/results?buildId={build_id}' if build_id else None,
+            'definitionId': definition_id, 'buildId': build_id,
+            'needsRun': _pr_policy_needs_run(record) if definition_id else None}
 
 
 def _pr_policy_run_url(org, project, record, exclude):
