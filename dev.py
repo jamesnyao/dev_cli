@@ -3192,7 +3192,8 @@ class _WorkReads:
             if not isinstance(pr, dict) or pr.get('pullRequestId') != entry['id']:
                 raise OSError(f"could not read PR {entry['id']}")
             prs.append({'id': entry['id'], 'repository': entry['repository'], 'draft': entry['draft'],
-                        'workItems': [int(ref['id']) for ref in pr.get('workItemRefs') or []]})
+                        'workItems': [int(ref['id']) for ref in pr.get('workItemRefs') or []],
+                        'base': pr.get('basePullRequestId')})
         return prs
 
 

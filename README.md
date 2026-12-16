@@ -929,9 +929,11 @@ PRs match by organization, project, repository and ID, not by ID alone.
 The WIP owns each effort's short ID, its one primary work item (a `Primary work
 item:`, `Work item:`, `Deliverable:`, `Bug:` or `Task:` line under **Work items and
 PRs**), its owner and its listed PRs; ADO owns item type, state, iteration and
-native PR links. A WIP without a work list row belongs to a parent effort only
-through a `Nested under <parent-id>` line; its PRs count as the parent's. The join
-reports:
+native PR links. A WIP's listed PRs come from every **Work items and PRs**
+section, including a prefixed one such as **Writer stack work items and PRs**
+that a consolidated WIP keeps. A WIP without a work list row belongs to a parent
+effort only through a `Nested under <parent-id>` line; its PRs count as the
+parent's. The join reports:
 
 | Rule | Finding |
 | --- | --- |
@@ -942,6 +944,7 @@ reports:
 | `UNLISTED` | An active PR you authored (drafts included) that no WIP lists |
 | `LINK` | An active PR with no work item, only closed or cut ones, or no open Task under its effort's open primary Deliverable (or that effort's Bug); an unlisted PR needs some open Task under an open Deliverable, or an open Bug |
 | `DUPLICATE` | A PR listed by more than one effort; one owns it, others cite it elsewhere |
+| `STACK` | A native stack (PRs joined by their base PR) whose different PRs more than one effort lists, unless each effort but one has a `Stacked on <effort-id>` line naming another |
 | `OWNER` | A draft PR whose owning WIP names no owner |
 | `KIND` | An effort with an active PR you authored but no `Kind` |
 | `FIXSQUAD` | `HOLD` when the open fix-squad PRs (drafts and nested efforts' PRs included) plus PRs of unknown origin (unlisted, or their effort has no `Kind`) reach 5; `OVER CAP` when the fix-squad PRs alone exceed 5 |

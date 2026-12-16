@@ -13,6 +13,8 @@ import work_board
 import work_check
 
 NESTED_UNDER = re.compile(r'^Nested under ([a-z0-9]+(?:-[a-z0-9]+)*)\b', re.MULTILINE)
+# A deliberate stack across efforts: the upper effort's WIP names the effort whose PRs it is stacked on.
+STACKED_ON = re.compile(r'^Stacked on ([a-z0-9]+(?:-[a-z0-9]+)*)\b', re.MULTILINE)
 TRACKED = re.compile(r'^## Work tracking\s*$', re.MULTILINE)
 # Native states per type: what each work.txt section accepts, and which states are shipped.
 ACTIVE_STATES = {'deliverable': {'started'}, 'task': {'started'}, 'bug': {'active'}}
@@ -48,7 +50,7 @@ class Effort:  # pylint: disable=too-many-instance-attributes
     def __init__(self, line, entry_id, section, document):
         self.line, self.id, self.section, self.document = line, entry_id, section, document
         self.owner = self.primary = self.kind = None
-        self.prs = set()
+        self.prs, self.stacked_on = set(), set()
 
 
 def load(report, work_path, org, project):
@@ -138,6 +140,7 @@ def _read_effort(report, effort, path, org, project, nested=False):
         effort.prs.update(pr_key(*link) for link in work_check._linked_prs(text))  # pylint: disable=protected-access
     except ValueError as error:
         report.add(path, 0, 'ROW', str(error))
+    effort.stacked_on.update(STACKED_ON.findall(text))
     if nested:
         return
     if NESTED_UNDER.search(text):
@@ -185,6 +188,7 @@ def check(report, work_path, org, project, reads, today=None, excluded=frozenset
     _check_cohort(report, work_path, efforts, cohort, items)
     _check_prs(report, work_path, efforts, owners, authored, items, org, project)
     _check_fix_squad(report, work_path, efforts, owners, authored, org, project)
+    _check_stacks(report, work_path, efforts, owners, authored, org, project)
     linked = {effort.primary for effort in efforts.values()} | set(cohort) | {
         item for pr in authored for item in pr['workItems']}
     linked |= {items[item].get('parent') for item in linked if item in items and _kind(items[item])[0] == 'task'}
@@ -352,3 +356,31 @@ def _check_fix_squad(report, work_path, efforts, owners, authored, org, project)
     report.add(work_path, 0, 'FIXSQUAD', f"{verdict}: {listed} {'exceed' if verdict == 'OVER CAP' else 'reach'} the "
                                          f'cap of {FIX_SQUAD_CAP}; no new fix-squad proposal until one lands and '
                                          f'the confirmed count is below {FIX_SQUAD_CAP}')
+
+
+def _check_stacks(report, work_path, efforts, owners, authored, org, project):
+    """A native stack (PRs joined by their base PR) whose PRs more than one effort lists, unless each effort but one
+    records `Stacked on <id>` for another of them: a design pivot that left records in a second WIP."""
+    parent = {}
+
+    def root(pr_id):
+        while parent.setdefault(pr_id, pr_id) != pr_id:
+            pr_id = parent[pr_id]
+        return pr_id
+
+    for pr in authored:
+        if pr.get('base'):
+            parent[root(pr['id'])] = root(pr['base'])
+    stacks = {}
+    for pr in authored:
+        for entry_id in owners.get(pr_key(org, project, pr['repository'], pr['id']), ()):
+            stacks.setdefault(root(pr['id']), {}).setdefault(entry_id, set()).add(pr['id'])
+    for listed in stacks.values():
+        undeclared = [entry_id for entry_id in listed
+                      if not efforts[entry_id].stacked_on & (listed.keys() - {entry_id})]
+        # One PR two efforts list is a DUPLICATE; a split stack has different PRs in different efforts.
+        if len(undeclared) > 1 and len(set().union(*listed.values())) > 1:
+            parts = '; '.join(f"{entry_id} ({', '.join(map(str, sorted(ids)))})"
+                              for entry_id, ids in sorted(listed.items()))
+            report.add(work_path, 0, 'STACK', f'one native stack is listed by {parts}; one effort owns a stack, or '
+                                              'the upper effort records "Stacked on <id>"')

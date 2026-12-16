@@ -62,8 +62,8 @@ def item(kind, state, iteration=CURRENT, parent=None, text=''):
     return {'type': kind, 'state': state, 'iteration': iteration, 'parent': parent, 'text': text}
 
 
-def pr(pr_id, *refs, draft=False, repo='repo'):
-    return {'id': pr_id, 'repository': repo, 'draft': draft, 'workItems': list(refs)}
+def pr(pr_id, *refs, draft=False, repo='repo', base=None):
+    return {'id': pr_id, 'repository': repo, 'draft': draft, 'workItems': list(refs), 'base': base}
 
 
 class TestWorkJoin(unittest.TestCase):
@@ -177,6 +177,23 @@ class TestWorkJoin(unittest.TestCase):
         self.assertEqual(self.rules(lines, 'FIXSQUAD'), [
             'FIXSQUAD OVER CAP: 6 open fix-squad PRs (11, 12, 13, 14, 16, 17) and 1 of unknown origin (18) exceed '
             'the cap of 5; no new fix-squad proposal until one lands and the confirmed count is below 5'])
+
+    def test_every_work_items_and_prs_section_lists_prs_and_a_stack_split_across_efforts_is_reported(self):
+        link = 'https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/{}'
+        self.write('old-sprint', wip(210) + f'\n##### Writer stack work items and PRs\n\n- {link.format(41)}\n'
+                                            f'- {link.format(11)}\n')
+        prs = [pr(11, 302), pr(41, 210), pr(42, 210, base=41), pr(43, 302, base=42)]
+        self.write('live-effort', wip(200, prs=[('repo', 11), ('repo', 43)]))
+        lines = self.run_join(Reads(self.items, prs))
+        self.assertEqual(self.rules(lines, 'UNLISTED'),
+                         ['UNLISTED active PR 42 (repo) is not listed under Work items and PRs in any WIP'])
+        self.assertIn('DUPLICATE active PR 11 is listed by live-effort, old-sprint; one effort owns it, others cite it '
+                      'outside Work items and PRs', lines)
+        self.assertEqual(self.rules(lines, 'STACK'), [
+            'STACK one native stack is listed by live-effort (43); old-sprint (41); one effort owns a stack, or the '
+            'upper effort records "Stacked on <id>"'])
+        self.write('live-effort', 'Stacked on old-sprint\n\n' + wip(200, prs=[('repo', 11), ('repo', 43)]))
+        self.assertEqual(self.rules(self.run_join(Reads(self.items, prs)), 'STACK'), [])
 
     def test_excluded_prs_are_skipped_by_their_canonical_identity_only(self):
         excluded = work_join.excluded_prs(['https://dev.azure.com/contoso/Platform/_git/Repo/pullrequest/51'])
