@@ -4034,6 +4034,17 @@ class TestCmdAdoWiUpdate(unittest.TestCase):
         self.assertEqual(self.update(state='Closed'), 1)
         self.assertIn('reads back differently for: System.State', self.errors.getvalue())
 
+    def test_an_ampersand_that_ado_stores_as_an_entity_still_reads_back_as_written(self):
+        text = '[README](https://x/y?path=README.md&version=GBmain&_a=preview)\n'
+
+        def stores_entities(method, url, body=None, **_):
+            if method == 'PATCH':
+                self.item['fields']['System.Description'] = body[1]['value'].replace('&', '&amp;')
+                self.item['multilineFieldsFormat']['System.Description'] = 'markdown'
+            return json.loads(json.dumps(self.item))
+        self.request.side_effect = stores_entities
+        self.assertEqual(self.update(description_file=self.write('d.md', text)), 0)
+
     def test_inputs_are_checked_before_any_request(self):
         empty = self.write('e.md', '  \n')
         for options, message in (({}, 'Nothing to update'), ({'comment': ' '}, '--comment is empty'),
