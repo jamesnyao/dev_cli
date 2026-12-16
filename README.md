@@ -282,7 +282,7 @@ ai team ack <member>               # record that she read and confirmed her curr
 ai team kickoff <member> [--send <chat>]  # a cloud member's first message: print and copy, or send it
 ai team set-session <member> <id> --config <worktree dev_config.json> [--probe <session>]  # pin her chat by ID
 ai team check --repair [--escalate <member>]   # also restart what is down (see below)
-ai team watchdog install|uninstall|status [--escalate <member>]
+ai team copilot-keepalive install|uninstall|status [--escalate <member>]
 ai team presence <member> [--via <member>] [--idle 30] [--switch | --away]
 ai team greet                      # send ai.teamGreeting's message to every idle member but its except list
 ai team tick                       # one line per item that needs action now; silent when all is well
@@ -351,9 +351,12 @@ DevOps token and that `gh` is signed in, logging a failing credential at most
 once per 30 minutes. A failed turn is not visible from the app's
 command line, so the team's own scheduled checks cover that. Each repair is
 appended to `~/.dev_temp/dev_cli/team-watchdog/repairs.log`, and every
-`ai team check` lists the last day's as `repaired` lines. `ai team watchdog
-install` registers a Windows scheduled task, run windowless through `pythonw`
-every 10 minutes and at logon, that runs `ai team check --repair`. A scheduled
+`ai team check` lists the last day's as `repaired` lines. `ai team
+copilot-keepalive install` registers the Windows scheduled task "dev_cli
+Copilot app keepalive", run windowless through `pythonw` every 10 minutes and at
+logon, that runs `ai team check --repair`. Once it is registered, install
+removes the task's former name, "dev_cli team watchdog", so reinstalling
+migrates it with no gap. A scheduled
 run gets none of a dev shell's environment, so install records the shell's
 `DEV` and `DEVCONFIG` (and refuses without them) and the task replays them;
 its output goes to `scheduled.log` in the same folder. `uninstall` removes it

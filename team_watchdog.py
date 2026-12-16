@@ -1,5 +1,6 @@
-"""The team watchdog: `ai team check --repair` restarts what a scheduled run can see is down, and `ai team watchdog`
-keeps that run in Windows Task Scheduler. Each repair is logged where `ai team check` reports it.
+"""The team watchdog: `ai team check --repair` restarts what a scheduled run can see is down, and
+`ai team copilot-keepalive` keeps that run in Windows Task Scheduler as the "Copilot app keepalive" task. Each
+repair is logged where `ai team check` reports it.
 
 A scheduled run sees three failures: the app is not running, a member's session is offline, and a member whose last
 turn was interrupted, by anything but a user's Stop, sitting idle. It repairs only while the team ledger says
@@ -24,7 +25,8 @@ import app_bridge
 GAP = timedelta(minutes=30)
 WAKE_LIMIT = 2
 RECENT = timedelta(hours=24)
-TASK = 'dev_cli team watchdog'
+TASK = 'dev_cli Copilot app keepalive'
+LEGACY_TASK = 'dev_cli team watchdog'  # the task's name before 12-15; install and uninstall remove it
 WAKE = 'Watchdog: your last turn was interrupted and you are idle; resume your queue where you left off.'
 SW_SHOWMINNOACTIVE = 7
 WINDOWS = os.name == 'nt'
@@ -360,18 +362,19 @@ def watchdog(action, workspace, escalate=None):
     logon, windowless through pythonw. Install records the installing shell's `CONTEXT`, which the task replays
     through `scheduled`, since a scheduled run gets none of a dev shell's environment."""
     if not WINDOWS:
-        raise ValueError('ai team watchdog uses Windows Task Scheduler; elsewhere, schedule '
+        raise ValueError('ai team copilot-keepalive uses Windows Task Scheduler; elsewhere, schedule '
                          '`ai team check --repair` with cron.')
     if action == 'status':
         return _status(_schtasks('/Query', '/TN', TASK, '/V', '/FO', 'LIST'), datetime.now(timezone.utc))
     if action == 'uninstall':
         result = _schtasks('/Delete', '/TN', TASK, '/F')
+        _remove_legacy()
     else:
         python = Path(sys.executable)
         command = python.with_name('pythonw.exe') if python.with_name('pythonw.exe').is_file() else python
         missing = [name for name in CONTEXT if not os.environ.get(name)]
         if missing:
-            raise ValueError(f"Install the watchdog from a dev shell; {', '.join(missing)} is not set.")
+            raise ValueError(f"Install the keepalive from a dev shell; {', '.join(missing)} is not set.")
         # A trailing backslash would escape the closing quote in Windows argv parsing.
         context = ' '.join(f'--env "{name}={os.environ[name].rstrip(chr(92))}"' for name in CONTEXT)
         arguments = (f'"{Path(__file__).resolve()}" {context} ai team check --repair'
@@ -381,8 +384,18 @@ def watchdog(action, workspace, escalate=None):
             definition = Path(folder) / 'task.xml'
             definition.write_text(_task_xml(str(command), arguments, workspace, user), encoding='utf-16')
             result = _schtasks('/Create', '/TN', TASK, '/XML', str(definition), '/F')
+        if result.returncode == 0:
+            _remove_legacy()
     print((result.stdout or result.stderr).strip())
     return result.returncode
+
+
+def _remove_legacy():
+    """Delete the task under its old name, if it is still registered, only after the new one exists, so the check never
+    lapses and never runs twice."""
+    if _schtasks('/Query', '/TN', LEGACY_TASK).returncode == 0:
+        removed = _schtasks('/Delete', '/TN', LEGACY_TASK, '/F')
+        print((removed.stdout or removed.stderr).strip())
 
 def _console_less():
     """Whether this Windows process has no console, as under pythonw: each console child would then open its own
