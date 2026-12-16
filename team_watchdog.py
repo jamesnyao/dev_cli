@@ -28,6 +28,7 @@ TASK = 'dev_cli team watchdog'
 WAKE = 'Watchdog: your last turn was interrupted and you are idle; resume your queue where you left off.'
 SW_SHOWMINNOACTIVE = 7
 WINDOWS = os.name == 'nt'
+HIDDEN = 'DEV_CLI_HIDDEN_CONSOLE'  # set on the scheduled run's hidden-console rerun
 ADO_RESOURCE = '499b84ac-1321-427f-aa17-267ca6975798'
 # The shell context a dev shell sets and a Task Scheduler run lacks: the workspace root and the machine config.
 CONTEXT = ('DEV', 'DEVCONFIG')
@@ -383,9 +384,30 @@ def watchdog(action, workspace, escalate=None):
     print((result.stdout or result.stderr).strip())
     return result.returncode
 
+def _console_less():
+    """Whether this Windows process has no console, as under pythonw: each console child would then open its own
+    visible window. A rerun under CREATE_NO_WINDOW also reports no console window, so it carries HIDDEN and never
+    reruns again."""
+    if not WINDOWS or os.environ.get(HIDDEN):
+        return False
+    import ctypes  # pylint: disable=import-outside-toplevel
+    return not ctypes.windll.kernel32.GetConsoleWindow()
+
+
 def scheduled(arguments):
     """The scheduled task's entry point: apply its leading `--env NAME=VALUE` pairs, then run dev with the rest.
-    pythonw gives it no console, so its output and any traceback go to `scheduled.log` in the state folder."""
+    pythonw gives it no console, so it reruns itself under python.exe with a hidden console that every child
+    process (git, az, the app CLI, .cmd launchers) shares, and its output and any traceback go to `scheduled.log`
+    in the state folder."""
+    python = Path(sys.executable).with_name('python.exe')
+    if _console_less() and python.is_file():
+        folder = state_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / 'scheduled.log').open('w', encoding='utf-8') as log:
+            sys.exit(subprocess.run([str(python), str(Path(__file__).resolve()), *arguments], check=False,
+                                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                    env={**os.environ, HIDDEN: '1'},
+                                    creationflags=subprocess.CREATE_NO_WINDOW).returncode)
     if sys.stdout is None:
         folder = state_dir()
         folder.mkdir(parents=True, exist_ok=True)
