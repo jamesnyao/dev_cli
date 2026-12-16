@@ -52,6 +52,9 @@ class TestWaitsOn(unittest.TestCase):
         self.assertEqual(self.waits(threads=[_thread(5)]), 'Gamma')
         self.assertEqual(self.waits(threads=[_thread(5, 3)]), 'review')
         self.assertEqual(self.waits(threads=[_thread(5, system=True)]), 'review')
+        status = _thread(5)
+        status['comments'][0]['content'] = 'Code-review-bot: pushed abc1234'
+        self.assertEqual(self.waits(threads=[status]), 'review')
         self.assertEqual(self.waits(evaluations=[_policy('Status', 'rejected')]), 'Gamma')
         self.assertEqual(team_downtime.waits_on(PR, [], [_policy('Build', 'queued', name='pr_checks')], 'Gamma'),
                          ('Gamma', 'not queued: pr_checks'))
