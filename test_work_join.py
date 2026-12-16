@@ -85,9 +85,9 @@ class TestWorkJoin(unittest.TestCase):
     def write(self, entry_id, text):
         (self.root / 'wip' / f'wip-{entry_id}.md').write_text(text, encoding='utf-8')
 
-    def run_join(self, reads):
+    def run_join(self, reads, excluded=frozenset()):
         report = work_check.Report()
-        work_join.check(report, self.root / 'work.txt', 'contoso', 'Platform', reads, today=TODAY)
+        work_join.check(report, self.root / 'work.txt', 'contoso', 'Platform', reads, today=TODAY, excluded=excluded)
         return [line.split(': ', 1)[1] for line in report.lines]
 
     def rules(self, lines, rule):
@@ -156,6 +156,17 @@ class TestWorkJoin(unittest.TestCase):
         self.write('shipped-open', wip(230, owner=None, state='backlog'))
         self.assertEqual(self.rules(self.run_join(Reads(self.items, [pr(31, 220, draft=True)])), 'OWNER'), [])
 
+    def test_excluded_prs_are_skipped_by_their_canonical_identity_only(self):
+        excluded = work_join.excluded_prs(['https://dev.azure.com/contoso/Platform/_git/Repo/pullrequest/51'])
+        lines = self.run_join(Reads(self.items, [pr(51, draft=True), pr(51, repo='other-repo')]), excluded)
+        self.assertEqual([line for line in lines if ' 51 ' in line], [
+            'UNLISTED active PR 51 (other-repo) is not listed under Work items and PRs in any WIP',
+            'LINK active PR 51 has no linked work item'])
+        for urls in ('https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/51',
+                     ['https://github.com/contoso/repo/pull/51'], [51]):
+            with self.subTest(urls=urls), self.assertRaisesRegex(ValueError, 'workExcludePRs'):
+                work_join.excluded_prs(urls)
+
     def test_the_deliverable_cohort_matches_backlog_and_active_rows_both_ways(self):
         self.items.update({500: item('Deliverable', 'Proposed'), 501: item('Deliverable', 'Started'),
                            502: item('Deliverable', 'Committed'), 220: item('Deliverable', 'Proposed')})
@@ -212,7 +223,7 @@ class TestWorkJoin(unittest.TestCase):
     def test_a_malformed_ado_response_is_unknown(self):
         reads = Reads(self.items, [{'id': 51}])
         self.assertTrue(self.run_join(reads)[-1].startswith('UNKNOWN could not read ADO, nothing verified live: '
-                                                            "'workItems'"))
+                                                            "'repository'"))
 
     def test_unreadable_cohort_items_and_parents_are_unknown(self):
         self.items[305] = item('Task', 'Started', parent=999)

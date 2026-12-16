@@ -4936,9 +4936,12 @@ def main():
                         raise ValueError('workBoard needs identity.creatorEmail')
                     return work_board.check(path, text, board, identity.get('creatorEmail'))
 
+                excluded = work_join.excluded_prs(config.get('workExcludePRs', []))
+
                 def join_board(report, path):
                     org, _, project = board.partition('/')
-                    work_join.check(report, path, org, project, _WorkReads(org, project, config.get('workBoardArea')))
+                    work_join.check(report, path, org, project, _WorkReads(org, project, config.get('workBoardArea')),
+                                    excluded=excluded)
 
                 board_check, join = check_board, join_board
             return work_check.main(config.get('workLists', {}), args.work_args, expand_config_path,

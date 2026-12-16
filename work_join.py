@@ -112,6 +112,21 @@ def pr_key(org, project, repo, pr_id):
     return (*(urllib.parse.unquote(part).casefold() for part in (org, project, repo)), int(pr_id))
 
 
+def excluded_prs(urls):
+    """Canonical keys of the configured `workExcludePRs` URLs: active PRs authored under your account for work
+    you don't track, which the PR checks skip."""
+    if not isinstance(urls, list):
+        raise ValueError('workExcludePRs must be a list of PR URLs')
+    keys = set()
+    for url in urls:
+        match = work_check.ADO_PR_LINK.fullmatch(url) if isinstance(url, str) else None
+        if not match:
+            raise ValueError(f'workExcludePRs entry is not an Azure DevOps PR URL: {url!r}')
+        org, legacy, project, repo, pr_id = match.groups()
+        keys.add(pr_key(org or legacy, project, repo, pr_id))
+    return keys
+
+
 def _read_effort(report, effort, path, org, project, nested=False):
     text = _read(report, path)
     if text is None:
@@ -141,11 +156,13 @@ def _current_leaf(leaves, today):
     return current[0] if len(current) == 1 else None, len(current)
 
 
-def check(report, work_path, org, project, reads, today=None):
-    """Join the local efforts with ADO; every read failure becomes an UNKNOWN finding, never a pass."""
+def check(report, work_path, org, project, reads, today=None, excluded=frozenset()):
+    """Join the local efforts with ADO; every read failure becomes an UNKNOWN finding, never a pass. Authored PRs
+    whose canonical key is in `excluded` are skipped."""
     efforts, owners = load(report, work_path, org, project)
     try:
-        authored = reads.authored_prs()
+        authored = [pr for pr in reads.authored_prs()
+                    if pr_key(org, project, pr['repository'], pr['id']) not in excluded]
         cohort = reads.cohort()
         leaves = reads.iterations()
         wanted = {effort.primary for effort in efforts.values() if effort.primary} | set(cohort)
