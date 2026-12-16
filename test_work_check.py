@@ -308,6 +308,48 @@ Shipped the old thing. Impact: unproven - id: old-thing
             work_check.sync({path: 'work'})
         self.assertIn('\n(4) Backlog\n  - Later idea - id: later-idea\n\n# Work Done since', path.read_text(encoding='utf-8'))
 
+    def test_generated_view_shows_milestones_and_a_checked_status(self):
+        path = self.root / 'work.txt'
+        lists = {path: 'work'}
+        self.track('ship-thing', title='Ship the thing', priority='P1', owner='Zeta')
+        wip = self.root / 'wip' / 'wip-ship-thing.md'
+        wip.write_text(wip.read_text(encoding='utf-8') + '\n## Milestones\n\n- Built the tool\n  - a nested detail\n'
+                       'prose\n- Shipped one consumer\n\n## Tracking\n\n- Not a milestone\n', encoding='utf-8')
+        self.track('fresh', title='Fresh', priority='P3', owner='Zeta', state='review')
+        before = path.read_bytes()
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(work_check.sync(lists, dry_run=True), [])
+        self.assertEqual(path.read_bytes(), before)
+        self.assertIn('+  - Built the tool\n+  - Shipped one consumer\n+  - waiting on User since 2026-12-01 09:00\n',
+                      output.getvalue())
+        self.assertEqual(rules(work_check.check(lists, generated=True)), ['VIEW', 'VIEW'])
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(work_check.sync(lists, generated=True), [])
+            once = path.read_bytes()
+            self.assertEqual(work_check.sync(lists, generated=True), [])
+        self.assertEqual(path.read_bytes(), once)
+        self.assertEqual(path.read_text(encoding='utf-8'), WORK.replace(
+            '(1) Ship the thing - id: ship-thing - owner: Zeta\n  - Milestone reached; waiting on review.\n',
+            '(1) Ship the thing - id: ship-thing - owner: Zeta\n  - Built the tool\n  - Shipped one consumer\n'
+            '  - waiting on User since 2026-12-01 09:00\n\n(3) Fresh - id: fresh - owner: Zeta\n  - in review\n'))
+        self.assertEqual(work_check.check(lists, generated=True), [])
+
+    def test_generated_view_refuses_unsuitable_milestones_and_an_unstable_projection(self):
+        path = self.root / 'work.txt'
+        self.track('ship-thing', title='Ship the thing', priority='P1', owner='Zeta')
+        wip = self.root / 'wip' / 'wip-ship-thing.md'
+        wip.write_text(wip.read_text(encoding='utf-8') + '\n## Milestones\n\n- See https://x/pr/1\n', encoding='utf-8')
+        findings = work_check.check({path: 'work'}, generated=True)
+        self.assertEqual(rules(findings), ['HEADER'])
+        self.assertIn('Milestones bullets must be', findings[0])
+        with patch('work_check._revise', side_effect=['first\n', 'second\n']), \
+             redirect_stdout(io.StringIO()):
+            findings = work_check.sync({path: 'work'}, dry_run=True)
+        self.assertEqual(rules(findings), ['VIEW'])
+        self.assertIn('not stable', findings[0])
+        with self.assertRaisesRegex(ValueError, 'workView'):
+            work_check.main({str(path): 'work'}, ['sync'], str, view='handwritten')
+
     def test_invalid_header_does_not_replace_the_existing_entry(self):
         path = self.root / 'work.txt'
         before = path.read_bytes()

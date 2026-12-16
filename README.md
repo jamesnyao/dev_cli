@@ -804,6 +804,17 @@ ledger, are not rewritten. Unmatched and grouped rows are kept and reported.
 Owners can migrate WIPs individually without deleting old text.
 `dev work check` validates headers and flags generated rows that are stale.
 
+With `"workView": "generated"` in the private config, the In Progress entries
+are generated in full: each matched entry's body becomes its top-level WIP's
+optional `## Milestones` bullets (plain `- ` lines, in authored order; a WIP
+without the section shows none), then one status line from State and Waiting on
+(`active`, `in review`, `shipped; closeout pending`, or `waiting on <who> since
+<time>`). Nested WIPs add no lines, Backlog rows stay one line, and other blocks
+are kept. Without the setting, sync keeps matched bodies as before.
+`dev work sync --dry-run` prints the generated view as a diff against work.txt,
+whatever the setting, and writes nothing; it fails if projecting its own output
+again would change it.
+
 After an approved closeout, the owner sets `State: closed`, records Impact,
 and promotes the WIP with a separate record under `## Closeout`:
 
