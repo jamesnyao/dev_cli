@@ -221,6 +221,50 @@ class TestFinalLookLines(unittest.TestCase):
                                               team_tick.FINAL)[0], ['again'])
 
 
+class TestHandoffLines(unittest.TestCase):
+    NOW = datetime(2026, 12, 15, 20, 0, tzinfo=timezone.utc)
+    HEAD = 'abc1234def0'
+    TABLE = ('## Review coverage\n\n| Box | Check |\n| --- | --- |\n| Site | Pass (Dee @ `{}`/`9999999`) |\n'
+             '| Docs | N/A |\n')
+
+    def found(self, text, header=None, pr=None, evaluations=(), threads=(), progress=40, read=None):
+        pr = {'creationDate': (self.NOW - timedelta(minutes=progress)).isoformat(), 'isDraft': True,
+              'lastMergeSourceCommit': {'commitId': self.HEAD + '1' * 29}, **(pr or {})}
+        wips = [('w', {'Owner': 'Ann', **(header or {})}, text)]
+        with patch.object(team_tick.team_downtime, 'active_wips', return_value=wips), \
+                patch.object(team_tick.work_check, '_linked_prs', return_value=[('o', 'p', 'r', 5)]), \
+                patch.object(team_tick.team_downtime, 'read_pr',
+                             side_effect=read or (lambda *_: (pr, [], list(threads), list(evaluations)))):
+            return team_tick.handoff_lines({Path('work.txt'): 'work'}, None, self.NOW)
+
+    def test_a_green_draft_passing_at_its_head_with_no_handoff_names_its_author(self):
+        found, unknown = self.found(self.TABLE.format('abc1234'))
+        self.assertEqual(found, {'5:abc1234def': 'handoff: !5 (w) passes every cell at head abc1234def with green '
+                                                'checks, idle 0h40m, but has no final-look handoff: Ann'})
+        self.assertEqual(unknown, [])
+
+    def test_a_gate_another_head_a_ready_line_or_a_matching_handoff_is_not_flagged(self):
+        table = self.TABLE.format('abc1234')
+        running = {'status': 'running', 'context': {'buildId': 1},
+                   'configuration': {'isBlocking': True, 'type': {'displayName': 'Build'}, 'settings': {}}}
+        cases = {'pending gate': self.found(table, evaluations=[running]),
+                 'other head': self.found(self.TABLE.format('aaaa000')),
+                 'ready': self.found(table + 'Ready for James: 2026-12-15 11:00, head `abc1234`.\n'),
+                 'handed off': self.found(table + 'Handed to Lee for her final look (Bea, head `abc1234`).\n'),
+                 'open cell': self.found(table.replace('| Docs | N/A |', '| Docs | Fail |')),
+                 'waiting on': self.found(table, header={'Waiting on': 'James since 2026-12-15 11:00'}),
+                 'published': self.found(table, pr={'isDraft': False}),
+                 'not idle yet': self.found(table, progress=10)}
+        self.assertEqual({name: found for name, (found, _) in cases.items() if found}, {})
+        stale = self.found(table + 'Handed to Lee for her final look (Bea, head `aaaa000`).\n')[0]
+        self.assertEqual(list(stale), ['5:abc1234def'])
+
+    def test_a_failed_read_is_unknown(self):
+        def fail(*_):
+            raise OSError('timed out')
+        self.assertEqual(self.found(self.TABLE.format('abc1234'), read=fail), ({}, ['handoff: unknown: !5: timed out']))
+
+
 class _Clock(datetime):
     moment = NOW
 
@@ -241,6 +285,7 @@ class TestMain(unittest.TestCase):
         self.enterContext(patch.object(team_tick, 'hourly_line', return_value='hourly: downtime worst: a'))
         self.james = self.enterContext(patch.object(team_tick, 'james_lines', return_value=({}, set(), [])))
         self.enterContext(patch.object(team_tick, 'final_look_lines', return_value={}))
+        self.handoffs = self.enterContext(patch.object(team_tick, 'handoff_lines', return_value=({}, [])))
         self.enterContext(patch.object(team_tick, 'datetime', _Clock))
         _Clock.moment = NOW.astimezone().replace(minute=50)
 
@@ -249,6 +294,18 @@ class TestMain(unittest.TestCase):
             status = team_tick.main({'delta': {}}, {'state': 's.md', 'presence': 'delta'}, [], {}, str,
                                     arguments)
         return status, out.getvalue()
+
+    def test_a_missing_handoff_flags_once_per_head_and_again_after_it_clears(self):
+        self.handoffs.return_value = ({'5:abc': 'handoff: !5 ...'}, [])
+        self.assertIn('handoff: !5 ...', self.run_tick('--new')[1])
+        _Clock.moment += timedelta(minutes=5)
+        self.assertEqual(self.run_tick('--new'), (0, ''))
+        self.handoffs.return_value = ({}, [])
+        _Clock.moment += timedelta(minutes=5)
+        self.run_tick('--new')
+        self.handoffs.return_value = ({'5:abc': 'handoff: !5 ...'}, [])
+        _Clock.moment += timedelta(minutes=5)
+        self.assertEqual(self.run_tick('--new')[1], 'handoff: !5 ...\n')
 
     def test_a_manual_run_records_nothing_so_the_scheduled_one_still_wakes(self):
         self.assertEqual(self.run_tick(), (1, 'check: delta: drift\n'))
