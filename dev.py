@@ -3717,6 +3717,23 @@ def cmd_pr_policy(args):
     return 0
 
 
+PR_HISTORY_KINDS = {'IsDraftUpdate', 'AutoCompleteUpdate', 'StatusUpdate', 'ReviewersUpdate'}
+
+
+def _pr_history(threads):
+    """The PR's state changes from its system threads, oldest first: publishing or drafting, auto-complete, status,
+    and reviewer changes, each with its time and ADO's own text ("dev_cli contributors set auto-complete"). ADO names the
+    account, so an action a teammate took through it reads as that account's."""
+    history = []
+    for thread in threads:
+        kind = ((thread.get('properties') or {}).get('CodeReviewThreadType') or {}).get('$value')
+        comments = thread.get('comments') or [{}]
+        if kind in PR_HISTORY_KINDS and not thread.get('isDeleted'):
+            history.append({'time': thread.get('publishedDate'), 'kind': kind,
+                            'text': ' '.join(str(comments[0].get('content') or '').split())})
+    return sorted(history, key=lambda item: item['time'] or '')
+
+
 PR_VOTES = {10: 'approved', 5: 'approved with suggestions', 0: 'no vote', -5: 'waiting for author', -10: 'rejected'}
 
 
@@ -3763,6 +3780,12 @@ def _print_pr_show(entry):
     reviewers = '; '.join(f"{reviewer['name']} ({reviewer['vote']}{', required' if reviewer['required'] else ''})"
                           for reviewer in entry['reviewers'])
     print(f"  reviewers: {reviewers or '-'}")
+    if entry.get('history') is None:
+        print('  history: unknown (could not read the PR threads)')
+    else:
+        print(f"  history:{'' if entry['history'] else ' -'}")
+        for item in entry['history']:
+            print(f"    {(item['time'] or '?')[:16].replace('T', ' ')}Z  {item['text']}")
     print(f"  {entry['url']}")
 
 
@@ -3900,7 +3923,8 @@ def cmd_pr_review_doc(args):
 
 
 def cmd_pr_show(args):
-    """Print one PR's live state: status, draft, refs and revisions, merge, reviewers, labels, work items."""
+    """Print one PR's live state: status, draft, refs and revisions, merge, reviewers, labels, work items, and the
+    history of who published it, set auto-complete, changed its status, or changed its reviewers."""
     target = _require_pr(args)
     if not target:
         return 1
@@ -3915,6 +3939,11 @@ def cmd_pr_show(args):
     except (OSError, ValueError) as error:
         emit_error(f"Cannot read PR !{pr_id}: {error}")
         return 1
+    try:
+        threads = _fetch_pr_threads(org, project, urllib.parse.quote(repo, safe=''), pr_id)
+    except (OSError, ValueError):
+        threads = None
+    entry['history'] = None if threads is None else _pr_history(threads)
     if args.json:
         print(json.dumps(entry, indent=2))
     else:
