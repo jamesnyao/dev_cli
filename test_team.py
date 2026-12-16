@@ -14,12 +14,12 @@ from unittest.mock import patch
 import ai
 import team
 
-ALPHA = {'contextTier': 'long_context', 'kickoff': 'Hi Alpha; say "hi" and continue.'}
-MIKE = {'contextTier': 'default', 'kickoff': 'Hi Mike.'}
-ROSTER = {'alpha': ALPHA, 'mike': MIKE}
-AGENTS = {'alpha': '---\nname: Infra Engineer - Alpha\ndescription: >\n  Builds: tools.\nmodel: claude-opus-5.5\n'
+ALFA = {'contextTier': 'long_context', 'kickoff': 'Hi Alfa; say "hi" and continue.'}
+BETA = {'contextTier': 'default', 'kickoff': 'Hi Beta.'}
+ROSTER = {'alfa': ALFA, 'beta': BETA}
+AGENTS = {'alfa': '---\nname: Infra Engineer - Alfa\ndescription: >\n  Builds: tools.\nmodel: claude-opus-5.5\n'
                   'reasoning-effort: high\n---\nmodel: not front matter\n',
-          'mike': '---\nname: Researcher - Mike\n---\n'}
+          'beta': '---\nname: Researcher - Beta\n---\n'}
 
 
 class TestTeam(unittest.TestCase):
@@ -34,26 +34,26 @@ class TestTeam(unittest.TestCase):
         return status, out.getvalue()
 
     def test_roster_needs_exactly_the_text_member_fields(self):
-        for spec in ({'contextTier': 'default'}, {**ALPHA, 'model': 'x'}, {**ALPHA, 'kickoff': ''},
-                     {**ALPHA, 'kickoff': 5}, {**ALPHA, 'scheduled': 'yes'}, {**ALPHA, 'onCall': 1},
-                     {**ALPHA, 'mode': 'fleet'}):
+        for spec in ({'contextTier': 'default'}, {**ALFA, 'model': 'x'}, {**ALFA, 'kickoff': ''},
+                     {**ALFA, 'kickoff': 5}, {**ALFA, 'scheduled': 'yes'}, {**ALFA, 'onCall': 1},
+                     {**ALFA, 'mode': 'fleet'}):
             with self.subTest(spec=spec), self.assertRaisesRegex(ValueError, 'ai.team must map'):
-                ai.provider_name({'ai': {'team': {'alpha': spec}}})
-        self.assertEqual(ai.provider_name({'ai': {'team': {'alpha': {**ALPHA, 'onCall': True}, 'mike': {**MIKE, 'scheduled': True}}}}),
+                ai.provider_name({'ai': {'team': {'alfa': spec}}})
+        self.assertEqual(ai.provider_name({'ai': {'team': {'alfa': {**ALFA, 'onCall': True}, 'beta': {**BETA, 'scheduled': True}}}}),
                          'ghcopilot')
 
     def test_every_member_needs_an_agent_file(self):
         with self.assertRaisesRegex(ValueError, 'Team member zed needs an agent file'):
-            self.main('specs', roster={**ROSTER, 'zed': MIKE})
+            self.main('specs', roster={**ROSTER, 'zed': BETA})
 
     def test_specs_take_name_model_and_effort_from_the_agent_front_matter(self):
         status, out = self.main('specs', '--json')
         self.assertEqual((status, json.loads(out)), (0, [
-            {'id': 'alpha', 'name': 'Alpha', 'title': 'Infra Engineer', 'sessionName': 'Infra Engineer (A)',
-             'agent': 'Infra Engineer - Alpha', 'model': 'claude-opus-5.5', 'reasoningEffort': 'high', **ALPHA},
-            {'id': 'mike', 'name': 'Mike', 'title': 'Researcher', 'sessionName': 'Researcher (S)',
-             'agent': 'Researcher - Mike', 'model': None, 'reasoningEffort': None, **MIKE}]))
-        self.assertEqual(self.main('specs')[1].splitlines()[1], 'mike  Researcher - Mike  -  -  default')
+            {'id': 'alfa', 'name': 'Alfa', 'title': 'Infra Engineer', 'sessionName': 'Infra Engineer (A)',
+             'agent': 'Infra Engineer - Alfa', 'model': 'claude-opus-5.5', 'reasoningEffort': 'high', **ALFA},
+            {'id': 'beta', 'name': 'Beta', 'title': 'Researcher', 'sessionName': 'Researcher (B)',
+             'agent': 'Researcher - Beta', 'model': None, 'reasoningEffort': None, **BETA}]))
+        self.assertEqual(self.main('specs')[1].splitlines()[1], 'beta  Researcher - Beta  -  -  default')
 
     def test_only_stats_reads_work_lists_so_a_malformed_config_cannot_break_specs(self):
         with redirect_stdout(io.StringIO()):
@@ -63,22 +63,22 @@ class TestTeam(unittest.TestCase):
 
 
 class TestTeamCheck(unittest.TestCase):
-    ROWS = [{'id': 'alpha-child', 'name': 'Alpha', 'created_at': '0', 'path': '/work', 'creator_session_id': 'p'},
-            {'id': 'alpha-old', 'name': 'Alpha', 'created_at': '1', 'path': '/work'},
+    ROWS = [{'id': 'alfa-child', 'name': 'Alfa', 'created_at': '0', 'path': '/work', 'creator_session_id': 'p'},
+            {'id': 'alfa-old', 'name': 'Alfa', 'created_at': '1', 'path': '/work'},
             {'id': 'chat-1', 'title': 'User chat', 'created_at': '1'},
-            {'id': 'mike-named', 'name': 'Researcher - Mike', 'created_at': '1'},
-            {'id': 'alpha-run', 'name': 'Infra Engineer - Alpha', 'created_at': '2'},
-            {'id': 'alpha-new', 'name': 'Infra Engineer', 'created_at': '3'}]
-    ALPHA = {'agent': 'alpha', 'model': 'claude-opus-5.5', 'reasoning_effort': 'high', 'context_tier': 'long_context',
+            {'id': 'beta-named', 'name': 'Researcher - Beta', 'created_at': '1'},
+            {'id': 'alfa-run', 'name': 'Infra Engineer - Alfa', 'created_at': '2'},
+            {'id': 'alfa-new', 'name': 'Infra Engineer', 'created_at': '3'}]
+    ALFA = {'agent': 'alfa', 'model': 'claude-opus-5.5', 'reasoning_effort': 'high', 'context_tier': 'long_context',
             'auto_approve': 1, 'remote_control_enabled': 1, 'schedules': []}
-    # The live session alpha-new reads is_running 0 in the database; only the app's activity says it is busy.
-    SETTINGS = {'alpha-child': {**ALPHA, 'is_running': 0}, 'alpha-old': {**ALPHA, 'is_running': 1},
-                'alpha-run': {**ALPHA, 'is_running': 1},
-                'alpha-new': {**ALPHA, 'model': 'gpt', 'remote_control_enabled': 0, 'is_running': 0,
+    # The live session alfa-new reads is_running 0 in the database; only the app's activity says it is busy.
+    SETTINGS = {'alfa-child': {**ALFA, 'is_running': 0}, 'alfa-old': {**ALFA, 'is_running': 1},
+                'alfa-run': {**ALFA, 'is_running': 1},
+                'alfa-new': {**ALFA, 'model': 'gpt', 'remote_control_enabled': 0, 'is_running': 0,
                              'schedules': ['every 5m']},
-                'chat-1': {'agent': None, 'is_running': 0}, 'mike-named': {'agent': None, 'is_running': 0}}
-    STATUS = {'alpha-child': 'idle', 'alpha-old': 'idle', 'alpha-run': 'waiting', 'alpha-new': 'busy', 'chat-1': 'idle',
-              'mike-named': 'idle'}
+                'chat-1': {'agent': None, 'is_running': 0}, 'beta-named': {'agent': None, 'is_running': 0}}
+    STATUS = {'alfa-child': 'idle', 'alfa-old': 'idle', 'alfa-run': 'waiting', 'alfa-new': 'busy', 'chat-1': 'idle',
+              'beta-named': 'idle'}
 
     @classmethod
     def status(cls, _github, session):
@@ -110,162 +110,162 @@ class TestTeamCheck(unittest.TestCase):
 
     def test_a_cloud_member_needs_a_cloud_host_and_no_remote_control(self):
         spec = {'model': None, 'reasoningEffort': None, 'contextTier': None, 'location': 'cloud'}
-        local = {'agent': 'cloud', 'remote_control_enabled': 0, 'execution_location': 'local'}
+        local = {'agent': 'lambda', 'remote_control_enabled': 0, 'execution_location': 'local'}
         # The value data.db stored for a GitHub sandbox chat (ae57455e, 12-15).
         hosted = {**local, 'execution_location': '{"kind":"remote","host_id":"aa8d0d0f-9ea8-47de-b1cf-6c8f380ec107"}'}
         for row in (local, {**local, 'execution_location': '{"kind":"local","host_id":"remote"}'}):
-            self.assertEqual(team._drift('cloud', spec, row), ['runs locally (want cloud)'])  # pylint: disable=protected-access
-        self.assertEqual(team._drift('cloud', spec, hosted), [])  # pylint: disable=protected-access
+            self.assertEqual(team._drift('lambda', spec, row), ['runs locally (want cloud)'])  # pylint: disable=protected-access
+        self.assertEqual(team._drift('lambda', spec, hosted), [])  # pylint: disable=protected-access
         del spec['location']
-        self.assertEqual(team._drift('cloud', spec, hosted),  # pylint: disable=protected-access
+        self.assertEqual(team._drift('lambda', spec, hosted),  # pylint: disable=protected-access
                          ['runs on a cloud host (want local)', 'remote control off (want on)'])
         with self.assertRaisesRegex(ValueError, 'location'):
-            team.roster({'alpha': {**ALPHA, 'location': 'moon'}})
+            team.roster({'alfa': {**ALFA, 'location': 'moon'}})
 
     def test_a_cloud_member_is_found_by_her_pinned_chat_not_an_agent(self):
-        team_ = {'alpha': {}, 'cloud': {'location': 'cloud', 'session': 'c1'}}
-        self.assertEqual(team._owner({'id': 'c1', 'agent': None}, team_), 'cloud')  # pylint: disable=protected-access
-        self.assertEqual(team._owner({'id': 'a1', 'agent': 'alpha'}, team_), 'alpha')  # pylint: disable=protected-access
-        for spec in ({**ALPHA, 'location': 'cloud'}, {**ALPHA, 'session': 'c1'},
-                     {**ALPHA, 'location': 'cloud', 'session': ''}):
+        team_ = {'alfa': {}, 'lambda': {'location': 'cloud', 'session': 'c1'}}
+        self.assertEqual(team._owner({'id': 'c1', 'agent': None}, team_), 'lambda')  # pylint: disable=protected-access
+        self.assertEqual(team._owner({'id': 'a1', 'agent': 'alfa'}, team_), 'alfa')  # pylint: disable=protected-access
+        for spec in ({**ALFA, 'location': 'cloud'}, {**ALFA, 'session': 'c1'},
+                     {**ALFA, 'location': 'cloud', 'session': ''}):
             with self.subTest(spec=spec), self.assertRaisesRegex(ValueError, 'cloud needs its session ID'):
-                team.roster({'alpha': spec})
+                team.roster({'alfa': spec})
         spec = {'model': 'opus', 'reasoningEffort': 'high', 'contextTier': 'default', 'location': 'cloud'}
         chat = {'agent': None, 'model': 'opus', 'reasoning_effort': 'high', 'context_tier': None,
                 'execution_location': '{"kind":"remote","host_id":"h"}', 'remote_control_enabled': 0}
-        self.assertEqual(team._drift('cloud', spec, chat), [])  # pylint: disable=protected-access
+        self.assertEqual(team._drift('lambda', spec, chat), [])  # pylint: disable=protected-access
 
     def test_kickoff_carries_her_profile_and_live_session_ids(self):
-        roster = {**ROSTER, 'mike': {**MIKE, 'kickoff': 'Reach Alpha at {session:alpha}.'}}
-        found = {'alpha': {'id': 'alpha-live'}}
+        roster = {**ROSTER, 'beta': {**BETA, 'kickoff': 'Reach Alfa at {session:alfa}.'}}
+        found = {'alfa': {'id': 'alfa-live'}}
         with patch.object(team, 'newest_sessions', return_value=found), \
                 patch.object(team.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run, \
                 redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(team.kickoff('mike', roster, [self.agents], 'github'), 0)
-        self.assertEqual(out.getvalue(), '\n\nReach Alpha at alpha-live.\n')
+            self.assertEqual(team.kickoff('beta', roster, [self.agents], 'github'), 0)
+        self.assertEqual(out.getvalue(), '\n\nReach Alfa at alfa-live.\n')
         if os.name == 'nt':
             self.assertTrue(run.call_args.kwargs['input'].startswith('\ufeff'.encode('utf-16-le')))
             with patch.object(team, 'newest_sessions', return_value=found), \
                     patch.object(team.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)), \
                     redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(team.kickoff('mike', roster, [self.agents], 'github'), 0)
+                self.assertEqual(team.kickoff('beta', roster, [self.agents], 'github'), 0)
             self.assertIn('clipboard is unavailable', out.getvalue())
         with patch.object(team, 'newest_sessions', return_value=found), \
                 patch.object(team.app_bridge, 'send_message',
                              return_value=subprocess.CompletedProcess([], 0)) as send, \
                 redirect_stdout(io.StringIO()):
-            self.assertEqual(team.kickoff('mike', roster, [self.agents], 'github', send='chat-9'), 0)
-        self.assertEqual(send.call_args.args[1:], ('chat-9', '\n\nReach Alpha at alpha-live.'))
-        with patch.object(team, 'newest_sessions', return_value={'alpha': None}), \
-                self.assertRaisesRegex(ValueError, 'No app session for alpha'):
-            team.kickoff('mike', roster, [self.agents], 'github')
+            self.assertEqual(team.kickoff('beta', roster, [self.agents], 'github', send='chat-9'), 0)
+        self.assertEqual(send.call_args.args[1:], ('chat-9', '\n\nReach Alfa at alfa-live.'))
+        with patch.object(team, 'newest_sessions', return_value={'alfa': None}), \
+                self.assertRaisesRegex(ValueError, 'No app session for alfa'):
+            team.kickoff('beta', roster, [self.agents], 'github')
 
     def test_set_session_pins_a_confirmed_chat_in_the_roster_file(self):
         path = self.acks / 'dev_config.json'
-        path.write_text(json.dumps({'ai': {'team': {'mike': dict(MIKE)}}}), encoding='utf-8')
+        path.write_text(json.dumps({'ai': {'team': {'beta': dict(BETA)}}}), encoding='utf-8')
         with patch.object(team.app_bridge, 'session_status', side_effect=ValueError('no such chat')), \
                 self.assertRaisesRegex(ValueError, 'no such chat'):
-            team.set_session(path, 'mike', 'c1', 'github')
+            team.set_session(path, 'beta', 'c1', 'github')
         self.assertNotIn('session', path.read_text(encoding='utf-8'))
         with patch.object(team.app_bridge, 'session_status', return_value={}), redirect_stdout(io.StringIO()):
-            team.set_session(path, 'mike', 'c1', 'github')
-        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['mike'],
-                         {**MIKE, 'location': 'cloud', 'session': 'c1'})
+            team.set_session(path, 'beta', 'c1', 'github')
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['beta'],
+                         {**BETA, 'location': 'cloud', 'session': 'c1'})
         with self.assertRaisesRegex(ValueError, 'installed roster'):
-            team.set_session(path, 'mike', 'c2', 'github', canonical=str(path))
+            team.set_session(path, 'beta', 'c2', 'github', canonical=str(path))
 
     def test_set_session_refuses_an_archived_chat_and_names_the_one_it_replaces(self):
         path = self.acks / 'dev_config.json'
-        path.write_text(json.dumps({'ai': {'team': {'mike': {**MIKE, 'location': 'cloud', 'session': 'old'}}}}),
+        path.write_text(json.dumps({'ai': {'team': {'beta': {**BETA, 'location': 'cloud', 'session': 'old'}}}}),
                         encoding='utf-8')
         with patch.object(team.app_bridge, 'session_status', return_value={'archived_at': '2026-12-15'}), \
                 self.assertRaisesRegex(ValueError, 'archived'):
-            team.set_session(path, 'mike', 'stale', 'github')
+            team.set_session(path, 'beta', 'stale', 'github')
         with patch.object(team.app_bridge, 'session_status', return_value={}), \
-                patch.object(team.app_bridge, 'routes_naming', return_value=['automation of lima']), \
-                self.assertRaisesRegex(ValueError, 'still send to old: automation of lima'):
-            team.set_session(path, 'mike', 'new', 'github')
-        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['mike']['session'], 'old')
+                patch.object(team.app_bridge, 'routes_naming', return_value=['automation of delta']), \
+                self.assertRaisesRegex(ValueError, 'still send to old: automation of delta'):
+            team.set_session(path, 'beta', 'new', 'github')
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['beta']['session'], 'old')
         with patch.object(team.app_bridge, 'session_status', return_value={}), \
                 patch.object(team.app_bridge, 'routes_naming', return_value=[]), \
                 redirect_stdout(io.StringIO()) as out:
-            team.set_session(path, 'mike', 'new', 'github')
+            team.set_session(path, 'beta', 'new', 'github')
         self.assertIn('it replaces old', out.getvalue())
-        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['mike']['session'], 'new')
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['beta']['session'], 'new')
 
     def test_set_session_with_a_probe_pins_only_after_the_nonce_comes_back(self):
         path = self.acks / 'dev_config.json'
-        path.write_text(json.dumps({'ai': {'team': {'mike': dict(MIKE)}}}), encoding='utf-8')
+        path.write_text(json.dumps({'ai': {'team': {'beta': dict(BETA)}}}), encoding='utf-8')
         root = self.acks / 'sessions'
-        (root / 'lima').mkdir(parents=True)
+        (root / 'delta').mkdir(parents=True)
         sent = []
 
         def send(github, session, text):
             sent.append(text)
             nonce = text.split('"')[1]
-            event = {'type': 'user.message', 'data': {'content': f'{nonce}', 'source': 'agent-cloud'}}
-            (root / 'lima' / 'events.jsonl').write_text(json.dumps(event) + '\n', encoding='utf-8')
+            event = {'type': 'user.message', 'data': {'content': f'{nonce}', 'source': 'agent-lambda'}}
+            (root / 'delta' / 'events.jsonl').write_text(json.dumps(event) + '\n', encoding='utf-8')
             return subprocess.CompletedProcess([], 0)
         idle = {'activity': {'status': 'idle'}}
         self.enterContext(patch.object(team.app_bridge, 'routes_naming', return_value=[]))
         self.enterContext(patch.dict(team.os.environ, {'COPILOT_AGENT_SESSION_ID': 'me'}))
-        for reply, status, error in (('me', idle, 'yours only reads it'), ('lima', {'activity': {'status': 'busy'}},
+        for reply, status, error in (('me', idle, 'yours only reads it'), ('delta', {'activity': {'status': 'busy'}},
                                                                             'is busy')):
             with patch.object(team.app_bridge, 'session_status', return_value=status), \
                     self.assertRaisesRegex(ValueError, error):
-                team.set_session(path, 'mike', 'c1', 'github', reply=reply)
+                team.set_session(path, 'beta', 'c1', 'github', reply=reply)
         with patch.object(team.app_bridge, 'session_status', return_value=idle), \
                 patch.object(team, 'session_root', return_value=root), \
                 patch.object(team.app_bridge, 'send_message', side_effect=send), redirect_stdout(io.StringIO()):
-            team.set_session(path, 'mike', 'c1', 'github', reply='lima')
+            team.set_session(path, 'beta', 'c1', 'github', reply='delta')
         self.assertIn('send exactly', sent[0])
-        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['mike']['session'], 'c1')
-        (root / 'lima' / 'events.jsonl').unlink()
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['beta']['session'], 'c1')
+        (root / 'delta' / 'events.jsonl').unlink()
         with patch.object(team.app_bridge, 'session_status', return_value=idle), \
                 patch.object(team, 'session_root', return_value=root), \
                 patch.object(team, 'PROBE_WAIT', timedelta(0)), \
                 patch.object(team.app_bridge, 'send_message', return_value=subprocess.CompletedProcess([], 0)), \
                 self.assertRaisesRegex(ValueError, 'did not answer'):
-            team.set_session(path, 'mike', 'c2', 'github', reply='lima')
-        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['mike']['session'], 'c1')
+            team.set_session(path, 'beta', 'c2', 'github', reply='delta')
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['beta']['session'], 'c1')
 
     def test_drift_shows_until_her_ack_matches_the_current_agent_file(self):
         def drift(lines):
             return [line.strip() for line in lines if 'agent file' in line]
         # setUp acknowledged every member's current file: no drift.
         self.assertEqual(drift(self.check()[1]), [])
-        agent = self.agents / 'alpha.agent.md'
+        agent = self.agents / 'alfa.agent.md'
         agent.write_text(agent.read_text(encoding='utf-8') + 'A new rule.\n', encoding='utf-8')
         self.assertEqual(len(drift(self.check()[1])), 1)
         self.assertIn('changed since her ack', drift(self.check()[1])[0])
         with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(team.main(ROSTER, ['ack', 'alpha'], '/work', [self.agents]), 0)
-        self.assertIn('alpha acknowledged alpha.agent.md', out.getvalue())
+            self.assertEqual(team.main(ROSTER, ['ack', 'alfa'], '/work', [self.agents]), 0)
+        self.assertIn('alfa acknowledged alfa.agent.md', out.getvalue())
         self.assertEqual(drift(self.check()[1]), [])
         # A missing or unreadable ack is never taken as acknowledged.
         for text in (None, 'not json', '{"content": "x", "at": 5}'):
             with self.subTest(text=text):
-                record = self.acks / 'alpha.json'
+                record = self.acks / 'alfa.json'
                 record.unlink(missing_ok=True)
                 if text:
                     record.write_text(text, encoding='utf-8')
                 self.assertIn('not acknowledged', drift(self.check()[1])[0])
         with self.assertRaisesRegex(ValueError, 'Unknown team member zed'):
             team.main(ROSTER, ['ack', 'zed'], '/work', [self.agents])
-        with self.assertRaisesRegex(ValueError, 'Team member alpha has no agent file alpha.agent.md'):
-            team.ack('alpha', [self.agents / 'missing'])
+        with self.assertRaisesRegex(ValueError, 'Team member alfa has no agent file alfa.agent.md'):
+            team.ack('alfa', [self.agents / 'missing'])
 
     def test_presence_refuses_a_malformed_greeting_before_touching_any_session(self):
         with patch.object(team.app_bridge, 'github_command') as github, \
                 self.assertRaisesRegex(ValueError, 'ai.teamGreeting must be'):
-            team.main(ROSTER, ['presence', 'alpha', '--via', 'mike', '--switch'], '/work', [self.agents],
+            team.main(ROSTER, ['presence', 'alfa', '--via', 'beta', '--switch'], '/work', [self.agents],
                       greeting={'message': ' '})
         github.assert_not_called()
 
     def test_team_tables_must_match_the_agent_files_and_roster(self):
         registry, card = self.acks / 'team.md', self.acks / 'card.md'
         registry.write_text('Intro\n\n| Id | Name | Title |\n| --- | --- | --- |\n'
-                            '| `alpha` | Alpha (she/her) | Infra |\n| `mike` | Mike | Researcher |\n\n'
+                            '| `alfa` | Alfa (she/her) | Infra |\n| `beta` | Beta | Researcher |\n\n'
                             '| Task | Command |\n| --- | --- |\n| Name | Title |\n', encoding='utf-8')
         card.write_text('| Name | Title | Session |\n|---|---|---|\n| Alpha | Infra Engineer | Infra (A) |\n',
                         encoding='utf-8')
@@ -274,7 +274,7 @@ class TestTeamCheck(unittest.TestCase):
         self.assertEqual([line.strip() for line in out.getvalue().splitlines() if '.md:' in line], [
             "team.md: title 'Infra' (want 'Infra Engineer')",
             'card.md: no row for her'])
-        card.write_text('| Name | Title | Session |\n|---|---|---|\n| Alpha | Infra Engineer | Infra (A) |\n',
+        card.write_text('| Name | Title | Session |\n|---|---|---|\n| Alfa | Infra Engineer | Infra (A) |\n',
                         encoding='utf-8')
         with redirect_stdout(io.StringIO()) as out:
             team.main(ROSTER, ['check'], '/work', [self.agents], None, str, [str(card)])
@@ -286,77 +286,77 @@ class TestTeamCheck(unittest.TestCase):
 
     def test_a_session_started_under_an_old_agent_name_drifts_until_recreated(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        events = root / 'alpha-new' / 'events.jsonl'
+        events = root / 'alfa-new' / 'events.jsonl'
         events.parent.mkdir()
         events.write_text('{"type": "subagent.selected", "data": {"agentName": "Infra Engineer - Old"}}\nnot json\n'
-                          '{"type": "subagent.selected", "data": {"agentName": "Infra Engineer - Alex2"}}\n',
+                          '{"type": "subagent.selected", "data": {"agentName": "Infra Engineer - Alfa2"}}\n',
                           encoding='utf-8')
         with patch.object(team, 'session_root', return_value=root):
             lines = self.check()[1]
-            self.assertIn("  agent name 'Infra Engineer - Alex2' (want 'Infra Engineer - Alpha'; recreate her session)",
+            self.assertIn("  agent name 'Infra Engineer - Alfa2' (want 'Infra Engineer - Alfa'; recreate her session)",
                           lines)
-            events.write_text('{"type": "subagent.selected", "data": {"agentName": "Infra Engineer - Alpha"}}\n',
+            events.write_text('{"type": "subagent.selected", "data": {"agentName": "Infra Engineer - Alfa"}}\n',
                               encoding='utf-8')
             self.assertFalse(any('agent name' in line for line in self.check()[1]))
 
     def test_auto_approve_and_active_schedules_are_required_and_any_session_name_is_fine(self):
-        mike = {'agent': 'mike', 'model': 'm', 'reasoning_effort': 'e', 'context_tier': 'default', 'auto_approve': 0,
+        beta = {'agent': 'beta', 'model': 'm', 'reasoning_effort': 'e', 'context_tier': 'default', 'auto_approve': 0,
                'remote_control_enabled': 1, 'is_running': 1, 'schedules': ['every 5m paused']}
-        with patch.object(team.app_bridge, 'list_sessions', return_value=[{'id': 'mike-1', 'name': 'Mike'}]), \
-                patch.object(team.app_bridge, 'settings', return_value={'mike-1': mike}), \
-                patch.dict(self.STATUS, {'mike-1': 'busy'}):
-            lines = self.check(roster={'mike': {**MIKE, 'scheduled': True}})[1]
+        with patch.object(team.app_bridge, 'list_sessions', return_value=[{'id': 'beta-1', 'name': 'Beta'}]), \
+                patch.object(team.app_bridge, 'settings', return_value={'beta-1': beta}), \
+                patch.dict(self.STATUS, {'beta-1': 'busy'}):
+            lines = self.check(roster={'beta': {**BETA, 'scheduled': True}})[1]
         self.assertEqual(lines[1:], ['  auto-approve off (want on)', '  no active schedule (want one)'])
-        with patch.object(team.app_bridge, 'list_sessions', return_value=[{'id': 'mike-1', 'name': 'Mike'}]), \
-                patch.object(team.app_bridge, 'settings', return_value={'mike-1': {**mike, 'mode': 'autopilot'}}), \
-                patch.dict(self.STATUS, {'mike-1': 'busy'}):
-            lines = self.check(roster={'mike': {**MIKE, 'mode': 'interactive'}})[1]
+        with patch.object(team.app_bridge, 'list_sessions', return_value=[{'id': 'beta-1', 'name': 'Beta'}]), \
+                patch.object(team.app_bridge, 'settings', return_value={'beta-1': {**beta, 'mode': 'autopilot'}}), \
+                patch.dict(self.STATUS, {'beta-1': 'busy'}):
+            lines = self.check(roster={'beta': {**BETA, 'mode': 'interactive'}})[1]
         self.assertIn('  mode autopilot (want interactive)', lines)
 
     def test_reports_drift_missing_members_and_extra_sessions(self):
         self.assertEqual(self.check(), (1, [
-            'alpha  drift  alpha-new  busy  gpt  high  long_context  auto-approve on  remote off  schedule every 5m  '
+            'alfa  drift  alfa-new  busy  gpt  high  long_context  auto-approve on  remote off  schedule every 5m  '
             'Infra Engineer',
             '  model gpt (want claude-opus-5.5)',
             '  remote control off (want on)',
-            'mike  missing',  # a session named for her is not hers unless it runs her agent
+            'beta  missing',  # a session named for her is not hers unless it runs her agent
             'extra  chat-1  idle  User chat',
-            'extra  mike-named  idle  Researcher - Mike',
-            'stale  alpha-child  idle  Alpha',
-            'stale  alpha-old  idle  Alpha',
-            'stale  alpha-run  waiting  Infra Engineer - Alpha']))
+            'extra  beta-named  idle  Researcher - Beta',
+            'stale  alfa-child  idle  Alfa',
+            'stale  alfa-old  idle  Alfa',
+            'stale  alfa-run  waiting  Infra Engineer - Alfa']))
         self.archive.assert_not_called()
 
     def test_archive_stale_archives_only_members_idle_uncreated_extra_sessions(self):
         lines = self.check('--archive-stale')[1]
-        self.assertIn('archived  alpha-old  idle  Alpha', lines)
-        self.assertIn('stale  alpha-child  idle  Alpha', lines)
-        self.assertIn('stale  alpha-run  waiting  Infra Engineer - Alpha', lines)
-        self.archive.assert_called_once_with('github', 'alpha-old')
+        self.assertIn('archived  alfa-old  idle  Alfa', lines)
+        self.assertIn('stale  alfa-child  idle  Alfa', lines)
+        self.assertIn('stale  alfa-run  waiting  Infra Engineer - Alfa', lines)
+        self.archive.assert_called_once_with('github', 'alfa-old')
 
     def test_a_session_with_an_active_automation_is_kept_and_preferred(self):
-        scheduled = {**self.SETTINGS['alpha-old'], 'schedules': ['every 5m']}
-        with patch.dict(self.SETTINGS, {'alpha-old': scheduled}):
+        scheduled = {**self.SETTINGS['alfa-old'], 'schedules': ['every 5m']}
+        with patch.dict(self.SETTINGS, {'alfa-old': scheduled}):
             lines = self.check('--archive-stale')[1]
-        self.assertIn('stale  alpha-old  idle  Alpha', lines)
+        self.assertIn('stale  alfa-old  idle  Alfa', lines)
         self.archive.assert_not_called()
         # Unknown automations or activity never allow an archive.
-        settings = {key: value for key, value in self.SETTINGS.items() if key != 'alpha-old'}
+        settings = {key: value for key, value in self.SETTINGS.items() if key != 'alfa-old'}
         with patch.object(team.app_bridge, 'settings', return_value=settings):
             self.check('--archive-stale')
-        with patch.dict(self.STATUS, {'alpha-old': 'unknown'}):
+        with patch.dict(self.STATUS, {'alfa-old': 'unknown'}):
             self.check('--archive-stale')
         self.archive.assert_not_called()
         # With no busy or waiting session, the one whose automation is active is hers, not the newest.
-        unscheduled = {**self.SETTINGS['alpha-new'], 'schedules': []}
-        with patch.dict(self.SETTINGS, {'alpha-old': scheduled, 'alpha-new': unscheduled}), \
-                patch.dict(self.STATUS, {'alpha-new': 'idle', 'alpha-run': 'idle'}):
-            self.assertTrue(self.check()[1][0].startswith('alpha  ok  alpha-old  idle'))
+        unscheduled = {**self.SETTINGS['alfa-new'], 'schedules': []}
+        with patch.dict(self.SETTINGS, {'alfa-old': scheduled, 'alfa-new': unscheduled}), \
+                patch.dict(self.STATUS, {'alfa-new': 'idle', 'alfa-run': 'idle'}):
+            self.assertTrue(self.check()[1][0].startswith('alfa  ok  alfa-old  idle'))
 
 
 class TestTeamStats(unittest.TestCase):
-    TEAM = {'alpha': {'agent': 'Infra Engineer - Alpha', 'name': 'Alpha'},
-            'mike': {'agent': 'ES Researcher - Mike', 'name': 'Mike'}}
+    TEAM = {'alfa': {'agent': 'Infra Engineer - Alfa', 'name': 'Alfa'},
+            'beta': {'agent': 'ES Researcher - Beta', 'name': 'Beta'}}
     NOW = datetime(2026, 12, 14, 11, 0, tzinfo=timezone.utc)
 
     def setUp(self):
@@ -384,36 +384,36 @@ class TestTeamStats(unittest.TestCase):
         return {line.split()[0]: ' '.join(line.split()) for line in out.getvalue().splitlines()}
 
     def test_busy_is_the_union_of_turns_across_a_members_sessions(self):
-        self.session('a1', 'Infra Engineer - Alpha', (0, 10), (30, 40))
-        self.session('a2', 'Infra Engineer - Alpha', (5, 15))
-        self.session('s1', 'Researcher - Mike', (20, 25), open_at=50)  # retitled agent, turn still open
+        self.session('a1', 'Infra Engineer - Alfa', (0, 10), (30, 40))
+        self.session('a2', 'Infra Engineer - Alfa', (5, 15))
+        self.session('s1', 'Researcher - Beta', (20, 25), open_at=50)  # retitled agent, turn still open
         self.session('x1', 'Someone Else', (0, 60))
         lines = self.lines()
-        # The window starts at the team's first turn (10:00): Alpha is busy 10:00-10:15 and 10:30-10:40.
+        # The window starts at the team's first turn (10:00): Alfa is busy 10:00-10:15 and 10:30-10:40.
         self.assertEqual(lines['Team'], 'Team stats 12-14 '
                          f"{(self.NOW - timedelta(hours=1)).astimezone():%H:%M}-{self.NOW.astimezone():%H:%M}"
                          ' (1h00m), from Copilot session turn events')
-        self.assertEqual(lines['alpha'], 'alpha busy 25m idle 35m 42% longest idle 20m idle >10m 2 idle now 20m')
-        # Mike's open turn ends at the file's last write (10:55): idle 20m before, 25m between, 5m now.
-        self.assertEqual(lines['mike'], 'mike busy 10m idle 50m 17% longest idle 25m idle >10m 2 idle now 5m')
+        self.assertEqual(lines['alfa'], 'alfa busy 25m idle 35m 42% longest idle 20m idle >10m 2 idle now 20m')
+        # Beta's open turn ends at the file's last write (10:55): idle 20m before, 25m between, 5m now.
+        self.assertEqual(lines['beta'], 'beta busy 10m idle 50m 17% longest idle 25m idle >10m 2 idle now 5m')
         self.assertEqual(lines['team'], 'team busy 35m idle 1h25m 29%')
 
     def test_owners_show_who_has_a_job_and_who_is_idle_without_one(self):
-        self.session('a1', 'Infra Engineer - Alpha', (0, 10))
-        self.session('s1', 'ES Researcher - Mike', (0, 10))
-        lines = self.lines({'mike': ['some-job']})
-        self.assertTrue(lines['alpha'].endswith('idle now 50m job no'))
-        self.assertTrue(lines['mike'].endswith('job yes'))
+        self.session('a1', 'Infra Engineer - Alfa', (0, 10))
+        self.session('s1', 'ES Researcher - Beta', (0, 10))
+        lines = self.lines({'beta': ['some-job']})
+        self.assertTrue(lines['alfa'].endswith('idle now 50m job no'))
+        self.assertTrue(lines['beta'].endswith('job yes'))
         self.assertEqual(lines['idle'], 'idle in turn history with no job in flight '
-                         '(confirm live with ai team check): alpha')
+                         '(confirm live with ai team check): alfa')
         # A scheduled member, woken by her automation, or an on-call one, waiting for someone, is never flagged.
         for flag in ('scheduled', 'onCall'):
-            exempt = {**self.TEAM, 'alpha': {**self.TEAM['alpha'], flag: True}}
-            self.assertNotIn('idle', self.lines({'mike': ['some-job']}, exempt))
+            exempt = {**self.TEAM, 'alfa': {**self.TEAM['alfa'], flag: True}}
+            self.assertNotIn('idle', self.lines({'beta': ['some-job']}, exempt))
         # With a work list unread, a member without a known job may own one there: unknown, not flagged.
-        lines = self.lines({'mike': ['some-job']}, unread=['ledger.txt'])
-        self.assertTrue(lines['alpha'].endswith('idle now 50m job ?'))
-        self.assertTrue(lines['mike'].endswith('job yes'))
+        lines = self.lines({'beta': ['some-job']}, unread=['ledger.txt'])
+        self.assertTrue(lines['alfa'].endswith('idle now 50m job ?'))
+        self.assertTrue(lines['beta'].endswith('job yes'))
         self.assertEqual(lines['job'], 'job ? : could not read ledger.txt')
         self.assertNotIn('idle', lines)
 

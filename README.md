@@ -228,7 +228,7 @@ ai app log <name|id> [--last N]     # recent messages, such as a reply
 
 A team member's agent ID or first name from the `ai.team` roster reaches the
 session running her agent, never one found by its name, since session names
-are User's labels: `ai app send alpha` reaches the session running `alpha` and
+are User's labels: `ai app send alfa` reaches the session running `alfa` and
 fails, naming a session ID as the fix, when none or several do. Other names
 match a session's name or a chat's title, ignoring case; without an exact
 match, a "Title - Name" label also matches its Name. An unknown or ambiguous
@@ -261,10 +261,18 @@ and context tier:
 ```jsonc
 "ai": {
   "team": {
-    "alpha": {"contextTier": "long_context", "kickoff": "Hi Alpha, ..."}
+    "alfa": {"contextTier": "long_context", "kickoff": "Hi Alfa, ..."}
   }
 }
 ```
+
+Roster IDs stay out of public text. `dev pr create` (including its source branch
+and the commit subject it uses as a default title), `dev pr desc`, and `dev pr comments --post`
+or `--reply` refuse text that names a roster member, and `dev test` fails when
+dev_cli's tracked files, its branch name, or unpublished commit messages do.
+Names match case-insensitively as whole names, including in identifiers such as
+`alfa_id`. Optional `ai.publicNameExempt` lists roster IDs that are ordinary
+words, such as `["cloud"]`, and skips them.
 
 ```shell
 ai team specs [--json]             # each member's spec; JSON adds her "id", "title", and "sessionName"
@@ -293,10 +301,10 @@ explicitly there: the app does not apply an agent's `reasoning-effort`.
 spec, one line per member, for scheduled checks:
 
 ```text
-mike  drift  2f3ebf89  busy  <model>  xhigh  long_context  auto-approve on  remote off  schedule -  Research - Mike
+beta  drift  2f3ebf89  busy  <model>  xhigh  long_context  auto-approve on  remote off  schedule -  Research - Beta
   remote control off (want on)                         # each drift, under its member
-zulu  missing
-stale  <id>  idle  Zulu                                 # her older, extra session
+gamma  missing
+stale  <id>  idle  Gamma                               # her older, extra session
 extra  <id>  idle  Scratch chat                        # not a roster member's
 ```
 
@@ -351,7 +359,7 @@ run gets none of a dev shell's environment, so install records the shell's
 its output goes to `scheduled.log` in the same folder. `uninstall` removes it
 and `status` shows it.
 
-`ai team presence lima --via cloud` reports whether User is present: his
+`ai team presence delta --via lambda` reports whether User is present: his
 newest message in her session and the `--via` sessions is a `user.message`
 with no `source` (teammates' messages carry `agent-...`, automation wakes
 `system`, and the watchdog's wakes are skipped). Older than `--idle` minutes
@@ -961,8 +969,9 @@ register, authorization stays with the caller.
 
 Install pylint with `python -m pip install pylint`, then run `dev test`.
 This discovers all `test_*.py` suites, runs each test class in its own process
-(up to eight at a time), and lints the production Python modules, including
-Windows Terminal integration. Failed classes print their full output, and the
+(up to eight at a time), lints the production Python modules, including
+Windows Terminal integration, and checks dev_cli's public text for roster names
+(see Team roster). Failed classes print their full output, and the
 final summary counts passed, failed, and skipped cases. Use `dev test --serial`
 for single-process unittest discovery when debugging. On Windows, `dev test --wsl`
 also runs the unit suite in WSL on a temporary copy of the working tree (tracked

@@ -34,51 +34,51 @@ class TestRepair(unittest.TestCase):
 
     def repair(self, primaries, minutes=0):
         with redirect_stdout(io.StringIO()):
-            return team_watchdog.repair('github', primaries, 'lima', NOW + timedelta(minutes=minutes))
+            return team_watchdog.repair('github', primaries, 'delta', NOW + timedelta(minutes=minutes))
 
     def test_an_offline_session_is_resumed_at_most_once_per_half_hour_and_unknown_is_left_alone(self):
-        primaries = {'zulu': row('z1', 'offline'), 'romeo': row('r1', 'unknown'), 'alpha': row('a1', 'busy')}
+        primaries = {'gamma': row('z1', 'offline'), 'theta': row('r1', 'unknown'), 'alfa': row('a1', 'busy')}
         for minutes in (0, 10, 31):
             self.assertEqual(self.repair(primaries, minutes), 1)
         self.assertEqual([call.args[1] for call in self.resume.call_args_list], ['z1', 'z1'])
         self.send.assert_not_called()
 
     def test_an_interrupted_idle_member_is_woken_twice_then_escalated_once(self):
-        primaries = {'zulu': row('z1', 'idle', True), 'lima': row('l1', 'busy')}
+        primaries = {'gamma': row('z1', 'idle', True), 'delta': row('l1', 'busy')}
         for minutes in (0, 10, 31, 62, 93, 124):
             self.repair(primaries, minutes)
         sent = [call.args[1:] for call in self.send.call_args_list]
         self.assertEqual([session for session, _ in sent], ['z1', 'z1', 'l1'])
         self.assertEqual(sent[0][1], team_watchdog.WAKE)
-        self.assertIn('zulu is still interrupted and idle after 2 wakes (session z1)', sent[2][1])
+        self.assertIn('gamma is still interrupted and idle after 2 wakes (session z1)', sent[2][1])
         # Recovery clears her state, and so does a new session for her: either starts the wakes over.
-        self.repair({**primaries, 'zulu': row('z1', 'busy')}, 130)
+        self.repair({**primaries, 'gamma': row('z1', 'busy')}, 130)
         self.repair(primaries, 131)
-        self.repair({**primaries, 'zulu': row('z2', 'idle', True)}, 132)
+        self.repair({**primaries, 'gamma': row('z2', 'idle', True)}, 132)
         self.assertEqual([call.args[1] for call in self.send.call_args_list[3:]], ['z1', 'z2'])
 
     def test_a_user_stop_an_unknown_reason_and_a_busy_or_uninterrupted_member_are_left_alone(self):
-        self.assertEqual(self.repair({'zulu': row('z1', 'busy', True), 'romeo': row('r1', 'idle'),
-                                      'echo': row('e1', 'idle', True, 'user_stop'),
-                                      'papa': row('p1', 'idle', True, None)}), 0)
+        self.assertEqual(self.repair({'gamma': row('z1', 'busy', True), 'theta': row('r1', 'idle'),
+                                      'zeta': row('e1', 'idle', True, 'user_stop'),
+                                      'eta': row('p1', 'idle', True, None)}), 0)
         self.send.assert_not_called()
         self.resume.assert_not_called()
 
     def test_without_an_escalation_target_the_failure_is_logged_once(self):
-        primaries = {'zulu': row('z1', 'idle', True)}
+        primaries = {'gamma': row('z1', 'idle', True)}
         for minutes in (0, 31, 62, 93):
             self.repair(primaries, minutes)
         log = (self.folder / 'repairs.log').read_text(encoding='utf-8')
         self.assertEqual(log.count('\tescalate\t'), 1)
-        self.assertIn('\tzoe\tescalate\tz1\tlenora failed', log)
+        self.assertIn('\tgamma\tescalate\tz1\tdelta failed', log)
         self.assertEqual(self.send.call_count, 2)
 
     def test_check_lists_the_last_day_of_repairs_and_skips_malformed_lines(self):
-        self.repair({'zulu': row('z1', 'offline')})
+        self.repair({'gamma': row('z1', 'offline')})
         with (self.folder / 'repairs.log').open('a', encoding='utf-8') as stream:
-            stream.write('not a line\n2026-12-12T00:00:00+00:00\trin\twake\tr1\tok\n')
+            stream.write('not a line\n2026-12-12T00:00:00+00:00\ttheta\twake\tt1\tok\n')
         self.assertEqual(team_watchdog.recent(NOW + timedelta(minutes=5)),
-                         ['repaired  2026-12-14T22:00:00+00:00  zulu  resume  z1  ok'])
+                         ['repaired  2026-12-14T22:00:00+00:00  gamma  resume  z1  ok'])
 
     def test_the_app_starts_detached_minimized_and_without_focus(self):
         with patch.object(team_watchdog.subprocess, 'Popen') as popen, redirect_stdout(io.StringIO()):
@@ -172,7 +172,7 @@ class TestPresence(unittest.TestCase):
     def presence(self, minutes, action=None):
         self.now = NOW + timedelta(minutes=minutes)
         with redirect_stdout(io.StringIO()) as out:
-            status = team_watchdog.presence('github', 'lima', {'id': 'l1', 'mode': self.mode}, ['c1'], self.root,
+            status = team_watchdog.presence('github', 'delta', {'id': 'l1', 'mode': self.mode}, ['c1'], self.root,
                                             NOW + timedelta(minutes=minutes), timedelta(minutes=30), action)
         if self.set_mode.call_args:
             self.mode = self.set_mode.call_args.args[2]
@@ -182,8 +182,8 @@ class TestPresence(unittest.TestCase):
         self.write('l1', [(0, None, 'hi'), (20, 'agent-abc', 'teammate'), (25, 'system', 'wake'),
                           (26, None, 'Watchdog: resume')])
         self.write('c1', [(5, None, 'relay this')])
-        self.assertIn('User last wrote 29m ago: present; lima is interactive', self.presence(34)[1])
-        self.assertIn('User last wrote 31m ago: away; lima is interactive', self.presence(36)[1])
+        self.assertIn('User last wrote 29m ago: present; delta is interactive', self.presence(34)[1])
+        self.assertIn('User last wrote 31m ago: away; delta is interactive', self.presence(36)[1])
         self.set_mode.assert_not_called()
 
     def test_switch_goes_autopilot_when_idle_and_back_only_on_a_newer_message(self):
@@ -198,7 +198,7 @@ class TestPresence(unittest.TestCase):
         back = unittest.mock.Mock()
         self.now = NOW + timedelta(minutes=46)
         with redirect_stdout(io.StringIO()):
-            team_watchdog.presence('github', 'lima', {'id': 'l1', 'mode': self.mode}, ['c1'], self.root,
+            team_watchdog.presence('github', 'delta', {'id': 'l1', 'mode': self.mode}, ['c1'], self.root,
                                    NOW + timedelta(minutes=46), timedelta(minutes=30), 'switch', back)
         self.assertEqual(self.set_mode.call_args.args[1:], ('l1', 'interactive'))
         back.assert_called_once()
@@ -213,7 +213,7 @@ class TestPresence(unittest.TestCase):
         self.presence(9, 'switch')
         self.assertEqual(self.mode, 'interactive')
         log = (self.folder / 'state' / 'repairs.log').read_text(encoding='utf-8')
-        self.assertEqual(log.count('\tlenora\tmode '), 2)
+        self.assertEqual(log.count('\tdelta\tmode '), 2)
 
     def test_a_message_after_the_switch_that_is_already_idle_old_is_not_a_return(self):
         self.write('l1', [(0, None, 'hi')])
@@ -274,11 +274,11 @@ class TestScheduledTask(unittest.TestCase):
 
     def test_install_registers_a_windowless_task_every_ten_minutes_and_at_logon(self):
         with patch.dict(team_watchdog.os.environ, {'DEV': 'D:\\work\\', 'DEVCONFIG': 'box'}):
-            self.assertEqual(self.watchdog('install', 'D:\\work', 'lima'), 0)
+            self.assertEqual(self.watchdog('install', 'D:\\work', 'delta'), 0)
         self.assertEqual(self.calls[0][:3], ['schtasks', '/Create', '/TN'])
         for part in ('<LogonTrigger>', '<Interval>PT10M</Interval>', '<MultipleInstancesPolicy>IgnoreNew',
                      'team_watchdog.py&quot; --env &quot;DEV=D:\\work&quot; --env &quot;DEVCONFIG=box&quot; '
-                     'ai team check --repair --escalate lima', '<WorkingDirectory>D:\\work</WorkingDirectory>'):
+                     'ai team check --repair --escalate delta', '<WorkingDirectory>D:\\work</WorkingDirectory>'):
             self.assertIn(part, self.xml)
 
     def test_install_refuses_without_the_dev_shell_context(self):

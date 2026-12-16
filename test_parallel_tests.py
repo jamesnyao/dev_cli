@@ -193,6 +193,16 @@ class Chosen(unittest.TestCase):
 
 
 class TestDevTestCommand(unittest.TestCase):
+    def setUp(self):
+        self.names = self.enterContext(patch('dev._check_public_names', return_value=0))
+
+    def test_teammate_names_fail_an_otherwise_clean_run(self):
+        self.names.return_value = 1
+        with patch('parallel_tests.run', return_value=0), \
+             patch('dev.subprocess.run', return_value=subprocess.CompletedProcess([], 0)):
+            self.assertEqual(dev.cmd_test(argparse.Namespace(serial=False, wsl=False)), 1)
+        self.names.assert_called_once_with(dev.SCRIPT_DIR)
+
     def test_parallel_failure_still_runs_pylint(self):
         with patch('parallel_tests.run', return_value=1) as run, \
              patch('dev.subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as lint:

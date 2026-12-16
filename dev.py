@@ -2491,7 +2491,43 @@ def cmd_test(args):
          'work_check.py', 'work_board.py', 'work_join.py',
          'pipelines.py', 'builds.py'],
         cwd=str(SCRIPT_DIR))
-    return test_status or lint.returncode
+    names_status = _check_public_names(SCRIPT_DIR)
+    return test_status or lint.returncode or names_status
+
+
+def _public_name_findings(root, names):
+    """`path:line: name` for each roster name in tracked files, the branch name, or unpublished commit messages."""
+    def git(*command):
+        result = subprocess.run(['git', '-C', str(root), *command], capture_output=True, text=True,
+                                encoding='utf-8', errors='replace', check=False)
+        return result.stdout if result.returncode == 0 else None
+
+    findings = []
+    for relative in (git('ls-files', '-z') or '').split('\0'):
+        try:
+            lines = (root / relative).read_text(encoding='utf-8').splitlines() if relative else []
+        except (OSError, UnicodeDecodeError):
+            continue
+        findings += [f'{relative}:{number}: {", ".join(found)}' for number, line in enumerate(lines, 1)
+                     if (found := _named_teammates(line, names))]
+    for label, text in (('branch', git('rev-parse', '--abbrev-ref', 'HEAD')),
+                        ('unpublished commit messages', git('log', '--format=%B', '@{upstream}..HEAD')
+                         or git('log', '--format=%B', 'origin/main..HEAD'))):
+        if found := _named_teammates(text, names):
+            findings.append(f'{label}: {", ".join(found)}')
+    return findings
+
+
+def _check_public_names(root):
+    """Fail when dev_cli's public files, branch or unpublished messages name a teammate from the private roster."""
+    names = _teammate_names()
+    if not names:
+        return 0
+    print(f"\n{Colors.BLUE}Checking public text for teammate names...{Colors.NC}", flush=True)
+    findings = _public_name_findings(Path(root), names)
+    for finding in findings:
+        emit_error(f'Teammate name in public text: {finding}')
+    return 1 if findings else 0
 
 
 def cmd_diff(args):
@@ -3732,7 +3768,7 @@ def _parse_bool_arg(value):
 
 def _create_stacked_pr(args, ctx, description):
     """Create and verify an ADO PR with an explicit native base PR."""
-    org, project, repo, branch, pr_id, _, git = ctx
+    org, project, repo, branch, pr_id, _, _ = ctx
     base_id = args.base_pr
     if base_id <= 0:
         emit_error("--base-pr must be a positive PR ID")
@@ -3756,8 +3792,6 @@ def _create_stacked_pr(args, ctx, description):
         return 0
 
     title = args.title
-    if not title:
-        _, title = git('log', '-1', '--format=%s')
     source = branch if branch.startswith('refs/heads/') else f'refs/heads/{branch}'
     is_draft = getattr(args, 'draft', True)
     body = {
@@ -3836,6 +3870,10 @@ def cmd_pr_create(args):
         return 1
     org, project, repo, branch, pr_id, az_cmd, git = ctx
     description = _with_ado_pr_mentions(description, org, project)
+    if not args.title:
+        _, args.title = git('log', '-1', '--format=%s')
+    if _refuse_teammate_names(args.title, description, branch):
+        return 1
 
     if getattr(args, 'base_pr', None) is not None:
         return _create_stacked_pr(args, ctx, description)
@@ -3851,8 +3889,6 @@ def cmd_pr_create(args):
     target = default_branch.replace('origin/', '', 1)
 
     title = args.title
-    if not title:
-        _, title = git('log', '-1', '--format=%s')
 
     is_draft = getattr(args, 'draft', True)
     cmd = [
@@ -3908,6 +3944,8 @@ def cmd_pr_desc(args):
         return _print_pr_description(org, project, repo, pr_id)
 
     description = _with_ado_pr_mentions(description, org, project)
+    if _refuse_teammate_names(description):
+        return 1
     az_cmd = shutil.which('az') or 'az'
     with _description_as_file_arg(description) as desc_arg:
         result = subprocess.run([
@@ -4062,6 +4100,28 @@ def cmd_pr_diff(args):
     return subprocess.run(diff_cmd).returncode
 
 
+def _teammate_names():
+    """Private roster names (the `ai.team` keys) that never appear in public text, minus `ai.publicNameExempt`."""
+    ai_config = load_config().get('ai') or {}
+    exempt = {name.casefold() for name in ai_config.get('publicNameExempt') or []}
+    return sorted(name.casefold() for name in ai_config.get('team') or {} if name.casefold() not in exempt)
+
+
+def _named_teammates(text, names):
+    """Roster names in text as whole names: not inside another word, though `<name>_id` and `'\\t<name>'` count."""
+    return sorted(name for name in names if re.search(
+        rf'(?:(?<![a-z])|(?<=\\[nrt])){re.escape(name)}(?![a-z])', text or '', re.IGNORECASE))
+
+
+def _refuse_teammate_names(*texts):
+    """Report and return True when public text names a teammate from the private roster."""
+    found = _named_teammates('\n'.join(text or '' for text in texts), _teammate_names())
+    if found:
+        emit_error(f"Not sent: the text names teammates ({', '.join(found)}); "
+                   "write 'the author', 'review' or 'I' instead")
+    return bool(found)
+
+
 def _post_pr_comment(org, project, repo, pr_id, args, message):
     """Post a PR comment (reply or new thread), optionally resolving the thread.
 
@@ -4080,6 +4140,8 @@ def _post_pr_comment(org, project, repo, pr_id, args, message):
         return 1
     if resolve and not reply_to and not message:
         emit_error("--resolve requires a message or --reply <threadId>")
+        return 1
+    if _refuse_teammate_names(message):
         return 1
 
     if message:

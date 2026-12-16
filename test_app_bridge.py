@@ -15,7 +15,7 @@ import app_bridge
 
 SESSIONS = [
     {'type': 'chat', 'id': 'chat-1', 'title': 'Anna'},
-    {'type': 'session', 'id': 'session-1', 'name': 'Mike'},
+    {'type': 'session', 'id': 'session-1', 'name': 'Beta'},
     {'type': 'session', 'id': 'session-2', 'name': 'Twin'},
     {'type': 'session', 'id': 'session-3', 'name': 'twin'},
 ]
@@ -38,49 +38,49 @@ class TestAppBridge(unittest.TestCase):
         return self.run.call_args.args[0]
 
     def test_send_resolves_chat_titles_and_session_names_case_insensitively(self):
-        for target, session in (('anna', 'chat-1'), ('MIKE', 'session-1'), ('session-2', 'session-2')):
+        for target, session in (('anna', 'chat-1'), ('BETA', 'session-1'), ('session-2', 'session-2')):
             with self.subTest(target=target):
                 self.assertEqual(app_bridge.main(['send', target, 'hello', 'there'], self.dev), 0)
                 self.assertEqual(self.last_command(), ['github', 'session', 'send', session, 'hello there'])
         self.assertIn('Sent to', self.dev.emit_ok.call_args.args[0])
 
     def test_titled_labels_match_their_name_after_an_exact_match(self):
-        rows = [{'id': 'p-mike', 'name': 'Researcher - Mike'}, {'id': 'p-alpha', 'name': 'Infra Engineer - Alpha'},
-                {'id': 'c-alpha', 'title': 'Alpha'}]
+        rows = [{'id': 'p-beta', 'name': 'Researcher - Beta'}, {'id': 'p-alfa', 'name': 'Infra Engineer - Alfa'},
+                {'id': 'c-alfa', 'title': 'Alfa'}]
         with patch.object(app_bridge, 'list_sessions', return_value=rows):
-            for target, session in (('mike', 'p-mike'), ('researcher - mike', 'p-mike'), ('ALPHA', 'c-alpha')):
+            for target, session in (('beta', 'p-beta'), ('researcher - beta', 'p-beta'), ('ALFA', 'c-alfa')):
                 with self.subTest(target=target):
                     self.assertEqual(app_bridge.resolve('github', target), session)
-        twins = [{'id': 'a', 'name': 'Researcher - Mike'}, {'id': 'b', 'title': 'Reviewer - Mike'}]
+        twins = [{'id': 'a', 'name': 'Researcher - Beta'}, {'id': 'b', 'title': 'Reviewer - Beta'}]
         with patch.object(app_bridge, 'list_sessions', return_value=twins):
             with self.assertRaisesRegex(ValueError, 'Several app sessions are named'):
-                app_bridge.resolve('github', 'mike')
+                app_bridge.resolve('github', 'beta')
 
     def test_team_members_resolve_to_the_session_running_their_agent_never_by_name(self):
-        rows = [{'id': 'c-alpha', 'title': 'Alpha'}, {'id': 'p-alpha', 'name': 'Infrastructure - Alpha'},
-                {'id': 'p-mike', 'name': 'Renamed'}, {'id': 'p-zed', 'name': 'Zed'}]
-        members = {'alpha': 'alpha', 'mike': 'mike', 'zed': 'zed'}
-        stored = {'p-alpha': {'agent': 'alpha'}, 'p-mike': {'agent': 'mike'}}
+        rows = [{'id': 'c-alfa', 'title': 'Alfa'}, {'id': 'p-alfa', 'name': 'Infrastructure - Alfa'},
+                {'id': 'p-beta', 'name': 'Renamed'}, {'id': 'p-zed', 'name': 'Zed'}]
+        members = {'alfa': 'alfa', 'beta': 'beta', 'zed': 'zed'}
+        stored = {'p-alfa': {'agent': 'alfa'}, 'p-beta': {'agent': 'beta'}}
         with patch.object(app_bridge, 'list_sessions', return_value=rows), \
                 patch.object(app_bridge, 'settings', return_value=stored):
-            for target, session in (('Alpha', 'p-alpha'), ('mike', 'p-mike'), ('p-zed', 'p-zed')):
+            for target, session in (('Alfa', 'p-alfa'), ('beta', 'p-beta'), ('p-zed', 'p-zed')):
                 with self.subTest(target=target):
                     self.assertEqual(app_bridge.resolve('github', target, members), session)
             with self.assertRaisesRegex(ValueError, "No app session runs agent 'zed'. Use a session ID"):
                 app_bridge.resolve('github', 'zed', members)
             # Without the roster, a name still finds a chat.
-            self.assertEqual(app_bridge.resolve('github', 'alpha'), 'c-alpha')
+            self.assertEqual(app_bridge.resolve('github', 'alfa'), 'c-alfa')
         with patch.object(app_bridge, 'list_sessions', return_value=rows), \
-                patch.object(app_bridge, 'settings', return_value={**stored, 'c-alpha': {'agent': 'alpha'}}):
-            with self.assertRaisesRegex(ValueError, "Several app sessions run agent 'alpha': c-alpha, p-alpha"):
-                app_bridge.resolve('github', 'alpha', members)
+                patch.object(app_bridge, 'settings', return_value={**stored, 'c-alfa': {'agent': 'alfa'}}):
+            with self.assertRaisesRegex(ValueError, "Several app sessions run agent 'alfa': c-alfa, p-alfa"):
+                app_bridge.resolve('github', 'alfa', members)
 
     def test_send_and_log_pass_their_options_through(self):
         app_bridge.main(['send', 'Anna', '--mode', 'plan', 'hi'], self.dev)
         self.assertEqual(self.last_command(), ['github', 'session', 'send', '--mode', 'plan', 'chat-1', 'hi'])
-        app_bridge.main(['log', 'Mike', '--last', '5'], self.dev)
+        app_bridge.main(['log', 'Beta', '--last', '5'], self.dev)
         self.assertEqual(self.last_command(), ['github', 'session', 'log', '--last', '5', 'session-1'])
-        app_bridge.main(['log', 'Mike'], self.dev)
+        app_bridge.main(['log', 'Beta'], self.dev)
         self.assertEqual(self.last_command(), ['github', 'session', 'log', 'session-1'])
 
     def test_send_and_log_relay_the_app_output(self):
@@ -129,12 +129,12 @@ class TestAppBridge(unittest.TestCase):
                 ' remote_control_enabled, interruption_reason, execution_location, is_running);'
                 'CREATE TABLE session_automations (session_id, interval, every_minutes, schedule_hour,'
                 ' schedule_minute, schedule_day, cron_expression, paused_at, updated_at);'
-                "INSERT INTO sessions VALUES ('s1', 'mike', 'm', 'high', 'default', 'interactive', 1, 1, NULL, NULL, 0),"
+                "INSERT INTO sessions VALUES ('s1', 'beta', 'm', 'high', 'default', 'interactive', 1, 1, NULL, NULL, 0),"
                 " ('s2', 'x', 'm', 'low', 'default', 'autopilot', 0, 0, NULL, NULL, 1);"
                 "INSERT INTO session_automations VALUES ('s1', 'minutes', 5, 9, 0, 1, NULL, NULL, '1'),"
                 " ('s1', 'weekly', NULL, 9, 30, 1, NULL, 'now', '2');")
         self.assertEqual(app_bridge.settings(['s1', 'gone'], database), {'s1': {
-            'agent': 'mike', 'model': 'm', 'reasoning_effort': 'high', 'context_tier': 'default', 'mode': 'interactive',
+            'agent': 'beta', 'model': 'm', 'reasoning_effort': 'high', 'context_tier': 'default', 'mode': 'interactive',
             'auto_approve': 1,
             'remote_control_enabled': 1, 'interruption_reason': None, 'execution_location': None,
             'schedules': ['every 5m', 'weekly mon 09:30 paused']}})
@@ -149,9 +149,9 @@ class TestAppBridge(unittest.TestCase):
             connection.executescript(
                 'CREATE TABLE session_automations (session_id, prompt);'
                 'CREATE TABLE workflows (name, prompt, enabled);'
-                "INSERT INTO session_automations VALUES ('lima', 'message Cloud at chat-old'), ('victor', 'tick');"
+                "INSERT INTO session_automations VALUES ('delta', 'message Lambda at chat-old'), ('epsilon', 'tick');"
                 "INSERT INTO workflows VALUES ('nightly', 'ping chat-old', 1), ('retired', 'ping chat-old', 0);")
-        self.assertEqual(app_bridge.routes_naming('chat-old', database), ['automation of lima', 'workflow nightly'])
+        self.assertEqual(app_bridge.routes_naming('chat-old', database), ['automation of delta', 'workflow nightly'])
         self.assertEqual(app_bridge.routes_naming('chat-new', database), [])
 
 

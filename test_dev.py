@@ -2298,6 +2298,85 @@ class TestCmdPrDesc(unittest.TestCase):
         self.assertEqual(sent, ['Base: !41'])
 
 
+class TestTeammateNameGuard(unittest.TestCase):
+    """Public text never names a member of the private `ai.team` roster."""
+
+    def setUp(self):
+        self.enterContext(patch('dev.load_config', return_value={'ai': {
+            'team': {'Avery': {}, 'blake': {}, 'harbor': {}}, 'publicNameExempt': ['Harbor']}}))
+        self.stderr = self.enterContext(patch('sys.stderr', new_callable=StringIO))
+        self.run = self.enterContext(patch('subprocess.run', return_value=Mock(returncode=0)))
+
+    def test_roster_names_are_casefolded_whole_words_minus_exemptions(self):
+        self.assertEqual(dev._teammate_names(), ['avery', 'blake'])
+        self.assertEqual(dev._named_teammates('Thanks AVERY; blakely and harbor', ['avery', 'blake']), ['avery'])
+        self.assertEqual(dev._named_teammates(r"session = blake_id; log('\tavery\twake')", ['avery', 'blake']),
+                         ['avery', 'blake'])
+
+    @patch('dev._resolve_pr_context', return_value=('contoso', 'Platform', 'repo', 'main', 42, 'az', None))
+    def test_description_naming_a_teammate_is_not_sent(self, _ctx):
+        self.assertEqual(dev.cmd_pr_desc(argparse.Namespace(
+            description=['Reviewed by Blake'], repo=None, branch=None, id=None)), 1)
+        self.run.assert_not_called()
+        self.assertIn('blake', self.stderr.getvalue())
+
+    def test_pr_create_checks_the_commit_subject_it_would_use_as_the_title(self):
+        git = Mock(return_value=(0, 'Fix the cache for Avery'))
+        with patch('dev._resolve_pr_context', return_value=(
+                'contoso', 'Platform', 'repo', 'feature', None, 'az', git)):
+            self.assertEqual(dev.cmd_pr_create(argparse.Namespace(
+                title=None, description_file=None, repo=None, branch=None, id=None, draft=True)), 1)
+        self.run.assert_not_called()
+
+    def test_pr_create_checks_the_source_branch_shown_on_the_pr(self):
+        git = Mock(return_value=(0, 'Fix the cache'))
+        with patch('dev._resolve_pr_context', return_value=(
+                'contoso', 'Platform', 'repo', 'user/dev/blake-fix', None, 'az', git)):
+            self.assertEqual(dev.cmd_pr_create(argparse.Namespace(
+                title=None, description_file=None, repo=None, branch=None, id=None, draft=True)), 1)
+        self.run.assert_not_called()
+
+    def test_comment_naming_a_teammate_is_not_posted(self):
+        with patch('dev._ado_post_json') as post:
+            self.assertEqual(dev._post_pr_comment(
+                'contoso', 'Platform', 'repo', 42, argparse.Namespace(), 'Over to avery'), 1)
+        post.assert_not_called()
+
+
+class TestPublicNameScan(unittest.TestCase):
+    """`dev test` fails when tracked files, the branch or unpublished commit messages name a teammate."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+        def git(*command):
+            subprocess.run(['git', '-C', str(self.root), *command], check=True, capture_output=True)
+
+        git('init', '-q', '-b', 'main')
+        git('config', 'user.email', 'dev@example.com')
+        git('config', 'user.name', 'Dev')
+        (self.root / 'clean.md').write_text('Nothing to see\n')
+        git('add', '.')
+        git('commit', '-q', '-m', 'Initial')
+        git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        git('checkout', '-q', '-b', 'avery-fix')
+        (self.root / 'notes.md').write_text('one\nask Blake\n')
+        (self.root / 'untracked.md').write_text('avery\n')
+        git('add', 'notes.md')
+        git('commit', '-q', '-m', 'Thanks Avery')
+
+    def test_reports_tracked_lines_branch_and_unpublished_messages_only(self):
+        self.assertEqual(dev._public_name_findings(self.root, ['avery', 'blake']), [
+            'notes.md:2: blake', 'branch: avery', 'unpublished commit messages: avery'])
+
+    def test_check_fails_on_findings_and_skips_without_a_roster(self):
+        with patch('dev.load_config', return_value={'ai': {'team': {'blake': {}}}}), \
+             patch('sys.stdout', new_callable=StringIO), patch('sys.stderr', new_callable=StringIO):
+            self.assertEqual(dev._check_public_names(self.root), 1)
+        with patch('dev.load_config', return_value={}):
+            self.assertEqual(dev._check_public_names(self.root), 0)
+
+
 class TestCmdMd(unittest.TestCase):
 
     def setUp(self):
@@ -4117,8 +4196,8 @@ class TestCmdPrShow(unittest.TestCase):
           'isDraft': True, 'sourceRefName': 'refs/heads/user/a/fix', 'targetRefName': 'refs/heads/main',
           'lastMergeSourceCommit': {'commitId': 'a' * 40}, 'lastMergeTargetCommit': {'commitId': 'b' * 40},
           'lastMergeCommit': {'commitId': 'c' * 40}, 'mergeStatus': 'succeeded',
-          'createdBy': {'displayName': 'Alpha'}, 'creationDate': '2026-12-14T10:00:00Z',
-          'reviewers': [{'displayName': 'Zulu', 'vote': 10, 'isRequired': True}, {'displayName': 'Mike', 'vote': 0}],
+          'createdBy': {'displayName': 'Alfa'}, 'creationDate': '2026-12-14T10:00:00Z',
+          'reviewers': [{'displayName': 'Gamma', 'vote': 10, 'isRequired': True}, {'displayName': 'Beta', 'vote': 0}],
           'workItemRefs': [{'id': '123'}, {'id': '456'}]}
 
     def setUp(self):
@@ -4142,8 +4221,8 @@ class TestCmdPrShow(unittest.TestCase):
         self.assertEqual({key: shown[key] for key in ('draft', 'sourceCommit', 'mergeStatus', 'labels', 'workItems')},
                          {'draft': True, 'sourceCommit': 'a' * 40, 'mergeStatus': 'succeeded', 'labels': ['reviewed', 'working'],
                           'workItems': [123, 456]})
-        self.assertEqual(shown['reviewers'], [{'name': 'Zulu', 'required': True, 'vote': 'approved'},
-                                              {'name': 'Mike', 'required': False, 'vote': 'no vote'}])
+        self.assertEqual(shown['reviewers'], [{'name': 'Gamma', 'required': True, 'vote': 'approved'},
+                                              {'name': 'Beta', 'required': False, 'vote': 'no vote'}])
         self.assertEqual(shown['url'], 'https://dev.azure.com/contoso/Platform/_git/my%20repo/pullrequest/42')
 
     def test_text_names_the_state_and_short_revisions(self):
@@ -4151,7 +4230,7 @@ class TestCmdPrShow(unittest.TestCase):
         lines = self.output.getvalue().splitlines()
         self.assertEqual(lines[0], 'PR 42 [draft] Fix it')
         self.assertEqual(lines[1], '  my repo: refs/heads/user/a/fix @ aaaaaaaa -> refs/heads/main @ bbbbbbbb')
-        self.assertEqual(lines[5], '  reviewers: Zulu (approved, required); Mike (no vote)')
+        self.assertEqual(lines[5], '  reviewers: Gamma (approved, required); Beta (no vote)')
 
     def test_a_failed_or_mismatched_read_prints_nothing_and_fails(self):
         for response in (OSError('timed out'), dev.AdoError('ADO GET failed (404): gone', 404),

@@ -14,7 +14,7 @@ import work_check
 WIP = '# x\n\n## Design and goals\n\n**Problem statement:** p\n\n**Brief description:** d\n\n### Invariants\n\n- i\n'
 WORK = '''# Work In Progress
 
-(1) Ship the thing - id: ship-thing - owner: Echo
+(1) Ship the thing - id: ship-thing - owner: Zeta
   - Milestone reached; waiting on review.
 
 (2) Backlog
@@ -31,7 +31,7 @@ Intro text.
 
 # In Progress
 
-- (P1) Build the tool - id: build-tool - owner: Sierra
+- (P1) Build the tool - id: build-tool - owner: Iota
   - Status line.
 
 # Published, closeout pending
@@ -64,7 +64,7 @@ class TestWorkCheck(unittest.TestCase):
     def write(self, name, text):
         (self.root / name).write_text(text, encoding='utf-8')
 
-    def track(self, entry_id, title='New title', priority='P2', owner='Alpha', state='waiting', impact='unproven',
+    def track(self, entry_id, title='New title', priority='P2', owner='Alfa', state='waiting', impact='unproven',
               waiting_on='User since 2026-12-01 09:00'):
         waiting = f'- Waiting on: {waiting_on}\n' if waiting_on and state == 'waiting' else ''
         header = (f'# {title}\n\n## Work tracking\n\n- Priority: {priority}\n- Owner: {owner}\n'
@@ -76,8 +76,8 @@ class TestWorkCheck(unittest.TestCase):
                                            self.root / 'team' / 'ledger.txt': 'ledger'}), [])
 
     def test_work_txt_rules(self):
-        self.write('work.txt', WORK.replace('(1) Ship the thing - id: ship-thing - owner: Echo',
-                                            '(1) Ship the thing - id: ship-thing - owner: Echo\n\n(1) No id here\n'
+        self.write('work.txt', WORK.replace('(1) Ship the thing - id: ship-thing - owner: Zeta',
+                                            '(1) Ship the thing - id: ship-thing - owner: Zeta\n\n(1) No id here\n'
                                             '(2) Again - id: ship-thing\n(3) Bad - id: Bad_Id\n'
                                             '(3) Gone - id: no-such-wip\nstray text')
                                     .replace('  - Milestone reached', '  - See https://x/pr/1 and 17809441; milestone')
@@ -90,9 +90,9 @@ class TestWorkCheck(unittest.TestCase):
         self.assertTrue(any('indent with spaces, not U+00A0' in line for line in lines))
 
     def test_ledger_rules(self):
-        self.write('team/ledger.txt', LEDGER.replace('- (P1) Build the tool - id: build-tool - owner: Sierra',
+        self.write('team/ledger.txt', LEDGER.replace('- (P1) Build the tool - id: build-tool - owner: Iota',
                                                      '- Build the tool - id: build-tool\n- Not an entry\n'
-                                                     '- Link https://example.com - id: linked - owner: Alpha')
+                                                     '- Link https://example.com - id: linked - owner: Alfa')
                                              .replace('# Published, closeout pending', '# Shipped'))
         (self.root / 'team' / 'wip').mkdir()
         (self.root / 'team' / 'wip' / 'wip-stray.md').write_text('# Old team WIP\n', encoding='utf-8')
@@ -132,9 +132,9 @@ class TestWorkCheck(unittest.TestCase):
                     '| Fetch | Pass | {cell} |\n\n## Tracking\n\n| Run | Pending |\n{handoff}')
         lists = {self.root / 'work.txt': 'work'}
         wip = self.root / 'wip' / 'wip-ship-thing.md'
-        handed = '- Handed to Oscar for her final look.\n'
-        for cell, handoff, expected in (('Pending (Mike)', handed, ['COVERAGE']), ('Not stated', handed, ['COVERAGE']),
-                                        ('Pending (Mike)', '', []), ('Pass (Mike)', handed, []),
+        handed = '- Handed to Kappa for her final look.\n'
+        for cell, handoff, expected in (('Pending (Beta)', handed, ['COVERAGE']), ('Not stated', handed, ['COVERAGE']),
+                                        ('Pending (Beta)', '', []), ('Pass (Beta)', handed, []),
                                         ('**N/A**: untouched', handed, [])):
             with self.subTest(cell=cell, handoff=handoff):
                 wip.write_text(WIP + coverage.format(cell=cell, handoff=handoff), encoding='utf-8')
@@ -176,10 +176,10 @@ class TestWorkCheck(unittest.TestCase):
         lists = {self.root / 'work.txt': 'work', self.root / 'team' / 'ledger.txt': 'ledger',
                  self.root / 'missing.txt': 'work'}
         self.assertEqual(work_check.active_owners(lists),
-                         ({'echo': ['ship-thing'], 'sierra': ['build-tool']}, [self.root / 'missing.txt']))
+                         ({'zeta': ['ship-thing'], 'iota': ['build-tool']}, [self.root / 'missing.txt']))
 
     def test_a_blank_ledger_owner_is_a_malformed_entry_and_owns_nothing(self):
-        self.write('team/ledger.txt', LEDGER.replace('- owner: Sierra', '- owner:  '))
+        self.write('team/ledger.txt', LEDGER.replace('- owner: Iota', '- owner:  '))
         ledger = {self.root / 'team' / 'ledger.txt': 'ledger'}
         self.assertEqual(rules(work_check.check(ledger)), ['ENTRY'])
         self.assertEqual(work_check.active_owners(ledger), ({}, []))
@@ -192,11 +192,11 @@ class TestWorkCheck(unittest.TestCase):
         work = WORK.replace('  - Milestone reached; waiting on review.', '  - active')
         path.write_bytes(prefix + work.replace('\n', '\r\n').encode())
         self.track('ship-thing', title='Ship the renamed thing')
-        self.track('new-item', title='New work', priority='P1', owner='Sierra', state='active', impact='12 fewer retries')
-        expected = work.replace('(1) Ship the thing - id: ship-thing - owner: Echo\n'
+        self.track('new-item', title='New work', priority='P1', owner='Iota', state='active', impact='12 fewer retries')
+        expected = work.replace('(1) Ship the thing - id: ship-thing - owner: Zeta\n'
                                 '  - active',
-                                '(1) New work - id: new-item - owner: Sierra\n  - active\n\n'
-                                '(2) Ship the renamed thing - id: ship-thing - owner: Alpha\n  - waiting')
+                                '(1) New work - id: new-item - owner: Iota\n  - active\n\n'
+                                '(2) Ship the renamed thing - id: ship-thing - owner: Alfa\n  - waiting')
         self.assertIn('VIEW', rules(work_check.check(lists)))
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(work_check.sync(lists), [])
@@ -217,8 +217,8 @@ class TestWorkCheck(unittest.TestCase):
         self.track('ship-thing', title='Ship the renamed thing')
         with redirect_stdout(io.StringIO()):
             findings = work_check.sync({path: 'work'})
-        expected = original.replace('(1) Ship the thing - id: ship-thing - owner: Echo',
-                                    '(2) Ship the renamed thing - id: ship-thing - owner: Alpha')
+        expected = original.replace('(1) Ship the thing - id: ship-thing - owner: Zeta',
+                                    '(2) Ship the renamed thing - id: ship-thing - owner: Alfa')
         self.assertEqual(path.read_text(encoding='utf-8'), expected)
         self.assertEqual(findings, [])
         self.assertEqual(work_check.check({path: 'work'}), [])
@@ -226,22 +226,22 @@ class TestWorkCheck(unittest.TestCase):
     def test_sync_sorts_each_entry_run_without_moving_a_manager_note(self):
         path = self.root / 'work.txt'
         self.write('work.txt', '# Work In Progress\n\n'
-                   '(3) First - id: first - owner: Echo\n  - active\n\n'
-                   '(3) Second - id: second - owner: Echo\n  - active\n\n'
+                   '(3) First - id: first - owner: Zeta\n  - active\n\n'
+                   '(3) Second - id: second - owner: Zeta\n  - active\n\n'
                    'Manager talking points\n  - Keep this note.\n\n'
-                   '(1) Third - id: third - owner: Echo\n  - active\n\n'
+                   '(1) Third - id: third - owner: Zeta\n  - active\n\n'
                    '# Work Done since > Last Connect 11-30\n')
-        self.track('first', title='First', priority='P3', owner='Echo', state='active')
-        self.track('second', title='Second', priority='P2', owner='Echo', state='active')
-        self.track('third', title='Third', priority='P1', owner='Echo', state='active')
+        self.track('first', title='First', priority='P3', owner='Zeta', state='active')
+        self.track('second', title='Second', priority='P2', owner='Zeta', state='active')
+        self.track('third', title='Third', priority='P1', owner='Zeta', state='active')
         with redirect_stdout(io.StringIO()):
             findings = work_check.sync({path: 'work'})
         self.assertEqual(rules(findings), ['RETAINED'])
         self.assertEqual(path.read_text(encoding='utf-8'), '# Work In Progress\n\n'
-                         '(2) Second - id: second - owner: Echo\n  - active\n\n'
-                         '(3) First - id: first - owner: Echo\n  - active\n\n'
+                         '(2) Second - id: second - owner: Zeta\n  - active\n\n'
+                         '(3) First - id: first - owner: Zeta\n  - active\n\n'
                          'Manager talking points\n  - Keep this note.\n\n'
-                         '(1) Third - id: third - owner: Echo\n  - active\n\n'
+                         '(1) Third - id: third - owner: Zeta\n  - active\n\n'
                          '# Work Done since > Last Connect 11-30\n')
 
     def test_sync_keeps_grouped_and_unmatched_legacy_blocks(self):
@@ -249,7 +249,7 @@ class TestWorkCheck(unittest.TestCase):
         work = WORK.replace('  - Milestone reached; waiting on review.',
                             '  - Milestone reached; waiting on review.\n'
                             '  - Still tracked as a child - id: later-idea')
-        work = work.replace('(2) Backlog', '(2) Handwritten item - id: no-wip - owner: Mike\n'
+        work = work.replace('(2) Backlog', '(2) Handwritten item - id: no-wip - owner: Beta\n'
                             '  - Keep this note.\n\n(2) Backlog')
         self.write('work.txt', work)
         self.track('ship-thing')
@@ -257,7 +257,7 @@ class TestWorkCheck(unittest.TestCase):
         self.track('fresh', title='Fresh', priority='P3', state='active')
         with redirect_stdout(io.StringIO()):
             findings = work_check.sync({path: 'work'})
-        expected = work.replace('(2) Backlog', '(3) Fresh - id: fresh - owner: Alpha\n  - active\n\n(2) Backlog')
+        expected = work.replace('(2) Backlog', '(3) Fresh - id: fresh - owner: Alfa\n  - active\n\n(2) Backlog')
         self.assertEqual(path.read_text(encoding='utf-8'), expected)
         self.assertEqual(rules(findings), ['RETAINED', 'RETAINED'])
         self.assertNotIn('Do not duplicate child', path.read_text(encoding='utf-8'))
@@ -274,7 +274,7 @@ class TestWorkCheck(unittest.TestCase):
     def test_waiting_on_is_required_exactly_when_waiting_and_never_in_the_future(self):
         path = self.root / 'work.txt'
         future = (datetime.now() + timedelta(days=1)).strftime('%Y-%m-%d %H:%M')
-        matching = {'title': 'Ship the thing', 'priority': 'P1', 'owner': 'Echo'}
+        matching = {'title': 'Ship the thing', 'priority': 'P1', 'owner': 'Zeta'}
         self.track('ship-thing', state='waiting', **matching)
         self.assertEqual(work_check.check({path: 'work'}), [])
         for label, state, waiting_on, message in (
@@ -296,7 +296,7 @@ class TestWorkCheck(unittest.TestCase):
     def test_ledger_waiting_on_is_checked_when_present_under_in_progress_only(self):
         path = self.root / 'team' / 'ledger.txt'
         future = (datetime.now() + timedelta(days=1)).strftime('%Y-%m-%d %H:%M')
-        self.write('team/ledger.txt', LEDGER.replace('  - Status line.', '  - Waiting on: Sierra since 2026-12-01 09:00'))
+        self.write('team/ledger.txt', LEDGER.replace('  - Status line.', '  - Waiting on: Iota since 2026-12-01 09:00'))
         self.assertEqual(work_check.check({path: 'ledger'}), [])
         ledger = LEDGER.replace('  - Status line.', f'  - Waiting on: staging-lock since {future}\n  - Waiting on: User')
         ledger = ledger.replace('- (P2) Someday - id: someday', '- (P2) Someday - id: someday\n  - Waiting on: User since 2026-12-01 09:00')
@@ -321,7 +321,7 @@ class TestWorkCheck(unittest.TestCase):
 
     def promote(self, entry_id, closed, *, impact='12 fewer retries', area='Build'):
         self.write(f'{entry_id}.md', '# A promoted effort\n\n## Work tracking\n\n'
-                   '- Priority: P1\n- Owner: Echo\n- State: closed\n'
+                   '- Priority: P1\n- Owner: Zeta\n- State: closed\n'
                    f'- Impact: {impact}\n- Area: {area}\n\n## Closeout\n\n'
                    f'- Closed: {closed}\n- Outcome: Reduced retries on the build.\n\n'
                    '## Evidence\n\nThe evidence stays here.\n')
@@ -357,7 +357,7 @@ class TestWorkCheck(unittest.TestCase):
             first = path.read_text(encoding='utf-8')
             self.assertEqual(work_check.sync({path: 'work'}), [])
         self.assertEqual(path.read_text(encoding='utf-8'), first)
-        self.assertNotIn('owner: Echo', first)
+        self.assertNotIn('owner: Zeta', first)
         self.assertNotIn('archived-item', first)
         self.assertIn('Shipped the old thing. Impact: unproven - id: old-thing\n', first)
         self.assertEqual(first.count('id: ship-thing'), 1)
@@ -379,7 +379,7 @@ class TestWorkCheck(unittest.TestCase):
     def test_done_impact_and_live_age_checks_distinguish_unavailable_and_unmerged_prs(self):
         path = self.root / 'work.txt'
         self.write('work.txt', WORK.replace('Impact: unproven', 'Impact: not measured'))
-        self.track('ship-thing', title='Ship the thing', priority='P1', owner='Echo', state='shipped')
+        self.track('ship-thing', title='Ship the thing', priority='P1', owner='Zeta', state='shipped')
         document = self.root / 'wip' / 'wip-ship-thing.md'
         text = document.read_text(encoding='utf-8')
         document.write_text(text + '\n#### Work items and PRs\n\n- [PR 11][pr]\n'
@@ -445,7 +445,7 @@ class TestWorkCheck(unittest.TestCase):
         self.promote('pump-item', today - timedelta(days=3))
         self.promote('outside', since - timedelta(days=1))
         pump = (self.root / 'pump-item.md').read_text(encoding='utf-8')
-        self.write('pump-item.md', pump.replace('- Area: Build\n', '').replace('- Owner: Echo', '- Owner: Casey')
+        self.write('pump-item.md', pump.replace('- Area: Build\n', '').replace('- Owner: Zeta', '- Owner: Casey')
                    .replace('Reduced retries on the build.', 'Reduced Pump retries.')
                    + '\n[PR]: https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/11\n'
                    + '\n'.join(f'[Evidence-{i}]: https://example.test/evidence/{i}' for i in range(2, 6)) + '\n')
@@ -458,7 +458,7 @@ class TestWorkCheck(unittest.TestCase):
         excluded = since - timedelta(days=1)
         self.write(f'work/work_{excluded:%Y_%m_%d}.txt', WORK + 'Unrelated old snapshot\n')
         work_bytes = path.read_bytes()
-        draft = work_check.review({path: 'work'}, since, {'echo': {'area': 'Team'}, 'casey': {'area': 'Pump'}})
+        draft = work_check.review({path: 'work'}, since, {'zeta': {'area': 'Team'}, 'casey': {'area': 'Pump'}})
         text = draft.read_text(encoding='utf-8')
         self.assertEqual(draft, self.root / 'reviews' / f'{since}-to-{today}.md')
         self.assertRegex(text, r'## Build\n\n- \d{4}-\d\d-\d\d Reduced retries on the build\. Impact: 12 fewer retries')
@@ -483,7 +483,7 @@ class TestWorkCheck(unittest.TestCase):
         record = (self.root / 'old-thing.md').read_text(encoding='utf-8')
         self.write('old-thing.md', record.replace('- Area: Build\n', ''))
         config = {'workLists': {str(path): 'work'},
-                  'ai': {'team': {'echo': {'contextTier': 'default', 'kickoff': 'Start', 'area': 'Build'}}}}
+                  'ai': {'team': {'zeta': {'contextTier': 'default', 'kickoff': 'Start', 'area': 'Build'}}}}
         before = path.read_bytes()
         with patch('sys.argv', ['dev', 'work', 'review', '--since', today.isoformat()]), \
                 patch('dev.trust_claude_workspace'), patch('dev.load_config', return_value=config), \
