@@ -23,6 +23,9 @@ REPEAT = timedelta(hours=1)
 STALL = timedelta(hours=1)
 HOURLY = 'hourly'
 JAMES = 'james '  # tick.json key prefix for a James thread already flagged: "james <pr>:<thread>"
+FINAL = 'final '  # tick.json key prefix for a stalled final-look handoff already flagged
+STALL_FINAL = timedelta(minutes=30)
+HANDOFF_TIME = re.compile(r'(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})')
 DURATION = re.compile(r'\b\d+[mh]\b')
 OPEN_ASK = re.compile(r'- \[open\] (\w+): (.+)')
 
@@ -138,14 +141,51 @@ def james_lines(lists, dev):
     return found, failed, unknown
 
 
+def _flag_once(found, saved, now, prefix, held=()):
+    """(the found lines not flagged before, the record entries to keep under `prefix`). A flagged key stays flagged
+    while it is found again, or while it is in `held` (its source could not be read); once it is gone it is
+    forgotten, so it flags again if it comes back."""
+    flagged = {key[len(prefix):]: stamp for key, stamp in saved.items() if key.startswith(prefix)}
+    keep = {key: flagged.get(key, now.isoformat()) for key in found}
+    keep.update({key: stamp for key, stamp in flagged.items() if key in held})
+    new = [line for key, line in found.items() if key not in flagged]
+    return new, {prefix + key: stamp for key, stamp in keep.items()}
+
+
+def final_look_lines(lists, now):
+    """{"<entry>:<handoff line>": line} for each active WIP whose Review coverage section's last "Handed to ... for
+    ... final look" line has no later `Ready for James:` line and is over STALL_FINAL old, or carries no readable
+    time. Text only, so a new handoff after re-review is a new item."""
+    paths = [path for path, kind in lists.items() if kind == 'work']
+    found = {}
+    for entry, header, text in team_downtime.active_wips(paths[0]) if paths else ():
+        if header is None:
+            continue
+        for start, end in work_check._coverage_sections(text):  # pylint: disable=protected-access
+            section = text[start:end]
+            handoffs = list(work_check.HANDED_OFF.finditer(section))
+            if not handoffs:
+                continue
+            last = handoffs[-1]
+            line = section[section.rfind('\n', 0, last.start()) + 1:].split('\n', 1)[0]
+            if team_downtime.READY.search(section, last.start()):
+                continue
+            stamp = HANDOFF_TIME.search(line)
+            when = datetime.strptime(' '.join(stamp.groups()), '%Y-%m-%d %H:%M').astimezone() if stamp else None
+            if when and now - when < STALL_FINAL:
+                continue
+            since = f'since {when:%m-%d %H:%M}' if when else 'time unknown'
+            found[f'{entry}:{line.strip()}'] = (f"final look: {entry} ({header['Owner']}) handed off for the final "
+                                                f'look {since}, no result')
+    return found
+
+
 def _flag_new(found, failed, saved, now):
     """(the James threads not flagged before, the record entries to keep). A flagged thread stays flagged while it is
     open, or while its PR could not be read; once it closes it is forgotten, so it flags again if it reopens."""
-    flagged = {key[len(JAMES):]: stamp for key, stamp in saved.items() if key.startswith(JAMES)}
-    keep = {key: flagged.get(key, now.isoformat()) for key in found}
-    keep.update({key: stamp for key, stamp in flagged.items() if int(key.split(':')[0]) in failed})
-    new = [line for key, line in found.items() if key not in flagged]
-    return new, {JAMES + key: stamp for key, stamp in keep.items()}
+    held = {key[len(JAMES):] for key in saved if key.startswith(JAMES)
+            and int(key[len(JAMES):].split(':')[0]) in failed}
+    return _flag_once(found, saved, now, JAMES, held)
 
 
 def hourly_line(lists, dev, now):
@@ -229,6 +269,7 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None):  
     lines = tick(members, {**options, 'state': expand(options['state'])}, agents, lists,
                  app_bridge.github_command(), now)
     found, unread, unknown = james_lines(lists, dev)
+    finals = final_look_lines(lists, now)
     lines += unknown
     record, path = None, team_watchdog.state_dir() / 'tick.json'
     if args.new:
@@ -238,12 +279,15 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None):  
         new, flagged = _flag_new(found, unread, saved, now)
         lines += new
         record.update(flagged)
+        new, flagged = _flag_once(finals, saved, now, FINAL)
+        lines += new
+        record.update(flagged)
         if last is None or _hour(last) != _hour(now):
             lines.append(hourly_line(lists, dev, now))
             last = now
         record[HOURLY] = last.isoformat()
     else:
-        lines += found.values()
+        lines += [*found.values(), *finals.values()]
     for line in lines:
         print(line)
     failed = record is not None and remember(record, path)

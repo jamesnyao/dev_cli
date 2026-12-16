@@ -192,6 +192,35 @@ class TestJamesLines(unittest.TestCase):
         self.assertEqual(reader.call_count, 3)
 
 
+class TestFinalLookLines(unittest.TestCase):
+    NOW = datetime(2026, 12, 15, 17, 0).astimezone()
+
+    def found(self, *texts):
+        wips = [(f'w{index}', {'Owner': 'Ann'}, text) for index, text in enumerate(texts)]
+        with patch.object(team_tick.team_downtime, 'active_wips', return_value=wips):
+            return team_tick.final_look_lines({Path('work.txt'): 'work'}, self.NOW)
+
+    def test_a_handoff_older_than_30_minutes_with_no_ready_line_is_flagged(self):
+        section = '## Review coverage\n\n| Box | Check |\n| --- | --- |\n| Site | Pass |\n\n'
+        stale = section + 'Handed to Lee for her final look (Bea, 2026-12-15 10:28 PST, head `abc1234`).\n'
+        fresh = section + 'Handed to Lee for her final look (Bea, 2026-12-15 16:45 PST).\n'
+        done = stale + 'Ready for James: 2026-12-15 17:10 PST, head `abc1234`.\n'
+        undated = section + 'Handed to Lee for her final look (Bea, before lunch).\n'
+        found = self.found(stale, fresh, done, undated, '# No coverage\n')
+        self.assertEqual(sorted(line.split(' handed')[0] for line in found.values()),
+                         ['final look: w0 (Ann)', 'final look: w3 (Ann)'])
+        self.assertIn('since 12-15 10:28, no result', found[next(key for key in found if key.startswith('w0:'))])
+        self.assertIn('time unknown', found[next(key for key in found if key.startswith('w3:'))])
+
+    def test_a_stall_flags_once_and_again_only_after_a_new_handoff(self):
+        found = {'w0:Handed A': 'final look: w0 ...'}
+        new, record = team_tick._flag_once(found, {}, self.NOW, team_tick.FINAL)  # pylint: disable=protected-access
+        self.assertEqual(new, ['final look: w0 ...'])
+        self.assertEqual(team_tick._flag_once(found, record, self.NOW, team_tick.FINAL)[0], [])  # pylint: disable=protected-access
+        self.assertEqual(team_tick._flag_once({'w0:Handed B': 'again'}, record, self.NOW,  # pylint: disable=protected-access
+                                              team_tick.FINAL)[0], ['again'])
+
+
 class _Clock(datetime):
     moment = NOW
 
@@ -211,6 +240,7 @@ class TestMain(unittest.TestCase):
         self.enterContext(patch.object(team, 'members', return_value={'delta': {'name': 'Delta'}}))
         self.enterContext(patch.object(team_tick, 'hourly_line', return_value='hourly: downtime worst: a'))
         self.james = self.enterContext(patch.object(team_tick, 'james_lines', return_value=({}, set(), [])))
+        self.enterContext(patch.object(team_tick, 'final_look_lines', return_value={}))
         self.enterContext(patch.object(team_tick, 'datetime', _Clock))
         _Clock.moment = NOW.astimezone().replace(minute=50)
 
