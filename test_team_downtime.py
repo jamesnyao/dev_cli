@@ -69,6 +69,9 @@ class TestWaitsOn(unittest.TestCase):
         self.assertEqual(team_downtime.waits_on(published, [opened('Why here?')], [], 'Gamma'),
                          ('User', 'published, his thread 7 is open'))
         self.assertEqual(self.waits(pr={**published, 'reviewers': [{'id': 'user', 'vote': 0}]}), 'User')
+        deleted = _thread(9)
+        deleted['comments'][0].update(author={'id': 'user'}, content='', isDeleted=True)
+        self.assertEqual(self.waits(pr=published, threads=[deleted]), 'reviewers')
         self.assertEqual(self.waits(pr={**published, 'reviewers': [{'id': 'user', 'vote': 10}]}), 'reviewers')
 
 
@@ -126,6 +129,35 @@ class TestTask(unittest.TestCase):
 
 
 class TestTasks(unittest.TestCase):
+    def test_a_nested_wip_takes_its_ancestors_header_and_a_broken_chain_is_unknown(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
+        (root / 'wip').mkdir()
+        header = '# Top\n\n## Work tracking\n\n- Priority: P1\n- Owner: Ann\n- State: active\n- Impact: unproven\n'
+        for name, text in (('top', header), ('mid', '# Mid\n\nNested under top.\n'),
+                           ('leaf', '# Leaf\n\nNested under mid.\n'), ('lost', '# Lost\n\nNested under gone.\n'),
+                           ('loop', '# Loop\n\nNested under loop.\n'), ('loose', '# Loose\n'),
+                           ('under-loose', '# Under loose\n\nNested under loose.\n')):
+            (root / 'wip' / f'wip-{name}.md').write_text(text, encoding='utf-8')
+        found = {entry: (header and header['Owner'], text) for entry, header, text in
+                 team_downtime.active_wips(root / 'work.txt')}
+        self.assertEqual({entry: owner for entry, (owner, _) in found.items()},
+                         {'leaf': 'Ann', 'loop': None, 'lost': None, 'mid': 'Ann', 'top': 'Ann'})
+        self.assertIn('leads to no WIP', found['lost'][1])
+
+    def test_a_nested_wip_under_a_waiting_parent_waits_on_its_own_prs(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
+        (root / 'wip').mkdir()
+        (root / 'wip' / 'wip-top.md').write_text(
+            '# Top\n\n## Work tracking\n\n- Priority: P1\n- Owner: Ann\n- State: waiting\n'
+            '- Waiting on: User since 2026-12-15 16:29\n- Impact: unproven\n', encoding='utf-8')
+        (root / 'wip' / 'wip-leaf.md').write_text('# Leaf\n\nNested under top.\n\n' + TestTask.SECTION.format(1),
+                                                  encoding='utf-8')
+        running = (PR, [], [], [_policy('Build', 'running', name='Build', build=5)])
+        with patch.object(team_downtime, 'read_pr', return_value=running):
+            rows = {row[2]: row[1:] for row in team_downtime.tasks(root / 'work.txt', None, NOW)}
+        self.assertEqual(rows['top'][0], 'User')
+        self.assertEqual(rows['leaf'][:3], ('policy', 'leaf', 'Ann'))
+
     def test_a_wip_with_a_bad_header_is_a_question_mark_not_skipped(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
         (root / 'wip').mkdir()
