@@ -29,8 +29,9 @@ LEDGER_ENTRY = re.compile(r'^- (.+?) - id: (\S+)(?: - owner: (\S.*))?$')
 TRACKING_HEADING = 'Work tracking'
 TRACKING_FIELDS = ('Priority', 'Owner', 'State', 'Impact')
 TRACKING_STATES = ('active', 'waiting', 'review', 'shipped', 'closed', 'backlog')
-# An effort's origin: fix-squad when the researcher's proactive discovery started it, requested otherwise.
-TRACKING_KINDS = ('fix-squad', 'requested')
+# An effort's origin: fix-squad when the researcher's proactive discovery started it, team-found when another
+# teammate found it, requested otherwise.
+TRACKING_KINDS = ('fix-squad', 'team-found', 'requested')
 WAITING_ON = re.compile(r'^(\S.*?) since (\d{4}-\d{2}-\d{2} \d{2}:\d{2})$')
 LEDGER_WAITING_ON = re.compile(r'^\s+- Waiting on: (.*)$')
 DONE_HEADING = re.compile(r'^# Work Done since[^\r\n]*', re.MULTILINE)

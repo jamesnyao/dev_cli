@@ -341,8 +341,8 @@ def _check_fix_squad(report, work_path, efforts, owners, authored, org, project)
     confirmed, unknown, unclassified = _fix_squad_counts(efforts, owners, authored, org, project)
     for entry_id in sorted(unclassified):
         report.add(efforts[entry_id].document, 0, 'KIND',
-                   f'{entry_id} has an active PR but no Kind (fix-squad or requested); its PRs count as unknown '
-                   'toward the fix-squad cap')
+                   f"{entry_id} has an active PR but no Kind ({', '.join(work_check.TRACKING_KINDS)}); "
+                   'its PRs count as unknown toward the fix-squad cap')
     verdict = fix_squad_verdict(confirmed, unknown)
     if not verdict:
         return

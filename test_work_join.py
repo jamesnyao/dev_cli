@@ -160,13 +160,14 @@ class TestWorkJoin(unittest.TestCase):
     def test_open_fix_squad_prs_are_capped_and_an_unclassified_origin_is_never_a_free_slot(self):
         self.write('live-effort', wip(200, prs=[('repo', 11), ('repo', 12), ('repo', 13)], kind='fix-squad'))
         self.write('stack-layer', wip(prs=[('repo', 14)], owner=None, nested='live-effort'))
-        self.write('old-sprint', wip(210, prs=[('repo', 15)], kind='requested'))
+        self.write('old-sprint', wip(210, prs=[('repo', 15)], kind='team-found'))
         prs = [pr(11, 302), pr(12, 302, draft=True), pr(13, 302), pr(14, 302), pr(15, 210)]
         self.assertEqual(self.rules(self.run_join(Reads(self.items, prs)), 'FIXSQUAD'), [])
         self.write('parked', wip(220, prs=[('repo', 16)]))
         lines = self.run_join(Reads(self.items, [*prs, pr(16, 220)]))
-        self.assertEqual(self.rules(lines, 'KIND'), ['KIND parked has an active PR but no Kind (fix-squad or '
-                                                     'requested); its PRs count as unknown toward the fix-squad cap'])
+        self.assertEqual(self.rules(lines, 'KIND'), ['KIND parked has an active PR but no Kind (fix-squad, '
+                                                     'team-found, requested); its PRs count as unknown toward the '
+                                                     'fix-squad cap'])
         self.assertEqual(self.rules(lines, 'FIXSQUAD'), [
             'FIXSQUAD HOLD: 4 open fix-squad PRs (11, 12, 13, 14) and 1 of unknown origin (16) reach the cap of 5; '
             'no new fix-squad proposal until one lands and the confirmed count is below 5'])
