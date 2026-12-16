@@ -332,19 +332,30 @@ class TestTeamCheck(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         events = root / 'alfa-new' / 'events.jsonl'
         events.parent.mkdir()
-        events.write_text('{"type": "subagent.selected", "data": {"agentName": "Infra Engineer - Old"}}\nnot json\n'
-                          '{"type": "subagent.selected", "data": {"agentName": "Infra Engineer - Alfa2"}}\n',
+        events.write_text('{"__copilotSelectedAgentBuiltin": false, "type": "subagent.selected", "data": {"agentName": "Infra Engineer - Old"}}\nnot json\n'
+                          '{"__copilotSelectedAgentBuiltin": false, "type": "subagent.selected", "data": {"agentName": "Infra Engineer - Alfa2"}}\n',
                           encoding='utf-8')
         with patch.object(team, 'session_root', return_value=root):
             lines = self.check()[1]
             self.assertIn("  agent name 'Infra Engineer - Alfa2' (want 'Infra Engineer - Alfa'; recreate her session)",
                           lines)
-            events.write_text('{"type": "subagent.selected", "data": {"agentName": "Infra Engineer - Alfa"}}\n',
+            events.write_text('{"__copilotSelectedAgentBuiltin": false, "type": "subagent.selected", "data": {"agentName": "Infra Engineer - Alfa"}}\n',
                               encoding='utf-8')
             self.assertFalse(any('agent name' in line for line in self.check()[1]))
             # VS Code logs its agent ID as agentName and the name as agentDisplayName.
-            events.write_text('{"type": "subagent.selected", "data": {"agentName": "vscode-agent-05a4", '
+            events.write_text('{"__copilotSelectedAgentBuiltin": false, "type": "subagent.selected", "data": {"agentName": "vscode-agent-05a4", '
                               '"agentDisplayName": "Infra Engineer - Alfa"}}\n', encoding='utf-8')
+            self.assertFalse(any('agent name' in line for line in self.check()[1]))
+
+    def test_a_built_in_agent_a_task_tool_selects_is_not_her_profile(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
+        events = root / 'alfa-new' / 'events.jsonl'
+        events.parent.mkdir()
+        events.write_text('{"__copilotSelectedAgentBuiltin": false, "type": "subagent.selected", '
+                          '"data": {"agentName": "Infra Engineer - Alfa"}}\n'
+                          '{"type": "subagent.selected", "data": {"agentName": "explore", '
+                          '"agentDisplayName": "Explore Agent"}}\n', encoding='utf-8')
+        with patch.object(team, 'session_root', return_value=root):
             self.assertFalse(any('agent name' in line for line in self.check()[1]))
 
     def test_auto_approve_and_active_schedules_are_required_and_any_session_name_is_fine(self):
@@ -422,7 +433,7 @@ class TestTeamCost(unittest.TestCase):
                 ('b1', 'ES Researcher - Beta', [usage(5, 'sol', 1, 12e9), usage(4, 'sol')])):
             path = root / name / 'events.jsonl'
             path.parent.mkdir()
-            events = [{'type': 'subagent.selected', 'data': {'agentName': agent}}, *records]
+            events = [{'__copilotSelectedAgentBuiltin': False, 'type': 'subagent.selected', 'data': {'agentName': agent}}, *records]
             path.write_text('\n'.join(json.dumps(event) for event in events) + '\n', encoding='utf-8')
         with redirect_stdout(io.StringIO()) as out:
             team.cost(self.TEAM, root, self.NOW - timedelta(hours=2), self.NOW)
@@ -442,7 +453,7 @@ class TestTeamStats(unittest.TestCase):
 
     def session(self, name, agent, *turns, open_at=None):
         """Write a session's events: (start, end) minutes past 10:00 per turn, plus a turn left open."""
-        events = [{'type': 'subagent.selected', 'data': {'agentName': agent}}]
+        events = [{'__copilotSelectedAgentBuiltin': False, 'type': 'subagent.selected', 'data': {'agentName': agent}}]
         stamp = lambda minute: (self.NOW - timedelta(minutes=60 - minute)).isoformat().replace('+00:00', 'Z')
         for start, end in turns:
             events += [{'type': 'assistant.turn_start', 'timestamp': stamp(start)},
