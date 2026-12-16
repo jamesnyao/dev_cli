@@ -827,12 +827,21 @@ def _review_item(root, entry_id, line, since, areas):
     return area, summary
 
 
+def _areas(roster):
+    """Each member's review area by roster ID and by first name; a record names its owner by first name, which wins
+    over a roster ID it collides with (a member renamed in place keeps her ID)."""
+    areas = {member.casefold(): spec['area'].strip() for member, spec in roster.items() if 'area' in spec}
+    areas.update({spec['name'].casefold(): spec['area'].strip() for spec in roster.values()
+                  if 'area' in spec and spec.get('name')})
+    return areas
+
+
 def review(lists, since, roster):
     """Write one review draft without overwriting an existing draft or changing tracking inputs."""
     paths = [Path(path) for path, kind in lists.items() if kind == 'work']
     if len(paths) != 1:
         raise ValueError('Review needs exactly one configured work list')
-    areas = {member.casefold(): spec['area'].strip() for member, spec in roster.items() if 'area' in spec}
+    areas = _areas(roster)
     groups = {}
     for entry_id, line in _review_rows(paths[0], since):
         item = _review_item(paths[0].parent, entry_id, line, since, areas)

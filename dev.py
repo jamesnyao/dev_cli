@@ -4972,7 +4972,12 @@ def main():
         try:
             config = load_config()
             def roster():
-                return team.roster((config.get('ai') or {}).get('team', {}))
+                options = (config.get('ai') or {}).get('team', {})
+                profile = ai.profiles_root() / ai.DEFAULT_PROFILE
+                agents = [Path.home() / '.copilot' / 'agents', profile / '.github' / 'agents']
+                names = {member: alias for alias, member in team.aliases(options, agents).items() if alias != member}
+                return {member: {**spec, **({'name': names[member]} if member in names else {})}
+                        for member, spec in team.roster(options).items()}
 
             board = config.get('workBoard')
             board_check = join = None
