@@ -148,6 +148,9 @@ def _link_skills(dev):
     profile = profiles_root() / DEFAULT_PROFILE / 'skills'
     if profile.is_dir():
         _link_directory(personal, profile.resolve(), 'profile skills', dev)
+    extensions = profiles_root() / DEFAULT_PROFILE / 'extensions'
+    if extensions.is_dir():
+        _link_directory(Path.home() / '.copilot' / 'extensions', extensions.resolve(), 'profile extensions', dev)
     for source in sorted(target.iterdir()) if not (_is_link(personal) and _same_path(personal, profile)) else []:
         shadow = personal / source.name
         if (source / 'SKILL.md').is_file() and (shadow.exists() or _is_link(shadow)):

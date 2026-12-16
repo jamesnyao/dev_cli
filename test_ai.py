@@ -326,6 +326,16 @@ class TestAI(unittest.TestCase):
         self.assertTrue(any('Profile skills are linked' in call.args[0] for call in self.dev.emit_ok.call_args_list))
         self.dev.emit_warn.assert_not_called()
 
+    def test_default_profile_extensions_are_linked_as_user_extensions(self):
+        self.bundles('dev-cli')
+        extensions = self.home / 'dev_ai' / 'default' / 'extensions'
+        (extensions / 'guard').mkdir(parents=True)
+        self.assertEqual(self.setup_existing(), 0)
+        link = self.home / '.copilot' / 'extensions'
+        self.assertTrue(ai._is_link(link) and ai._same_path(link, extensions))
+        self.assertEqual(self.setup_existing(), 0)
+        self.assertTrue(any('Profile extensions are linked' in call.args[0] for call in self.dev.emit_ok.call_args_list))
+
     def test_link_failure_returns_error(self):
         with patch.object(ai, '_create_directory_link', side_effect=OSError('read-only fixture')):
             self.assertEqual(self.setup_existing(), 1)
