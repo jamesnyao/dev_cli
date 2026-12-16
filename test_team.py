@@ -394,6 +394,13 @@ class TestTeamCheck(unittest.TestCase):
         self.assertIn('stale  alfa-run  waiting  Infra Engineer - Alfa', lines)
         self.archive.assert_called_once_with('github', 'alfa-old')
 
+    def test_unreadable_app_settings_leave_the_check_running_with_a_note(self):
+        with patch.object(team.app_bridge, 'settings', side_effect=ValueError('Could not copy data.db: [Errno 13]')):
+            status, lines = self.check('--archive-stale')
+        self.assertIn('note: app settings unknown: Could not copy data.db: [Errno 13]', lines)
+        self.assertTrue(any(line.startswith('alfa  ') for line in lines))
+        self.archive.assert_not_called()
+
     def test_a_session_with_an_active_automation_is_kept_and_preferred(self):
         scheduled = {**self.SETTINGS['alfa-old'], 'schedules': ['every 5m']}
         with patch.dict(self.SETTINGS, {'alfa-old': scheduled}):

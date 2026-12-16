@@ -464,7 +464,12 @@ def survey(team, rows, github, agents=(), rows_by_file=None):
     """What `check` reports, as data: `note` (a problem with the app's settings, or None), each member's `row` (her
     live session with its stored settings and status, or None), `activity`, and `drift` lines, and the `extras`
     (other members' stale duplicates, marked `stale`, and sessions no member owns)."""
-    stored = app_bridge.settings([row['id'] for row in rows])
+    try:
+        stored = app_bridge.settings([row['id'] for row in rows])
+        note = 'app settings unavailable; data.db was not found' if rows and not stored else None
+    except ValueError as error:
+        # Unread settings drop out of drift and never allow an archive; the rest of the check still runs.
+        stored, note = {}, f'app settings unknown: {error}'
     for row in rows:
         row.update(stored.get(row['id'], {}), status=app_bridge.session_status(github, row['id']))
     owned = {member: [] for member in team}
@@ -485,7 +490,6 @@ def survey(team, rows, github, agents=(), rows_by_file=None):
                  + _table_drift(member, spec, rows_by_file or {}))
         found[member] = {'row': row, 'activity': _activity(row), 'drift': drift}
         extras += [{**entry, 'stale': member} for entry in mine[:-1]]
-    note = 'app settings unavailable; data.db was not found' if rows and not stored else None
     return {'note': note, 'members': found, 'extras': extras}
 
 

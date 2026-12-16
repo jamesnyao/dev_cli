@@ -142,6 +142,23 @@ class TestAppBridge(unittest.TestCase):
         database.with_name('torn.db').write_bytes(b'not a database')
         with self.assertRaisesRegex(ValueError, 'Could not read app settings'):
             app_bridge.settings(['s1'], database.with_name('torn.db'))
+        with patch.object(app_bridge.shutil, 'copyfile', side_effect=PermissionError(13, 'Permission denied')), \
+                self.assertRaisesRegex(ValueError, 'Could not copy data.db to read app settings'):
+            app_bridge.settings(['s1'], database)
+
+    def test_settings_read_rows_still_only_in_the_wal(self):
+        database = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'data.db'
+        with closing(sqlite3.connect(database)) as writer:
+            writer.executescript(
+                'PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;'
+                'CREATE TABLE sessions (id, agent, model, reasoning_effort, context_tier, mode, auto_approve,'
+                ' remote_control_enabled, interruption_reason, execution_location);'
+                'CREATE TABLE session_automations (session_id, interval, every_minutes, schedule_hour,'
+                ' schedule_minute, schedule_day, cron_expression, paused_at, updated_at);'
+                "INSERT INTO sessions VALUES ('s1', 'beta', 'm', 'high', 'default', 'interactive', 1, 0, NULL, NULL);")
+            writer.commit()
+            self.assertTrue(database.with_name('data.db-wal').stat().st_size)
+            self.assertEqual(app_bridge.settings(['s1'], database)['s1']['agent'], 'beta')
 
     def test_routes_naming_finds_automation_and_enabled_workflow_prompts(self):
         database = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'data.db'
