@@ -510,9 +510,8 @@ def _project_work(report, path, text, headers, *, syncing=False, milestones=None
                 report.add(path, number, 'VIEW', f'{entry_id} is backlog in its WIP header; run dev work sync')
             body = block.partition('\n')[2]
             # Its milestones come along, indented under the Backlog row so later syncs keep them with it.
-            milestones = ''.join(f'  {line}' for line in body.splitlines(keepends=True) if line.strip())
-            moved.append(_render_backlog_row(entry_id, header, newline,
-                                             milestones if _preserve_work_body(body) else ''))
+            kept = ''.join(f'  {line}' for line in body.splitlines(keepends=True) if line.strip())
+            moved.append(_render_backlog_row(entry_id, header, newline, kept if _preserve_work_body(body) else ''))
             generated = True
         elif (header and priority and header['State'] != 'closed'
                 and counts[entry_id] == 1 and len(ENTRY_ID.findall(block)) == 1):

@@ -345,6 +345,21 @@ Shipped the old thing. Impact: unproven - id: old-thing
             '  - waiting on User since 2026-12-01 09:00\n\n(3) Fresh - id: fresh - owner: Zeta\n  - in review\n'))
         self.assertEqual(work_check.check(lists, generated=True), [])
 
+    def test_generated_view_moves_a_row_to_backlog_and_still_renders_the_rows_after_it(self):
+        path = self.root / 'work.txt'
+        self.write('work.txt', WORK.replace('(2) Backlog', '(2) Next thing - id: next-thing - owner: Zeta\n'
+                                            '  - active\n\n(2) Backlog'))
+        self.track('ship-thing', title='Ship the thing', priority='P1', owner='Zeta', state='backlog')
+        self.track('next-thing', title='Next thing', priority='P2', owner='Zeta', state='review')
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(work_check.sync({path: 'work'}, generated=True), [])
+        self.assertEqual(path.read_text(encoding='utf-8'), WORK.replace(
+            '(1) Ship the thing - id: ship-thing - owner: Zeta\n  - Milestone reached; waiting on review.\n\n', '')
+            .replace('(2) Backlog', '(2) Next thing - id: next-thing - owner: Zeta\n  - in review\n\n(2) Backlog')
+            .replace('  - Untracked idea with no id\n', '  - Untracked idea with no id\n  - Ship the thing - id: '
+                     'ship-thing\n    - Milestone reached; waiting on review.\n'))
+        self.assertEqual(work_check.check({path: 'work'}, generated=True), [])
+
     def test_generated_view_refuses_unsuitable_milestones_and_an_unstable_projection(self):
         path = self.root / 'work.txt'
         self.track('ship-thing', title='Ship the thing', priority='P1', owner='Zeta')
