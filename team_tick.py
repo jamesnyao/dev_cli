@@ -173,7 +173,7 @@ def final_look_lines(lists, now, dev=None):
                 continue
             last = handoffs[-1]
             line = section[section.rfind('\n', 0, last.start()) + 1:].split('\n', 1)[0]
-            if team_downtime.READY.search(section, last.start()):
+            if team_downtime.READY.search(section, last.start()) or _ready_at(line, section, text):
                 continue
             stamp = HANDOFF_TIME.search(line)
             when = datetime.strptime(' '.join(stamp.groups()), '%Y-%m-%d %H:%M').astimezone() if stamp else None
@@ -188,6 +188,17 @@ def final_look_lines(lists, now, dev=None):
                 found[key] = (f"final look: {entry} ({header['Owner']}) handed off for the final look {since}, no "
                               f"result{f' (checks unknown: {detail})' if kind == 'unknown' else ''}")
     return found
+
+
+def _ready_at(handoff, section, text):
+    """Whether a Ready line in this section, or outside every coverage section, names the head the handoff line
+    pins, wherever it sits: a look can be recorded before the handoff line is written."""
+    pinned = team_downtime.HEAD.search(handoff)
+    if not pinned:
+        return False
+    outside = team_downtime._outside_coverage(text)  # pylint: disable=protected-access
+    readies = team_downtime.READY.findall(section) + team_downtime.READY.findall(outside)
+    return any(sha.startswith(pinned.group(1)) or pinned.group(1).startswith(sha) for sha in readies)
 
 
 def _held(text, section, dev, owner):

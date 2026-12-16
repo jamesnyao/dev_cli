@@ -212,6 +212,16 @@ class TestFinalLookLines(unittest.TestCase):
         self.assertIn('since 12-15 10:28, no result', found[next(key for key in found if key.startswith('w0:'))])
         self.assertIn('time unknown', found[next(key for key in found if key.startswith('w3:'))])
 
+    def test_a_ready_line_for_the_handoffs_head_clears_it_wherever_it_sits(self):
+        section = '## Review coverage\n\n| Box | Check |\n| --- | --- |\n| Site | Pass |\n\n'
+        ready = 'Ready for User: 2026-12-15 20:06, head `168ad48c9d`.\n'
+        handoff = 'Handed to Lee for her final look (Bea, 2026-12-15 10:28 PST, head `168ad48c9d`).\n'
+        other = 'Handed to Lee for her final look (Bea, 2026-12-15 10:28 PST, head `aaaa000000`).\n'
+        unpinned = 'Handed to Lee for her final look (Bea, 2026-12-15 10:28 PST).\n'
+        found = self.found(section + ready + handoff, section + handoff + '\n## References\n\n' + ready,
+                           section + ready + other, section + ready + unpinned)
+        self.assertEqual(sorted(key.split(':')[0] for key in found), ['w2', 'w3'])
+
     def test_a_handoff_whose_pr_needs_a_fresh_run_is_held_for_its_owner(self):
         text = ('## Review coverage\n\n| Box | Check |\n| --- | --- |\n| Site | Pass |\n\n'
                 'Handed to Lee for her final look (Bea, 2026-12-15 10:28 PST, head `abc1234`).\n')
