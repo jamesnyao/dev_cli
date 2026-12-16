@@ -782,8 +782,11 @@ A migrated WIP starts with a title and the following header, before
 - Impact: unproven
 ```
 
-States are `active`, `waiting`, `review`, `shipped`, or `closed`. Impact is
-`unproven` or an observed result with a number. A `waiting` WIP adds
+States are `active`, `waiting`, `review`, `shipped`, `closed`, or `backlog`. Impact is
+`unproven` or an observed result with a number. A `backlog` WIP may omit Priority
+(when present it is still P1 to P3, and doesn't put the row in flight) and Owner;
+every other state needs both. A draft PR listed by a backlog WIP still needs its
+Owner (see `OWNER` below). A `waiting` WIP adds
 `- Waiting on: <who> since <yyyy-mm-dd HH:MM>` (local time, not in the future);
 other states must not have it. A ledger entry under In Progress can carry the
 same text as an indented `- Waiting on:` detail line, checked when present.
@@ -791,8 +794,11 @@ same text as an indented `- Waiting on:` detail line, checked when present.
 the title, stable WIP ID, owner, and one state line into the In Progress
 view. Matched milestone and status text stays in place, even when
 its title line changes. Entries are ordered by priority within runs
-separated by non-entry blocks. Unmatched and grouped rows are kept and
-reported; Backlog and the ledger are not rewritten.
+separated by non-entry blocks. A `backlog` WIP is projected as
+`  - <title> - id: <id>` under the Backlog group (adding `(4) Backlog` when
+missing), moving out of the In Progress entries with its milestone lines indented
+beneath it; other Backlog rows, and the
+ledger, are not rewritten. Unmatched and grouped rows are kept and reported.
 Owners can migrate WIPs individually without deleting old text.
 `dev work check` validates headers and flags generated rows that are stale.
 

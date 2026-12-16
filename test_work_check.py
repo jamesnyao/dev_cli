@@ -67,8 +67,8 @@ class TestWorkCheck(unittest.TestCase):
     def track(self, entry_id, title='New title', priority='P2', owner='Alfa', state='waiting', impact='unproven',
               waiting_on='User since 2026-12-01 09:00'):
         waiting = f'- Waiting on: {waiting_on}\n' if waiting_on and state == 'waiting' else ''
-        header = (f'# {title}\n\n## Work tracking\n\n- Priority: {priority}\n- Owner: {owner}\n'
-                  f'- State: {state}\n- Impact: {impact}\n{waiting}\n')
+        header = (f'# {title}\n\n## Work tracking\n\n' + (f'- Priority: {priority}\n' if priority else '')
+                  + (f'- Owner: {owner}\n' if owner else '') + f'- State: {state}\n- Impact: {impact}\n{waiting}\n')
         self.write(f'wip/wip-{entry_id}.md', header + WIP.split('\n\n', 1)[1])
 
     def test_lists_that_follow_the_rules_have_no_findings(self):
@@ -261,6 +261,52 @@ class TestWorkCheck(unittest.TestCase):
         self.assertEqual(path.read_text(encoding='utf-8'), expected)
         self.assertEqual(rules(findings), ['RETAINED', 'RETAINED'])
         self.assertNotIn('Do not duplicate child', path.read_text(encoding='utf-8'))
+
+    def test_backlog_headers_project_under_backlog_whatever_their_priority_or_draft(self):
+        path = self.root / 'work.txt'
+        self.track('ship-thing', title='Ship the thing', priority='P1', owner='Zeta', state='backlog')
+        self.track('later-idea', title='Later idea, renamed', priority=None, owner=None, state='backlog')
+        self.track('unassigned', title='Unassigned idea', priority=None, owner=None, state='backlog')
+        # Before migration, a Backlog row whose WIP header says active stays put; only backlog headers project here.
+        self.track('parked-active', title='Parked active', priority='P3', owner='Zeta', state='active')
+        self.write('work.txt', WORK.replace('  - Untracked idea with no id', '  - Untracked idea with no id\n'
+                                            '  - Parked, as written - id: parked-active'))
+        self.assertEqual(rules(work_check.check({path: 'work'})), ['VIEW', 'VIEW', 'VIEW'])
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(work_check.sync({path: 'work'}), [])
+            once = path.read_bytes()
+            self.assertEqual(work_check.sync({path: 'work'}), [])
+        self.assertEqual(path.read_bytes(), once)
+        self.assertEqual(path.read_text(encoding='utf-8'), '''# Work In Progress
+
+(2) Backlog
+  - Later idea, renamed - id: later-idea
+  - Untracked idea with no id
+  - Parked, as written - id: parked-active
+  - Ship the thing - id: ship-thing
+    - Milestone reached; waiting on review.
+  - Unassigned idea - id: unassigned
+
+# Work Done since > Last Connect 11-30
+
+Shipped the old thing. Impact: unproven - id: old-thing
+''')
+        self.assertEqual(work_check.check({path: 'work'}), [])
+
+    def test_only_backlog_headers_may_omit_priority_and_owner(self):
+        path = self.root / 'work.txt'
+        for priority, owner, missing in ((None, 'Zeta', 'Priority'), ('P2', None, 'Owner')):
+            with self.subTest(missing=missing):
+                self.track('ship-thing', priority=priority, owner=owner, state='active')
+                findings = work_check.check({path: 'work'})
+                self.assertEqual(rules(findings), ['HEADER'])
+                self.assertIn(f'Work tracking lacks {missing}', findings[0])
+        self.write('work.txt', WORK.replace('(2) Backlog\n', '').replace('  - Later idea - id: later-idea\n', '')
+                   .replace('  - Untracked idea with no id\n', ''))
+        self.track('later-idea', title='Later idea', priority=None, owner=None, state='backlog')
+        with redirect_stdout(io.StringIO()):
+            work_check.sync({path: 'work'})
+        self.assertIn('\n(4) Backlog\n  - Later idea - id: later-idea\n\n# Work Done since', path.read_text(encoding='utf-8'))
 
     def test_invalid_header_does_not_replace_the_existing_entry(self):
         path = self.root / 'work.txt'

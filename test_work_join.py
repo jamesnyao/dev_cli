@@ -24,12 +24,12 @@ WORK = """# Work In Progress
 """
 
 
-def wip(primary=None, prs=(), owner='Ada', nested=None):
+def wip(primary=None, prs=(), owner='Ada', nested=None, state='active'):
     lines = ['# An effort', '']
     lines += [f'Nested under {nested}', ''] if nested else []
-    if owner:
-        lines += ['## Work tracking', '', '- Priority: P1', f'- Owner: {owner}', '- State: active',
-                  '- Impact: unproven', '']
+    if owner or state == 'backlog':
+        lines += ['## Work tracking', '', *(['- Priority: P1'] if state != 'backlog' else []),
+                  *([f'- Owner: {owner}'] if owner else []), f'- State: {state}', '- Impact: unproven', '']
     lines += ['## Design and goals', '', '#### Work items and PRs', '']
     if primary:
         lines.append(f'- Primary work item: https://dev.azure.com/contoso/Platform/_workitems/edit/{primary}')
@@ -146,6 +146,15 @@ class TestWorkJoin(unittest.TestCase):
         self.write('parked', wip(220, owner=None, prs=[('repo', 31)]))
         lines = self.run_join(Reads(self.items, [pr(31, 401, draft=True), pr(11, 302, draft=True)]))
         self.assertEqual(self.rules(lines, 'OWNER'), ["OWNER draft PR 31 has no confirmed owner in parked's WIP"])
+
+    def test_a_backlog_wip_needs_an_owner_only_for_a_retained_draft(self):
+        self.write('parked', wip(220, prs=[('repo', 31)], state='backlog'))
+        self.write('shipped-open', wip(230, owner=None, prs=[('repo', 32)], state='backlog'))
+        reads = Reads(self.items, [pr(31, 220, draft=True), pr(32, 230, draft=True)])
+        self.assertEqual(self.rules(self.run_join(reads), 'OWNER'),
+                         ["OWNER draft PR 32 has no confirmed owner in shipped-open's WIP"])
+        self.write('shipped-open', wip(230, owner=None, state='backlog'))
+        self.assertEqual(self.rules(self.run_join(Reads(self.items, [pr(31, 220, draft=True)])), 'OWNER'), [])
 
     def test_the_deliverable_cohort_matches_backlog_and_active_rows_both_ways(self):
         self.items.update({500: item('Deliverable', 'Proposed'), 501: item('Deliverable', 'Started'),

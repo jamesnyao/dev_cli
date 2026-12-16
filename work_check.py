@@ -27,7 +27,7 @@ HANDED_OFF = re.compile(r'\bhanded to \w+ for (?:\w+ )?final look', re.IGNORECAS
 LEDGER_ENTRY = re.compile(r'^- (.+?) - id: (\S+)(?: - owner: (\S.*))?$')
 TRACKING_HEADING = 'Work tracking'
 TRACKING_FIELDS = ('Priority', 'Owner', 'State', 'Impact')
-TRACKING_STATES = ('active', 'waiting', 'review', 'shipped', 'closed')
+TRACKING_STATES = ('active', 'waiting', 'review', 'shipped', 'closed', 'backlog')
 WAITING_ON = re.compile(r'^(\S.*?) since (\d{4}-\d{2}-\d{2} \d{2}:\d{2})$')
 LEDGER_WAITING_ON = re.compile(r'^\s+- Waiting on: (.*)$')
 DONE_HEADING = re.compile(r'^# Work Done since[^\r\n]*', re.MULTILINE)
@@ -245,18 +245,22 @@ def _tracking_header(text):
     title = text.splitlines()[0].removeprefix('# ').strip()
     if not text.startswith('# ') or not title:
         raise ValueError('Work tracking needs a document title')
-    fields = _fields(sections[0], TRACKING_HEADING, TRACKING_FIELDS, ('Area', 'Waiting on'))
-    if fields['Priority'] not in ('P1', 'P2', 'P3'):
-        raise ValueError('Work tracking Priority must be P1, P2, or P3')
+    fields = _fields(sections[0], TRACKING_HEADING, ('State', 'Impact'), ('Priority', 'Owner', 'Area', 'Waiting on'))
     if fields['State'] not in TRACKING_STATES:
         raise ValueError(f"Work tracking State must be one of {', '.join(TRACKING_STATES)}")
+    # A backlog idea may be unprioritized and unassigned; everything else names both.
+    missing = [key for key in TRACKING_FIELDS if key not in fields and fields['State'] != 'backlog']
+    if missing:
+        raise ValueError(f"Work tracking lacks {', '.join(missing)}")
+    if 'Priority' in fields and fields['Priority'] not in ('P1', 'P2', 'P3'):
+        raise ValueError('Work tracking Priority must be P1, P2, or P3')
     if (fields['State'] == 'waiting') != ('Waiting on' in fields):
         raise ValueError('Work tracking needs Waiting on exactly when State is waiting')
     if 'Waiting on' in fields:
         _waiting_since(fields['Waiting on'])
     if not _has_impact(fields['Impact']):
         raise ValueError('Work tracking Impact needs an observed number or unproven')
-    for value in (title, fields['Owner']):
+    for value in (title, fields.get('Owner', '')):
         if URL.search(value) or LONG_NUMBER.search(value) or ' - id: ' in value or ' - owner: ' in value:
             raise ValueError('Work tracking title and owner must be plain text suitable for work.txt')
     return {'Title': title, **fields}
@@ -413,6 +417,27 @@ def _render_work_entry(entry_id, header, newline, body=''):
             + (body or f'  - {state}{newline}{newline}'))
 
 
+def _render_backlog_row(entry_id, header, newline, rest=''):
+    return f"  - {header['Title']} - id: {entry_id}{newline}{rest}"
+
+
+def _backlog_parts(tail):
+    """Split what follows the in-flight rows into the Backlog heading, its rows (a `  - ` line plus any deeper
+    lines), and the rest, from the first line that isn't indented."""
+    lines = tail.splitlines(keepends=True)
+    heading = PRIORITY.match(lines[0].rstrip('\r\n')) if lines else None
+    if not heading or heading.group(2).strip() != 'Backlog':
+        return '', [], tail
+    rows, end = [], 1
+    while end < len(lines) and lines[end].startswith(' '):
+        if lines[end].startswith('  - ') or not rows:
+            rows.append(lines[end])
+        else:
+            rows[-1] += lines[end]
+        end += 1
+    return lines[0], rows, ''.join(lines[end:])
+
+
 def _priority_order(rows):
     result = []
     for entries, group in groupby(rows, key=lambda row: row[0] is not None):
@@ -427,9 +452,10 @@ def _preserve_work_body(body):
 
 def _project_work(report, path, text, headers, *, syncing=False):
     prefix, blocks, tail = _work_parts(text)
+    backlog_heading, backlog_rows, rest = _backlog_parts(tail)
     newline = '\r\n' if prefix.endswith('\r\n') else '\n'
     counts = Counter(ENTRY_ID.findall(text))
-    rows = []
+    rows, backlog, moved = [], [], []
     generated = False
     for number, block in blocks:
         first = block.splitlines()[0]
@@ -437,7 +463,17 @@ def _project_work(report, path, text, headers, *, syncing=False):
         entry = ENTRY_ID.search(first)
         entry_id = entry.group(1) if entry else None
         header = headers.get(entry_id)
-        if (header and priority and header['State'] != 'closed'
+        if (header and priority and header['State'] == 'backlog'
+                and counts[entry_id] == 1 and len(ENTRY_ID.findall(block)) == 1):
+            if not syncing:
+                report.add(path, number, 'VIEW', f'{entry_id} is backlog in its WIP header; run dev work sync')
+            body = block.partition('\n')[2]
+            # Its milestones come along, indented under the Backlog row so later syncs keep them with it.
+            milestones = ''.join(f'  {line}' for line in body.splitlines(keepends=True) if line.strip())
+            moved.append(_render_backlog_row(entry_id, header, newline,
+                                             milestones if _preserve_work_body(body) else ''))
+            generated = True
+        elif (header and priority and header['State'] != 'closed'
                 and counts[entry_id] == 1 and len(ENTRY_ID.findall(block)) == 1):
             body = block.partition('\n')[2]
             rendered = _render_work_entry(entry_id, header, newline, body if _preserve_work_body(body) else '')
@@ -450,18 +486,39 @@ def _project_work(report, path, text, headers, *, syncing=False):
                 report.add(path, number, 'RETAINED',
                            'legacy, duplicate, grouped, or closed entry kept unchanged')
             rows.append((int(priority.group(1)) if priority else None, block))
+    for row in backlog_rows:
+        entry = ENTRY_ID.search(row.splitlines()[0])
+        entry_id = entry.group(1) if entry else None
+        header = headers.get(entry_id)
+        # Only backlog headers are projected here; a Backlog row whose WIP says otherwise stays as written.
+        if header and header['State'] == 'backlog':
+            if counts[entry_id] == 1 and len(ENTRY_ID.findall(row)) == 1:
+                rendered = _render_backlog_row(entry_id, header, newline, row.partition('\n')[2])
+                if not syncing and rendered != row:
+                    report.add(path, 0, 'VIEW', f'{entry_id} differs from its WIP header; run dev work sync')
+                backlog.append(rendered)
+                generated = True
+                continue
+            report.add(path, 0, 'RETAINED', 'legacy, duplicate, grouped, or closed entry kept unchanged')
+        backlog.append(row)
     for entry_id, header in sorted(headers.items()):
         if not counts[entry_id] and header['State'] != 'closed':
             if not syncing:
                 report.add(path, 0, 'VIEW', f'{entry_id} is missing from work.txt; run dev work sync')
-            rows.append((int(header['Priority'][1]), _render_work_entry(entry_id, header, newline)))
+            if header['State'] == 'backlog':
+                moved.append(_render_backlog_row(entry_id, header, newline))
+            else:
+                rows.append((int(header['Priority'][1]), _render_work_entry(entry_id, header, newline)))
             generated = True
     if not generated:
         return text
     ordered = _priority_order(rows)
     if not syncing and ordered != rows:
         report.add(path, 0, 'VIEW', 'active rows are out of priority order; run dev work sync')
-    return prefix + ''.join(block for _, block in ordered) + tail
+    backlog += moved
+    if backlog and not backlog_heading:
+        backlog_heading, rest = f'(4) Backlog{newline}', newline + rest
+    return prefix + ''.join(block for _, block in ordered) + backlog_heading + ''.join(backlog) + rest
 
 
 def _connect_date(heading):
