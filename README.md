@@ -972,6 +972,8 @@ or a ref mismatch returns nonzero without printing a file.
 ```text
 dev ado wi show ID [ID ...] [--project ORG/PROJECT] [--json]
 dev ado wi query "SELECT [System.Id] FROM WorkItems WHERE ..." [--top N] [--project ORG/PROJECT] [--json]
+dev ado wi update ID [--description-file FILE] [--repro-file FILE] [--state STATE]
+                     [--reason REASON] [--resolved-reason REASON] [--comment MARKDOWN] [--yes]
 ```
 
 Both print each work item's type, state, title, assignee, iteration, linked PR
@@ -980,6 +982,14 @@ IDs (native artifact links), and web URL. `--json` adds `reason`, `area`, and
 1000) and reads the items it returns; link queries are rejected. Any ID that
 is missing or not readable is named on stderr and returns nonzero, after the
 readable items are printed. Both commands are read-only.
+
+`update` writes Description and Repro Steps from Markdown files (`-` for
+stdin) in ADO's native Markdown format, sets `System.State`, `System.Reason`
+or `Resolved Reason`, and adds a Markdown `--comment`, in one patch guarded by
+the item's revision. It then reads the item back and returns nonzero if any
+written field or format differs. ADO can't switch a field back from Markdown to
+HTML, so a field that already holds HTML is shown and needs `--yes`. A rule
+error, such as a state that needs a reason, is reported with ADO's message.
 
 ## Build inspection
 

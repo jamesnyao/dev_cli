@@ -307,7 +307,11 @@ item metadata instead of content.
 `dev ado wi show ID...` and `dev ado wi query "<flat WIQL>"` read work items
 (type, state, title, assignee, iteration, linked PR IDs, URL; `--json` for
 scripts) instead of hand-written `_apis/wit` calls. A missing or unreadable ID
-returns nonzero; it never means the item does not exist.
+returns nonzero; it never means the item does not exist. `dev ado wi update ID`
+writes Description or Repro Steps from a Markdown file (`--description-file`,
+`--repro-file`), `--state`, `--reason`, `--resolved-reason` (such as Fixed),
+or a Markdown `--comment`, then reads the item back. Markdown switches a field
+to ADO's Markdown format for good, so a field holding HTML needs `--yes`.
 
 Git flags before the Git subcommand do not need an extra `--`; an explicit
 separator remains supported. A leading `-h` or `--help` shows the wrapper's help.
