@@ -59,11 +59,17 @@ def _schedule(row):
 
 @contextmanager
 def _snapshot(database):
-    """A read-only connection to a copy of the app's database (with its WAL files); the app owns the original."""
+    """A read-only connection to a copy of the app's database and its WAL; the app owns the original. The -shm
+    index isn't copied: SQLite rebuilds it from the WAL, and the app locks its bytes while it writes, so reading it
+    then fails with Errno 13 on Windows. A copy that still fails raises ValueError, like a torn one."""
     with tempfile.TemporaryDirectory() as folder:
-        for suffix in ('', '-wal', '-shm'):
-            if database.with_name(database.name + suffix).is_file():
-                shutil.copyfile(database.with_name(database.name + suffix), Path(folder) / f'data.db{suffix}')
+        for suffix in ('', '-wal'):
+            source = database.with_name(database.name + suffix)
+            try:
+                if source.is_file():
+                    shutil.copyfile(source, Path(folder) / f'data.db{suffix}')
+            except OSError as error:
+                raise ValueError(f'Could not copy {source.name} to read app settings: {error}') from error
         connection = sqlite3.connect(Path(folder) / 'data.db')
         try:
             connection.row_factory = sqlite3.Row
