@@ -53,17 +53,21 @@ def last_progress(pr, iterations, threads):
     return max(stamps, default=_time(pr['creationDate']))
 
 
-def _policies(evaluations, states, started=None):
+def _policies(evaluations, states, started=None, stale=False):
     """The blocking machine checks (builds and status checks) in `states`; with `started`, only builds that have
-    (True) or have not (False) been queued. Reviewer policies are approvals, which a published PR waits on User for,
-    and others resolve at completion."""
+    (True) or have not (False) been queued; with `stale`, only expired or out-of-date passes, as in dev's
+    `needsRun`. Reviewer policies are approvals, which a published PR waits on User for, and others resolve at
+    completion."""
     names = set()
     for item in evaluations:
         config = item.get('configuration') or {}
         kind = (config.get('type') or {}).get('displayName')
+        context = item.get('context') or {}
         if not (config.get('isBlocking') and kind in MACHINE and item.get('status') in states):
             continue
-        if started is not None and kind == 'Build' and bool((item.get('context') or {}).get('buildId')) != started:
+        if started is not None and kind == 'Build' and bool(context.get('buildId')) != started:
+            continue
+        if stale and not (context.get('isExpired') or context.get('buildIsNotCurrent')):
             continue
         settings = config.get('settings') or {}
         names.add(settings.get('displayName') or settings.get('statusName') or kind)
@@ -92,6 +96,7 @@ def waits_on(pr, threads, evaluations, owner):
     """(what an active PR waits on, why)."""
     running, failed = _policies(evaluations, RUNNING, started=True), _policies(evaluations, FAILED)
     unqueued = [name for name in _policies(evaluations, RUNNING, started=False) if name not in running]
+    stale = _policies(evaluations, ('approved',), stale=True)
     unanswered = [str(thread['id']) for thread in threads
                   if thread.get('status') in ('active', 'pending')
                   and not (thread.get('properties') or {}).get('CodeReviewThreadType')
@@ -103,6 +108,8 @@ def waits_on(pr, threads, evaluations, owner):
         return owner, f"unanswered thread {', '.join(unanswered)}"
     if unqueued:
         return owner, f"not queued: {', '.join(unqueued)}"
+    if stale:
+        return owner, f"needs a fresh run (expired or out of date): {', '.join(stale)}"
     if failed:
         return owner, f"failed: {', '.join(failed)}"
     if not pr.get('isDraft'):

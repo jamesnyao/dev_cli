@@ -47,6 +47,11 @@ class TestWaitsOn(unittest.TestCase):
         self.assertEqual(self.waits(evaluations=[_policy('Status', 'queued')]), 'policy')
         self.assertEqual(self.waits(evaluations=[_policy('Minimum number of reviewers', 'queued')]), 'review')
         self.assertEqual(self.waits(evaluations=[_policy('Build', 'running', blocking=False)]), 'review')
+        for flag in ('isExpired', 'buildIsNotCurrent'):
+            stale = _policy('Build', 'approved', name='pr_checks', build=5)
+            stale['context'][flag] = True
+            self.assertEqual(team_downtime.waits_on(PR, [], [stale], 'Gamma'), ('Gamma', 'needs a fresh run (expired or out of date): pr_checks'))
+        self.assertEqual(self.waits(evaluations=[_policy('Build', 'approved', build=5)]), 'review')
 
     def test_an_unanswered_human_thread_or_a_failed_check_waits_on_the_owner(self):
         self.assertEqual(self.waits(threads=[_thread(5)]), 'Gamma')
