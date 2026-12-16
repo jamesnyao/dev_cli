@@ -2610,7 +2610,7 @@ def cmd_test(args):
          'parallel_tests.py', 'app_bridge.py', 'team.py', 'team_dispatch.py', 'team_downtime.py', 'team_tick.py',
          'team_watchdog.py', 'vscode_host.py',
          'work_check.py', 'work_board.py', 'work_join.py',
-         'pipelines.py', 'builds.py'],
+         'pipelines.py', 'builds.py', 'pr_policies.py'],
         cwd=str(SCRIPT_DIR))
     names_status = _check_public_names(SCRIPT_DIR)
     return test_status or lint.returncode or names_status
@@ -3304,18 +3304,25 @@ def _pr_policy_included(record, exclude):
 
 def _pr_policy_entry(org, project, record):
     """One included evaluation for `dev pr policy --json`: name, status, whether it blocks, its build definition and
-    run, and for a build policy whether it needs a run (as `--queue` decides), since an out-of-date pass is still
-    `approved`."""
+    run, and for a build policy whether its pass expired, whether a newer target merge exists (ADO still accepts
+    that pass), and whether it needs a run. `blocksCompletion` is whether this evaluation stops ADO completing the
+    PR: a blocking policy that isn't approved (or not applicable), or whose pass expired."""
+    import pr_policies  # pylint: disable=import-outside-toplevel
     status = record.get('status')
     if not isinstance(status, str) or not status.strip():
         raise ValueError('Missing policy status')
-    build_id = (record.get('context') or {}).get('buildId')
+    context = record.get('context') or {}
+    build_id = context.get('buildId')
     definition_id = (record['configuration'].get('settings') or {}).get('buildDefinitionId')
+    blocking = record['configuration'].get('isBlocking') is True
+    expired = pr_policies.expired(record) if definition_id else None
     return {'name': next((name for name in _pr_policy_names(record) if name), None), 'status': status,
-            'blocking': record['configuration'].get('isBlocking') is True,
+            'blocking': blocking,
             'url': f'https://dev.azure.com/{org}/{project}/_build/results?buildId={build_id}' if build_id else None,
             'definitionId': definition_id, 'buildId': build_id,
-            'needsRun': _pr_policy_needs_run(record) if definition_id else None}
+            'expired': expired, 'notCurrent': context.get('buildIsNotCurrent') is True if definition_id else None,
+            'needsRun': pr_policies.needs_run(record) if definition_id else None,
+            'blocksCompletion': blocking and (status not in ('approved', 'notApplicable') or expired is True)}
 
 
 def _pr_policy_run_url(org, project, record, exclude):
@@ -3426,16 +3433,9 @@ def _pr_policy_queue_hold():
     return {str(item).casefold() for item in hold}
 
 
-def _pr_policy_needs_run(record):
-    """A build evaluation needs a run when it failed, expired, is out of date, or never started."""
-    context = record.get('context') or {}
-    if record.get('status') in ('rejected', 'broken') or context.get('isExpired') or context.get('buildIsNotCurrent'):
-        return True
-    return record.get('status') == 'queued' and not context.get('buildId')
-
-
 def _queue_pr_policies(org, project, project_id, records, exclude, selectors):
     """Queue matching build evaluations; return 0, or 1 when any request failed."""
+    import pr_policies  # pylint: disable=import-outside-toplevel
     hold = _pr_policy_queue_hold()
     exact = {selector.casefold() for selector in selectors}
     status, queued = 0, 0
@@ -3455,9 +3455,12 @@ def _queue_pr_policies(org, project, project_id, records, exclude, selectors):
         # A bare --queue runs only blocking builds; optional ones run when a selector picks them.
         if not selectors and not config.get('isBlocking'):
             continue
-        if not _pr_policy_needs_run(record):
+        # A selector also refreshes a pass that ADO still accepts but that predates the current target.
+        refresh = bool(selectors) and record.get('status') == 'approved' and \
+            (record.get('context') or {}).get('buildIsNotCurrent') is True
+        if not pr_policies.needs_run(record) and not refresh:
             if selectors:
-                emit_skip(f"Current or running: {label}")
+                emit_skip(f"Current, still accepted, or running: {label}")
             continue
         if keys & hold and not keys & exact:
             emit_skip(f"Held: {label}; select it by definition ID to queue it")

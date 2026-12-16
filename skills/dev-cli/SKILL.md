@@ -263,10 +263,15 @@ evaluations with build IDs. It does not fetch build details or queue anything
 unless `--queue` is given.
 Successful and unrun checks have no output; an empty list is not a completion gate.
 `dev pr policy --json` lists every included evaluation with its status, blocking
-flag, run link, build definition and build IDs, and, for a build policy,
-`needsRun`: true when the run failed, expired, is out of date or never started,
-which `--queue` would run. An out-of-date pass still reads `approved`, so check
-`needsRun` rather than the status alone. `dev pr show [--json]` prints a PR's live state: draft,
+flag, run link, build definition and build IDs, and `blocksCompletion`: whether
+it stops ADO completing the PR (a blocking policy that isn't approved, or whose
+pass expired). For a build policy it also gives `expired` (ADO no longer
+accepts the pass: marked expired, or the policy expires immediately when the
+target updates), `notCurrent` (a newer target merge exists, but ADO still
+accepts the pass), and `needsRun` (failed, expired, or never started, which
+`--queue` would run). An approved pass that is only `notCurrent` is still good;
+an expired pass can still read `approved`, so check `expired` or
+`blocksCompletion`, not the status alone. `dev pr show [--json]` prints a PR's live state: draft,
 refs and revisions, merge status, tags, work items, and reviewer votes.
 `pr.policyExclude` in the private configuration supplies case-insensitive
 name patterns; the public default excludes nothing.
@@ -281,7 +286,7 @@ substitute an unrelated branch build, activate the PR, or modify policies.
 To wait for checks, run `dev pr policy --wait [--timeout MINUTES]` (default 120)
 instead of a polling loop. It blocks until no blocking build policy is queued or
 running, prints the `--json` list, and exits 0 when every blocking build policy
-passed and is current, 1 when one failed or still needs a run, and 2 on timeout.
+passed and ADO still accepts it, 1 when one failed or still needs a run, and 2 on timeout.
 Reviewer and other non-build policies are listed but not awaited.
 
 `dev pr tag --json` lists tag names. `--add <NAME>` and `--remove <NAME>` change

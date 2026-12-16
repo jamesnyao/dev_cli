@@ -235,7 +235,7 @@ class TestFinalLookLines(unittest.TestCase):
                 return self.found(text)
         held = run(lambda *_: (pr, [], [], [stale]))
         self.assertEqual(list(held.values()), ['final look: w0 handed off since 12-15 10:28, held: !5 needs a fresh run '
-                                               '(expired or out of date): EoL: Ann'])
+                                               '(expired): EoL: Ann'])
         self.assertTrue(next(iter(held)).endswith(':held'))
         fresh = run(lambda *_: (pr, [], [], [{**stale, 'context': {'buildId': 5}}]))
         self.assertEqual(list(fresh.values()), ['final look: w0 (Ann) handed off for the final look since 12-15 10:28, '

@@ -777,14 +777,16 @@ pipeline, PR revision, and parameters, run `dev pr policy --queue [SELECTOR ...]
 Then `dev pr policy --wait [--timeout MINUTES]` blocks until no blocking build
 policy is queued or running (polling each minute, 120 minutes by default),
 prints the `--json` list, and exits 0 when every blocking build policy passed
-and is current, 1 when one failed or needs a run, or 2 on timeout. Reviewer and
+and ADO still accepts it, 1 when one failed or needs a run, or 2 on timeout. Reviewer and
 other non-build policies are listed but not awaited, since only a person
 changes them.
-`--queue` queues included build policies that need a run (rejected or broken, expired,
-built on an out-of-date merge, or never run) and skips running ones. Selectors
+`--queue` queues included build policies that need a run (rejected or broken,
+expired, or never run) and skips running ones. A pass that is only built on an
+out-of-date merge is still accepted, so a bare `--queue` leaves it; selecting
+it by name or ID refreshes it. Selectors
 are build definition IDs or name globs. With none, every blocking policy that
 needs a run is queued; optional ones run only when a selector picks them, and
-selected policies that are current or running are listed as such. Each queued
+selected policies that are current, still accepted, or running are listed as such. Each queued
 policy prints its run URL. A rejected request, or one
 whose response was lost (the run may still have started), returns nonzero.
 `pr.policyQueueHold` lists build definition IDs or names that run only when a

@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import urllib.parse
 
+import pr_policies
 import work_check
 from work_join import NESTED_UNDER
 
@@ -55,9 +56,9 @@ def last_progress(pr, iterations, threads):
 
 def _policies(evaluations, states, started=None, stale=False):
     """The blocking machine checks (builds and status checks) in `states`; with `started`, only builds that have
-    (True) or have not (False) been queued; with `stale`, only expired or out-of-date passes, as in dev's
-    `needsRun`. Reviewer policies are approvals, which a published PR waits on User for, and others resolve at
-    completion."""
+    (True) or have not (False) been queued; with `stale`, only passes ADO no longer accepts, as in dev's
+    `needsRun`; one that is only not current still counts. Reviewer policies are approvals, which a published PR
+    waits on User for, and others resolve at completion."""
     names = set()
     for item in evaluations:
         config = item.get('configuration') or {}
@@ -67,7 +68,7 @@ def _policies(evaluations, states, started=None, stale=False):
             continue
         if started is not None and kind == 'Build' and bool(context.get('buildId')) != started:
             continue
-        if stale and not (context.get('isExpired') or context.get('buildIsNotCurrent')):
+        if stale and not pr_policies.expired(item):
             continue
         settings = config.get('settings') or {}
         names.add(settings.get('displayName') or settings.get('statusName') or kind)
@@ -109,7 +110,7 @@ def waits_on(pr, threads, evaluations, owner):
     if unqueued:
         return owner, f"not queued: {', '.join(unqueued)}"
     if stale:
-        return owner, f"needs a fresh run (expired or out of date): {', '.join(stale)}"
+        return owner, f"needs a fresh run (expired): {', '.join(stale)}"
     if failed:
         return owner, f"failed: {', '.join(failed)}"
     if not pr.get('isDraft'):
