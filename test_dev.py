@@ -582,6 +582,141 @@ class TestCmdRepoOldIdentity(unittest.TestCase):
         delete.assert_not_called()
 
 
+class TestCmdRepoPublish(unittest.TestCase):
+    """dev repo publish rebases, checks, and pushes, retrying once when the push races."""
+
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.origin = self.tmp / 'origin.git'
+        self.git(self.tmp, 'init', '-q', '--bare', '-b', 'main', str(self.origin))
+        self.work, self.other = self.clone('work'), self.clone('other')
+        self.commit(self.work, 'a.txt', 'one\n', 'initial')
+        self.git(self.work, 'push', '-q', 'origin', 'HEAD:main')
+        self.git(self.other, 'pull', '-q', 'origin', 'main')
+        self.stderr = self.enterContext(patch('sys.stderr', new_callable=StringIO))
+        self.enterContext(patch('sys.stdout', new_callable=StringIO))
+
+    @staticmethod
+    def git(repo, *command):
+        return subprocess.run(['git', '-C', str(repo), *command], check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def clone(self, name):
+        self.git(self.tmp, 'clone', '-q', str(self.origin), name)
+        self.git(self.tmp / name, 'config', 'user.email', 'dev@example.com')
+        self.git(self.tmp / name, 'config', 'user.name', 'Dev')
+        return self.tmp / name
+
+    def commit(self, repo, name, text, message):
+        (repo / name).write_text(text)
+        self.git(repo, 'add', name)
+        self.git(repo, 'commit', '-q', '-m', message)
+
+    def published(self):
+        return subprocess.run(['git', '--git-dir', str(self.origin), 'log', '--format=%s', 'main'], check=True,
+                              capture_output=True, text=True).stdout.splitlines()
+
+    @staticmethod
+    def command(*arguments):
+        arguments = [sys.executable, *arguments]
+        return subprocess.list2cmdline(arguments) if os.name == 'nt' else shlex.join(arguments)
+
+    def publish(self, *checks):
+        return dev.cmd_repo_publish(argparse.Namespace(path=str(self.work), target='main', check=list(checks)))
+
+    def test_rebases_onto_a_moved_origin_then_pushes(self):
+        self.commit(self.other, 'b.txt', 'b\n', 'theirs')
+        self.git(self.other, 'push', '-q', 'origin', 'HEAD:main')
+        self.commit(self.work, 'c.txt', 'c\n', 'mine')
+        self.assertEqual(self.publish(self.command('-c', 'pass')), 0)
+        self.assertEqual(self.published(), ['mine', 'theirs', 'initial'])
+
+    def test_a_failing_check_publishes_nothing_and_names_its_exit_code(self):
+        self.commit(self.work, 'c.txt', 'c\n', 'mine')
+        self.assertEqual(self.publish(self.command('-c', 'raise SystemExit(4)')), 1)
+        self.assertEqual(self.published(), ['initial'])
+        self.assertIn('check exited 4', self.stderr.getvalue())
+
+    def test_a_conflict_is_aborted_and_nothing_is_published(self):
+        self.commit(self.other, 'a.txt', 'theirs\n', 'theirs')
+        self.git(self.other, 'push', '-q', 'origin', 'HEAD:main')
+        self.commit(self.work, 'a.txt', 'mine\n', 'mine')
+        head = self.git(self.work, 'rev-parse', 'HEAD')
+        self.assertEqual(self.publish(), 1)
+        self.assertEqual(self.git(self.work, 'rev-parse', 'HEAD'), head)
+        self.assertFalse((self.work / '.git' / 'rebase-merge').exists())
+        self.assertEqual(self.published(), ['theirs', 'initial'])
+
+    def test_a_push_race_rebases_and_checks_again_once(self):
+        runs = self.tmp / 'runs.txt'
+        race = self.tmp / 'race.py'
+        race.write_text(
+            'import pathlib, subprocess, sys\n'
+            f'runs, other = pathlib.Path({str(runs)!r}), {str(self.other)!r}\n'
+            'first = not runs.exists()\n'
+            'runs.open("a").write("run\\n")\n'
+            'if first:\n'
+            '    pathlib.Path(other, "b.txt").write_text("b\\n")\n'
+            '    for command in (["add", "b.txt"], ["commit", "-q", "-m", "raced"], ["push", "-q", "origin", "HEAD:main"]):\n'
+            '        subprocess.run(["git", "-C", other, *command], check=True)\n')
+        self.commit(self.work, 'c.txt', 'c\n', 'mine')
+        self.assertEqual(self.publish(self.command(str(race))), 0)
+        self.assertEqual(runs.read_text().splitlines(), ['run', 'run'])
+        self.assertEqual(self.published(), ['mine', 'raced', 'initial'])
+
+    def test_tracked_changes_or_nothing_new_publish_nothing(self):
+        (self.work / 'a.txt').write_text('edited\n')
+        self.assertEqual(self.publish(), 1)
+        self.git(self.work, 'checkout', '--', 'a.txt')
+        self.assertEqual(self.publish(), 0)
+        self.assertEqual(self.published(), ['initial'])
+
+    def test_a_dev_cli_checkout_defaults_to_its_own_dev_test(self):
+        for name in ('dev.py', 'parallel_tests.py'):
+            (self.work / name).write_text('')
+        with patch('dev.get_os_type', return_value='windows'):
+            self.assertEqual(dev._publish_checks(self.work, None), [[sys.executable, 'dev.py', 'test', '--wsl']])
+        self.assertEqual(dev._publish_checks(self.work, ['make']), ['make'])
+
+    def test_a_configuration_checkout_must_load_with_the_dev_cli_it_pins(self):
+        tool_origin = self.tmp / 'tool.git'
+        self.git(self.tmp, 'init', '-q', '--bare', '-b', 'main', str(tool_origin))
+        self.git(self.tmp, 'clone', '-q', str(tool_origin), 'tool')
+        tool = self.tmp / 'tool'
+        self.git(tool, 'config', 'user.email', 'dev@example.com')
+        self.git(tool, 'config', 'user.name', 'Dev')
+        (tool / 'configuration.py').write_text(
+            'import json\ndef load_config(sample, override):\n    return json.loads(override.read_text())\n')
+        self.git(tool, 'add', 'configuration.py')
+        self.commit(tool, 'ai.py', 'def provider_name(config):\n'
+                    '    if set(config["ai"]) - {"team"}:\n        raise ValueError("unknown ai key")\n', 'tool')
+        pin = self.git(tool, 'rev-parse', 'HEAD')
+        self.git(tool, 'push', '-q', 'origin', 'HEAD:main')
+        (self.work / 'dev_config.json').write_text('{"ai": {"team": {}, "newKey": 1}}')
+        self.git(self.work, 'update-index', '--add', '--cacheinfo', f'160000,{pin},dev_cli')
+        self.git(self.work, 'add', 'dev_config.json')
+        self.git(self.work, 'commit', '-q', '-m', 'config ahead of its tool')
+        self.assertEqual(dev._publish_checks(self.work, ['make'])[0], dev._check_pinned_config)
+        with patch('dev.SCRIPT_DIR', tool):
+            self.assertEqual(self.publish(self.command('-c', 'pass')), 1)
+            self.assertIn(f'fails with the dev_cli it pins ({pin[:12]}): ValueError: unknown ai key',
+                          self.stderr.getvalue())
+            self.assertEqual(self.published(), ['initial'])
+            (self.work / 'dev_config.json').write_text('{"ai": {"team": {}}}')
+            self.git(self.work, 'add', 'dev_config.json')
+            self.git(self.work, 'commit', '-q', '-m', 'config matches')
+            self.assertEqual(self.publish(), 0)
+            self.assertEqual(self.published()[0], 'config matches')
+            self.assertIn(pin, self.git(self.work, 'ls-tree', 'origin/main', 'dev_cli'))
+            self.commit(tool, 'ai.py', 'def provider_name(config):\n    pass\n', 'unpushed tool')
+            unpushed = self.git(tool, 'rev-parse', 'HEAD')
+            self.git(self.work, 'update-index', '--cacheinfo', f'160000,{unpushed},dev_cli')
+            self.git(self.work, 'commit', '-q', '-m', 'pin an unpushed tool')
+            self.assertEqual(self.publish(), 1)
+            self.assertIn(f'dev_cli {unpushed[:12]} is not on its origin/main', self.stderr.getvalue())
+        self.assertEqual(self.published()[0], 'config matches')
+
+
 class TestTrustClaudeWorkspace(unittest.TestCase):
     """Test auto-trusting the workspace root in ~/.claude.json"""
 

@@ -550,6 +550,27 @@ Sync can commit and push changes in the bootstrap repository. Commit and push
 tool submodule changes separately; dirty or unpublished submodules stop sync.
 Run `dev <command> -h` for options.
 
+## Publish
+
+`dev repo publish [path] [--target main] [--check CMD]...` publishes committed
+work straight to a branch. It refuses tracked changes, fetches, rebases onto
+`origin/<target>` (a conflict aborts the rebase and publishes nothing), runs the
+checks, and pushes with a normal, never forced, push. If the push is rejected
+because the target moved, it rebases, runs the checks again, and pushes once
+more. It verifies the remote branch afterwards and prints the published commits.
+
+Each `--check` runs in the repository root and must exit 0. A failing check
+publishes nothing, and its exit code is printed. Without `--check`, a dev_cli
+checkout runs its own `dev test`, with `--wsl` on Windows. A private
+configuration checkout (a `dev_config.json` beside a `dev_cli` submodule)
+always loads its `dev_config.json` with the dev_cli commit that HEAD pins, so
+configuration never goes live ahead of the code that accepts it.
+
+```text
+dev repo publish
+dev repo publish ../config --check "python -m json.tool dev_config.json"
+```
+
 ## Markdown lint
 
 `dev md lint <files, directories, or globs>` runs markdownlint without network
