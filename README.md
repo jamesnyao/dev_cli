@@ -872,7 +872,8 @@ state needs both. A draft PR listed by a backlog WIP still needs its
 Owner (see `OWNER` below). A `waiting` WIP adds
 `- Waiting on: <who> since <yyyy-mm-dd HH:MM>` (local time, not in the future);
 other states must not have it. An optional `- Kind:` names the effort's origin:
-`fix-squad` for a fix found proactively rather than asked for, or `requested`.
+`fix-squad` for a fix the researcher found proactively rather than asked for,
+`team-found` for one another teammate found, or `requested`.
 A ledger entry under In Progress can carry the
 same text as an indented `- Waiting on:` detail line, checked when present.
 `dev work sync` projects
