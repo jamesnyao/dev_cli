@@ -299,8 +299,7 @@ Pass the effort
 explicitly there: the app does not apply an agent's `reasoning-effort`.
 
 `ai team check` compares each member's GitHub Copilot app session with her
-spec, one line per member, for scheduled checks. A member whose agent file's
-name differs from her roster ID shows as `Name (id)`, here and in `specs` and `tick`. Each line shows the session's full ID, which
+spec, one line per member, for scheduled checks. Each line shows the session's full ID, which
 messaging tools such as `send_message` (`ahp-session:/<id>`) need:
 
 ```text

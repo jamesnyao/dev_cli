@@ -150,10 +150,6 @@ class TestTeamCheck(unittest.TestCase):
         self.assertEqual((beta['activity'], beta['drift'][-1]), ('busy', 'settings unknown (no session database for b-live)'))
         self.assertEqual(found['extras'], [])
 
-    def test_a_member_whose_name_differs_from_her_id_is_labeled_with_both(self):
-        self.assertEqual(team.label('alfa', {'name': 'Alfa'}), 'alfa')
-        self.assertEqual(team.label('alfa', {'name': 'Bea'}), 'Bea (alfa)')
-
     def test_a_cloud_member_needs_a_cloud_host_and_no_remote_control(self):
         spec = {'model': None, 'reasoningEffort': None, 'contextTier': None, 'location': 'cloud'}
         local = {'agent': 'lambda', 'remote_control_enabled': 0, 'execution_location': 'local'}
