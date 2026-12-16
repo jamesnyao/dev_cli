@@ -158,7 +158,8 @@ def _coverage_sections(text):
 
 def _unreviewed_coverage(section):
     """Whether a Review coverage section's first table is missing, has no rows, has a row narrower or wider than its
-    header, or has a check cell (any column after the box) that does not start with Pass or N/A."""
+    header, or has a verdict that does not start with Pass or N/A: the Verdict column's cell when the header has one
+    (one row per review), else every check cell after the first column (one row per box)."""
     lines = section.splitlines()
     first = next((index for index, line in enumerate(lines) if line.startswith('|')), len(lines))
     table = takewhile(lambda line: line.startswith('|'), lines[first:])
@@ -167,7 +168,9 @@ def _unreviewed_coverage(section):
     body = [cells for cells in rows[1:] if not all(set(cell) <= set('-: ') for cell in cells)]
     if not body:
         return True
-    return any(len(cells) != len(rows[0]) or any(not cell.startswith(('pass', 'n/a')) for cell in cells[1:])
+    verdict = rows[0].index('verdict') if 'verdict' in rows[0] else None
+    return any(len(cells) != len(rows[0]) or any(not cell.startswith(('pass', 'n/a'))
+                                                 for cell in ([cells[verdict]] if verdict is not None else cells[1:]))
                for cells in body)
 
 

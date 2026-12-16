@@ -147,6 +147,17 @@ class TestWorkCheck(unittest.TestCase):
                 wip.write_text(text, encoding='utf-8')
                 self.assertEqual(rules(work_check.check(lists)), ['COVERAGE'])
 
+    def test_a_one_row_per_review_table_is_judged_by_its_verdict_column(self):
+        coverage = ('\n### Review coverage\n\n| Review | Reviewer | Head | Verdict | Findings |\n| --- | --- | --- | --- | --- |\n'
+                    '| Business | Bea | abc123 | Pass | - |\n| Safety | Dee | abc123 | {verdict} | {findings} |\n\n'
+                    '- Handed to Kappa for her final look.\n')
+        lists = {self.root / 'work.txt': 'work'}
+        wip = self.root / 'wip' / 'wip-ship-thing.md'
+        for verdict, findings, expected in (('Pass', '-', []), ('**N/A**', 'none', []), ('Findings', 'S-1', ['COVERAGE'])):
+            with self.subTest(verdict=verdict):
+                wip.write_text(WIP + coverage.format(verdict=verdict, findings=findings), encoding='utf-8')
+                self.assertEqual(rules(work_check.check(lists)), expected)
+
     def test_multi_pr_coverage_is_judged_in_the_handoff_section(self):
         lists = {self.root / 'work.txt': 'work'}
         wip = self.root / 'wip' / 'wip-ship-thing.md'
