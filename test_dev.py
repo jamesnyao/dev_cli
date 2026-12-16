@@ -3867,6 +3867,104 @@ class TestCmdPrDiff(unittest.TestCase):
         self.assertIn('origin/main...origin/feat', ' '.join(diff_call[-1][0][0]))
 
 
+class TestCmdPrReviewDoc(unittest.TestCase):
+    """dev pr review-doc writes a formatted local review from the reviewers' JSON, or nothing."""
+
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch('sys.stdout', new_callable=StringIO))
+        self.errors = self.enterContext(patch('sys.stderr', new_callable=StringIO))
+        self.lint = self.enterContext(patch('dev.cmd_md', return_value=0))
+        self.review = {
+            'reviewers': ['Area owner', 'Security'], 'verdict': 'Comment, no blockers', 'risk': 'Low',
+            'summary': 'Adds a cache.', 'why': 'Builds fetch the tool [from the store](https://x/y) every time.',
+            'risks': ['Only one | template line changes.'],
+            'comments': [{'label': 'Optional, Low', 'file': 'a/b.yml', 'line': 12, 'text': 'Could you pin it?'}]}
+
+        def resolve(lookup):
+            lookup.resolved_pr = {'title': 'Add [cache]', 'sourceRefName': 'refs/heads/user/x/cache',
+                                  'targetRefName': 'refs/heads/main', 'createdBy': {'displayName': 'Ada'},
+                                  'lastMergeSourceCommit': {'commitId': 'e33c34b108bf2cee'}}
+            return ('contoso', 'Platform', 'repo one', 'feature', 5, 'az', None)
+
+        self.resolve = self.enterContext(patch('dev._resolve_pr_context', side_effect=resolve))
+
+    def write(self, review=None):
+        path = self.tmp / 'review.json'
+        path.write_text(json.dumps(self.review if review is None else review), encoding='utf-8')
+        return str(path)
+
+    def run_doc(self, review=None, out='out/5.md'):
+        return dev.cmd_pr_review_doc(argparse.Namespace(id=5, input=self.write(review),
+                                                        out=out and str(self.tmp / out)))
+
+    def test_writes_the_header_and_every_section_in_order(self):
+        self.assertEqual(self.run_doc(), 0)
+        self.assertEqual((self.tmp / 'out' / '5.md').read_text(encoding='utf-8'), '''# Review: PR 5
+
+[PR 5 Add \\[cache\\]](https://dev.azure.com/contoso/Platform/_git/repo%20one/pullrequest/5)
+
+| | |
+| --- | --- |
+| Author | Ada |
+| Repository | repo one, `user/x/cache` → `main` |
+| Head | `e33c34b108` |
+| Reviewers | Area owner, Security |
+| Verdict | **Comment, no blockers** |
+| Risk | **Low** |
+
+## Summary
+
+Adds a cache.
+
+## Why it's needed
+
+Builds fetch the tool [from the store](https://x/y) every time.
+
+## Risk
+
+- Only one | template line changes.
+
+## Proposed comments
+
+1. Optional, Low, `a/b.yml:12`:
+
+   > Could you pin it?
+
+Nothing has been posted or voted.
+''')
+        self.assertEqual(list((self.tmp / 'out').iterdir()), [self.tmp / 'out' / '5.md'])
+
+    def test_no_comments_still_ends_with_the_closing_line(self):
+        self.assertEqual(self.run_doc({**self.review, 'comments': []}), 0)
+        self.assertTrue((self.tmp / 'out' / '5.md').read_text(encoding='utf-8').endswith(
+            '## Proposed comments\n\nNone.\n\nNothing has been posted or voted.\n'))
+
+    def test_a_missing_or_malformed_section_writes_nothing_and_reads_no_pr(self):
+        cases = ({key: value for key, value in self.review.items() if key != 'why'}, {**self.review, 'extra': 1},
+                 {**self.review, 'risk': 'Severe'}, {**self.review, 'summary': 'One.\nTwo.'},
+                 {**self.review, 'risks': []}, {**self.review, 'comments': [{'label': 'Low', 'file': 'a', 'line': 0,
+                                                                              'text': 'x'}]})
+        for review in cases:
+            with self.subTest(review=review):
+                self.assertEqual(self.run_doc(review), 1)
+        self.assertIn('Review not written', self.errors.getvalue())
+        self.assertFalse((self.tmp / 'out').exists())
+        self.resolve.assert_not_called()
+
+    def test_lint_failure_keeps_no_file_and_the_folder_comes_from_config(self):
+        self.lint.return_value = 1
+        self.assertEqual(self.run_doc(), 1)
+        self.assertEqual(list((self.tmp / 'out').iterdir()), [])
+        self.lint.return_value = 0
+        with patch('dev.load_config', return_value={}):
+            self.assertEqual(self.run_doc(out=None), 1)
+        self.assertIn('set pr.reviewDir', self.errors.getvalue())
+        with patch('dev.load_config', return_value={'pr': {'reviewDir': str(self.tmp / 'reviews')}}):
+            self.assertEqual(self.run_doc(out=None), 0)
+        self.assertTrue((self.tmp / 'reviews' / '5.md').exists())
+
+
 class TestCmdAdoWiUpdate(unittest.TestCase):
     """dev ado wi update writes Markdown fields, state and reasons or a comment, then reads the item back."""
 

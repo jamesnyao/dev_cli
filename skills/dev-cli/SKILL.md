@@ -228,6 +228,11 @@ argument never posts.
 `dev pr link --ids <ID> ...` prints `[PR <id> <title>](<url>)` for each PR, resolved from ADO; use it
 instead of typing PR URLs.
 
+`dev pr review-doc --id <ID> --input review.json` writes a formatted local
+review (header, Summary, Why it's needed, Risk, Proposed comments) to
+`pr.reviewDir/<id>.md` and posts nothing; see the README for the JSON fields.
+It refuses a missing section and lints its output.
+
 `dev pr create` and `dev pr desc` send same-project PR links as `!<id>`
 mentions; deep links such as `?_a=files&path=...` are kept as written.
 
