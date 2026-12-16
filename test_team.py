@@ -140,10 +140,12 @@ class TestTeamCheck(unittest.TestCase):
 
             approval = staticmethod(lambda meta: json.loads(meta['configValues'])['autoApprove'])
             mode = staticmethod(lambda meta: json.loads(meta['configValues'])['mode'])
+            agent = staticmethod(lambda session, meta: 'Infra Engineer - Alfa')
 
         found = team.survey_vscode(team.members(ROSTER, [self.agents], list(ROSTER)), Host, [self.agents])
         alfa, beta = found['members']['alfa'], found['members']['beta']
-        self.assertEqual((alfa['row']['id'], alfa['activity'], alfa['row']['mode']), ('a-live', 'idle', 'interactive'))
+        self.assertEqual((alfa['row']['id'], alfa['activity'], alfa['row']['mode'], alfa['row']['attached']),
+                         ('a-live', 'idle', 'interactive', 'Infra Engineer - Alfa'))
         self.assertIn('auto-approve off (want on)', alfa['drift'])
         self.assertEqual((beta['activity'], beta['drift'][-1]), ('busy', 'settings unknown (no session database for b-live)'))
         self.assertEqual(found['extras'], [])

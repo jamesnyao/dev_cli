@@ -40,9 +40,6 @@ def state(status):
     return 'idle' if status & IDLE else 'unknown'
 
 
-
-
-
 def metadata(session, data=None):
     """The session's stored metadata, read from a copy of its database (with its WAL files); the host owns the
     original. Raises ValueError when it cannot be read."""
@@ -81,3 +78,31 @@ def approval(meta):
     """The session's tool approval: its chat's setting when set, else the session's."""
     chat = ((_json(meta.get('agentHost.chatConfigValues')) or {}).get('values') or {}).get('autoApprove')
     return chat or (_json(meta.get('configValues')) or {}).get('autoApprove')
+
+
+def agent(session, meta, state_dir=None):
+    """The display name of the agent the session's latest turn ran with, or None when it ran without one. The host
+    selects an agent per turn (a message from another session runs without one) and logs each change as a
+    `subagent.selected` or `subagent.deselected` event in the session's CLI event log, which is read from its end.
+    Raises ValueError when the log is missing."""
+    sdk = (_json(meta.get('defaultChatProviderData')) or {}).get('sdkSessionId') or session
+    log = Path(state_dir or Path.home() / '.copilot' / 'session-state') / sdk / 'events.jsonl'
+    if not log.is_file():
+        raise ValueError(f'no event log for {session}')
+    with log.open('rb') as handle:
+        size = handle.seek(0, os.SEEK_END)
+        chunk = 1 << 20
+        while True:
+            start = max(0, size - chunk)
+            handle.seek(start)
+            lines = handle.read(size - start).splitlines()[1 if start else 0:]
+            for line in reversed(lines):
+                if b'"type":"subagent.' in line:
+                    event = _json(line.decode('utf-8', 'replace')) or {}
+                    if event.get('type') == 'subagent.selected':
+                        return (event.get('data') or {}).get('agentDisplayName') or 'unnamed'
+                    if event.get('type') == 'subagent.deselected':
+                        return None
+            if not start:
+                return None
+            chunk *= 4
