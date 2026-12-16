@@ -69,7 +69,8 @@ def stalled(member, jobs, row, root, now):
 def presence(member, row, channels, root, now, idle):
     """A line when the member's mode no longer follows James, by `team_watchdog.wanted_mode`."""
     times = [stamp for session in [row['id'], *channels]
-             if (stamp := team_watchdog.last_user_message(root / session / 'events.jsonl'))]
+             if (stamp := team_watchdog.last_user_message(root / session / 'events.jsonl',
+                                                          team_watchdog.relay_headers(channels)))]
     last = max(times, default=None)
     mode = row.get('mode')
     want = team_watchdog.wanted_mode(mode, last, team_watchdog.away_since(root / row['id'] / 'events.jsonl'), now,
@@ -106,7 +107,7 @@ def tick(members, options, agents, lists, github, now):  # pylint: disable=too-m
             lines.append(f"ask: open, {owner} {'idle' if member else 'is not on the roster'}: {text}")
     row = rows.get(options['presence'])
     if row:
-        channels = [rows[name]['id'] for name in options.get('via', []) if rows.get(name)]
+        channels = {rows[name]['id']: members[name]['name'] for name in options.get('via', []) if rows.get(name)}
         lines.append(presence(options['presence'], row, channels, team.session_root(), now,
                               timedelta(minutes=options.get('idleMinutes', 30))))
     return [line for line in lines if line]
