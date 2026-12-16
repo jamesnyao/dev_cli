@@ -3867,6 +3867,101 @@ class TestCmdPrDiff(unittest.TestCase):
         self.assertIn('origin/main...origin/feat', ' '.join(diff_call[-1][0][0]))
 
 
+class TestCmdAdoWiUpdate(unittest.TestCase):
+    """dev ado wi update writes Markdown fields, state and reasons or a comment, then reads the item back."""
+
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.output = self.enterContext(patch('sys.stdout', new_callable=StringIO))
+        self.errors = self.enterContext(patch('sys.stderr', new_callable=StringIO))
+        self.item = {'id': 7, 'rev': 4, 'fields': {'System.WorkItemType': 'Bug', 'System.State': 'Active',
+                                                  'System.Title': 'Fix it'}, 'multilineFieldsFormat': {}}
+        self.calls = []
+
+        def request(method, url, body=None, **kwargs):
+            self.calls.append((method, url, body, kwargs.get('content_type')))
+            if method == 'PATCH':
+                for op in body[1:]:
+                    section, field = op['path'].split('/')[1:]
+                    self.item.setdefault(section, {})[field] = op['value']
+                self.item['rev'] += 1
+            if method == 'POST':
+                return {'id': 55, 'text': body['text']}
+            return json.loads(json.dumps(self.item))
+
+        self.request = self.enterContext(patch('dev._ado_request', side_effect=request))
+
+    def update(self, **options):
+        return dev.cmd_ado_wi(argparse.Namespace(**({
+            'wi_command': 'update', 'id': 7, 'description_file': None, 'repro_file': None, 'state': None,
+            'reason': None, 'resolved_reason': None, 'comment': None, 'yes': False,
+            'project': 'contoso/Team Project'} | options)))
+
+    def write(self, name, text):
+        (self.tmp / name).write_text(text, encoding='utf-8')
+        return str(self.tmp / name)
+
+    def test_sets_markdown_fields_and_resolution_in_one_guarded_patch_then_reads_back(self):
+        self.assertEqual(self.update(description_file=self.write('d.md', '## Symptom\n\n- x\n'),
+                                     state='Resolved', resolved_reason='Fixed', comment='Fixed in **!42**'), 0)
+        get, patch_, post, readback = self.calls
+        self.assertEqual((get[0], patch_[0], post[0], readback[0]), ('GET', 'PATCH', 'POST', 'GET'))
+        self.assertIn('/_apis/wit/workitems/7?api-version=7.1-preview.3', patch_[1])
+        self.assertEqual(patch_[3], 'application/json-patch+json')
+        self.assertEqual(patch_[2], [
+            {'op': 'test', 'path': '/rev', 'value': 4},
+            {'op': 'add', 'path': '/fields/System.Description', 'value': '## Symptom\n\n- x\n'},
+            {'op': 'add', 'path': '/multilineFieldsFormat/System.Description', 'value': 'Markdown'},
+            {'op': 'add', 'path': '/fields/System.State', 'value': 'Resolved'},
+            {'op': 'add', 'path': '/fields/Microsoft.VSTS.Common.ResolvedReason', 'value': 'Fixed'}])
+        self.assertIn('/workitems/7/comments?format=markdown', post[1])
+        self.assertIn('Updated 7 Bug [Resolved] Fix it (rev 5)', self.output.getvalue())
+        self.assertIn('Comment 55 added', self.output.getvalue())
+
+    def test_existing_html_needs_yes_and_nothing_is_written_without_it(self):
+        self.item['fields']['Microsoft.VSTS.TCM.ReproSteps'] = '<div>Open <b>the</b> page</div>'
+        repro = self.write('r.md', '1. Open the page\n')
+        self.assertEqual(self.update(repro_file=repro), 1)
+        self.assertIn('holds HTML that would switch to Markdown for good: "Open the page"', self.errors.getvalue())
+        self.assertEqual([call[0] for call in self.calls], ['GET'])
+        self.assertEqual(self.update(repro_file=repro, yes=True), 0)
+        self.assertEqual(self.item['multilineFieldsFormat']['Microsoft.VSTS.TCM.ReproSteps'], 'Markdown')
+
+    def test_a_readback_that_differs_fails(self):
+        def lossy(method, url, body=None, **_):
+            if method == 'PATCH':
+                return None
+            return json.loads(json.dumps(self.item))
+        self.request.side_effect = lossy
+        self.assertEqual(self.update(state='Closed'), 1)
+        self.assertIn('reads back differently for: System.State', self.errors.getvalue())
+
+    def test_inputs_are_checked_before_any_request(self):
+        empty = self.write('e.md', '  \n')
+        for options, message in (({}, 'Nothing to update'), ({'comment': ' '}, '--comment is empty'),
+                                 ({'description_file': empty}, 'is empty'),
+                                 ({'description_file': '-', 'repro_file': '-'}, 'can read stdin')):
+            with self.subTest(message=message):
+                with patch('pipelines.project', return_value=('contoso', 'Team Project')):
+                    self.assertEqual(self.update(**options), 1)
+                self.assertIn(message, self.errors.getvalue())
+        self.assertEqual(self.calls, [])
+
+    def test_text_naming_a_teammate_is_refused_before_any_request(self):
+        with patch('dev.load_config', return_value={'ai': {'team': {'blake': {}}}}), \
+                patch('pipelines.project', return_value=('contoso', 'Team Project')):
+            self.assertEqual(self.update(description_file=self.write('d.md', 'Blake found it\n')), 1)
+            self.assertEqual(self.update(comment='Over to blake'), 1)
+        self.assertIn('Not sent: the text names teammates (blake)', self.errors.getvalue())
+        self.assertEqual(self.calls, [])
+
+    def test_ado_rejections_are_reported_with_their_detail(self):
+        self.request.side_effect = dev.AdoError("ADO PATCH failed (400): TF401320: Rule Error for field Resolved "
+                                                "Reason", 400)
+        self.assertEqual(self.update(state='Resolved'), 1)
+        self.assertIn('Work item 7 not updated: ADO PATCH failed (400): TF401320', self.errors.getvalue())
+
+
 class TestCmdAdoWi(unittest.TestCase):
 
     def setUp(self):

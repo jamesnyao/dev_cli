@@ -2961,7 +2961,7 @@ class AdoError(ValueError):
         self.code = code
 
 
-def _ado_request(method, url, body=None, timeout=30, *, text=False):
+def _ado_request(method, url, body=None, timeout=30, *, text=False, content_type='application/json'):
     """Send one authenticated ADO request; return JSON (None when empty), or UTF-8 plain text with `text=True`.
 
     Raises AdoError without a token or when ADO rejects the request, with ADO's detail. A network error, a timeout,
@@ -2977,7 +2977,7 @@ def _ado_request(method, url, body=None, timeout=30, *, text=False):
     data = None
     if body is not None:
         data = json.dumps(body).encode('utf-8')
-        headers['Content-Type'] = 'application/json'
+        headers['Content-Type'] = content_type
     request = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -3176,6 +3176,8 @@ class _WorkReads:
 
 def cmd_ado_wi(args):
     """Show work items by ID, or the items a flat WIQL query returns, as text or JSON."""
+    if args.wi_command == 'update':
+        return cmd_ado_wi_update(args)
     import pipelines  # pylint: disable=import-outside-toplevel
     try:
         org, project = pipelines.project(args, sys.modules[__name__])
@@ -3207,6 +3209,108 @@ def cmd_ado_wi(args):
     if missing:
         emit_error(f"Not found or not readable: {', '.join(map(str, missing))}")
         return 1
+    return 0
+
+
+WI_MARKDOWN_FIELDS = {'description': 'System.Description', 'repro': 'Microsoft.VSTS.TCM.ReproSteps'}
+WI_FIELDS_API = '7.1-preview.3'  # the first version that reads and writes multilineFieldsFormat
+
+
+def _wi_text_file(path, flag):
+    try:
+        text = sys.stdin.read() if path == '-' else Path(path).read_text(encoding='utf-8-sig')
+    except (OSError, UnicodeError) as error:
+        raise ValueError(f'cannot read {flag} {path}: {error}') from error
+    if not text.strip():
+        raise ValueError(f'{flag} {path} is empty')
+    return text
+
+
+def _wi_update_plan(item, args, texts):
+    """The JSON Patch for an update, and the fields it expects to read back. Refuses (ValueError) to switch a field
+    that already holds HTML to Markdown without --yes, since ADO can't switch a field back."""
+    fields, formats = item.get('fields') or {}, item.get('multilineFieldsFormat') or {}
+    ops = [{'op': 'test', 'path': '/rev', 'value': item['rev']}]
+    expected = {}
+    for flag, text in texts.items():
+        field = WI_MARKDOWN_FIELDS[flag]
+        current = fields.get(field) or ''
+        if current.strip() and (formats.get(field) or 'html').lower() != 'markdown' and not args.yes:
+            preview = ' '.join(re.sub(r'<[^>]+>', ' ', current).split())[:300]
+            raise ValueError(f'{field} holds HTML that would switch to Markdown for good: "{preview}". '
+                             'Pass --yes to convert it')
+        ops += [{'op': 'add', 'path': f'/fields/{field}', 'value': text},
+                {'op': 'add', 'path': f'/multilineFieldsFormat/{field}', 'value': 'Markdown'}]
+        expected[field] = text
+    for value, field in ((args.state, 'System.State'), (args.reason, 'System.Reason'),
+                         (args.resolved_reason, 'Microsoft.VSTS.Common.ResolvedReason')):
+        if value is not None:
+            ops.append({'op': 'add', 'path': f'/fields/{field}', 'value': value})
+            expected[field] = value
+    return ops, expected
+
+
+def _wi_mismatches(item, expected, markdown):
+    """Fields the readback doesn't show as written; text compares with line endings normalized."""
+    fields, formats = item.get('fields') or {}, item.get('multilineFieldsFormat') or {}
+    wrong = [field for field, value in expected.items()
+             if (fields.get(field) or '').replace('\r\n', '\n').strip() != value.replace('\r\n', '\n').strip()]
+    return wrong + [f'{field} format' for field in markdown if (formats.get(field) or '').lower() != 'markdown']
+
+
+def cmd_ado_wi_update(args):
+    """Update a work item's Markdown fields, state and reasons, or add a Markdown comment, then read it back."""
+    import pipelines  # pylint: disable=import-outside-toplevel
+    texts = {flag: path for flag, path in (('description', args.description_file), ('repro', args.repro_file)) if path}
+    if not texts and args.comment is None and all(value is None for value in (
+            args.state, args.reason, args.resolved_reason)):
+        emit_error('Nothing to update: give --description-file, --repro-file, --state, --reason, --resolved-reason '
+                   'or --comment')
+        return 1
+    if list(texts.values()).count('-') > 1:
+        emit_error('Only one of --description-file and --repro-file can read stdin')
+        return 1
+    if args.comment is not None and not args.comment.strip():
+        emit_error('--comment is empty')
+        return 1
+    try:
+        org, project = pipelines.project(args, sys.modules[__name__])
+        texts = {flag: _wi_text_file(path, f'--{flag}-file') for flag, path in texts.items()}
+        if _refuse_teammate_names(*texts.values(), args.comment):
+            return 1
+        base = f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_apis/wit/workitems/'
+        url = f'{base}{args.id}?api-version={WI_FIELDS_API}'
+        item = _ado_request('GET', url)
+        if not isinstance(item, dict) or item.get('id') != args.id or 'rev' not in item:
+            raise ValueError(f'could not read work item {args.id}')
+        ops, expected = _wi_update_plan(item, args, texts)
+        if len(ops) > 1:
+            _ado_request('PATCH', url, ops, content_type='application/json-patch+json')
+        comment = None
+        if args.comment is not None:
+            comment = _ado_request('POST', f'{base}{args.id}/comments?format=markdown&api-version=7.1-preview.4',
+                                   {'text': args.comment})
+            if not isinstance(comment, dict) or not comment.get('id'):
+                raise OSError('ADO did not return the new comment')
+        readback = _ado_request('GET', url)
+        if not isinstance(readback, dict):
+            raise OSError(f'could not read work item {args.id} back')
+    except AdoError as error:
+        emit_error(f'Work item {args.id} not updated: {error}')
+        return 1
+    except (OSError, ValueError) as error:
+        emit_error(f'Work item {args.id}: {error}')
+        return 1
+    wrong = _wi_mismatches(readback, expected, [WI_MARKDOWN_FIELDS[flag] for flag in texts])
+    if wrong:
+        emit_error(f"Work item {args.id} reads back differently for: {', '.join(wrong)}")
+        return 1
+    fields = readback.get('fields') or {}
+    print(f"Updated {args.id} {fields.get('System.WorkItemType')} [{fields.get('System.State')}] "
+          f"{fields.get('System.Title')} (rev {readback.get('rev')})")
+    if comment:
+        print(f"  Comment {comment['id']} added")
+    print(f"  https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_workitems/edit/{args.id}")
     return 0
 
 
@@ -4767,9 +4871,23 @@ def main():
     wi_query_p = wi_sub.add_parser('query', help='Show the work items a flat WIQL query returns')
     wi_query_p.add_argument('wiql', help='WIQL, e.g. "SELECT [System.Id] FROM WorkItems WHERE ..."')
     wi_query_p.add_argument('--top', type=int, default=50, help='Maximum items (default: 50, at most 1000)')
-    for parser_ in (wi_show_p, wi_query_p):
+    wi_update_p = wi_sub.add_parser(
+        'update', help='Set Markdown fields, state and reasons, or add a Markdown comment, then read it back',
+        description='Markdown fields are stored with ADO\'s native Markdown format. ADO cannot switch a field back '
+                    'to HTML, so a field that already holds HTML needs --yes.')
+    wi_update_p.add_argument('id', type=_work_item_id, help='Work item ID')
+    wi_update_p.add_argument('--description-file', metavar='FILE', help='Markdown for Description ("-" for stdin)')
+    wi_update_p.add_argument('--repro-file', metavar='FILE', help='Markdown for Repro Steps ("-" for stdin)')
+    wi_update_p.add_argument('--state', help='New state, e.g. Active, Resolved, Closed')
+    wi_update_p.add_argument('--reason', help='System.Reason, for a transition that needs one')
+    wi_update_p.add_argument('--resolved-reason', help="Resolved Reason, e.g. Fixed, Won't Fix, Duplicate")
+    wi_update_p.add_argument('--comment', metavar='MARKDOWN', help='Add a Markdown comment')
+    wi_update_p.add_argument('--yes', action='store_true',
+                             help='Convert a field that already holds HTML to Markdown (one-way per item)')
+    for parser_ in (wi_show_p, wi_query_p, wi_update_p):
         parser_.add_argument('--project', metavar='ORG/PROJECT',
                              help="ADO project (default: this repository's origin, else the only configured one)")
+    for parser_ in (wi_show_p, wi_query_p):
         parser_.add_argument('--json', action='store_true',
                              help='Print id, type, state, reason, title, assignedTo, iteration, area, parent, prs, url')
 
