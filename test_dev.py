@@ -4720,7 +4720,8 @@ class TestPrPolicyQueue(unittest.TestCase):
                                                     json=False, queue=list(selectors)))
 
     def queued(self):
-        return [call.args[1].split('/evaluations/')[1].split('?')[0] for call in self.request.call_args_list]
+        return [call.args[1].split('/evaluations/')[1].split('?')[0] for call in self.request.call_args_list
+                if call.args[0] == 'PATCH']
 
     def test_queues_only_build_policies_that_need_a_run_and_holds_configured_ones(self):
         self.config.return_value = {'pr': {'policyQueueHold': [198012]}}
@@ -4757,6 +4758,42 @@ class TestPrPolicyQueue(unittest.TestCase):
         self.assertEqual(self.queue('Validation', 'Lint'), 0)
         self.assertEqual(self.queued(), ['evaluation-1'])
         self.assertIn('Current, still accepted, or running: Lint (definition 2)', self.output.getvalue())
+
+    def test_a_capacity_limit_holds_a_definition_while_enough_runs_are_active_even_when_selected(self):
+        self.config.return_value = {'pr': {'policyQueueLimit': {'35537': 3}}}
+        self.fetch.return_value = [self._build(35537, 'rejected', 'Integration Pump Validation'),
+                                   self._build(58946, 'rejected', 'pr_checks')]
+        active = {'count': 3}
+
+        def request(method, url, body=None, **_):
+            if method == 'GET':
+                self.assertIn('/_apis/build/builds?definitions=35537&statusFilter=inProgress,notStarted', url)
+                return {'value': [{}] * active['count']}
+            return {'status': 'queued', 'context': {'buildId': 900}}
+        self.request.side_effect = request
+        for selectors in ((), ('35537',)):
+            with self.subTest(selectors=selectors):
+                self.request.reset_mock()
+                self.assertEqual(self.queue(*selectors), 0)
+                self.assertNotIn('evaluation-35537', self.queued())
+        self.assertIn('Held: Integration Pump Validation (definition 35537) has 3 active runs (limit 3)',
+                      self.output.getvalue())
+        active['count'] = 2
+        self.request.reset_mock()
+        self.assertEqual(self.queue(), 0)
+        self.assertEqual(self.queued(), ['evaluation-35537', 'evaluation-58946'])
+
+    def test_an_unreadable_capacity_count_queues_nothing_for_that_definition(self):
+        self.config.return_value = {'pr': {'policyQueueLimit': {'35537': 3}}}
+        self.fetch.return_value = [self._build(35537, 'rejected', 'Integration Pump Validation')]
+        self.request.side_effect = lambda method, *_, **__: (_ for _ in ()).throw(OSError('timed out')) \
+            if method == 'GET' else {'status': 'queued'}
+        self.assertEqual(self.queue(), 1)
+        self.assertEqual(self.queued(), [])
+        self.assertIn('could not count its active runs: timed out', self.errors.getvalue())
+        self.config.return_value = {'pr': {'policyQueueLimit': {'35537': 0}}}
+        self.assertEqual(self.queue(), 1)
+        self.assertIn('pr.policyQueueLimit must map', self.errors.getvalue())
 
     def test_selectors_pick_by_definition_or_name_and_release_a_held_policy_only_when_exact(self):
         self.config.return_value = {'pr': {'policyQueueHold': [198012]}}

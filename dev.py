@@ -3553,10 +3553,32 @@ def _pr_policy_queue_hold():
     return {str(item).casefold() for item in hold}
 
 
+def _pr_policy_queue_limits():
+    """`pr.policyQueueLimit`: build definition ID to the most runs of it that may be active before `--queue` holds it,
+    since every run past that slows them all (an exact selector doesn't override it)."""
+    limits = (load_config().get('pr') or {}).get('policyQueueLimit', {})
+    if not isinstance(limits, dict) or not all(
+            str(key).isdigit() and isinstance(value, int) and not isinstance(value, bool) and value > 0
+            for key, value in limits.items()):
+        raise ValueError("pr.policyQueueLimit must map build definition IDs to a positive number of active runs")
+    return {str(key): value for key, value in limits.items()}
+
+
+def _active_runs(org, project_id, definition):
+    """Queued and running builds of one definition, across all PRs and branches."""
+    base = f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}/{urllib.parse.quote(project_id, safe="")}'
+    result = _ado_request('GET', f'{base}/_apis/build/builds?definitions={definition}'
+                                 f'&statusFilter=inProgress,notStarted&$top=1000&api-version={ADO_API_VERSION}')
+    if not isinstance(result, dict) or not isinstance(result.get('value'), list):
+        raise OSError(f'unexpected builds response for definition {definition}')
+    return len(result['value'])
+
+
 def _queue_pr_policies(org, project, project_id, records, exclude, selectors):
-    """Queue matching build evaluations; return 0, or 1 when any request failed."""
+    """Queue matching build evaluations; return 0, or 1 when any request failed or a capacity count couldn't be
+    read."""
     import pr_policies  # pylint: disable=import-outside-toplevel
-    hold = _pr_policy_queue_hold()
+    hold, limits, active = _pr_policy_queue_hold(), _pr_policy_queue_limits(), {}
     exact = {selector.casefold() for selector in selectors}
     status, queued = 0, 0
     for record in records:
@@ -3585,6 +3607,17 @@ def _queue_pr_policies(org, project, project_id, records, exclude, selectors):
         if keys & hold and not keys & exact:
             emit_skip(f"Held: {label}; select it by definition ID to queue it")
             continue
+        if definition in limits:
+            try:
+                active.setdefault(definition, _active_runs(org, project_id, definition))
+            except (AdoError, OSError) as error:
+                emit_error(f"Not queued: {label}; could not count its active runs: {error}")
+                status = 1
+                continue
+            if active[definition] >= limits[definition]:
+                emit_skip(f"Held: {label} has {active[definition]} active runs (limit {limits[definition]}); "
+                          "queue it again once fewer are running")
+                continue
         try:
             result = _ado_request('PATCH', f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}/'
                                   f'{urllib.parse.quote(project_id, safe="")}/_apis/policy/evaluations/'
@@ -3600,6 +3633,8 @@ def _queue_pr_policies(org, project, project_id, records, exclude, selectors):
             continue
         build_id = ((result or {}).get('context') or {}).get('buildId')
         queued += 1
+        if definition in active:
+            active[definition] += 1
         print(f"Queued {label}: " + (f'https://dev.azure.com/{org}/{project}/_build/results?buildId={build_id}'
                                      if build_id else (result or {}).get('status', 'requested')))
     if not queued and not status:
