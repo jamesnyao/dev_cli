@@ -2169,6 +2169,28 @@ class TestResolvePrContextById(unittest.TestCase):
         error.assert_called_once_with('PR !42 not found in known projects')
 
 
+class TestRequirePr(unittest.TestCase):
+
+    def require(self, context):
+        with patch('dev._resolve_pr_context', return_value=context), patch('dev.emit_error') as error:
+            return dev._require_pr(argparse.Namespace()), error
+
+    def test_a_failed_lookup_adds_no_second_error(self):
+        target, error = self.require(None)
+        self.assertIsNone(target)
+        error.assert_not_called()
+
+    def test_a_branch_without_a_pr_reports_it(self):
+        target, error = self.require(('contoso', 'Platform', 'repo', 'main', None, 'az', None))
+        self.assertIsNone(target)
+        error.assert_called_once_with('No active PR found for this branch')
+
+    def test_a_resolved_pr_returns_its_location_and_id(self):
+        target, error = self.require(('contoso', 'Platform', 'repo', 'main', 42, 'az', None))
+        self.assertEqual(target, ('contoso', 'Platform', 'repo', 42))
+        error.assert_not_called()
+
+
 class TestAdoPrMentions(unittest.TestCase):
 
     URL = 'https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/123'

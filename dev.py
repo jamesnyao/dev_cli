@@ -3367,13 +3367,10 @@ def cmd_pr_policy(args):
     if args.json and getattr(args, 'queue', None) is not None:
         emit_error("--json and --queue are separate modes")
         return 1
-    ctx = _resolve_pr_context(args)
-    if not ctx:
+    target = _require_pr(args)
+    if not target:
         return 1
-    org, project, repo, _, pr_id, _, _ = ctx
-    if not pr_id:
-        emit_error("No active PR found for this branch")
-        return 1
+    org, project, repo, pr_id = target
     pr = getattr(args, 'resolved_pr', None) or _fetch_pr(org, project, repo, pr_id)
     project_id = (((pr or {}).get('repository') or {}).get('project') or {}).get('id')
     if not project_id:
@@ -3470,13 +3467,10 @@ def cmd_pr_link(args):
 
 def cmd_pr_show(args):
     """Print one PR's live state: status, draft, refs and revisions, merge, reviewers, labels, work items."""
-    ctx = _resolve_pr_context(args)
-    if not ctx:
+    target = _require_pr(args)
+    if not target:
         return 1
-    org, project, repo, _, pr_id, _, _ = ctx
-    if not pr_id:
-        emit_error("No active PR found for this branch")
-        return 1
+    org, project, repo, pr_id = target
     base = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{urllib.parse.quote(repo, safe="")}'
             f'/pullrequests/{pr_id}')
     try:
@@ -3517,13 +3511,10 @@ def cmd_pr_tag(args):
     if args.add and args.add == args.remove:
         emit_error("Cannot add and remove the same PR tag")
         return 1
-    ctx = _resolve_pr_context(args)
-    if not ctx:
+    target = _require_pr(args)
+    if not target:
         return 1
-    org, project, repo, _, pr_id, _, _ = ctx
-    if not pr_id:
-        emit_error("No active PR found for this branch")
-        return 1
+    org, project, repo, pr_id = target
     base = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}'
             f'/pullrequests/{pr_id}/labels')
     url = f'{base}?api-version={ADO_API_VERSION}'
@@ -3737,6 +3728,18 @@ def _resolve_pr_context(args):
     return org, project, repo, branch, pr_id, az_cmd, git
 
 
+def _require_pr(args):
+    """The (org, project, repo, pr_id) of the PR a command acts on, or None after reporting why."""
+    ctx = _resolve_pr_context(args)
+    if not ctx:
+        return None
+    org, project, repo, _, pr_id, _, _ = ctx
+    if not pr_id:
+        emit_error("No active PR found for this branch")
+        return None
+    return org, project, repo, pr_id
+
+
 def _read_description_source(path):
     """Read a PR description from ``path`` (``-`` means stdin).
 
@@ -3926,14 +3929,10 @@ def _print_pr_description(org, project, repo, pr_id):
 
 def cmd_pr_desc(args):
     """Show or update the description of an existing PR."""
-    ctx = _resolve_pr_context(args)
-    if not ctx:
+    target = _require_pr(args)
+    if not target:
         return 1
-    org, project, repo, _, pr_id, _, _ = ctx
-
-    if not pr_id:
-        emit_error("No active PR found for this branch")
-        return 1
+    org, project, repo, pr_id = target
 
     if not args.description:
         return _print_pr_description(org, project, repo, pr_id)
