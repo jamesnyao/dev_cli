@@ -4768,7 +4768,7 @@ class TestPrPolicyQueue(unittest.TestCase):
         def request(method, url, body=None, **_):
             if method == 'GET':
                 self.assertIn('/_apis/build/builds?definitions=35537&statusFilter=inProgress,notStarted', url)
-                return {'value': [{}] * active['count']}
+                return {'value': [{'id': 167000 + run} for run in range(active['count'])]}
             return {'status': 'queued', 'context': {'buildId': 900}}
         self.request.side_effect = request
         for selectors in ((), ('35537',)):
@@ -4776,12 +4776,18 @@ class TestPrPolicyQueue(unittest.TestCase):
                 self.request.reset_mock()
                 self.assertEqual(self.queue(*selectors), 0)
                 self.assertNotIn('evaluation-35537', self.queued())
-        self.assertIn('Held: Integration Pump Validation (definition 35537) has 3 active runs (limit 3)',
-                      self.output.getvalue())
+        self.assertIn('Held: Integration Pump Validation (definition 35537): 3 of 3 concurrent runs active '
+                      '(167000, 167001, 167002); queue again when one finishes', self.output.getvalue())
+        self.assertNotIn('No selected build policy needs a run', self.output.getvalue())
+        # A second evaluation of the same definition counts the run this invocation just queued.
+        second = self._build(35537, 'rejected', 'Integration Pump Validation')
+        second['evaluationId'] = 'evaluation-second'
+        self.fetch.return_value.append(second)
         active['count'] = 2
         self.request.reset_mock()
         self.assertEqual(self.queue(), 0)
         self.assertEqual(self.queued(), ['evaluation-35537', 'evaluation-58946'])
+        self.assertIn('3 of 3 concurrent runs active (167000, 167001, 900)', self.output.getvalue())
 
     def test_an_unreadable_capacity_count_queues_nothing_for_that_definition(self):
         self.config.return_value = {'pr': {'policyQueueLimit': {'35537': 3}}}
@@ -4790,7 +4796,8 @@ class TestPrPolicyQueue(unittest.TestCase):
             if method == 'GET' else {'status': 'queued'}
         self.assertEqual(self.queue(), 1)
         self.assertEqual(self.queued(), [])
-        self.assertIn('could not count its active runs: timed out', self.errors.getvalue())
+        self.assertIn('Held: Integration Pump Validation (definition 35537); could not read active runs: timed out',
+                      self.errors.getvalue())
         self.config.return_value = {'pr': {'policyQueueLimit': {'35537': 0}}}
         self.assertEqual(self.queue(), 1)
         self.assertIn('pr.policyQueueLimit must map', self.errors.getvalue())
