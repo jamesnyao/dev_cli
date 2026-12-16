@@ -277,7 +277,9 @@ accepts the pass), and `needsRun` (failed, expired, or never started, which
 `--queue` would run). An approved pass that is only `notCurrent` is still good;
 an expired pass can still read `approved`, so check `expired` or
 `blocksCompletion`, not the status alone. `dev pr show [--json]` prints a PR's live state: draft,
-refs and revisions, merge status, tags, work items, and reviewer votes.
+refs and revisions, merge status, tags, work items, reviewer votes, and its history: when it was
+published, auto-complete set or cancelled, its status or reviewers changed, as ADO records them. ADO
+names the account, so a change made through a shared account reads as that account's.
 `pr.policyExclude` in the private configuration supplies case-insensitive
 name patterns; the public default excludes nothing.
 

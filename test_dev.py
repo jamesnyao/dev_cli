@@ -2381,6 +2381,29 @@ class TestAdoPrMentions(unittest.TestCase):
                 self.assertEqual(self.mention(text), (text, 0))
 
 
+class TestPrHistory(unittest.TestCase):
+    def thread(self, kind, time, text, deleted=False):
+        return {'properties': {'CodeReviewThreadType': {'$value': kind}}, 'publishedDate': time, 'isDeleted': deleted,
+                'comments': [{'content': text}]}
+
+    def test_history_keeps_state_changes_oldest_first_and_skips_the_rest(self):
+        threads = [self.thread('StatusUpdate', '2026-12-16T21:50:13Z', 'Ada updated the pull request status to Abandoned'),
+                   self.thread('IsDraftUpdate', '2026-12-16T18:45:39Z', 'Ada published the pull request.'),
+                   self.thread('RefUpdate', '2026-12-16T18:00:00Z', 'The reference was updated.'),
+                   self.thread('AutoCompleteUpdate', '2026-12-16T18:46:30Z', 'Ada set auto-complete', deleted=True),
+                   {'comments': [{'content': 'A review comment'}]}]
+        self.assertEqual([item['text'] for item in dev._pr_history(threads)],
+                         ['Ada published the pull request.', 'Ada updated the pull request status to Abandoned'])
+
+    def test_unreadable_threads_print_unknown_not_an_empty_history(self):
+        entry = {'id': 1, 'draft': False, 'status': 'active', 'mergeStatus': None, 'mergeCommit': None, 'title': 't',
+                 'repository': 'r', 'source': 's', 'sourceCommit': None, 'target': 'm', 'targetCommit': None,
+                 'autoComplete': False, 'labels': [], 'workItems': [], 'reviewers': [], 'url': 'u', 'history': None}
+        with patch('builtins.print') as printed:
+            dev._print_pr_show(entry)
+        self.assertIn('  history: unknown (could not read the PR threads)', [call.args[0] for call in printed.call_args_list])
+
+
 class TestCmdPrLink(unittest.TestCase):
 
     def test_links_use_each_prs_resolved_repository_and_report_missing_ones(self):
@@ -4669,6 +4692,7 @@ class TestCmdPrShow(unittest.TestCase):
             'contoso', 'Platform', 'my repo', 'fix', 42, 'az', None)))
         self.request = self.enterContext(patch('dev._ado_request', return_value=dict(self.PR)))
         self.tags = self.enterContext(patch('dev._pr_tag_names', return_value={'working', 'reviewed'}))
+        self.threads = self.enterContext(patch('dev._fetch_pr_threads', return_value=[]))
         self.output = self.enterContext(patch('sys.stdout', new_callable=StringIO))
         self.errors = self.enterContext(patch('sys.stderr', new_callable=StringIO))
 
