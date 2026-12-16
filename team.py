@@ -249,6 +249,13 @@ def _agent_name(event):
     return data.get('agentDisplayName') or data.get('agentName')
 
 
+def label(member, spec):
+    """How output names a member: her first name with her roster ID when the two differ (`Bea (alfa)`), so a
+    renamed profile is never addressed by the other member's name."""
+    name = spec.get('name') or member
+    return member if name.casefold() == member.casefold() else f'{name} ({member})'
+
+
 def _name_drift(spec, session):
     """A drift line when the agent display name the session started with, from its events.jsonl, differs from her agent
     file's name: a session keeps the agent file it started with, so only a new session shows a renamed one."""
@@ -516,10 +523,10 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
     for member, entry in found['members'].items():
         row, drift = entry['row'], entry['drift']
         if not row:
-            print(f'{member}  missing')
+            print(f'{label(member, team[member])}  missing')
             problems += 1
             continue
-        print('  '.join([member, 'drift' if drift else 'ok', row['id'], _activity(row),
+        print('  '.join([label(member, team[member]), 'drift' if drift else 'ok', row['id'], _activity(row),
                          row.get('model') or '?', row.get('reasoning_effort') or '?', row.get('context_tier') or '?',
                          'auto-approve ' + {1: 'on', 0: 'off'}.get(row.get('auto_approve'), '?'),
                          'remote ' + {1: 'on', 0: 'off'}.get(row.get('remote_control_enabled'), '?'),
@@ -833,6 +840,6 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
         print(json.dumps([{'id': member, **spec} for member, spec in team.items()], indent=2))
         return 0
     for member, spec in team.items():
-        print('  '.join([member, spec['agent'], spec['model'] or '-', spec['reasoningEffort'] or '-',
+        print('  '.join([label(member, spec), spec['agent'], spec['model'] or '-', spec['reasoningEffort'] or '-',
                          spec['contextTier']]))
     return 0
