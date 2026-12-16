@@ -172,7 +172,7 @@ class TestPresence(unittest.TestCase):
     def presence(self, minutes, action=None):
         self.now = NOW + timedelta(minutes=minutes)
         with redirect_stdout(io.StringIO()) as out:
-            status = team_watchdog.presence('github', 'delta', {'id': 'l1', 'mode': self.mode}, ['c1'], self.root,
+            status = team_watchdog.presence('github', 'delta', {'id': 'l1', 'mode': self.mode}, {'c1': 'Cloud'}, self.root,
                                             NOW + timedelta(minutes=minutes), timedelta(minutes=30), action)
         if self.set_mode.call_args:
             self.mode = self.set_mode.call_args.args[2]
@@ -186,6 +186,11 @@ class TestPresence(unittest.TestCase):
         self.assertIn('User last wrote 31m ago: away; delta is interactive', self.presence(36)[1])
         self.set_mode.assert_not_called()
 
+    def test_a_relaying_members_messages_count_unless_headed_with_her_name(self):
+        self.write('l1', [(0, None, 'hi'), (10, 'agent-c1', 'what are you thinking about'),
+                          (20, 'agent-c1', 'Cloud: User sent a screenshot'), (25, 'agent-x9', 'teammate')])
+        self.assertIn('User last wrote 25m ago: present', self.presence(35)[1])
+
     def test_switch_goes_autopilot_when_idle_and_back_only_on_a_newer_message(self):
         self.write('l1', [(0, None, 'hi')])
         self.presence(10, 'switch')
@@ -198,7 +203,7 @@ class TestPresence(unittest.TestCase):
         back = unittest.mock.Mock()
         self.now = NOW + timedelta(minutes=46)
         with redirect_stdout(io.StringIO()):
-            team_watchdog.presence('github', 'delta', {'id': 'l1', 'mode': self.mode}, ['c1'], self.root,
+            team_watchdog.presence('github', 'delta', {'id': 'l1', 'mode': self.mode}, {'c1': 'Cloud'}, self.root,
                                    NOW + timedelta(minutes=46), timedelta(minutes=30), 'switch', back)
         self.assertEqual(self.set_mode.call_args.args[1:], ('l1', 'interactive'))
         back.assert_called_once()

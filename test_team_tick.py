@@ -94,10 +94,10 @@ class TestTick(unittest.TestCase):
         events = [_event('user.message', stepping_away, content='now im really stepping away'),
                   _event('session.mode_changed', switched, previousMode='interactive', newMode='autopilot')]
         self.write('delta', events)
-        self.assertIsNone(team_tick.presence('delta', self.rows['delta'], [], self.root, NOW, timedelta(minutes=30)))
+        self.assertIsNone(team_tick.presence('delta', self.rows['delta'], {}, self.root, NOW, timedelta(minutes=30)))
         back = switched + timedelta(minutes=20)
         self.write('delta', [*events, _event('user.message', back, content='hi')])
-        line = team_tick.presence('delta', self.rows['delta'], [], self.root, NOW, timedelta(minutes=30))
+        line = team_tick.presence('delta', self.rows['delta'], {}, self.root, NOW, timedelta(minutes=30))
         self.assertEqual(line, f'presence: User back (wrote {back.astimezone():%H:%M}): '
                                'set delta interactive and greet him')
 
@@ -105,9 +105,9 @@ class TestTick(unittest.TestCase):
         self.write('lambda', [_event('user.message', NOW - timedelta(minutes=31), content='relay this')])
         row = {'id': 'delta', 'mode': 'interactive'}
         idle = timedelta(minutes=30)
-        self.assertEqual(team_tick.presence('delta', row, ['lambda'], self.root, NOW, idle),
+        self.assertEqual(team_tick.presence('delta', row, {'lambda': 'Lambda'}, self.root, NOW, idle),
                          'presence: User idle 31m: set delta to autopilot')
-        self.assertIsNone(team_tick.presence('delta', row, ['lambda'], self.root, NOW - timedelta(minutes=2), idle))
+        self.assertIsNone(team_tick.presence('delta', row, {'lambda': 'Lambda'}, self.root, NOW - timedelta(minutes=2), idle))
 
 
 class TestHourlyLine(unittest.TestCase):

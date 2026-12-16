@@ -236,13 +236,20 @@ def session_events(path, *kinds):
         pass
 
 
-def last_user_message(path):
+def last_user_message(path, relays=None):
     """The time of the newest message a person typed into a session, from its events.jsonl, or None. Teammates'
-    messages carry an `agent-...` source and automation wakes a `system` one; the watchdog's own wakes are skipped."""
+    messages carry an `agent-...` source and automation wakes a `system` one; the watchdog's own wakes are skipped.
+    `relays` maps a relaying member's session ID to her header: her messages carry User's words, so they count
+    unless they start with that header, which marks her own notes."""
     newest = None
     for event in session_events(path, 'user.message'):
         data = event.get('data') or {}
-        if data.get('source') or str(data.get('content', '')).startswith(WAKE.partition(':')[0] + ':'):
+        source, content = data.get('source') or '', str(data.get('content', ''))
+        header = (relays or {}).get(source.removeprefix('agent-')) if source.startswith('agent-') else None
+        if header is not None:
+            if content.startswith(header):
+                continue
+        elif source or content.startswith(WAKE.partition(':')[0] + ':'):
             continue
         newest = max(newest or event['timestamp'], event['timestamp'])
     return datetime.fromisoformat(newest.replace('Z', '+00:00')) if newest else None
@@ -268,12 +275,13 @@ def wanted_mode(mode, last, away, now, idle):
 
 
 def presence(github, member, row, channels, root, now, idle, action, on_back=None):  # pylint: disable=too-many-arguments
-    """Report whether User is present, from his newest message in the member's session and her channel sessions,
+    """Report whether User is present, from his newest message in the member's session and her channel sessions
+    (`channels` maps each one's session ID to its member's name, and that member's relays count, by `relay_headers`),
     and with `action` keep her mode with it: `switch` sets autopilot once he has been idle `idle` and interactive once
     he writes after she went to autopilot; `away` sets autopilot now, after his explicit "I'm away". `on_back` runs
     once when it switches her to interactive."""
     times = [stamp for session in [row['id'], *channels]
-             if (stamp := last_user_message(root / session / 'events.jsonl'))]
+             if (stamp := last_user_message(root / session / 'events.jsonl', relay_headers(channels)))]
     last = max(times) if times else None
     mode = row.get('mode') or '?'
     want = 'autopilot' if action == 'away' else wanted_mode(mode, last, away_since(root / row['id'] / 'events.jsonl'),
@@ -286,6 +294,11 @@ def presence(github, member, row, channels, root, now, idle, action, on_back=Non
             on_back()
         return 0 if done else 1
     return 0
+
+
+def relay_headers(channels):
+    """The `last_user_message` relays for channels mapping session ID to member name: each name, then a colon."""
+    return {session: f'{name}:' for session, name in channels.items()}
 
 
 def set_mode_logged(github, member, session, mode, now):
