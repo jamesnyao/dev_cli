@@ -25,6 +25,8 @@ HOURLY = 'hourly'
 USER = 'user '  # tick.json key prefix for a User thread already flagged: "user <pr>:<thread>"
 FINAL = 'final '  # tick.json key prefix for a stalled final-look handoff already flagged
 STALL_FINAL = timedelta(minutes=30)
+HANDOFF = 'handoff '  # tick.json key prefix for a ready draft already flagged as missing its handoff
+STALL_HANDOFF = timedelta(minutes=30)
 HANDOFF_TIME = re.compile(r'(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})')
 DURATION = re.compile(r'\b\d+[mh]\b')
 OPEN_ASK = re.compile(r'- \[open\] (\w+): (.+)')
@@ -181,6 +183,42 @@ def final_look_lines(lists, now):
     return found
 
 
+def handoff_lines(lists, dev, now):
+    """({"<pr>:<head>": line} for each open draft an active WIP lists whose checks are green with no unanswered
+    thread, whose coverage passes at its current head, and which has no final-look handoff or Ready line for that head,
+    once it has not moved for STALL_HANDOFF; and a line for each read that failed). A WIP with a Waiting on line is
+    skipped, since that wait is its gate."""
+    paths = [path for path, kind in lists.items() if kind == 'work']
+    found, unknown = {}, []
+    for entry, header, text in team_downtime.active_wips(paths[0]) if paths else ():
+        if header is None or header.get('Waiting on'):
+            continue
+        try:
+            links = work_check._linked_prs(text)  # pylint: disable=protected-access
+        except ValueError:
+            continue  # user_lines reports the WIP
+        for link in links:
+            pr_id = link[3]
+            try:
+                read = team_downtime.read_pr(dev, *link)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                unknown.append(f'handoff: unknown: !{pr_id}: {error}')
+                continue
+            if not read or not read[0].get('isDraft'):
+                continue
+            pr, iterations, threads, evaluations = read
+            idle = now - team_downtime.last_progress(pr, iterations, threads)
+            if (idle < STALL_HANDOFF or team_downtime.waits_on(pr, threads, evaluations, header['Owner'])[0] != 'review'
+                    or not team_downtime.handoff_due(text, pr_id, pr)):
+                continue
+            head = pr['lastMergeSourceCommit']['commitId'][:10]
+            quiet = team_downtime._duration(idle)  # pylint: disable=protected-access
+            found[f'{pr_id}:{head}'] = (f"handoff: !{pr_id} ({entry}) passes every cell at head {head} with green "
+                                        f"checks, idle {quiet}, but has no final-look handoff: "
+                                        f"{header['Owner']}")
+    return found, unknown
+
+
 def _flag_new(found, failed, saved, now):
     """(the User threads not flagged before, the record entries to keep). A flagged thread stays flagged while it is
     open, or while its PR could not be read; once it closes it is forgotten, so it flags again if it reopens."""
@@ -271,7 +309,8 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None):  
                  app_bridge.github_command(), now)
     found, unread, unknown = user_lines(lists, dev)
     finals = final_look_lines(lists, now)
-    lines += unknown
+    handoffs, missing = handoff_lines(lists, dev, now)
+    lines += unknown + missing
     record, path = None, team_watchdog.state_dir() / 'tick.json'
     if args.new:
         saved = _saved(path)
@@ -283,12 +322,15 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None):  
         new, flagged = _flag_once(finals, saved, now, FINAL)
         lines += new
         record.update(flagged)
+        new, flagged = _flag_once(handoffs, saved, now, HANDOFF)
+        lines += new
+        record.update(flagged)
         if last is None or _hour(last) != _hour(now):
             lines.append(hourly_line(lists, dev, now))
             last = now
         record[HOURLY] = last.isoformat()
     else:
-        lines += [*found.values(), *finals.values()]
+        lines += [*found.values(), *finals.values(), *handoffs.values()]
     for line in lines:
         print(line)
     failed = record is not None and remember(record, path)

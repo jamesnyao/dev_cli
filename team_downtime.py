@@ -26,6 +26,8 @@ FAILED = ('rejected', 'broken')
 BOT_PREFIX = 'Code-review-bot:'  # dev.BOT_COMMENT_PREFIX: a teammate's comment posted under User's account
 READY = re.compile(r'Ready for User: [^\n]*?head `?([0-9a-f]{7,40})', re.IGNORECASE)
 HEAD = re.compile(r'\bhead `?([0-9a-f]{7,40})', re.IGNORECASE)
+# A coverage cell's reviewed source, as in "Pass (Dee @ `abc`/`def`)".
+CELL_PIN = re.compile(r'@ `?([0-9a-f]{7,40})', re.IGNORECASE)
 
 
 def _time(stamp):
@@ -168,17 +170,34 @@ def _task(text, header, dev, now):
     return now - last_progress(pr, iterations, threads), waits, f'!{pr_id} {reason}'
 
 
-def review_stage(text, pr_id, pr):
-    """(waits on, why) for a draft with green checks, from the WIP's Review coverage section for this PR (its heading
-    names the PR, or it is the WIP's only one): `User` once a `Ready for User:` line names the PR's current head,
-    `final look` once every cell passes and it was handed off for the final look, else `review`."""
+def _own_section(text, pr_id):
+    """The WIP's Review coverage section for this PR: its heading names the PR, or it is the WIP's only one."""
     sections = [text[start:end] for start, end in work_check._coverage_sections(text)]  # pylint: disable=protected-access
     own = [section for section in sections if str(pr_id) in section.splitlines()[0]]
     if not own and len(sections) == 1:
         own = sections
-    if not own:
+    return own[0] if own else None
+
+
+def handoff_due(text, pr_id, pr):
+    """Whether a draft with green checks is ready for its final-look handoff but has none: `review_stage` still says
+    review, every check cell passes, and every cell's pinned source is the PR's current head."""
+    section = _own_section(text, pr_id)
+    head = (pr.get('lastMergeSourceCommit') or {}).get('commitId', '')
+    if section is None or not head or work_check._unreviewed_coverage(section):  # pylint: disable=protected-access
+        return False
+    table = [line for line in section.splitlines() if line.startswith('|')]
+    pins = [pin for line in table for pin in CELL_PIN.findall(line)]
+    return bool(pins) and all(head.startswith(pin) for pin in pins) and review_stage(text, pr_id, pr)[0] == 'review'
+
+
+def review_stage(text, pr_id, pr):
+    """(waits on, why) for a draft with green checks, from the WIP's Review coverage section for this PR (its heading
+    names the PR, or it is the WIP's only one): `User` once a `Ready for User:` line names the PR's current head,
+    `final look` once every cell passes and it was handed off for the final look, else `review`."""
+    section = _own_section(text, pr_id)
+    if section is None:
         return 'review', 'draft with green checks'
-    section = own[0]
     head = (pr.get('lastMergeSourceCommit') or {}).get('commitId', '')
     ready = READY.findall(section)
     if ready and head and head.startswith(ready[-1]):
