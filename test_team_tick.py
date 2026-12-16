@@ -127,10 +127,10 @@ class TestProxyLine(unittest.TestCase):
         self.state.write_text(state, encoding='utf-8')
         return team_tick.proxy_line(self.state, 'Lead', {'id': 'lead'}, {'cloud-1': 'Cloud'}, self.root, NOW)
 
-    def test_while_proxy_mode_is_on_a_silent_ten_minutes_nudges_the_lead(self):
-        self.sent(30, 12)
-        self.assertEqual(self.line(), 'proxy: on, and Lead last wrote to James through Cloud 12m ago; send him an '
-                                      'update (at least every 10m)')
+    def test_while_proxy_mode_is_on_a_silent_five_minutes_nudges_the_lead(self):
+        self.sent(30, 6)
+        self.assertEqual(self.line(), 'proxy: on, and Lead last wrote to James through Cloud 6m ago; send him an '
+                                      'update (at least every 5m)')
         self.sent(12, 4)
         self.assertIsNone(self.line())
         self.sent(4, target='someone-else')
