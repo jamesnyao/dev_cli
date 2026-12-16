@@ -580,13 +580,24 @@ def _connect_date(heading):
     return result
 
 
-def _project_done(report, path, text, closeouts):
+def _generated_body(body):
+    """Whether an In Progress entry's body is the generated view's: milestone bullets ending in a status line."""
+    lines = [line.strip().removeprefix('- ') for line in body.splitlines() if line.strip()]
+    return not lines or lines[-1] in ('active', 'in review', 'shipped; closeout pending') or \
+        lines[-1].startswith('waiting on ')
+
+
+def _project_done(report, path, text, closeouts, generated=False):
+    """Project each closeout record into a dated Done line, moving its In Progress entry or Backlog row there. An
+    entry with hand-written notes is kept: in the generated view (`generated`) that is a body without the view's
+    status line, otherwise any body beyond a state line, and a Backlog row with continuation lines."""
     if not closeouts:
         return text
     prefix, blocks, tail = _work_parts(text)
     heading = DONE_HEADING.search(tail)
     if not heading:
         raise ValueError('work.txt has no Work Done heading')
+    backlog_heading, backlog, backlog_rest = _backlog_parts(tail[:heading.start()])
     connect = _connect_date(heading.group())
     snapshot = path.parent / 'work' / f'work_{connect:%Y_%m_%d}.txt'
     archived = set()
@@ -608,7 +619,8 @@ def _project_done(report, path, text, closeouts):
                     f" - id: {entry_id}{newline}")
         active = [i for i, (_, block) in enumerate(blocks)
                   if ENTRY_ID.findall(block.splitlines()[0]) == [entry_id]]
-        if counts[entry_id] > 1 or counts[entry_id] != len(active) + len(done):
+        parked = [i for i, row in enumerate(backlog) if ENTRY_ID.findall(row) == [entry_id]]
+        if counts[entry_id] > 1 or counts[entry_id] != len(active) + len(done) + len(parked):
             report.add(path, 0, 'RETAINED', f'{entry_id} has duplicate or nested tracking; closeout not projected')
             continue
         if done:
@@ -616,25 +628,32 @@ def _project_done(report, path, text, closeouts):
             continue
         if active:
             block = blocks[active[0]][1]
-            if (not PRIORITY.match(block.splitlines()[0]) or len(ENTRY_ID.findall(block)) != 1
-                    or _preserve_work_body(block.partition('\n')[2])):
+            body = block.partition('\n')[2]
+            notes = not _generated_body(body) if generated else _preserve_work_body(body)
+            if not PRIORITY.match(block.splitlines()[0]) or len(ENTRY_ID.findall(block)) != 1 or notes:
                 report.add(path, 0, 'RETAINED', f'{entry_id} has active notes; closeout not projected')
                 continue
             del blocks[active[0]]
+        if parked:
+            if not generated and backlog[parked[0]].count('\n') > 1:
+                report.add(path, 0, 'RETAINED', f'{entry_id} has Backlog notes; closeout not projected')
+                continue
+            del backlog[parked[0]]
         if not rows:
             rows.append(newline * 2)
         elif not rows[-1].endswith('\n'):
             rows[-1] += newline
         rows.append(rendered)
-    return prefix + ''.join(block for _, block in blocks) + tail[:heading.end()] + ''.join(rows)
+    return (prefix + ''.join(block for _, block in blocks) + backlog_heading + ''.join(backlog) + backlog_rest
+            + tail[heading.start():heading.end()] + ''.join(rows))
 
 
 def _revise(report, path, text, generated):
     milestones = {} if generated else None
     headers, wips = _read_wip_headers(report, path, milestones=milestones)
     closeouts = _read_closeouts(report, path, {entry_id for entry_id, _ in wips})
-    return _project_work(report, path, _project_done(report, path, text, closeouts), headers, syncing=True,
-                         milestones=milestones)
+    return _project_work(report, path, _project_done(report, path, text, closeouts, generated), headers,
+                         syncing=True, milestones=milestones)
 
 
 def _preview(report, path):
@@ -733,7 +752,8 @@ def check(lists, orphans=False, *, fetch_pr=None, join=None, generated=False):
                 report.add(wip, 0, 'ORPHAN', f'no entry in {path.name}')
         text = path.read_bytes().decode('utf-8-sig')
         # The same closeout parsing and Done projection sync uses, so check never passes what sync rejects.
-        _project_done(report, path, text, _read_closeouts(report, path, {entry_id for entry_id, _ in wips}))
+        _project_done(report, path, text, _read_closeouts(report, path, {entry_id for entry_id, _ in wips}),
+                      generated)
         if headers:
             try:
                 _project_work(report, path, text, headers, milestones=milestones)

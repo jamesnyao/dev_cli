@@ -866,9 +866,12 @@ and promotes the WIP with a separate record under `## Closeout`:
 
 `dev work sync` projects a dated Done line from that record for the current
 connect period, and renders any existing Done line with a Closeout record from
-that record, earlier and legacy lines included. It does not close or move
-documents, invent dates, change Done text that has no record, or drop active
-notes. `Area` is an optional header override.
+that record, earlier and legacy lines included. The effort's In Progress entry
+or Backlog row moves into that line. It does not close or move documents,
+invent dates, change Done text that has no record, or drop hand-written notes:
+with `workView` generated, a body ending in the view's status line is the
+view's own, so only other bodies are kept; otherwise any notes, and a Backlog
+row with continuation lines, are kept. `Area` is an optional header override.
 `dev work check` requires Impact on each Done line, and runs the same Closeout
 parsing and Done projection as `dev work sync`, so it reports every closeout sync
 would reject. `--live` additionally reads the ADO links listed under **Work items
