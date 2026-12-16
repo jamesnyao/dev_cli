@@ -892,6 +892,12 @@ class TestChatCommand(unittest.TestCase):
             self.assertEqual(ai.run_chat(config, ['team', 'tick'], str(Path.cwd()), dev), 0)
         self.assertEqual(tick_main.call_args.args[1], {'state': 's.md'})
 
+    def test_public_name_exemptions_are_a_list_of_roster_ids(self):
+        self.assertEqual(ai.provider_name({'ai': {'publicNameExempt': ['harbor']}}), 'ghcopilot')
+        for exempt in ('harbor', [''], [3]):
+            with self.subTest(exempt=exempt), self.assertRaisesRegex(ValueError, 'publicNameExempt'):
+                ai.provider_name({'ai': {'publicNameExempt': exempt}})
+
     def test_configuration_error_is_reported_without_launching(self):
         with patch('sys.argv', ['dev', 'ai']), \
                 patch.object(dev, 'load_config', side_effect=ValueError('invalid configuration')), \

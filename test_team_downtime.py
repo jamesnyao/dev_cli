@@ -39,7 +39,7 @@ class TestLastProgress(unittest.TestCase):
 
 class TestWaitsOn(unittest.TestCase):
     def waits(self, pr=None, threads=(), evaluations=()):
-        return team_downtime.waits_on(pr or PR, list(threads), list(evaluations), 'Zoe')[0]
+        return team_downtime.waits_on(pr or PR, list(threads), list(evaluations), 'Gamma')[0]
 
     def test_a_running_build_waits_on_policy_but_a_pending_approval_does_not(self):
         self.assertEqual(self.waits(evaluations=[_policy('Build', 'running', name='RE Build and Test', build=5)]),
@@ -49,12 +49,12 @@ class TestWaitsOn(unittest.TestCase):
         self.assertEqual(self.waits(evaluations=[_policy('Build', 'running', blocking=False)]), 'review')
 
     def test_an_unanswered_human_thread_or_a_failed_check_waits_on_the_owner(self):
-        self.assertEqual(self.waits(threads=[_thread(5)]), 'Zoe')
+        self.assertEqual(self.waits(threads=[_thread(5)]), 'Gamma')
         self.assertEqual(self.waits(threads=[_thread(5, 3)]), 'review')
         self.assertEqual(self.waits(threads=[_thread(5, system=True)]), 'review')
-        self.assertEqual(self.waits(evaluations=[_policy('Status', 'rejected')]), 'Zoe')
-        self.assertEqual(team_downtime.waits_on(PR, [], [_policy('Build', 'queued', name='pr_analytics')], 'Zoe'),
-                         ('Zoe', 'not queued: pr_analytics'))
+        self.assertEqual(self.waits(evaluations=[_policy('Status', 'rejected')]), 'Gamma')
+        self.assertEqual(team_downtime.waits_on(PR, [], [_policy('Build', 'queued', name='pr_analytics')], 'Gamma'),
+                         ('Gamma', 'not queued: pr_analytics'))
 
     def test_a_published_pr_waits_on_reviewers_unless_james_has_an_open_thread_or_a_requested_vote(self):
         published = {**PR, 'isDraft': False, 'createdBy': {'id': 'james'}, 'reviewers': [{'id': 'owners', 'vote': 0}]}
@@ -66,14 +66,14 @@ class TestWaitsOn(unittest.TestCase):
         self.assertEqual(self.waits(pr=published, evaluations=[_policy('Required reviewers', 'queued')]), 'reviewers')
         self.assertEqual(self.waits(pr=published, threads=[opened('Code-review-bot: noted')]), 'reviewers')
         self.assertEqual(self.waits(pr=published, threads=[opened('Why here?', status='fixed')]), 'reviewers')
-        self.assertEqual(team_downtime.waits_on(published, [opened('Why here?')], [], 'Zoe'),
+        self.assertEqual(team_downtime.waits_on(published, [opened('Why here?')], [], 'Gamma'),
                          ('James', 'published, his thread 7 is open'))
         self.assertEqual(self.waits(pr={**published, 'reviewers': [{'id': 'james', 'vote': 0}]}), 'James')
         self.assertEqual(self.waits(pr={**published, 'reviewers': [{'id': 'james', 'vote': 10}]}), 'reviewers')
 
 
 class TestTask(unittest.TestCase):
-    HEADER = {'Owner': 'Rin'}
+    HEADER = {'Owner': 'Theta'}
     SECTION = '### Work items and PRs\n\n- https://dev.azure.com/microsoft/Edge/_git/es/pullrequest/{}\n'
 
     def task(self, text, header=None, reads=None):
@@ -111,15 +111,15 @@ class TestTasks(unittest.TestCase):
 
 class TestReport(unittest.TestCase):
     def test_worst_first_then_unmeasured_then_totals_by_what_it_waits_on(self):
-        rows = [(timedelta(minutes=30), 'James', 'a', 'Zoe', '!1 published'),
-                (None, '?', 'b', 'Rin', 'unknown: could not read PR 2'),
-                (timedelta(hours=26), 'policy', 'c', 'Emily', '!3 running: Build'),
-                (timedelta(minutes=45), 'James', 'd', 'Penny', '!4 published')]
+        rows = [(timedelta(minutes=30), 'James', 'a', 'Gamma', '!1 published'),
+                (None, '?', 'b', 'Theta', 'unknown: could not read PR 2'),
+                (timedelta(hours=26), 'policy', 'c', 'Zeta', '!3 running: Build'),
+                (timedelta(minutes=45), 'James', 'd', 'Eta', '!4 published')]
         self.assertEqual(team_downtime.report(rows), [
-            '  1d02h  policy    c (Emily): !3 running: Build',
-            '  0h45m  James     d (Penny): !4 published',
-            '  0h30m  James     a (Zoe): !1 published',
-            '      -  ?         b (Rin): unknown: could not read PR 2',
+            '  1d02h  policy    c (Zeta): !3 running: Build',
+            '  0h45m  James     d (Eta): !4 published',
+            '  0h30m  James     a (Gamma): !1 published',
+            '      -  ?         b (Theta): unknown: could not read PR 2',
             'waiting: policy 1d02h, James 1h15m'])
 
 

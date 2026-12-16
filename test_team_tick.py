@@ -14,14 +14,14 @@ import team
 import team_tick
 
 NOW = datetime(2026, 12, 14, 23, 47, tzinfo=timezone.utc)
-MEMBERS = {'lenora': {'name': 'Lenora'}, 'alex': {'name': 'Alex'}, 'zoe': {'name': 'Zoe'},
-           'vivian': {'name': 'Vivian', 'scheduled': True}}
+MEMBERS = {'delta': {'name': 'Delta'}, 'alfa': {'name': 'Alfa'}, 'gamma': {'name': 'Gamma'},
+           'epsilon': {'name': 'Epsilon', 'scheduled': True}}
 SURVEY = {'note': None, 'members': {
-    'lenora': {'row': {'id': 'lenora', 'mode': 'autopilot'}, 'activity': 'idle', 'drift': []},
-    'alex': {'row': {'id': '407e8143'}, 'activity': 'busy', 'drift': ['model claude (want gpt)']},
-    'zoe': {'row': {'id': '6dbd86b4'}, 'activity': 'idle', 'drift': []},
-    'vivian': {'row': {'id': '63ea895a'}, 'activity': 'idle', 'drift': []}},
-    'extras': [{'id': '640555d7-old', 'stale': 'emily'}, {'id': 'f00d'}]}
+    'delta': {'row': {'id': 'delta', 'mode': 'autopilot'}, 'activity': 'idle', 'drift': []},
+    'alfa': {'row': {'id': '407e8143'}, 'activity': 'busy', 'drift': ['model claude (want gpt)']},
+    'gamma': {'row': {'id': '6dbd86b4'}, 'activity': 'idle', 'drift': []},
+    'epsilon': {'row': {'id': '63ea895a'}, 'activity': 'idle', 'drift': []}},
+    'extras': [{'id': '640555d7-old', 'stale': 'zeta'}, {'id': 'f00d'}]}
 
 
 def _event(kind, at, **data):
@@ -32,17 +32,17 @@ class TestTick(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
         self.state = self.root / 'state.md'
-        self.state.write_text("# Team state\n\n## James's asks\n\n- [open] Zoe: move the live lists (James, 15:25)\n"
-                              '- [open] Alex: ship tick (James, 15:25)\n- [done] Zoe: old ask\n\n'
-                              '## Waiting on James\n\n- [open] Zoe: not an ask\n', encoding='utf-8')
-        self.write('lenora', [])
+        self.state.write_text("# Team state\n\n## James's asks\n\n- [open] Gamma: move the live lists (James, 15:25)\n"
+                              '- [open] Alfa: ship tick (James, 15:25)\n- [done] Gamma: old ask\n\n'
+                              '## Waiting on James\n\n- [open] Gamma: not an ask\n', encoding='utf-8')
+        self.write('delta', [])
         self.enterContext(patch.object(team, 'session_root', return_value=self.root))
         self.sessions = self.enterContext(patch.object(team_tick.app_bridge, 'list_sessions', return_value=[]))
         self.survey = self.enterContext(patch.object(team, 'survey', return_value=SURVEY))
         self.enterContext(patch.object(team_tick.work_check, 'check', return_value=[]))
         self.owners = self.enterContext(patch.object(team_tick.work_check, 'active_owners',
-                                                     return_value=({'alex': ['tick']}, [])))
-        self.rows = {'lenora': {'id': 'lenora', 'mode': 'autopilot'}}
+                                                     return_value=({'alfa': ['tick']}, [])))
+        self.rows = {'delta': {'id': 'delta', 'mode': 'autopilot'}}
 
     def write(self, session, events):
         folder = self.root / session
@@ -50,38 +50,38 @@ class TestTick(unittest.TestCase):
         (folder / 'events.jsonl').write_text('\n'.join(events) + '\n', encoding='utf-8')
 
     def tick(self, now=NOW):
-        options = {'state': str(self.state), 'presence': 'lenora', 'via': ['cloud']}
+        options = {'state': str(self.state), 'presence': 'delta', 'via': ['lambda']}
         return team_tick.tick(MEMBERS, options, [], [], 'github', now)
 
     def test_each_actionable_item_is_one_line_and_the_rest_is_silent(self):
         self.assertEqual(self.tick(), [
-            'check: alex: model claude (want gpt)', 'check: stale 640555d7-old (emily)',
-            'idle with no job: lenora', 'idle with no job: zoe',
-            'ask: open, Zoe idle: move the live lists (James, 15:25)'])
-        self.owners.return_value = ({'lenora': ['x'], 'zoe': ['y']}, [])
-        self.state.write_text("## James's asks\n\n- [open] Alex: ship tick\n", encoding='utf-8')
-        self.survey.return_value = {**SURVEY, 'members': {**SURVEY['members'], 'alex': {
+            'check: alfa: model claude (want gpt)', 'check: stale 640555d7-old (zeta)',
+            'idle with no job: delta', 'idle with no job: gamma',
+            'ask: open, Gamma idle: move the live lists (James, 15:25)'])
+        self.owners.return_value = ({'delta': ['x'], 'gamma': ['y']}, [])
+        self.state.write_text("## James's asks\n\n- [open] Alfa: ship tick\n", encoding='utf-8')
+        self.survey.return_value = {**SURVEY, 'members': {**SURVEY['members'], 'alfa': {
             'row': {'id': '407e8143'}, 'activity': 'busy', 'drift': []}}, 'extras': [{'id': 'f00d'}]}
-        for session in ('lenora', '6dbd86b4'):
+        for session in ('delta', '6dbd86b4'):
             self.write(session, [_event('assistant.turn_end', NOW - timedelta(minutes=10))])
         self.assertEqual(self.tick(), [])
 
     def test_an_idle_owner_with_no_turn_for_an_hour_has_stalled(self):
-        self.owners.return_value = ({'lenora': ['x'], 'zoe': ['y', 'z']}, [])
-        self.write('lenora', [_event('assistant.turn_end', NOW - timedelta(minutes=59))])
+        self.owners.return_value = ({'delta': ['x'], 'gamma': ['y', 'z']}, [])
+        self.write('delta', [_event('assistant.turn_end', NOW - timedelta(minutes=59))])
         self.write('6dbd86b4', [_event('assistant.turn_end', NOW - timedelta(minutes=75))])
         lines = self.tick()
-        self.assertIn('stalled: zoe idle 75m with y, z', lines)
-        self.assertFalse([line for line in lines if line.startswith('stalled: lenora')])
+        self.assertIn('stalled: gamma idle 75m with y, z', lines)
+        self.assertFalse([line for line in lines if line.startswith('stalled: delta')])
 
     def test_a_member_without_a_session_and_a_settings_note_are_lines(self):
         self.survey.return_value = {**SURVEY, 'note': 'app settings unavailable',
-                                    'members': {**SURVEY['members'], 'zoe': {'row': None, 'activity': None,
+                                    'members': {**SURVEY['members'], 'gamma': {'row': None, 'activity': None,
                                                                              'drift': []}}}
         lines = self.tick()
         self.assertIn('check: app settings unavailable', lines)
-        self.assertIn('check: zoe has no app session', lines)
-        self.assertNotIn('idle with no job: zoe', lines)
+        self.assertIn('check: gamma has no app session', lines)
+        self.assertNotIn('idle with no job: gamma', lines)
 
     def test_an_unreachable_app_is_one_failure_line(self):
         self.sessions.side_effect = subprocess.CalledProcessError(1, 'github')
@@ -93,21 +93,21 @@ class TestTick(unittest.TestCase):
         switched = stepping_away + timedelta(seconds=11)
         events = [_event('user.message', stepping_away, content='now im really stepping away'),
                   _event('session.mode_changed', switched, previousMode='interactive', newMode='autopilot')]
-        self.write('lenora', events)
-        self.assertIsNone(team_tick.presence('lenora', self.rows['lenora'], [], self.root, NOW, timedelta(minutes=30)))
+        self.write('delta', events)
+        self.assertIsNone(team_tick.presence('delta', self.rows['delta'], [], self.root, NOW, timedelta(minutes=30)))
         back = switched + timedelta(minutes=20)
-        self.write('lenora', [*events, _event('user.message', back, content='hi')])
-        line = team_tick.presence('lenora', self.rows['lenora'], [], self.root, NOW, timedelta(minutes=30))
+        self.write('delta', [*events, _event('user.message', back, content='hi')])
+        line = team_tick.presence('delta', self.rows['delta'], [], self.root, NOW, timedelta(minutes=30))
         self.assertEqual(line, f'presence: James back (wrote {back.astimezone():%H:%M}): '
-                               'set lenora interactive and greet him')
+                               'set delta interactive and greet him')
 
     def test_interactive_with_james_quiet_for_the_idle_window_says_switch(self):
-        self.write('cloud', [_event('user.message', NOW - timedelta(minutes=31), content='relay this')])
-        row = {'id': 'lenora', 'mode': 'interactive'}
+        self.write('lambda', [_event('user.message', NOW - timedelta(minutes=31), content='relay this')])
+        row = {'id': 'delta', 'mode': 'interactive'}
         idle = timedelta(minutes=30)
-        self.assertEqual(team_tick.presence('lenora', row, ['cloud'], self.root, NOW, idle),
-                         'presence: James idle 31m: set lenora to autopilot')
-        self.assertIsNone(team_tick.presence('lenora', row, ['cloud'], self.root, NOW - timedelta(minutes=2), idle))
+        self.assertEqual(team_tick.presence('delta', row, ['lambda'], self.root, NOW, idle),
+                         'presence: James idle 31m: set delta to autopilot')
+        self.assertIsNone(team_tick.presence('delta', row, ['lambda'], self.root, NOW - timedelta(minutes=2), idle))
 
 
 class TestHourlyLine(unittest.TestCase):
@@ -118,13 +118,13 @@ class TestHourlyLine(unittest.TestCase):
             return team_tick.hourly_line(self.LISTS, None, NOW)
 
     def test_it_names_the_three_longest_idle_tasks_and_counts_the_unknown(self):
-        rows = [(timedelta(minutes=30), 'James', 'a', 'Zoe', '!1 published'),
-                (None, '?', 'b', 'Rin', 'unknown: could not read PR 2'),
-                (timedelta(hours=26), 'policy', 'c', 'Emily', '!3 running: Build'),
-                (timedelta(minutes=45), 'review', 'd', 'Penny', '!4 draft'),
-                (timedelta(minutes=5), 'review', 'e', 'Alex', '!5 draft')]
-        self.assertEqual(self.line(rows), 'hourly: downtime worst: 1d02h policy c (Emily): !3 running: Build; '
-                                          '0h45m review d (Penny): !4 draft; 0h30m James a (Zoe): !1 published; '
+        rows = [(timedelta(minutes=30), 'James', 'a', 'Gamma', '!1 published'),
+                (None, '?', 'b', 'Theta', 'unknown: could not read PR 2'),
+                (timedelta(hours=26), 'policy', 'c', 'Zeta', '!3 running: Build'),
+                (timedelta(minutes=45), 'review', 'd', 'Eta', '!4 draft'),
+                (timedelta(minutes=5), 'review', 'e', 'Alfa', '!5 draft')]
+        self.assertEqual(self.line(rows), 'hourly: downtime worst: 1d02h policy c (Zeta): !3 running: Build; '
+                                          '0h45m review d (Eta): !4 draft; 0h30m James a (Gamma): !1 published; '
                                           '1 unknown')
 
     def test_it_still_prints_when_nothing_is_idle_or_nothing_can_be_read(self):
@@ -150,9 +150,9 @@ class TestFresh(unittest.TestCase):
         self.assertEqual(self.fresh(['a', 'b'], 60), ['b'])
 
     def test_a_line_whose_minutes_grow_is_the_same_item(self):
-        self.assertEqual(self.fresh(['presence: James idle 31m: set lenora to autopilot'], 0), [
-            'presence: James idle 31m: set lenora to autopilot'])
-        self.assertEqual(self.fresh(['presence: James idle 36m: set lenora to autopilot'], 5), [])
+        self.assertEqual(self.fresh(['presence: James idle 31m: set delta to autopilot'], 0), [
+            'presence: James idle 31m: set delta to autopilot'])
+        self.assertEqual(self.fresh(['presence: James idle 36m: set delta to autopilot'], 5), [])
 
     def test_an_unreadable_record_prints_everything(self):
         self.path.parent.mkdir()
@@ -205,10 +205,10 @@ class TestMain(unittest.TestCase):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(team_tick.team_watchdog, 'state_dir', return_value=self.folder))
         self.enterContext(patch.object(team_tick.app_bridge, 'github_command', return_value='github'))
-        self.enterContext(patch.object(team_tick, 'tick', return_value=['check: lenora: drift']))
-        self.enterContext(patch.object(team, 'roster', return_value=['lenora']))
+        self.enterContext(patch.object(team_tick, 'tick', return_value=['check: delta: drift']))
+        self.enterContext(patch.object(team, 'roster', return_value=['delta']))
         self.enterContext(patch.object(team_tick.work_check, 'configured', return_value={}))
-        self.enterContext(patch.object(team, 'members', return_value={'lenora': {'name': 'Lenora'}}))
+        self.enterContext(patch.object(team, 'members', return_value={'delta': {'name': 'Delta'}}))
         self.enterContext(patch.object(team_tick, 'hourly_line', return_value='hourly: downtime worst: a'))
         self.james = self.enterContext(patch.object(team_tick, 'james_lines', return_value=({}, set(), [])))
         self.enterContext(patch.object(team_tick, 'datetime', _Clock))
@@ -216,24 +216,24 @@ class TestMain(unittest.TestCase):
 
     def run_tick(self, *arguments):
         with redirect_stdout(io.StringIO()) as out:
-            status = team_tick.main({'lenora': {}}, {'state': 's.md', 'presence': 'lenora'}, [], {}, str,
+            status = team_tick.main({'delta': {}}, {'state': 's.md', 'presence': 'delta'}, [], {}, str,
                                     arguments)
         return status, out.getvalue()
 
     def test_a_manual_run_records_nothing_so_the_scheduled_one_still_wakes(self):
-        self.assertEqual(self.run_tick(), (1, 'check: lenora: drift\n'))
+        self.assertEqual(self.run_tick(), (1, 'check: delta: drift\n'))
         self.assertFalse((self.folder / 'tick.json').exists())
-        self.assertEqual(self.run_tick('--new'), (1, 'check: lenora: drift\nhourly: downtime worst: a\n'))
+        self.assertEqual(self.run_tick('--new'), (1, 'check: delta: drift\nhourly: downtime worst: a\n'))
         self.assertEqual(self.run_tick('--new'), (0, ''))
 
     def test_the_hourly_line_prints_once_in_each_clock_hour_even_when_unchanged(self):
-        self.assertEqual(self.run_tick('--new')[1], 'check: lenora: drift\nhourly: downtime worst: a\n')
+        self.assertEqual(self.run_tick('--new')[1], 'check: delta: drift\nhourly: downtime worst: a\n')
         _Clock.moment += timedelta(minutes=5)
         self.assertEqual(self.run_tick('--new'), (0, ''))
         _Clock.moment += timedelta(minutes=10)
         self.assertEqual(self.run_tick('--new'), (1, 'hourly: downtime worst: a\n'))
         _Clock.moment += timedelta(minutes=50)
-        self.assertEqual(self.run_tick('--new'), (1, 'check: lenora: drift\n'))
+        self.assertEqual(self.run_tick('--new'), (1, 'check: delta: drift\n'))
         _Clock.moment += timedelta(minutes=5)
         self.assertEqual(self.run_tick('--new'), (1, 'hourly: downtime worst: a\n'))
 
