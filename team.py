@@ -313,8 +313,8 @@ def kickoff(member, team, agents, github, send=None):
 def probe(github, session, reply, root):
     """Ask the chat to send a nonce to the `reply` session and wait for it to arrive there: a message both ways."""
     nonce = f'probe-{secrets.token_hex(4)}'
-    text = (f'Roster probe: send exactly "{nonce}" to session {reply} with send_session_message, then carry on. '
-            'Nothing else is needed.')
+    text = (f'Roster probe: send exactly "{nonce}" to session ahp-session:/{reply} with send_message (in a cloud '
+            f'chat, to {reply} with send_session_message), then carry on. Nothing else is needed.')
     if app_bridge.send_message(github, session, text).returncode:
         return False
     deadline = time.monotonic() + PROBE_WAIT.total_seconds()
@@ -450,7 +450,7 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
             print(f'{member}  missing')
             problems += 1
             continue
-        print('  '.join([member, 'drift' if drift else 'ok', row['id'][:8], _activity(row),
+        print('  '.join([member, 'drift' if drift else 'ok', row['id'], _activity(row),
                          row.get('model') or '?', row.get('reasoning_effort') or '?', row.get('context_tier') or '?',
                          'auto-approve ' + {1: 'on', 0: 'off'}.get(row.get('auto_approve'), '?'),
                          'remote ' + {1: 'on', 0: 'off'}.get(row.get('remote_control_enabled'), '?'),

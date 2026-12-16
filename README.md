@@ -298,10 +298,11 @@ Pass the effort
 explicitly there: the app does not apply an agent's `reasoning-effort`.
 
 `ai team check` compares each member's GitHub Copilot app session with her
-spec, one line per member, for scheduled checks:
+spec, one line per member, for scheduled checks. Each line shows the session's full ID, which
+messaging tools such as `send_message` (`ahp-session:/<id>`) need:
 
 ```text
-beta  drift  2f3ebf89  busy  <model>  xhigh  long_context  auto-approve on  remote off  schedule -  Research - Beta
+beta  drift  2f3ebf89-0c4d-4e3a-9a1b-5d6e7f8a9b0c  busy  <model>  xhigh  long_context  auto-approve on  remote off  schedule -  Research - Beta
   remote control off (want on)                         # each drift, under its member
 gamma  missing
 stale  <id>  idle  Gamma                               # her older, extra session
