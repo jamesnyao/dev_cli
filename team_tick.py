@@ -23,8 +23,8 @@ REPEAT = timedelta(hours=1)
 STALL = timedelta(hours=1)
 HOURLY = 'hourly'
 PROXY = re.compile(r'^Proxy: (on|off)\b', re.MULTILINE)
-PROXY_GAP = timedelta(minutes=10)
-# Printed on every run, never held for the hour: while proxy mode is on, User is owed an update every 10 minutes.
+PROXY_GAP = timedelta(minutes=5)
+# Printed on every run, never held for the hour: while proxy mode is on, User is owed an update every 5 minutes.
 UNHELD = ('proxy:',)
 USER = 'user '  # tick.json key prefix for a User thread already flagged: "user <pr>:<thread>"
 FINAL = 'final '  # tick.json key prefix for a stalled final-look handoff already flagged
@@ -114,7 +114,7 @@ def last_send(path, targets):
 
 def proxy_line(state, member, row, channels, root, now):
     """While the state file's `Proxy:` line says on, a line when `member` last wrote to a `channels` session (Cloud)
-    10 or more minutes ago, or never in her current session."""
+    5 or more minutes ago, or never in her current session."""
     try:
         match = PROXY.search(Path(state).read_text(encoding='utf-8-sig'))
     except OSError as error:
@@ -127,7 +127,7 @@ def proxy_line(state, member, row, channels, root, now):
     if now - last < PROXY_GAP:
         return None
     return (f'proxy: on, and {member} last wrote to User through Cloud {int((now - last).total_seconds() // 60)}m '
-            'ago; send him an update (at least every 10m)')
+            'ago; send him an update (at least every 5m)')
 
 
 def tick(members, options, agents, lists, github, now):  # pylint: disable=too-many-arguments
