@@ -47,10 +47,19 @@ class TestWaitsOn(unittest.TestCase):
         self.assertEqual(self.waits(evaluations=[_policy('Status', 'queued')]), 'policy')
         self.assertEqual(self.waits(evaluations=[_policy('Minimum number of reviewers', 'queued')]), 'review')
         self.assertEqual(self.waits(evaluations=[_policy('Build', 'running', blocking=False)]), 'review')
-        for flag in ('isExpired', 'buildIsNotCurrent'):
-            stale = _policy('Build', 'approved', name='pr_analytics', build=5)
-            stale['context'][flag] = True
-            self.assertEqual(team_downtime.waits_on(PR, [], [stale], 'Gamma'), ('Gamma', 'needs a fresh run (expired or out of date): pr_analytics'))
+        expired = _policy('Build', 'approved', name='pr_analytics', build=5)
+        expired['context']['isExpired'] = True
+        immediate = _policy('Build', 'approved', name='pr_analytics', build=5)
+        immediate['context']['buildIsNotCurrent'] = True
+        immediate['configuration']['settings'].update(queueOnSourceUpdateOnly=False, validDuration=0)
+        for stale in (expired, immediate):
+            self.assertEqual(team_downtime.waits_on(PR, [], [stale], 'Gamma'),
+                             ('Gamma', 'needs a fresh run (expired): pr_analytics'))
+        # A pass ADO still accepts on a newer target (a timed expiry that hasn't elapsed) waits on review, not a run.
+        accepted = _policy('Build', 'approved', name='pr_analytics', build=5)
+        accepted['context']['buildIsNotCurrent'] = True
+        accepted['configuration']['settings'].update(queueOnSourceUpdateOnly=True, validDuration=720)
+        self.assertEqual(self.waits(evaluations=[accepted]), 'review')
         self.assertEqual(self.waits(evaluations=[_policy('Build', 'approved', build=5)]), 'review')
 
     def test_an_unanswered_human_thread_or_a_failed_check_waits_on_the_owner(self):

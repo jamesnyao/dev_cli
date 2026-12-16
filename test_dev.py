@@ -4096,13 +4096,16 @@ class TestCmdPrPolicy(unittest.TestCase):
         self.assertEqual([(entry['name'], entry['status'], entry['needsRun']) for entry in entries],
                          [('Build 1', 'approved', False), ('ci/check-9', 'queued', None)])
 
-    def test_wait_fails_on_a_rejected_or_stale_build_and_times_out_with_its_own_code(self):
-        for build in (self._build(1, 'rejected'), self._build(1, 'approved', buildIsNotCurrent=True)):
+    def test_wait_fails_on_a_rejected_or_expired_build_and_times_out_with_its_own_code(self):
+        for build in (self._build(1, 'rejected'), self._build(1, 'approved', isExpired=True)):
             with self.subTest(status=build['status']):
                 self.fetch.side_effect = None
                 self.fetch.return_value = [build]
                 self.assertEqual(dev.cmd_pr_policy(self._wait_args()), 1)
                 self.assertIn('failed or need a run: Build 1', self.errors.getvalue())
+        # A pass that ADO still accepts on a newer target isn't a failure.
+        self.fetch.return_value = [self._build(1, 'approved', buildIsNotCurrent=True)]
+        self.assertEqual(dev.cmd_pr_policy(self._wait_args()), 0)
         self.fetch.return_value = [self._build(1, 'running')]
         with patch('dev.time.sleep') as sleep, patch('dev.time.monotonic', side_effect=[0, 0, 300]):  # 5 min
             self.assertEqual(dev.cmd_pr_policy(self._wait_args(timeout=5)), 2)
@@ -4132,26 +4135,38 @@ class TestCmdPrPolicy(unittest.TestCase):
         self.config.return_value = {'pr': {'policyExclude': ['legacy-*']}}
         self.fetch.return_value = [self._policy(1, 'approved'), self._policy(2, 'queued', displayName='Build'),
                                    self._policy(3, statusName='legacy-lint'), self._policy(4, 'notApplicable'),
-                                   self._policy(5, 'approved', buildDefinitionId=77, displayName='Stale'),
-                                   self._policy(6, 'approved', buildDefinitionId=78, displayName='Current')]
+                                   self._policy(5, 'approved', buildDefinitionId=77, displayName='Accepted',
+                                                queueOnSourceUpdateOnly=True, validDuration=720),
+                                   self._policy(6, 'approved', buildDefinitionId=78, displayName='Current'),
+                                   self._policy(7, 'approved', buildDefinitionId=79, displayName='Expired'),
+                                   self._policy(8, 'approved', buildDefinitionId=80, displayName='Immediate',
+                                                queueOnSourceUpdateOnly=False, validDuration=0)]
         self.fetch.return_value[1]['context'] = {}
         self.fetch.return_value[1]['configuration']['settings']['buildDefinitionId'] = 76
         self.fetch.return_value[3]['configuration']['isBlocking'] = False
         self.fetch.return_value[4]['context']['buildIsNotCurrent'] = True
+        self.fetch.return_value[6]['context'].update(buildIsNotCurrent=True, isExpired=True)
+        self.fetch.return_value[7]['context']['buildIsNotCurrent'] = True
         self.assertEqual(dev.cmd_pr_policy(self._args(json_output=True)), 0)
         link = 'https://dev.azure.com/contoso/Platform/_build/results?buildId='
+
+        def entry(name, status, build, definition=None, expired=None, current=None, needs=None, blocks=False,
+                  blocking=True):
+            return {'name': name, 'status': status, 'blocking': blocking, 'url': build and f'{link}{build}',
+                    'definitionId': definition, 'buildId': build, 'expired': expired,
+                    'notCurrent': None if current is None else not current, 'needsRun': needs,
+                    'blocksCompletion': blocks}
+
         self.assertEqual(json.loads(self.output.getvalue()), [
-            {'name': 'ci/check-1', 'status': 'approved', 'blocking': True, 'url': f'{link}101',
-             'definitionId': None, 'buildId': 101, 'needsRun': None},
-            {'name': 'Build', 'status': 'queued', 'blocking': True, 'url': None,
-             'definitionId': 76, 'buildId': None, 'needsRun': True},
-            {'name': 'ci/check-4', 'status': 'notApplicable', 'blocking': False, 'url': f'{link}104',
-             'definitionId': None, 'buildId': 104, 'needsRun': None},
-            # An out-of-date pass still reads approved; needsRun says it must run again, as --queue would.
-            {'name': 'Stale', 'status': 'approved', 'blocking': True, 'url': f'{link}105',
-             'definitionId': 77, 'buildId': 105, 'needsRun': True},
-            {'name': 'Current', 'status': 'approved', 'blocking': True, 'url': f'{link}106',
-             'definitionId': 78, 'buildId': 106, 'needsRun': False}])
+            entry('ci/check-1', 'approved', 101),
+            entry('Build', 'queued', None, 76, False, True, True, True),
+            entry('ci/check-4', 'notApplicable', 104, blocking=False),
+            # Not current under a timed expiry that hasn't elapsed: ADO still accepts it, so nothing is needed.
+            entry('Accepted', 'approved', 105, 77, False, False, False),
+            entry('Current', 'approved', 106, 78, False, True, False),
+            # Expired passes and immediate-expiry policies on a newer target block completion even though approved.
+            entry('Expired', 'approved', 107, 79, True, False, True, True),
+            entry('Immediate', 'approved', 108, 80, True, False, True, True)])
         # A record without a status is an error, never a partial list.
         self.output.truncate(0)
         self.output.seek(0)
@@ -4508,7 +4523,8 @@ class TestPrPolicyQueue(unittest.TestCase):
             self._build(5, 'running'), self._build(6), status, self._build(198012, 'rejected'),
         ]
         self.assertEqual(self.queue(), 0)
-        self.assertEqual(self.queued(), ['evaluation-1', 'evaluation-2', 'evaluation-3', 'evaluation-4'])
+        # A pass that is only not current is still accepted, so a bare --queue leaves it.
+        self.assertEqual(self.queued(), ['evaluation-1', 'evaluation-2', 'evaluation-4'])
         self.assertEqual(self.request.call_args.args[0], 'PATCH')
         self.assertIn('Queued Validation (definition 1): https://dev.azure.com/contoso/Platform/_build/results'
                       '?buildId=900', self.output.getvalue())
@@ -4523,7 +4539,13 @@ class TestPrPolicyQueue(unittest.TestCase):
         self.request.reset_mock()
         self.assertEqual(self.queue('86064', 'Lint'), 0)
         self.assertEqual(self.queued(), ['evaluation-86064'])
-        self.assertIn('Current or running: Lint (definition 2)', self.output.getvalue())
+        self.assertIn('Current, still accepted, or running: Lint (definition 2)', self.output.getvalue())
+
+    def test_a_selector_refreshes_a_pass_that_is_only_not_current(self):
+        self.fetch.return_value = [self._build(1, name='Validation', buildIsNotCurrent=True), self._build(2, name='Lint')]
+        self.assertEqual(self.queue('Validation', 'Lint'), 0)
+        self.assertEqual(self.queued(), ['evaluation-1'])
+        self.assertIn('Current, still accepted, or running: Lint (definition 2)', self.output.getvalue())
 
     def test_selectors_pick_by_definition_or_name_and_release_a_held_policy_only_when_exact(self):
         self.config.return_value = {'pr': {'policyQueueHold': [198012]}}
