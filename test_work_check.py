@@ -414,6 +414,27 @@ Shipped the old thing. Impact: unproven - id: old-thing
                    f'- Closed: {closed}\n- Outcome: Reduced retries on the build.\n\n'
                    '## Evidence\n\nThe evidence stays here.\n')
 
+    def test_a_closed_record_needs_only_state_impact_and_an_owner_or_area(self):
+        path = self.root / 'work.txt'
+        self.promote('archived-item', date.today(), area='Pump')
+        document = self.root / 'archived-item.md'
+        document.write_text(document.read_text(encoding='utf-8').replace('- Priority: P1\n- Owner: Zeta\n', ''),
+                            encoding='utf-8')
+        self.assertEqual(work_check.check({path: 'work'}), [])
+        record = work_check._closeout(document.read_text(encoding='utf-8'))
+        self.assertEqual(work_check._review_area(record, {}), 'Pump')
+        document.write_text(document.read_text(encoding='utf-8').replace('- Area: Pump\n', ''), encoding='utf-8')
+        findings = work_check.check({path: 'work'})
+        self.assertEqual(rules(findings), ['CLOSEOUT'])
+        self.assertIn('Work tracking lacks Owner', findings[0])
+        self.promote('archived-item', date.today())
+        for state in ('active', 'waiting'):
+            with self.subTest(state=state):
+                self.track('ship-thing', priority=None, state=state)
+                findings = work_check.check({path: 'work'})
+                self.assertEqual(rules(findings), ['HEADER'])
+                self.assertIn('Work tracking lacks Priority', findings[0])
+
     def test_check_reports_every_closeout_sync_would_reject(self):
         path = self.root / 'work.txt'
         self.promote('archived-item', date.today())

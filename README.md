@@ -792,8 +792,9 @@ A migrated WIP starts with a title and the following header, before
 
 States are `active`, `waiting`, `review`, `shipped`, `closed`, or `backlog`. Impact is
 `unproven` or an observed result with a number. A `backlog` WIP may omit Priority
-(when present it is still P1 to P3, and doesn't put the row in flight) and Owner;
-every other state needs both. A draft PR listed by a backlog WIP still needs its
+(when present it is still P1 to P3, and doesn't put the row in flight) and Owner.
+A `closed` record may omit Priority, and Owner when it sets `Area`. Every other
+state needs both. A draft PR listed by a backlog WIP still needs its
 Owner (see `OWNER` below). A `waiting` WIP adds
 `- Waiting on: <who> since <yyyy-mm-dd HH:MM>` (local time, not in the future);
 other states must not have it. A ledger entry under In Progress can carry the

@@ -249,8 +249,11 @@ def _tracking_header(text):
     fields = _fields(sections[0], TRACKING_HEADING, ('State', 'Impact'), ('Priority', 'Owner', 'Area', 'Waiting on'))
     if fields['State'] not in TRACKING_STATES:
         raise ValueError(f"Work tracking State must be one of {', '.join(TRACKING_STATES)}")
-    # A backlog idea may be unprioritized and unassigned; everything else names both.
-    missing = [key for key in TRACKING_FIELDS if key not in fields and fields['State'] != 'backlog']
+    # A backlog idea may be unprioritized and unassigned. A closed record needs no Priority, and no Owner when its
+    # Area says where it belongs; legacy closeouts recorded neither. Everything else names both.
+    optional = {'backlog': {'Priority', 'Owner'},
+                'closed': {'Priority'} | ({'Owner'} if 'Area' in fields else set())}.get(fields['State'], set())
+    missing = [key for key in TRACKING_FIELDS if key not in fields and key not in optional]
     if missing:
         raise ValueError(f"Work tracking lacks {', '.join(missing)}")
     if 'Priority' in fields and fields['Priority'] not in ('P1', 'P2', 'P3'):
