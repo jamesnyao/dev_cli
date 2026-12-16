@@ -979,7 +979,8 @@ dev ado wi update ID [--description-file FILE] [--repro-file FILE] [--state STAT
 
 Both print each work item's type, state, title, assignee, iteration, linked PR
 IDs (native artifact links), and web URL. `--json` adds `reason`, `area`,
-`parent`, and `text` (Description, plus Repro Steps for a Bug, as plain text). `query` runs flat WIQL (`FROM WorkItems`, default 50 items, at most
+`parent`, and `text` (Description, plus Repro Steps for a Bug, as plain text).
+`query` runs flat WIQL (`FROM WorkItems`, default 50 items, at most
 1000) and reads the items it returns; link queries are rejected. Any ID that
 is missing or not readable is named on stderr and returns nonzero, after the
 readable items are printed. Both commands are read-only.
