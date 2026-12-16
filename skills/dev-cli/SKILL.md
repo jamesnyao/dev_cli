@@ -278,6 +278,12 @@ holds `pr.policyQueueHold` entries unless
 named exactly. Then verify each printed run and its PR merge revision. Do not
 substitute an unrelated branch build, activate the PR, or modify policies.
 
+To wait for checks, run `dev pr policy --wait [--timeout MINUTES]` (default 120)
+instead of a polling loop. It blocks until no blocking build policy is queued or
+running, prints the `--json` list, and exits 0 when every blocking build policy
+passed and is current, 1 when one failed or still needs a run, and 2 on timeout.
+Reviewer and other non-build policies are listed but not awaited.
+
 `dev pr tag --json` lists tag names. `--add <NAME>` and `--remove <NAME>` change
 only those names and verify the result. `--expect <NAME>` fails if that tag is
 missing, but is not an atomic lock. Re-read tags before each dependent mutation;

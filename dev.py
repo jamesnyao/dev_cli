@@ -3484,14 +3484,52 @@ def _queue_pr_policies(org, project, project_id, records, exclude, selectors):
     return status
 
 
+PR_POLICY_WAIT_SECONDS = 60
+# A just-requeued evaluation reads queued before its build starts; past this, a queued policy with no build never ran.
+PR_POLICY_START_GRACE_SECONDS = 300
+
+
+def _wait_pr_policies(org, project, project_id, pr_id, records, exclude, timeout_minutes):
+    """Poll until no blocking build policy is queued or running, then print the --json entries. Exit 0 when every
+    blocking build policy passed at the current head, 1 when one failed or still needs a run, 2 on timeout. Reviewer
+    and other non-build policies are printed but not awaited: they change only when someone acts."""
+    started = time.monotonic()
+    deadline = started + timeout_minutes * 60
+    while True:
+        entries = [_pr_policy_entry(org, project, record) for record in records if _pr_policy_included(record, exclude)]
+        builds = [entry for entry in entries if entry['blocking'] and entry['definitionId']]
+        now = time.monotonic()
+        pending = [entry['name'] for entry in builds if entry['status'] == 'running' or (
+            entry['status'] == 'queued' and (entry['buildId'] or now - started < PR_POLICY_START_GRACE_SECONDS))]
+        remaining = deadline - now
+        if not pending or remaining <= 0:
+            break
+        time.sleep(min(PR_POLICY_WAIT_SECONDS, remaining))
+        records = _fetch_pr_policy_evaluations(org, project_id, pr_id)
+    print(json.dumps(entries, indent=2))
+    if pending:
+        emit_error(f"Timed out after {timeout_minutes} min; still pending: {', '.join(pending)}")
+        return 2
+    failed = [entry['name'] for entry in builds if entry['status'] != 'approved' or entry['needsRun']]
+    if failed:
+        emit_error(f"Blocking build policies failed or need a run: {', '.join(failed)}")
+        return 1
+    return 0
+
+
 def cmd_pr_policy(args):
     """Print links to pending or failed PR policy runs, or with --json every included evaluation.
 
     ``--queue [SELECTOR ...]`` queues included build policies that need a run, selected by build definition ID or
-    name glob; ``pr.policyQueueHold`` entries run only when a selector names them exactly.
+    name glob; ``pr.policyQueueHold`` entries run only when a selector names them exactly. ``--wait`` blocks until the
+    blocking build policies finish, then prints the --json entries.
     """
-    if args.json and getattr(args, 'queue', None) is not None:
-        emit_error("--json and --queue are separate modes")
+    wait = getattr(args, 'wait', False)
+    if getattr(args, 'queue', None) is not None and (args.json or wait):
+        emit_error("--queue is a separate mode from --json and --wait")
+        return 1
+    if getattr(args, 'timeout', None) is not None and (not wait or args.timeout <= 0):
+        emit_error("--timeout needs --wait and a positive number of minutes")
         return 1
     target = _require_pr(args)
     if not target:
@@ -3507,6 +3545,8 @@ def cmd_pr_policy(args):
         records = _fetch_pr_policy_evaluations(org, project_id, pr_id)
         if getattr(args, 'queue', None) is not None:
             return _queue_pr_policies(org, project, project_id, records, exclude, args.queue)
+        if wait:
+            return _wait_pr_policies(org, project, project_id, pr_id, records, exclude, args.timeout or 120)
         if args.json:
             output = json.dumps([_pr_policy_entry(org, project, record) for record in records
                                  if _pr_policy_included(record, exclude)], indent=2)
@@ -4811,6 +4851,11 @@ def main():
     pr_policy_p.add_argument('--queue', nargs='*', metavar='SELECTOR',
                              help='Queue build policies that need a run (failed, expired, out of date, or never '
                                   'run); select by build definition ID or name glob (default: all, except held)')
+    pr_policy_p.add_argument('--wait', action='store_true',
+                             help='Wait until no blocking build policy is queued or running, then print the --json '
+                                  'list; exit 1 if one failed or needs a run, 2 on timeout')
+    pr_policy_p.add_argument('--timeout', type=float, metavar='MINUTES',
+                             help='With --wait, stop waiting after this many minutes (default: 120)')
     pr_tag_p = pr_sub.add_parser('tag', help='List, add, or remove PR tags')
     for command_parser in (pr_show_p, pr_stack_p, pr_policy_p, pr_tag_p):
         command_parser.add_argument('--repo', '-r', help='Path to git repository (default: current directory)')

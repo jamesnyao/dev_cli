@@ -4077,6 +4077,57 @@ class TestCmdPrPolicy(unittest.TestCase):
         self.assertEqual(self.output.getvalue(),
                          'https://dev.azure.com/contoso/Platform/_build/results?buildId=102\n')
 
+    def _wait_args(self, timeout=None, queue=None):
+        return argparse.Namespace(id=42, repo=None, branch=None, resolved_pr=self.pr, json=False, wait=True,
+                                  timeout=timeout, queue=queue)
+
+    def _build(self, number, status, **context):
+        policy = self._policy(number, status, buildDefinitionId=number + 70, displayName=f'Build {number}')
+        policy['context'].update(context)
+        return policy
+
+    def test_wait_polls_until_blocking_builds_finish_and_ignores_reviewer_policies(self):
+        reviewers = self._policy(9, 'queued')  # a non-build policy that only a person can change
+        self.fetch.side_effect = [[self._build(1, 'running'), reviewers], [self._build(1, 'approved'), reviewers]]
+        with patch('dev.time.sleep') as sleep:
+            self.assertEqual(dev.cmd_pr_policy(self._wait_args()), 0)
+        sleep.assert_called_once_with(dev.PR_POLICY_WAIT_SECONDS)
+        entries = json.loads(self.output.getvalue())
+        self.assertEqual([(entry['name'], entry['status'], entry['needsRun']) for entry in entries],
+                         [('Build 1', 'approved', False), ('ci/check-9', 'queued', None)])
+
+    def test_wait_fails_on_a_rejected_or_stale_build_and_times_out_with_its_own_code(self):
+        for build in (self._build(1, 'rejected'), self._build(1, 'approved', buildIsNotCurrent=True)):
+            with self.subTest(status=build['status']):
+                self.fetch.side_effect = None
+                self.fetch.return_value = [build]
+                self.assertEqual(dev.cmd_pr_policy(self._wait_args()), 1)
+                self.assertIn('failed or need a run: Build 1', self.errors.getvalue())
+        self.fetch.return_value = [self._build(1, 'running')]
+        with patch('dev.time.sleep') as sleep, patch('dev.time.monotonic', side_effect=[0, 0, 300]):  # 5 min
+            self.assertEqual(dev.cmd_pr_policy(self._wait_args(timeout=5)), 2)
+        sleep.assert_called_once_with(dev.PR_POLICY_WAIT_SECONDS)
+        self.assertIn('Timed out after 5 min; still pending: Build 1', self.errors.getvalue())
+        self.assertEqual(json.loads(self.output.getvalue().split('\n]\n')[-2] + '\n]')[0]['status'], 'running')
+
+    def test_wait_gives_a_just_queued_build_a_start_grace_then_reports_it_never_ran(self):
+        unstarted = self._build(1, 'queued')
+        unstarted['context'] = {}
+        self.fetch.return_value = [unstarted]
+        grace = dev.PR_POLICY_START_GRACE_SECONDS
+        with patch('dev.time.sleep') as sleep, patch('dev.time.monotonic', side_effect=[0, 0, grace]):
+            self.assertEqual(dev.cmd_pr_policy(self._wait_args()), 1)
+        sleep.assert_called_once_with(dev.PR_POLICY_WAIT_SECONDS)
+        self.assertIn('failed or need a run: Build 1', self.errors.getvalue())
+
+    def test_wait_options_are_checked_before_any_read(self):
+        self.assertEqual(dev.cmd_pr_policy(self._wait_args(queue=[])), 1)
+        no_wait = self._args()
+        no_wait.timeout = 5
+        self.assertEqual(dev.cmd_pr_policy(no_wait), 1)
+        self.assertEqual(dev.cmd_pr_policy(self._wait_args(timeout=0)), 1)
+        self.fetch.assert_not_called()
+
     def test_json_lists_every_included_evaluation_with_its_blocking_flag_and_link(self):
         self.config.return_value = {'pr': {'policyExclude': ['legacy-*']}}
         self.fetch.return_value = [self._policy(1, 'approved'), self._policy(2, 'queued', displayName='Build'),

@@ -649,6 +649,7 @@ dev pr comments --id 12345 --active --json
 dev pr comments --id 12345 --history --last 10
 dev pr policy --id 12345
 dev pr policy --id 12345 --json
+dev pr policy --id 12345 --wait --timeout 90
 dev pr tag --id 12345 --json
 dev pr tag --id 12345 --add working
 dev pr tag --id 12345 --expect working --add reviewed --remove working
@@ -752,7 +753,13 @@ The default is an empty list.
 
 Draft PR build validations may require manual queueing. After confirming the
 pipeline, PR revision, and parameters, run `dev pr policy --queue [SELECTOR ...]`.
-It queues included build policies that need a run (rejected or broken, expired,
+Then `dev pr policy --wait [--timeout MINUTES]` blocks until no blocking build
+policy is queued or running (polling each minute, 120 minutes by default),
+prints the `--json` list, and exits 0 when every blocking build policy passed
+and is current, 1 when one failed or needs a run, or 2 on timeout. Reviewer and
+other non-build policies are listed but not awaited, since only a person
+changes them.
+`--queue` queues included build policies that need a run (rejected or broken, expired,
 built on an out-of-date merge, or never run) and skips running ones. Selectors
 are build definition IDs or name globs. With none, every blocking policy that
 needs a run is queued; optional ones run only when a selector picks them, and
