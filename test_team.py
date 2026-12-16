@@ -413,6 +413,19 @@ class TestTeamStats(unittest.TestCase):
             self.assertEqual(team.stats(team_specs or self.TEAM, self.root, None, self.NOW, owners, unread), 0)
         return {line.split()[0]: ' '.join(line.split()) for line in out.getvalue().splitlines()}
 
+    def test_a_member_whose_first_session_began_later_counts_from_then(self):
+        self.session('a1', 'Infra Engineer - Alfa', (0, 10))
+        self.session('b1', 'ES Researcher - Beta', (40, 50))
+        path = self.root / 'b1' / 'events.jsonl'
+        began = json.dumps({'type': 'session.start', 'timestamp': (self.NOW - timedelta(minutes=30)).isoformat()})
+        stamp = path.stat().st_mtime
+        path.write_text(began + '\n' + path.read_text(encoding='utf-8'), encoding='utf-8')
+        os.utime(path, (stamp, stamp))
+        lines = self.lines()
+        self.assertEqual(lines['beta'], 'beta busy 10m idle 20m 33% longest idle 10m idle >10m 0 idle now 10m '
+                                        f"from {(self.NOW - timedelta(minutes=30)).astimezone():%H:%M}")
+        self.assertEqual(lines['team'], 'team busy 20m idle 1h10m 22%')
+
     def test_busy_is_the_union_of_turns_across_a_members_sessions(self):
         self.session('a1', 'Infra Engineer - Alfa', (0, 10), (30, 40))
         self.session('a2', 'Infra Engineer - Alfa', (5, 15))
