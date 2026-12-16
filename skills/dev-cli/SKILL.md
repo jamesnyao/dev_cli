@@ -285,7 +285,8 @@ Draft checks may need explicit queueing. With the user's authorization, run
 `dev pr policy --queue [DEFINITION_ID or name glob ...]`: it queues blocking build
 policies that need a run (optional ones only when selected), skips running ones, and
 holds `pr.policyQueueHold` entries unless
-named exactly. Then verify each printed run and its PR merge revision. Do not
+named exactly, and holds `pr.policyQueueLimit` definitions while their active runs
+across all PRs are at the limit, even when named. Then verify each printed run and its PR merge revision. Do not
 substitute an unrelated branch build, activate the PR, or modify policies.
 
 To wait for checks, run `dev pr policy --wait [--timeout MINUTES]` (default 120)
