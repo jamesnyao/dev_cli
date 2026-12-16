@@ -1909,6 +1909,24 @@ class TestSelfUpdate(unittest.TestCase):
         mock_git.side_effect = side_effect
         self.assertFalse(dev._self_update(self.repo_path))
 
+    @patch('dev.emit_error')
+    @patch('dev.run_git')
+    def test_commit_failure_stops_both_callers(self, mock_git, mock_error):
+        callers = {'_self_update': lambda: dev._self_update(self.repo_path),
+                   'sync_rcfiles_push': dev.sync_rcfiles_push}
+        for name, call in callers.items():
+            for step, verb in (('add', 'stage'), ('status', 'inspect'), ('commit', 'commit')):
+                with self.subTest(caller=name, step=step):
+                    mock_git.reset_mock()
+                    mock_error.reset_mock()
+                    mock_git.side_effect = lambda path, *args, step=step: (
+                        (False, 'boom') if args[0] == step
+                        else (True, {'status': 'M dev.py', 'symbolic-ref': 'main'}.get(args[0], '')))
+                    with patch('dev._sync_repo_dir', return_value=self.repo_path):
+                        self.assertFalse(call())
+                    mock_error.assert_called_once_with(f'Cannot {verb} rcfiles: boom')
+                    self.assertNotIn('rev-list', [c.args[1] for c in mock_git.call_args_list])
+
     @patch('subprocess.run')
     @patch('dev.get_default_branch', return_value='main')
     @patch('dev.run_git')
