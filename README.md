@@ -424,7 +424,9 @@ unpriced, never as free.
 `ai team stats [--since 2h | --since 2026-01-31T09:00]` reports, per member and
 for the team, busy and idle time, utilization, the longest idle gap, the number
 of idle gaps over 10 minutes, and how long she has been idle now. The default
-window is today, from the team's first turn to now. Busy time is the union of a
+window is today, from the team's first turn to now; a member whose first session
+began later counts from then (shown as `from HH:MM`), so time before she existed
+isn't idle. Busy time is the union of a
 member's turns (`assistant.turn_start` to `assistant.turn_end`, tool calls
 included) across every session in `~/.copilot/session-state` (or
 `$COPILOT_HOME`) whose selected agent is hers, so history needs no sampling. It

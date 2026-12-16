@@ -538,9 +538,19 @@ def _since(value, now):
     return moment
 
 
+def _first_event(path):
+    """When a session's events.jsonl begins (its first event), or None when it can't be read."""
+    try:
+        with path.open(encoding='utf-8', errors='replace') as stream:
+            return event_time(json.loads(stream.readline())['timestamp'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def stats(team, root, since=None, now=None, owners=None, unread=()):
     """Print each member's busy and idle time in the window, from turn events; the default window is today,
-    from the team's first turn. Idle includes waiting on async shells or background agents between turns.
+    from the team's first turn. A member whose first session began later counts from then, so time before she
+    existed isn't idle. Idle includes waiting on async shells or background agents between turns.
     With `owners` (first name to owned active entry IDs), also show whether each member has a job and name the
     unscheduled members idle now with none; a member without a known job shows `job ?` when work lists in `unread`
     could not be read. Idle now comes from turn history, not live status, so the closing line says to confirm it.
@@ -548,6 +558,7 @@ def stats(team, root, since=None, now=None, owners=None, unread=()):
     now = now or datetime.now(timezone.utc)
     floor = since or now.astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
     spans = {member: [] for member in team}
+    born = {}
     for path in Path(root).glob('*/events.jsonl'):
         if datetime.fromtimestamp(path.stat().st_mtime, timezone.utc) < floor:
             continue
@@ -555,29 +566,35 @@ def stats(team, root, since=None, now=None, owners=None, unread=()):
         owner = _owner_of(agent, team)
         if owner:
             spans[owner] += [(first, last) for first, last in found if last > floor]
+            began = _first_event(path)
+            if began:
+                born[owner] = min(born.get(owner, began), began)
     starts = [first for found in spans.values() for first, _ in found]
     start = since or max(min(starts, default=now), floor)
     window = now - start
     print(f"Team stats {start.astimezone():%m-%d %H:%M}-{now.astimezone():%H:%M} ({_minutes(window)}),"
           ' from Copilot session turn events')
-    total_busy, idle_without_job = timedelta(), []
+    total_busy, capacity, idle_without_job = timedelta(), timedelta(), []
     for member, found in spans.items():
-        busy_spans = _merged(found, start, now)
+        begin = min(max(start, born.get(member, start)), now)
+        own = now - begin
+        busy_spans = _merged(found, begin, now)
         busy = sum((last - first for first, last in busy_spans), timedelta())
-        edges = [start, *[edge for span in busy_spans for edge in span], now]
+        edges = [begin, *[edge for span in busy_spans for edge in span], now]
         gaps = [edges[index + 1] - edges[index] for index in range(0, len(edges), 2)]
         total_busy += busy
+        capacity += own
         # A running turn ends at the file's last write, seconds ago, so under a minute counts as busy now.
         idle_now = _minutes(gaps[-1]) if gaps[-1] >= timedelta(minutes=1) else '-'
         job = None if owners is None else 'yes' if owners.get(team[member]['name'].casefold()) else (
             '?' if unread else 'no')
         if job == 'no' and idle_now != '-' and not any(team[member].get(flag) for flag in MEMBER_FLAGS):
             idle_without_job.append(member)
-        print(f"{member:<8} busy {_minutes(busy):>6}  idle {_minutes(window - busy):>6}  "
-              f"{busy / window * 100 if window else 0:3.0f}%  longest idle {_minutes(max(gaps)):>6}  "
+        print(f"{member:<8} busy {_minutes(busy):>6}  idle {_minutes(own - busy):>6}  "
+              f"{busy / own * 100 if own else 0:3.0f}%  longest idle {_minutes(max(gaps)):>6}  "
               f"idle >10m {sum(gap > IDLE_GAP for gap in gaps)}  idle now {idle_now}"
-              + ('' if job is None else f'  job {job}'))
-    capacity = window * len(team)
+              + ('' if job is None else f'  job {job}')
+              + (f'  from {begin.astimezone():%H:%M}' if begin > start else ''))
     print(f"{'team':<8} busy {_minutes(total_busy):>6}  idle {_minutes(capacity - total_busy):>6}  "
           f"{total_busy / capacity * 100 if capacity else 0:3.0f}%")
     if unread:
