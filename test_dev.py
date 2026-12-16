@@ -4080,15 +4080,27 @@ class TestCmdPrPolicy(unittest.TestCase):
     def test_json_lists_every_included_evaluation_with_its_blocking_flag_and_link(self):
         self.config.return_value = {'pr': {'policyExclude': ['legacy-*']}}
         self.fetch.return_value = [self._policy(1, 'approved'), self._policy(2, 'queued', displayName='Build'),
-                                   self._policy(3, statusName='legacy-lint'), self._policy(4, 'notApplicable')]
+                                   self._policy(3, statusName='legacy-lint'), self._policy(4, 'notApplicable'),
+                                   self._policy(5, 'approved', buildDefinitionId=77, displayName='Stale'),
+                                   self._policy(6, 'approved', buildDefinitionId=78, displayName='Current')]
         self.fetch.return_value[1]['context'] = {}
+        self.fetch.return_value[1]['configuration']['settings']['buildDefinitionId'] = 76
         self.fetch.return_value[3]['configuration']['isBlocking'] = False
+        self.fetch.return_value[4]['context']['buildIsNotCurrent'] = True
         self.assertEqual(dev.cmd_pr_policy(self._args(json_output=True)), 0)
         link = 'https://dev.azure.com/contoso/Platform/_build/results?buildId='
         self.assertEqual(json.loads(self.output.getvalue()), [
-            {'name': 'ci/check-1', 'status': 'approved', 'blocking': True, 'url': f'{link}101'},
-            {'name': 'Build', 'status': 'queued', 'blocking': True, 'url': None},
-            {'name': 'ci/check-4', 'status': 'notApplicable', 'blocking': False, 'url': f'{link}104'}])
+            {'name': 'ci/check-1', 'status': 'approved', 'blocking': True, 'url': f'{link}101',
+             'definitionId': None, 'buildId': 101, 'needsRun': None},
+            {'name': 'Build', 'status': 'queued', 'blocking': True, 'url': None,
+             'definitionId': 76, 'buildId': None, 'needsRun': True},
+            {'name': 'ci/check-4', 'status': 'notApplicable', 'blocking': False, 'url': f'{link}104',
+             'definitionId': None, 'buildId': 104, 'needsRun': None},
+            # An out-of-date pass still reads approved; needsRun says it must run again, as --queue would.
+            {'name': 'Stale', 'status': 'approved', 'blocking': True, 'url': f'{link}105',
+             'definitionId': 77, 'buildId': 105, 'needsRun': True},
+            {'name': 'Current', 'status': 'approved', 'blocking': True, 'url': f'{link}106',
+             'definitionId': 78, 'buildId': 106, 'needsRun': False}])
         # A record without a status is an error, never a partial list.
         self.output.truncate(0)
         self.output.seek(0)
