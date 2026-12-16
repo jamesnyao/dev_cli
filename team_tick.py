@@ -32,13 +32,14 @@ DURATION = re.compile(r'\b\d+[mh]\b')
 OPEN_ASK = re.compile(r'- \[open\] (\w+): (.+)')
 
 
-def _check_lines(found):
+def _check_lines(found, team_=None):
     """`ai team check`'s problems and each member's live activity, from `team.survey`."""
     problems = [f"check: {found['note']}"] if found['note'] else []
     for member, entry in found['members'].items():
+        name = team.label(member, team_[member]) if team_ and member in team_ else member
         if not entry['row']:
-            problems.append(f'check: {member} has no session')
-        problems += [f'check: {member}: {item}' for item in entry['drift']]
+            problems.append(f'check: {name} has no session')
+        problems += [f'check: {name}: {item}' for item in entry['drift']]
     problems += [f"check: stale {row['id']} ({row['stale']})" for row in found['extras'] if row.get('stale')]
     return problems, {member: entry['activity'] for member, entry in found['members'].items()}
 
@@ -92,7 +93,7 @@ def tick(members, options, agents, lists, github, now):  # pylint: disable=too-m
         found = team.live_survey(members, github, agents)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         return [f'check: failed: {error}']
-    lines, activity = _check_lines(found)
+    lines, activity = _check_lines(found, members)
     lines += [f'work: {finding}' for finding in work_check.check(lists)]
     owners, _ = work_check.active_owners(lists)
     names = {spec['name'].casefold(): member for member, spec in members.items()}
