@@ -170,6 +170,16 @@ def _task(text, header, dev, now):
     return now - last_progress(pr, iterations, threads), waits, f'!{pr_id} {reason}'
 
 
+def _outside_coverage(text):
+    """The WIP's text outside every Review coverage section (sections may nest)."""
+    outside, covered = [], 0
+    for start, end in work_check._coverage_sections(text):  # pylint: disable=protected-access
+        if start > covered:
+            outside.append(text[covered:start])
+        covered = max(covered, end)
+    return ''.join(outside) + text[covered:]
+
+
 def _own_section(text, pr_id):
     """The WIP's Review coverage section for this PR: its heading names the PR, or it is the WIP's only one."""
     sections = [text[start:end] for start, end in work_check._coverage_sections(text)]  # pylint: disable=protected-access
@@ -193,14 +203,14 @@ def handoff_due(text, pr_id, pr):
 
 def review_stage(text, pr_id, pr):
     """(waits on, why) for a draft with green checks, from the WIP's Review coverage section for this PR (its heading
-    names the PR, or it is the WIP's only one): `User` once a `Ready for User:` line names the PR's current head,
-    `final look` once every cell passes and it was handed off for the final look, else `review`."""
+    names the PR, or it is the WIP's only one): `User` once a `Ready for User:` line in that section, or outside
+    every coverage section, names the PR's current head; `final look` once every cell passes and it was handed off
+    for the final look; else `review`."""
     section = _own_section(text, pr_id)
     if section is None:
         return 'review', 'draft with green checks'
     head = (pr.get('lastMergeSourceCommit') or {}).get('commitId', '')
-    ready = READY.findall(section)
-    if ready and head and head.startswith(ready[-1]):
+    if head and any(head.startswith(sha) for sha in READY.findall(section) + READY.findall(_outside_coverage(text))):
         return 'User', 'ready (draft), waiting for publish'
     if work_check.HANDED_OFF.search(section) and not work_check._unreviewed_coverage(section):  # pylint: disable=protected-access
         handoff = [line for line in section.splitlines() if work_check.HANDED_OFF.search(line)][-1]
