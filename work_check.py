@@ -32,7 +32,6 @@ TRACKING_STATES = ('active', 'waiting', 'review', 'shipped', 'closed', 'backlog'
 WAITING_ON = re.compile(r'^(\S.*?) since (\d{4}-\d{2}-\d{2} \d{2}:\d{2})$')
 LEDGER_WAITING_ON = re.compile(r'^\s+- Waiting on: (.*)$')
 DONE_HEADING = re.compile(r'^# Work Done since[^\r\n]*', re.MULTILINE)
-DATED_DONE = re.compile(r'^\d{4}-\d{2}-\d{2} .+ Impact: .+ - id: [a-z0-9-]+$')
 PR_SECTION = re.compile(r'^#{3,5} Work items and PRs[ \t]*\n(.*?)(?=^#{1,6} |\Z)', re.MULTILINE | re.DOTALL)
 ADO_PR_LINK = re.compile(r'https://(?:dev\.azure\.com/([^/\s]+)/'
                          r'|([a-z0-9-]+)\.visualstudio\.com/(?:DefaultCollection/)?)'
@@ -600,19 +599,20 @@ def _project_done(report, path, text, closeouts):
     counts = Counter(ENTRY_ID.findall(text))
     rows = tail[heading.end():].splitlines(keepends=True)
     for entry_id, record in sorted(closeouts.items(), key=lambda pair: (pair[1]['Closed'], pair[0])):
-        if record['Closed'] < connect or entry_id in archived:
+        done = [i for i, row in enumerate(rows) if ENTRY_ID.findall(row) == [entry_id]]
+        # An existing Done line is always the record's view, legacy or earlier rows included; only a new line waits
+        # for the current connect period.
+        if not done and (record['Closed'] < connect or entry_id in archived):
             continue
         rendered = (f"{record['Closed']} {record['Outcome']} Impact: {record['Impact']}"
                     f" - id: {entry_id}{newline}")
         active = [i for i, (_, block) in enumerate(blocks)
                   if ENTRY_ID.findall(block.splitlines()[0]) == [entry_id]]
-        done = [i for i, row in enumerate(rows) if ENTRY_ID.findall(row) == [entry_id]]
         if counts[entry_id] > 1 or counts[entry_id] != len(active) + len(done):
             report.add(path, 0, 'RETAINED', f'{entry_id} has duplicate or nested tracking; closeout not projected')
             continue
         if done:
-            if DATED_DONE.fullmatch(rows[done[0]].rstrip('\r\n')):
-                rows[done[0]] = rendered
+            rows[done[0]] = rendered
             continue
         if active:
             block = blocks[active[0]][1]

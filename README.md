@@ -833,8 +833,10 @@ and promotes the WIP with a separate record under `## Closeout`:
 ```
 
 `dev work sync` projects a dated Done line from that record for the current
-connect period. It does not close or move documents, invent dates, overwrite
-legacy Done text, or drop active notes. `Area` is an optional header override.
+connect period, and renders any existing Done line with a Closeout record from
+that record, earlier and legacy lines included. It does not close or move
+documents, invent dates, change Done text that has no record, or drop active
+notes. `Area` is an optional header override.
 `dev work check` requires Impact on each Done line, and runs the same Closeout
 parsing and Done projection as `dev work sync`, so it reports every closeout sync
 would reject. `--live` additionally reads the ADO links listed under **Work items

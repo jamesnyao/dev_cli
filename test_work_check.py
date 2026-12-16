@@ -435,6 +435,19 @@ Shipped the old thing. Impact: unproven - id: old-thing
                 self.assertEqual(rules(findings), ['HEADER'])
                 self.assertIn('Work tracking lacks Priority', findings[0])
 
+    def test_sync_renders_a_legacy_done_line_from_its_closeout_record(self):
+        path = self.root / 'work.txt'
+        self.promote('old-thing', date(2026, 10, 1), impact='3 fewer retries')
+        with redirect_stdout(io.StringIO()):
+            self.assertFalse([line for line in work_check.sync({path: 'work'}) if 'old-thing' in line])
+            once = path.read_bytes()
+            work_check.sync({path: 'work'})
+        self.assertEqual(path.read_bytes(), once)
+        text = path.read_text(encoding='utf-8')
+        self.assertNotIn('Shipped the old thing.', text)
+        self.assertTrue(text.endswith(
+            '2026-10-01 Reduced retries on the build. Impact: 3 fewer retries - id: old-thing\n'), text[-120:])
+
     def test_check_reports_every_closeout_sync_would_reject(self):
         path = self.root / 'work.txt'
         self.promote('archived-item', date.today())
