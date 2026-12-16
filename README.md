@@ -431,6 +431,11 @@ even when nothing changed, so its caller wakes at least hourly: the three tasks
 lists asks as `- [open] Owner: text`, where Owner is a roster first name. A
 message from James is a return only when it is newer than the member's last
 switch to autopilot, so the message that sent her away never reads as one.
+While the state file has a `Proxy: on` line, the tick also prints a `proxy:`
+line on every run, never held for the hour, when the `presence` member last
+sent a `via` session a message 10 or more minutes ago (or never, in her current
+session): in proxy mode James is owed an update at least every 10 minutes.
+`Proxy: off`, or no such line, turns it off.
 
 `ai team downtime` measures productivity as each task's downtime. A task is a WIP
 beside the `work` list in State active, waiting, or review; its progress is the

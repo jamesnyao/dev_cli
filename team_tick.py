@@ -22,6 +22,10 @@ ASKS = "## James's asks"
 REPEAT = timedelta(hours=1)
 STALL = timedelta(hours=1)
 HOURLY = 'hourly'
+PROXY = re.compile(r'^Proxy: (on|off)\b', re.MULTILINE)
+PROXY_GAP = timedelta(minutes=10)
+# Printed on every run, never held for the hour: while proxy mode is on, James is owed an update every 10 minutes.
+UNHELD = ('proxy:',)
 JAMES = 'james '  # tick.json key prefix for a James thread already flagged: "james <pr>:<thread>"
 FINAL = 'final '  # tick.json key prefix for a stalled final-look handoff already flagged
 STALL_FINAL = timedelta(minutes=30)
@@ -85,6 +89,47 @@ def presence(member, row, channels, root, now, idle):
     return f'presence: James back (wrote {last.astimezone():%H:%M}): set {member} interactive and greet him'
 
 
+def last_send(path, targets):
+    """When the session last sent a message to one of the `targets` session IDs, or None."""
+    last = None
+    try:
+        with path.open(encoding='utf-8', errors='replace') as stream:
+            for line in stream:
+                if '"tool.execution_start"' not in line or not any(target in line for target in targets):
+                    continue
+                try:
+                    event = json.loads(line)
+                    data = event['data']
+                    arguments = data.get('arguments') or {}
+                    target = str(arguments.get('session_id') or arguments.get('target') or '')
+                    if (data.get('toolName') in ('send_session_message', 'send_message')
+                            and any(session in target for session in targets)):
+                        last = team.event_time(event['timestamp'])
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+    except OSError:
+        return None
+    return last
+
+
+def proxy_line(state, member, row, channels, root, now):
+    """While the state file's `Proxy:` line says on, a line when `member` last wrote to a `channels` session (Cloud)
+    10 or more minutes ago, or never in her current session."""
+    try:
+        match = PROXY.search(Path(state).read_text(encoding='utf-8-sig'))
+    except OSError as error:
+        return f'proxy: unknown: could not read {state}: {error.strerror}'
+    if not match or match[1] != 'on':
+        return None
+    last = last_send(root / row['id'] / 'events.jsonl', list(channels))
+    if last is None:
+        return f'proxy: on, and {member} has sent James nothing through Cloud in this session; send him an update'
+    if now - last < PROXY_GAP:
+        return None
+    return (f'proxy: on, and {member} last wrote to James through Cloud {int((now - last).total_seconds() // 60)}m '
+            'ago; send him an update (at least every 10m)')
+
+
 def tick(members, options, agents, lists, github, now):  # pylint: disable=too-many-arguments
     """Return the action lines: team check problems, work check findings, idle members with no job, idle owners whose
     jobs have stalled, open James asks whose owner is idle, and presence."""
@@ -112,6 +157,9 @@ def tick(members, options, agents, lists, github, now):  # pylint: disable=too-m
         channels = {rows[name]['id']: members[name]['name'] for name in options.get('via', []) if rows.get(name)}
         lines.append(presence(options['presence'], row, channels, team.session_root(), now,
                               timedelta(minutes=options.get('idleMinutes', 30))))
+        if channels:
+            lines.append(proxy_line(options['state'], members[options['presence']]['name'], row, channels,
+                                    team.session_root(), now))
     return [line for line in lines if line]
 
 
@@ -315,7 +363,8 @@ def fresh(lines, now, path):
     except (OSError, ValueError, TypeError, AttributeError):
         seen = {}
     keys = {line: DURATION.sub('#', line) for line in lines}
-    shown = [line for line in lines if keys[line] not in seen or now - seen[keys[line]] >= REPEAT]
+    shown = [line for line in lines
+             if line.startswith(UNHELD) or keys[line] not in seen or now - seen[keys[line]] >= REPEAT]
     return shown, {keys[line]: (now if line in shown else seen[keys[line]]).isoformat() for line in lines}
 
 

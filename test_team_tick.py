@@ -110,6 +110,44 @@ class TestTick(unittest.TestCase):
         self.assertIsNone(team_tick.presence('delta', row, {'lambda': 'Lambda'}, self.root, NOW - timedelta(minutes=2), idle))
 
 
+class TestProxyLine(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.root / 'lead').mkdir()
+        self.state = self.root / 'state.md'
+
+    def sent(self, *minutes_ago, target='cloud-1', tool='send_session_message'):
+        events = [{'type': 'tool.execution_start', 'timestamp': (NOW - timedelta(minutes=ago)).isoformat(),
+                   'data': {'toolName': tool, 'arguments': {'session_id': target, 'message': 'update'}}}
+                  for ago in minutes_ago]
+        (self.root / 'lead' / 'events.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events),
+                                                        encoding='utf-8')
+
+    def line(self, state='# Team state\n\nProxy: on\n'):
+        self.state.write_text(state, encoding='utf-8')
+        return team_tick.proxy_line(self.state, 'Lead', {'id': 'lead'}, {'cloud-1': 'Cloud'}, self.root, NOW)
+
+    def test_while_proxy_mode_is_on_a_silent_ten_minutes_nudges_the_lead(self):
+        self.sent(30, 12)
+        self.assertEqual(self.line(), 'proxy: on, and Lead last wrote to James through Cloud 12m ago; send him an '
+                                      'update (at least every 10m)')
+        self.sent(12, 4)
+        self.assertIsNone(self.line())
+        self.sent(4, target='someone-else')
+        self.assertIn('has sent James nothing through Cloud', self.line())
+        self.sent(30)
+        self.assertIsNone(self.line('Proxy: off\n'))
+        self.assertIsNone(self.line('# no proxy line\n'))
+
+    def test_a_proxy_line_prints_on_every_run_while_other_lines_are_held(self):
+        path = self.root / 'tick.json'
+        lines = ['idle with no job: delta', 'proxy: on, and Lead last wrote to James through Cloud 11m ago; x']
+        _, record = team_tick.fresh(lines, NOW, path)
+        path.write_text(json.dumps(record), encoding='utf-8')
+        later = [lines[0], lines[1].replace('11m', '16m')]
+        self.assertEqual(team_tick.fresh(later, NOW + timedelta(minutes=5), path)[0], [later[1]])
+
+
 class TestHourlyLine(unittest.TestCase):
     LISTS = {Path('work.txt'): 'work'}
 
