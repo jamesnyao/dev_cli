@@ -57,8 +57,8 @@ class Reads:
         return self.prs
 
 
-def item(kind, state, iteration=CURRENT, parent=None):
-    return {'type': kind, 'state': state, 'iteration': iteration, 'parent': parent}
+def item(kind, state, iteration=CURRENT, parent=None, text=''):
+    return {'type': kind, 'state': state, 'iteration': iteration, 'parent': parent, 'text': text}
 
 
 def pr(pr_id, *refs, draft=False, repo='repo'):
@@ -166,6 +166,22 @@ class TestWorkJoin(unittest.TestCase):
                      ['https://github.com/contoso/repo/pull/51'], [51]):
             with self.subTest(urls=urls), self.assertRaisesRegex(ValueError, 'workExcludePRs'):
                 work_join.excluded_prs(urls)
+
+    def test_linked_open_bugs_and_deliverables_need_more_than_one_short_sentence(self):
+        long_sentence = 'Staging clusters send no pod inventory because no source enables the agent ' * 3
+        self.items.update({
+            200: item('Deliverable', 'Started', text='Ship it.'),  # the live effort's primary, one short sentence
+            210: item('Bug', 'Active', iteration='Platform\\26-C5\\S5', text=long_sentence),
+            220: item('Bug', 'Active', iteration=None, text='Symptom: X fails. Cause: Y.'),
+            302: item('Task', 'Started', parent=200),
+            401: item('Bug', 'Active'),  # linked from an active PR, empty
+            230: item('Deliverable', 'Completed')})  # closed, never flagged
+        lines = self.rules(self.run_join(Reads(self.items, [pr(11, 302), pr(31, 401)])), 'DESCRIPTION')
+        self.assertEqual(lines, [
+            'DESCRIPTION Deliverable 200 has one short sentence: "Ship it." in its Description; '
+            'add the symptom, evidence and cause (dev ado wi update)',
+            'DESCRIPTION Bug 401 has nothing in its Description or Repro Steps; '
+            'add the symptom, evidence and cause (dev ado wi update)'])
 
     def test_the_deliverable_cohort_matches_backlog_and_active_rows_both_ways(self):
         self.items.update({500: item('Deliverable', 'Proposed'), 501: item('Deliverable', 'Started'),

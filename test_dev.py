@@ -3982,6 +3982,13 @@ class TestCmdAdoWi(unittest.TestCase):
             'wi_command': command, 'ids': [], 'wiql': '', 'top': 50, 'project': 'contoso/Team Project',
             'json': True} | options)))
 
+    def test_text_is_plain_description_and_for_a_bug_also_repro_steps(self):
+        fields = {'System.WorkItemType': 'Bug', 'System.Description': '<p>Seen &amp; logged</p>',
+                  'Microsoft.VSTS.TCM.ReproSteps': '<div>Open\n<b>it</b></div>'}
+        self.assertEqual(dev._work_item_text(fields), 'Seen & logged Open it')
+        self.assertEqual(dev._work_item_text({**fields, 'System.WorkItemType': 'Deliverable'}), 'Seen & logged')
+        self.assertEqual(dev._work_item_text({'System.WorkItemType': 'Bug'}), '')
+
     def test_show_reads_relations_and_reports_unreadable_ids(self):
         self.request.return_value = {'value': [self.item, None]}
         self.assertEqual(self.run_wi('show', ids=[7, 8, 7]), 1)

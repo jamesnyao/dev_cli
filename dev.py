@@ -9,6 +9,7 @@ import fnmatch
 import getpass
 import glob
 import hashlib
+import html
 import http.client
 import io
 import json
@@ -3067,6 +3068,15 @@ def cmd_ado_file(args):
     return 0
 
 
+def _work_item_text(fields):
+    """A work item's written text as plain text: its Description, and for a Bug also Repro Steps, where Bugs usually
+    carry it."""
+    parts = [fields.get('System.Description')]
+    if fields.get('System.WorkItemType') == 'Bug':
+        parts.append(fields.get('Microsoft.VSTS.TCM.ReproSteps'))
+    return ' '.join(html.unescape(re.sub(r'<[^>]+>', ' ', ' '.join(filter(None, parts)))).split())
+
+
 def _work_item_row(org, project, item):
     """The fields people read from a work item, plus the PR IDs linked through its native artifact links."""
     fields = item.get('fields') or {}
@@ -3086,6 +3096,7 @@ def _work_item_row(org, project, item):
         'area': fields.get('System.AreaPath'),
         'parent': fields.get('System.Parent'),
         'prs': sorted(prs),
+        'text': _work_item_text(fields),
         'url': f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_workitems/edit/'
                f'{item["id"]}',
     }
@@ -4889,7 +4900,8 @@ def main():
                              help="ADO project (default: this repository's origin, else the only configured one)")
     for parser_ in (wi_show_p, wi_query_p):
         parser_.add_argument('--json', action='store_true',
-                             help='Print id, type, state, reason, title, assignedTo, iteration, area, parent, prs, url')
+                             help='Print id, type, state, reason, title, assignedTo, iteration, area, parent, prs, '
+                                  'text (Description, plus Repro Steps for a Bug, as plain text), url')
 
     cred_p = ado_sub.add_parser('credential-helper',
                                 help='git credential helper (internal; supplies ADO token)')

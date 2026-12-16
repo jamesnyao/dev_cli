@@ -181,6 +181,30 @@ def check(report, work_path, org, project, reads, today=None, excluded=frozenset
     _check_rows(report, work_path, efforts, items, leaf)
     _check_cohort(report, work_path, efforts, cohort, items)
     _check_prs(report, work_path, efforts, owners, authored, items, org, project)
+    linked = {effort.primary for effort in efforts.values()} | set(cohort) | {
+        item for pr in authored for item in pr['workItems']}
+    linked |= {items[item].get('parent') for item in linked if item in items and _kind(items[item])[0] == 'task'}
+    _check_descriptions(report, work_path, items, linked)
+
+
+# A description this short says what, not why: the symptom, evidence and cause belong in the item.
+TERSE_CHARACTERS = 160
+
+
+def _check_descriptions(report, work_path, items, linked):
+    """Open Bugs and Deliverables the work links to need a description beyond one short sentence."""
+    for item in sorted(item for item in linked if item in items):
+        kind, state = _kind(items[item])
+        if kind not in ('bug', 'deliverable') or state in TERMINAL_STATES:
+            continue
+        text = items[item].get('text') or ''
+        sentences = [part for part in re.split(r'(?<=[.!?])\s+', text) if part]
+        if text and (len(sentences) > 1 or len(text) >= TERSE_CHARACTERS):
+            continue
+        where = 'Description or Repro Steps' if kind == 'bug' else 'Description'
+        found = f'one short sentence: "{text}"' if text else 'nothing'
+        report.add(work_path, 0, 'DESCRIPTION', f'{items[item]["type"]} {item} has {found} in its {where}; '
+                                                'add the symptom, evidence and cause (dev ado wi update)')
 
 
 def _kind(fields):

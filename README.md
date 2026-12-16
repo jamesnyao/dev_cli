@@ -893,6 +893,7 @@ reports:
 | `LINK` | An active PR with no work item, only closed or cut ones, or no open Task under its effort's open primary Deliverable (or that effort's Bug); an unlisted PR needs some open Task under an open Deliverable, or an open Bug |
 | `DUPLICATE` | A PR listed by more than one effort; one owns it, others cite it elsewhere |
 | `OWNER` | A draft PR whose owning WIP names no owner |
+| `DESCRIPTION` | An open Bug or Deliverable the work links to (an effort's primary item, the cohort, a PR's work item, or a linked Task's parent) whose Description, or for a Bug Description or Repro Steps, is empty or one sentence under 160 characters |
 | `NESTED` / `UNCLASSIFIED` | A nesting line that leads to no row (or cycles) or sits in a WIP with its own row; a headerless WIP with neither a row nor a nesting line |
 | `UNKNOWN` | Any read that failed or was partial, or no unique dated iteration; it is never a pass |
 
@@ -977,8 +978,8 @@ dev ado wi update ID [--description-file FILE] [--repro-file FILE] [--state STAT
 ```
 
 Both print each work item's type, state, title, assignee, iteration, linked PR
-IDs (native artifact links), and web URL. `--json` adds `reason`, `area`, and
-`parent`. `query` runs flat WIQL (`FROM WorkItems`, default 50 items, at most
+IDs (native artifact links), and web URL. `--json` adds `reason`, `area`,
+`parent`, and `text` (Description, plus Repro Steps for a Bug, as plain text). `query` runs flat WIQL (`FROM WorkItems`, default 50 items, at most
 1000) and reads the items it returns; link queries are rejected. Any ID that
 is missing or not readable is named on stderr and returns nonzero, after the
 readable items are printed. Both commands are read-only.
