@@ -415,6 +415,12 @@ teammate's, not his. The header's
 unreadable WIP or PR, or no PR section), then the idle time summed by what it
 waits on; it exits 1 when any task is `?`.
 
+`ai team cost [--since 2h]` reports each member's model use in the window (default
+today) from her sessions' `session.usage_record` events, most AI credits first:
+calls, premium units (each record's `cost`), AI credits (`totalNanoAiu`), average
+prompt tokens per call, and the models used. A record without a cost counts as
+unpriced, never as free.
+
 `ai team stats [--since 2h | --since 2026-01-31T09:00]` reports, per member and
 for the team, busy and idle time, utilization, the longest idle gap, the number
 of idle gaps over 10 minutes, and how long she has been idle now. The default

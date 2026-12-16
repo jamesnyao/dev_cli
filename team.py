@@ -588,6 +588,51 @@ def stats(team, root, since=None, now=None, owners=None, unread=()):
     return 0
 
 
+def cost(team, root, since=None, now=None):
+    """Print each member's model use in the window, from her sessions' `session.usage_record` events, most AI
+    credits first: calls, premium units (each record's `cost`), AI credits, average prompt tokens per call, and the
+    models used. The default window is today. A record without a cost counts as unpriced, never as free."""
+    now = now or datetime.now(timezone.utc)
+    floor = since or now.astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    totals = {member: {'calls': 0, 'units': 0.0, 'credits': 0.0, 'prompt': 0, 'unpriced': 0, 'models': set()}
+              for member in team}
+    for path in Path(root).glob('*/events.jsonl'):
+        if datetime.fromtimestamp(path.stat().st_mtime, timezone.utc) < floor:
+            continue
+        agent, records = None, []
+        for event in team_watchdog.session_events(path, 'subagent.selected', 'session.usage_record'):
+            if event['type'] == 'subagent.selected':
+                agent = (event.get('data') or {}).get('agentName') or agent
+            elif event_time(event['timestamp']) >= floor:
+                records.append((event.get('data') or {}).get('usage') or {})
+        owner = _owner_of(agent, team)
+        if not owner:
+            continue
+        row = totals[owner]
+        for usage in records:
+            row['calls'] += 1
+            row['prompt'] += usage.get('inputTokens') or 0
+            row['models'].add(usage.get('model') or '?')
+            if isinstance(usage.get('cost'), (int, float)):
+                row['units'] += usage['cost']
+                row['credits'] += ((usage.get('copilotUsage') or {}).get('totalNanoAiu') or 0) / 1e9
+            else:
+                row['unpriced'] += 1
+    print(f"Team cost {floor.astimezone():%m-%d %H:%M}-{now.astimezone():%H:%M}, from Copilot session usage "
+          'records, most AI credits first')
+    for member, row in sorted(totals.items(), key=lambda item: item[1]['credits'], reverse=True):
+        if not row['calls']:
+            print(f"{member:<8} no usage records on this host{' (on call)' if team[member].get('onCall') else ''}")
+            continue
+        print(f"{member:<8} calls {row['calls']:>5}  units {row['units']:>8.0f}  credits {row['credits']:>9.1f}  "
+              f"avg prompt {row['prompt'] // row['calls']:>7,}  {', '.join(sorted(row['models']))}"
+              + (f"  unpriced {row['unpriced']}" if row['unpriced'] else ''))
+    calls = sum(row['calls'] for row in totals.values())
+    print(f"{'team':<8} calls {calls:>5}  units {sum(row['units'] for row in totals.values()):>8.0f}  "
+          f"credits {sum(row['credits'] for row in totals.values()):>9.1f}")
+    return 0
+
+
 def main(options, arguments, workspace, agents, work_lists=None, expand=None, team_tables=None,  # pylint: disable=too-many-arguments
          greeting=None, config_file=None):
     """Run `ai team specs|check|stats|ack|presence|greet|kickoff|set-session|watchdog` (`ai team tick` is
@@ -611,6 +656,9 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
     measuring = actions.add_parser('stats', help="Each member's busy and idle time, from her sessions' turn events")
     measuring.add_argument('--since', help='Window start: a duration such as 2h or 1d, or an ISO time '
                                             "(default: today, from the team's first turn)")
+    costing = actions.add_parser('cost', help="Each member's model calls, premium units, and AI credits, from her "
+                                              "sessions' usage records")
+    costing.add_argument('--since', help='Window start: a duration such as 2h or 1d, or an ISO time (default: today)')
     acking = actions.add_parser('ack', help='Record that a member read and confirmed her current agent file')
     acking.add_argument('member', help="The member's roster ID")
     present = actions.add_parser('presence', help="Report whether James is present from his newest message to a "
@@ -688,6 +736,9 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
         owners, unread = work_check.active_owners(work_check.configured(work_lists, expand)) if work_lists else (
             None, [])
         return stats(team, root, _since(args.since, now) if args.since else None, now, owners, unread)
+    if args.action == 'cost':
+        now = datetime.now(timezone.utc)
+        return cost(team, session_root(), _since(args.since, now) if args.since else None, now)
     if args.json:
         print(json.dumps([{'id': member, **spec} for member, spec in team.items()], indent=2))
         return 0
