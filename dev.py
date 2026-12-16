@@ -1046,9 +1046,8 @@ def _build_commit_message(repo_path=None):
     return msg
 
 
-def sync_rcfiles_push(pulled=False):
-    """Commit any pending changes and push to remote."""
-    repo_path = _sync_repo_dir()
+def _commit_pending(repo_path):
+    """Stage and commit every pending rcfiles change; False after reporting a failure."""
     success, output = run_git(repo_path, 'add', '-A')
     if not success:
         emit_error(f"Cannot stage rcfiles: {output}")
@@ -1062,6 +1061,14 @@ def sync_rcfiles_push(pulled=False):
         if not success:
             emit_error(f"Cannot commit rcfiles: {output}")
             return False
+    return True
+
+
+def sync_rcfiles_push(pulled=False):
+    """Commit any pending changes and push to remote."""
+    repo_path = _sync_repo_dir()
+    if not _commit_pending(repo_path):
+        return False
 
     upstream = _sync_upstream(repo_path)
     success, ahead_behind = run_git(repo_path, 'rev-list', '--left-right', '--count', f'HEAD...{upstream}')
@@ -1198,20 +1205,8 @@ def _self_update(repo_path):
         return False
     if not _sync_submodules(repo_path):
         return False
-
-    success, output = run_git(repo_path, 'add', '-A')
-    if not success:
-        emit_error(f"Cannot stage rcfiles: {output}")
+    if not _commit_pending(repo_path):
         return False
-    success, status = run_git(repo_path, 'status', '--porcelain')
-    if not success:
-        emit_error(f"Cannot inspect rcfiles: {status}")
-        return False
-    if status:
-        success, output = run_git(repo_path, 'commit', '-m', _build_commit_message(repo_path))
-        if not success:
-            emit_error(f"Cannot commit rcfiles: {output}")
-            return False
 
     _, pre_fetch_hash = run_git(repo_path, 'rev-parse', 'HEAD')
 
