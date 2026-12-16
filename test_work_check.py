@@ -615,6 +615,12 @@ Shipped the old thing. Impact: unproven - id: old-thing
         self.assertEqual(path.read_bytes(), before)
         self.assertIn('\n## Build\n', next((self.root / 'reviews').glob('*.md')).read_text(encoding='utf-8'))
 
+    def test_a_first_name_wins_over_a_colliding_roster_id_for_the_review_area(self):
+        roster = {'ada': {'area': 'Infra', 'name': 'Bea'}, 'bea': {'area': 'Build', 'name': 'Ada'},
+                  'zeta': {'area': 'Team'}}
+        areas = work_check._areas(roster)  # pylint: disable=protected-access
+        self.assertEqual((areas['ada'], areas['bea'], areas['zeta']), ('Build', 'Infra', 'Team'))
+
     def test_main_reads_configured_lists_and_exits_1_on_findings(self):
         options = {'$WORK_ROOT/work.txt': 'work', '$WORK_ROOT/missing.txt': 'ledger'}
         expand = lambda path: path.replace('$WORK_ROOT', str(self.root))

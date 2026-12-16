@@ -90,14 +90,22 @@ def members(options, agents, selected):
                         'agent': fields['name'],
                         'model': fields.get('model'), 'reasoningEffort': fields.get('reasoning-effort'),
                         **specs[member]}
+        if specs[member].get('location') != 'cloud':
+            # A session can start without its agent attached, so its first step reads the profile itself.
+            path = agent_file(member, agents)
+            team[member]['agentFile'] = str(path)
+            team[member]['kickoff'] = f'First read your agent file in full ({path}) and follow it. ' + \
+                specs[member]['kickoff']
     return team
 
 
 def aliases(options, agents):
-    """Map each member's ID and first name (casefolded) to her agent ID, for `ai app`."""
+    """Map each member's ID and first name (casefolded) to her agent ID, for `ai app`. A first name wins over an ID
+    it collides with, since a member renamed in place keeps her agent ID."""
     present = [member for member in roster(options) if front_matter(member, agents).get('name')]
-    return {alias.casefold(): member
-            for member, spec in members(options, agents, present).items() for alias in (member, spec['name'])}
+    named = members(options, agents, present)
+    return {**{member: member for member in named},
+            **{spec['name'].casefold(): member for member, spec in named.items()}}
 
 
 def _owner(row, team):
@@ -223,10 +231,10 @@ def greet(team, greeting, github):
     for member, row in newest_sessions(github, names, team).items():
         activity = _activity({'status': app_bridge.session_status(github, row['id'])}) if row else None
         if activity and activity != 'idle':
-            print(f"skipped  {member}  {row['id'][:8]}  {activity}")
+            print(f"skipped  {member}  {row['id']}  {activity}")
             continue
         sent = row is not None and app_bridge.send_message(github, row['id'], greeting['message']).returncode == 0
-        print(f"{'asked' if sent else 'missed'}  {member}  {row['id'][:8] if row else 'no session'}")
+        print(f"{'asked' if sent else 'missed'}  {member}  {row['id'] if row else 'no session'}")
         missed += not sent
     return 1 if missed else 0
 

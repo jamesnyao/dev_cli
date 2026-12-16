@@ -22,6 +22,14 @@ AGENTS = {'alfa': '---\nname: Infra Engineer - Alfa\ndescription: >\n  Builds: t
           'beta': '---\nname: Researcher - Beta\n---\n'}
 
 
+class TestAliases(unittest.TestCase):
+    def test_a_first_name_wins_over_a_colliding_agent_id(self):
+        agents = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
+        (agents / 'alfa.agent.md').write_text('---\nname: Infra Engineer - Beta\n---\n', encoding='utf-8')
+        (agents / 'beta.agent.md').write_text('---\nname: Build Engineer - Alfa\n---\n', encoding='utf-8')
+        self.assertEqual(team.aliases(ROSTER, [agents]), {'alfa': 'beta', 'beta': 'alfa'})
+
+
 class TestTeam(unittest.TestCase):
     def setUp(self):
         self.agents = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -48,11 +56,15 @@ class TestTeam(unittest.TestCase):
 
     def test_specs_take_name_model_and_effort_from_the_agent_front_matter(self):
         status, out = self.main('specs', '--json')
+        files = {member: str(self.agents / f'{member}.agent.md') for member in ('alfa', 'beta')}
+        first = {member: f'First read your agent file in full ({path}) and follow it. ' for member, path in files.items()}
         self.assertEqual((status, json.loads(out)), (0, [
             {'id': 'alfa', 'name': 'Alfa', 'title': 'Infra Engineer', 'sessionName': 'Infra Engineer (A)',
-             'agent': 'Infra Engineer - Alfa', 'model': 'claude-opus-5.5', 'reasoningEffort': 'high', **ALFA},
+             'agent': 'Infra Engineer - Alfa', 'model': 'claude-opus-5.5', 'reasoningEffort': 'high', **ALFA,
+             'agentFile': files['alfa'], 'kickoff': first['alfa'] + ALFA['kickoff']},
             {'id': 'beta', 'name': 'Beta', 'title': 'Researcher', 'sessionName': 'Researcher (B)',
-             'agent': 'Researcher - Beta', 'model': None, 'reasoningEffort': None, **BETA}]))
+             'agent': 'Researcher - Beta', 'model': None, 'reasoningEffort': None, **BETA,
+             'agentFile': files['beta'], 'kickoff': first['beta'] + BETA['kickoff']}]))
         self.assertEqual(self.main('specs')[1].splitlines()[1], 'beta  Researcher - Beta  -  -  default')
 
     def test_only_stats_reads_work_lists_so_a_malformed_config_cannot_break_specs(self):
