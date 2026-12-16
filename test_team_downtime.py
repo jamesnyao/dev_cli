@@ -103,6 +103,13 @@ class TestReviewStage(unittest.TestCase):
         self.assertEqual(self.stage(own + ready.format('0000000')), 'review')
         self.assertEqual(self.stage(other + own), 'review')
 
+    def test_a_ready_line_outside_every_coverage_section_counts_but_an_author_handoff_does_not(self):
+        own = '## Review coverage\n\n' + self.TABLE.format('Pass')
+        author = '\n## Tracking\n\n### Author fix-pr handoff\n\n- source `abc1234`.\n'
+        self.assertEqual(self.stage(own + author), 'review')
+        self.assertEqual(self.stage(own + author + '\n## References\n\nReady for James: 2026-12-15 19:41, '
+                                    'head `abc1234` (final look passed).\n'), 'James')
+
 
 class TestTask(unittest.TestCase):
     HEADER = {'Owner': 'Theta'}
