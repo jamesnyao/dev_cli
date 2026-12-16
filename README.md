@@ -700,6 +700,8 @@ dev pr list --project contoso/platform --json
 dev pr show --id 12345 --json
 dev pr link --ids 12345 12346
 dev pr review-doc --id 12345 --input review.json
+dev pr push-review --id 12345
+dev pr push --id 12345 --pin <base>..<tree>
 dev pr create --base-pr 12345 --title "Next layer"
 dev pr stack --id 12345
 dev pr stack --id 12345 --json
@@ -741,6 +743,18 @@ of `{label, file, line, text}`, possibly empty). The file has a header table,
 then Summary, Why it's needed, Risk and Proposed comments, and ends with
 "Nothing has been posted or voted." A missing, unknown or malformed section, or
 output that fails `dev md lint`, writes nothing and returns nonzero.
+
+`push-review --id <PR_ID>` writes the review of a push to the PR, run in the
+PR's worktree (or `--repo`), to `--out` or `<pr.reviewDir>/<id>-push.md`: the PR
+link and state, the published tip it fast-forwards, the outgoing commits, the
+inventory (`git diff --stat`), the full diff, and a pin, `<published
+tip>..<reviewed tree>`. The tree is what the worktree would commit with every
+change added, untracked files included, so a reviewer sees uncommitted work
+too. It refuses when the worktree isn't on the PR's source branch of the PR's
+repository, or when the push would need a rewrite. `push --id <PR_ID> --pin
+<pin>` then pushes HEAD normally only when the worktree is clean, the published
+branch is still at the pinned tip, and HEAD's tree is the pinned tree, and reads
+the PR's head back from ADO; anything else returns nonzero without pushing.
 
 `show` prints one PR's live state: status and draft flag, source and target refs
 at their last merge revisions, merge status and merge commit, auto-complete,

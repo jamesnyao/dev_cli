@@ -4115,6 +4115,152 @@ def _find_local_repo_path(org, project, repo):
     return None
 
 
+def _git_out(repo, *cmd_args, env=None, binary=False):
+    """A Git command's stdout (stripped text, or raw bytes); a failure raises ValueError with its stderr."""
+    result = subprocess.run(['git', '--no-pager', '-C', str(repo), *cmd_args], capture_output=True, env=env,
+                            check=False)
+    if result.returncode:
+        raise ValueError(f"git {' '.join(cmd_args[:2])} failed: {result.stderr.decode('utf-8', 'replace').strip()}")
+    return result.stdout if binary else result.stdout.decode('utf-8', 'replace').strip()
+
+
+def _push_state(repo, branch):
+    """The outgoing change if the worktree were pushed to origin's `branch`: the published tip (`base`), HEAD, the
+    tree it would commit with everything added (`tree`, untracked files included), whether anything is uncommitted,
+    the outgoing commits, and the stat and diff from base to tree. Raises ValueError unless it fast-forwards."""
+    _git_out(repo, 'fetch', '--quiet', 'origin', f'+refs/heads/{branch}:refs/remotes/origin/{branch}')
+    base = _git_out(repo, 'rev-parse', f'refs/remotes/origin/{branch}^{{commit}}')
+    head = _git_out(repo, 'rev-parse', 'HEAD^{commit}')
+    if subprocess.run(['git', '-C', str(repo), 'merge-base', '--is-ancestor', base, head], capture_output=True,
+                      check=False).returncode:
+        raise ValueError(f'HEAD {head[:10]} does not contain the published tip {base[:10]}; the push would need a '
+                         'rewrite')
+    import tempfile  # pylint: disable=import-outside-toplevel
+    with tempfile.TemporaryDirectory() as folder:
+        index = {**os.environ, 'GIT_INDEX_FILE': str(Path(folder) / 'index')}
+        _git_out(repo, 'read-tree', 'HEAD', env=index)
+        _git_out(repo, 'add', '--all', env=index)
+        tree = _git_out(repo, 'write-tree', env=index)
+    return {'base': base, 'head': head, 'tree': tree, 'dirty': bool(_git_out(repo, 'status', '--porcelain')),
+            'commits': _git_out(repo, 'log', '--format=%h %s', f'{base}..{head}').splitlines(),
+            'stat': _git_out(repo, 'diff', '--stat', base, tree),
+            'diff': _git_out(repo, 'diff', '--no-ext-diff', '--binary', base, tree, binary=True).decode(
+                'utf-8', 'replace')}
+
+
+def _push_problem(repo, branch, pin):
+    """Why HEAD may not be pushed under an approved `pin` (`<published tip>..<reviewed tree>`), or None."""
+    base, _, tree = pin.partition('..')
+    if not (re.fullmatch(r'[0-9a-f]{40}', base) and re.fullmatch(r'[0-9a-f]{40}', tree)):
+        return 'the pin must be <base>..<tree>, the two full SHAs dev pr push-review printed'
+    try:
+        if _git_out(repo, 'status', '--porcelain'):
+            return 'the worktree has uncommitted changes; commit exactly the reviewed change first'
+        state = _push_state(repo, branch)
+    except ValueError as error:
+        return str(error)
+    if state['base'] != base:
+        return f"the published branch moved to {state['base'][:10]} since the review at {base[:10]}; review again"
+    if state['tree'] != tree:
+        return f"HEAD's tree {state['tree'][:10]} differs from the approved {tree[:10]}; review again"
+    return None
+
+
+def _push_target(args):
+    """(org, project, repo name, PR, worktree, source branch), after checking the worktree is on the PR's source
+    branch and pushes to the PR's repository. Raises ValueError otherwise."""
+    lookup = argparse.Namespace(id=args.id, resolved_pr=None)
+    ctx = _resolve_pr_context(lookup)
+    pr = lookup.resolved_pr
+    if not ctx or not isinstance(pr, dict):
+        raise ValueError(f'cannot read PR {args.id}')
+    org, project, name, branch = ctx[:4]
+    repo = Path(args.repo or '.')
+    remote = _parse_ado_remote(_git_out(repo, 'remote', 'get-url', 'origin'))
+    if not remote or [part.casefold() for part in remote] != [part.casefold() for part in (org, project, name)]:
+        raise ValueError(f"{repo} pushes to {'/'.join(remote) if remote else 'an unknown remote'}, not the PR's "
+                         f'{org}/{project}/{name}')
+    current = _git_out(repo, 'branch', '--show-current')
+    if current != branch:
+        raise ValueError(f"{repo} is on {current or 'a detached HEAD'}, not the PR's source branch {branch}")
+    return org, project, name, pr, repo, branch
+
+
+def _push_review_markdown(pr_id, link, pr, name, state):
+    pin = f"{state['base']}..{state['tree']}"
+    branches = ' → '.join(f"`{ref.removeprefix('refs/heads/')}`" for ref in (pr['sourceRefName'], pr['targetRefName']))
+    pending = (f"{len(state['commits'])} commit(s)" + (', plus uncommitted changes' if state['dirty'] else '')
+               if state['commits'] else 'uncommitted changes only')
+    lines = [f'# Push review: PR {pr_id}', '', link, '', '| | |', '| --- | --- |',
+             f'| Repository | {name}, {branches} |', f"| State | {'draft' if pr.get('isDraft') else 'published'} |",
+             f"| Published tip | `{state['base'][:10]}`, fast-forwards |", f'| Pushes | {pending} |',
+             f"| Reviewed tree | `{state['tree'][:10]}` |", '', '## Outgoing commits', '']
+    lines += [f'- {commit}' for commit in state['commits']] or ['None yet: commit the whole reviewed change.']
+    lines += ['', '## Inventory', '', '```text', state['stat'] or '(no changes)', '```', '', '## Diff', '',
+              '````diff', state['diff'].rstrip('\n'), '````', '', '## Approve and push', '', f'Pin: `{pin}`', '',
+              'After approval, commit exactly this change if any of it is uncommitted (`git add --all`), then:', '',
+              '```text', f'dev pr push --id {pr_id} --pin {pin}', '```', '',
+              'The push refuses if the published branch moved, the committed tree differs from this review, or the '
+              'worktree is not clean.']
+    return '\n'.join(lines) + '\n'
+
+
+def cmd_pr_push_review(args):
+    """Write the push-review document for a PR's outgoing change: link, base check, commits, inventory, diff, pin."""
+    try:
+        org, project, name, pr, repo, branch = _push_target(args)
+        state = _push_state(repo, branch)
+    except ValueError as error:
+        emit_error(f'Push review not written: {error}')
+        return 1
+    if state['tree'] == _git_out(repo, 'rev-parse', f"{state['base']}^{{tree}}"):
+        emit_skip(f'Nothing to push: the worktree matches the published tip {state["base"][:10]}')
+        return 0
+    folder = (load_config().get('pr') or {}).get('reviewDir')
+    out = Path(args.out) if args.out else Path(expand_config_path(folder)) / f'{args.id}-push.md' if folder else None
+    if out is None:
+        emit_error('Push review not written: give --out, or set pr.reviewDir in dev_config.json')
+        return 1
+    url = (f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_git/'
+           f'{urllib.parse.quote(name, safe="")}/pullrequest/{args.id}')
+    label = re.sub(r'([][])', r'\\\1', f"PR {args.id} {pr.get('title', '')}".rstrip())
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(_push_review_markdown(args.id, f'[{label}]({url})', pr, name, state), encoding='utf-8',
+                   newline='\n')
+    emit_ok(f'Wrote {out}')
+    print(f"pin {state['base']}..{state['tree']}")
+    return 0
+
+
+def cmd_pr_push(args):
+    """Push HEAD to the PR's source branch only when it is exactly the approved review, then read the head back."""
+    try:
+        org, project, name, _, repo, branch = _push_target(args)
+    except ValueError as error:
+        emit_error(f'Not pushed: {error}')
+        return 1
+    problem = _push_problem(repo, branch, args.pin)
+    if problem:
+        emit_error(f'Not pushed: {problem}')
+        return 1
+    head = _git_out(repo, 'rev-parse', 'HEAD')
+    result = subprocess.run(['git', '-C', str(repo), 'push', 'origin', f'HEAD:refs/heads/{branch}'],
+                            capture_output=True, text=True, check=False)
+    if result.returncode:
+        emit_error(f'Push failed: {result.stderr.strip()}')
+        return 1
+    seen = None
+    for _ in range(12):
+        pr = _fetch_pr(org, project, urllib.parse.quote(name, safe=''), args.id)
+        seen = ((pr or {}).get('lastMergeSourceCommit') or {}).get('commitId')
+        if seen == head:
+            emit_ok(f'Pushed {head[:10]} to {branch}; PR {args.id} reads it back as its head')
+            return 0
+        time.sleep(5)
+    emit_warn(f"Pushed {head[:10]} to {branch}, but PR {args.id} still reads head {(seen or 'unknown')[:10]}")
+    return 1
+
+
 def _read_pr_git(repo_path, *cmd_args):
     """Return the status and stripped stdout of a no-pager Git read for PR commands."""
     result = subprocess.run(
@@ -5176,6 +5322,15 @@ def main():
                               help='Review JSON: reviewers, verdict, risk (Low|Medium|High), summary (one line), '
                                    'why, risks, comments [{label, file, line, text}]')
     review_doc_p.add_argument('--out', metavar='FILE', help='Output file (default: pr.reviewDir/<id>.md)')
+    push_review_p = pr_sub.add_parser(
+        'push-review', help="Write a push's review document (link, base check, commits, inventory, diff, pin)")
+    push_review_p.add_argument('--id', type=int, required=True, help='PR ID')
+    push_review_p.add_argument('--repo', help="The PR's worktree (default: current directory)")
+    push_review_p.add_argument('--out', metavar='FILE', help='Output file (default: pr.reviewDir/<id>-push.md)')
+    push_p = pr_sub.add_parser('push', help='Push HEAD to the PR only when it is exactly the approved push review')
+    push_p.add_argument('--id', type=int, required=True, help='PR ID')
+    push_p.add_argument('--pin', required=True, metavar='BASE..TREE', help='The pin dev pr push-review printed')
+    push_p.add_argument('--repo', help="The PR's worktree (default: current directory)")
     pr_link_p = pr_sub.add_parser('link', help='Print "[PR <id> <title>](<url>)" for each PR, resolved from ADO')
     pr_link_p.add_argument('--id', type=int, help='PR ID')
     pr_link_p.add_argument('--ids', type=int, nargs='+', metavar='ID', help='Several PR IDs')
@@ -5384,6 +5539,8 @@ def main():
             'show': cmd_pr_show,
             'link': cmd_pr_link,
             'review-doc': cmd_pr_review_doc,
+            'push-review': cmd_pr_push_review,
+            'push': cmd_pr_push,
             'tag': cmd_pr_tag,
         }
         if args.pr_command in cmd_map:
