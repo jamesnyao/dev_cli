@@ -327,6 +327,7 @@ def _task_xml(command, arguments, workspace, user):
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <StartWhenAvailable>true</StartWhenAvailable>
+    <WakeToRun>true</WakeToRun>
     <ExecutionTimeLimit>PT5M</ExecutionTimeLimit>
   </Settings>
   <Actions Context="Author">
@@ -338,6 +339,37 @@ def _task_xml(command, arguments, workspace, user):
   </Actions>
 </Task>
 '''
+
+
+# Present while Windows has an installed update waiting on a restart, which ends every session when it happens.
+RESTART_KEYS = (r'SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired',
+                r'SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
+
+
+def power_lines():
+    """`power:` lines for what can stop unattended runs on Windows: a pending update restart, or a keepalive task
+    that cannot wake the PC from standby. A key or task it cannot read is reported as unknown, never as fine."""
+    if not WINDOWS:
+        return []
+    import winreg  # pylint: disable=import-outside-toplevel
+    lines = []
+    for key in RESTART_KEYS:
+        try:
+            winreg.CloseKey(winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key))
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            lines.append(f'power: unknown whether an update restart is pending ({error})')
+            continue
+        lines.append(f'power: a Windows Update restart is pending ({key.rsplit(chr(92), 1)[-1]}); it ends every '
+                     'session when it happens')
+    task = _schtasks('/Query', '/TN', TASK, '/XML')
+    if task.returncode and 'cannot find' not in (task.stderr or task.stdout or '').lower():
+        lines.append(f'power: unknown whether {TASK} can wake the PC ({(task.stderr or task.stdout).strip()})')
+    elif task.returncode == 0 and '<WakeToRun>true</WakeToRun>' not in task.stdout:
+        lines.append(f'power: {TASK} cannot wake the PC from standby; reinstall it with '
+                     '`ai team copilot-keepalive install`')
+    return lines
 
 
 def _schtasks(*arguments):
