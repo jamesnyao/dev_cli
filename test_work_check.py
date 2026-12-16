@@ -448,6 +448,35 @@ Shipped the old thing. Impact: unproven - id: old-thing
         self.assertTrue(text.endswith(
             '2026-10-01 Reduced retries on the build. Impact: 3 fewer retries - id: old-thing\n'), text[-120:])
 
+    def test_closed_generated_entries_and_backlog_rows_project_while_hand_notes_stay(self):
+        path = self.root / 'work.txt'
+        for wip in ('ship-thing', 'later-idea'):
+            (self.root / 'wip' / f'wip-{wip}.md').unlink()
+        self.promote('ship-thing', date.today())
+        self.promote('later-idea', date.today())
+        generated = WORK.replace('  - Milestone reached; waiting on review.',
+                                 '  - Milestone reached.\n  - shipped; closeout pending')
+        self.write('work.txt', generated.replace('  - Later idea - id: later-idea',
+                                                 '  - Later idea - id: later-idea\n    - A moved milestone'))
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(work_check.sync({path: 'work'}, generated=True), [])
+        text = path.read_text(encoding='utf-8')
+        self.assertNotIn('Milestone reached', text)
+        self.assertNotIn('A moved milestone', text)
+        self.assertEqual(text.count('Reduced retries on the build.'), 2)
+        self.assertIn('(2) Backlog\n  - Untracked idea with no id\n', text)
+        # A hand-written body (no generated status line) and, outside the generated view, a Backlog row with notes
+        # are kept for their owner.
+        self.write('work.txt', WORK.replace('  - Later idea - id: later-idea',
+                                            '  - Later idea - id: later-idea\n    - Hand note'))
+        findings = work_check.check({path: 'work'}, generated=True)
+        self.assertEqual(rules(findings), ['RETAINED'])
+        self.assertIn('ship-thing has active notes', findings[0])
+        findings = work_check.check({path: 'work'})
+        self.assertEqual(sorted(line.split(': ', 1)[1] for line in findings),
+                         ['RETAINED later-idea has Backlog notes; closeout not projected',
+                          'RETAINED ship-thing has active notes; closeout not projected'])
+
     def test_check_reports_every_closeout_sync_would_reject(self):
         path = self.root / 'work.txt'
         self.promote('archived-item', date.today())
