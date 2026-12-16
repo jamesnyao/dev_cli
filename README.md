@@ -844,7 +844,10 @@ reports:
 | `NESTED` / `UNCLASSIFIED` | A nesting line that leads to no row (or cycles) or sits in a WIP with its own row; a headerless WIP with neither a row nor a nesting line |
 | `UNKNOWN` | Any read that failed or was partial, or no unique dated iteration; it is never a pass |
 
-`UNLISTED` and `LINK` are independent, so one PR can have both. The join never
+`UNLISTED` and `LINK` are independent, so one PR can have both. Optional
+`workExcludePRs` lists the URLs of active PRs authored under your account for
+work you don't track; the PR rules skip them, matching organization, project,
+repository and ID. A malformed entry fails the check. The join never
 writes to ADO or to the work list.
 
 `dev work review --since YYYY-MM-DD` reads Work Done in the current list and
