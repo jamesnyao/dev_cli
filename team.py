@@ -240,12 +240,19 @@ def greet(team, greeting, github):
     return 1 if missed else 0
 
 
+def _agent_name(event):
+    """A subagent.selected event's agent display name. VS Code logs its own agent ID (`vscode-agent-<sha1>`) as
+    agentName and the name as agentDisplayName; the app logs the name as agentName."""
+    data = event.get('data') or {}
+    return data.get('agentDisplayName') or data.get('agentName')
+
+
 def _name_drift(spec, session):
     """A drift line when the agent display name the session started with, from its events.jsonl, differs from her agent
     file's name: a session keeps the agent file it started with, so only a new session shows a renamed one."""
     name = None
     for event in team_watchdog.session_events(session_root() / session / 'events.jsonl', 'subagent.selected'):
-        name = (event.get('data') or {}).get('agentName') or name
+        name = _agent_name(event) or name
     if name and name != spec['agent']:
         return [f"agent name {name!r} (want {spec['agent']!r}; recreate her session)"]
     return []
@@ -551,7 +558,7 @@ def turns(path):
     for event in team_watchdog.session_events(path, 'subagent.selected', 'assistant.turn_start', 'assistant.turn_end'):
         kind = event['type']
         if kind == 'subagent.selected':
-            agent = (event.get('data') or {}).get('agentName') or agent
+            agent = _agent_name(event) or agent
         elif kind == 'assistant.turn_start' and opened is None:
             opened = event_time(event['timestamp'])
         elif kind == 'assistant.turn_end' and opened is not None:
@@ -682,7 +689,7 @@ def cost(team, root, since=None, now=None):
         agent, records = None, []
         for event in team_watchdog.session_events(path, 'subagent.selected', 'session.usage_record'):
             if event['type'] == 'subagent.selected':
-                agent = (event.get('data') or {}).get('agentName') or agent
+                agent = _agent_name(event) or agent
             elif event_time(event['timestamp']) >= floor:
                 records.append((event.get('data') or {}).get('usage') or {})
         owner = _owner_of(agent, team)

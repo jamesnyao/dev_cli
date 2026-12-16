@@ -340,6 +340,10 @@ class TestTeamCheck(unittest.TestCase):
             events.write_text('{"type": "subagent.selected", "data": {"agentName": "Infra Engineer - Alfa"}}\n',
                               encoding='utf-8')
             self.assertFalse(any('agent name' in line for line in self.check()[1]))
+            # VS Code logs its agent ID as agentName and the name as agentDisplayName.
+            events.write_text('{"type": "subagent.selected", "data": {"agentName": "vscode-agent-05a4", '
+                              '"agentDisplayName": "Infra Engineer - Alfa"}}\n', encoding='utf-8')
+            self.assertFalse(any('agent name' in line for line in self.check()[1]))
 
     def test_auto_approve_and_active_schedules_are_required_and_any_session_name_is_fine(self):
         beta = {'agent': 'beta', 'model': 'm', 'reasoning_effort': 'e', 'context_tier': 'default', 'auto_approve': 0,
