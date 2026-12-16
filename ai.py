@@ -21,7 +21,7 @@ MODE_FLAGS = {'--mode', '--autopilot', '--plan'}
 PROMPT_FLAGS = {'-p', '--prompt'}
 MODEL_TIERS = {'auto': 'auto'}
 AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles', 'team', 'teamTables',
-              'teamGreeting', 'teamTick', 'publicNameExempt'}
+              'teamGreeting', 'teamTick', 'publicNameExempt', 'teamHost'}
 PROFILE_OPTIONS = {'command', 'addWorkspace', 'defaultModel', 'agent', 'env', 'flags'}
 DEFAULT_PROFILE = 'default'
 PROFILE_NAME = re.compile(r'^[A-Za-z0-9_-]+$')
@@ -340,6 +340,10 @@ def provider_name(config):
     provider = options.get('provider', DEFAULT_PROVIDER)
     if not isinstance(provider, str) or provider not in PROVIDERS:
         raise ValueError(f"ai.provider must be one of: {', '.join(PROVIDERS)}.")
+    host = options.get('teamHost', 'app')
+    if host not in ('app', 'vscode'):
+        raise ValueError('ai.teamHost must be "app" (the GitHub Copilot app) or "vscode" (the VS Code agent host).')
+    team.HOST = host
     exempt = options.get('publicNameExempt', [])
     if not isinstance(exempt, list) or not all(isinstance(name, str) and name for name in exempt):
         raise ValueError('ai.publicNameExempt must be a list of roster IDs.')

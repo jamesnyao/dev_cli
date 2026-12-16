@@ -37,7 +37,7 @@ def _check_lines(found):
     problems = [f"check: {found['note']}"] if found['note'] else []
     for member, entry in found['members'].items():
         if not entry['row']:
-            problems.append(f'check: {member} has no app session')
+            problems.append(f'check: {member} has no session')
         problems += [f'check: {member}: {item}' for item in entry['drift']]
     problems += [f"check: stale {row['id']} ({row['stale']})" for row in found['extras'] if row.get('stale')]
     return problems, {member: entry['activity'] for member, entry in found['members'].items()}
@@ -89,7 +89,7 @@ def tick(members, options, agents, lists, github, now):  # pylint: disable=too-m
     """Return the action lines: team check problems, work check findings, idle members with no job, idle owners whose
     jobs have stalled, open User asks whose owner is idle, and presence."""
     try:
-        found = team.survey(members, app_bridge.list_sessions(github), github, agents)
+        found = team.live_survey(members, github, agents)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         return [f'check: failed: {error}']
     lines, activity = _check_lines(found)

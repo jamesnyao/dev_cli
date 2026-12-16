@@ -2608,7 +2608,7 @@ def cmd_test(args):
         [sys.executable, '-u', '-m', 'pylint', 'dev.py', 'checkouts.py', 'configuration.py',
          'environments.py', 'runtime.py', 'ai.py', 'terminal.py', 'diff_view.py',
          'parallel_tests.py', 'app_bridge.py', 'team.py', 'team_dispatch.py', 'team_downtime.py', 'team_tick.py',
-         'team_watchdog.py',
+         'team_watchdog.py', 'vscode_host.py',
          'work_check.py', 'work_board.py', 'work_join.py',
          'pipelines.py', 'builds.py'],
         cwd=str(SCRIPT_DIR))

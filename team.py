@@ -15,6 +15,7 @@ import app_bridge
 import team_watchdog
 
 MEMBER_FIELDS = ('contextTier', 'kickoff')
+HOST = 'app'  # ai.teamHost: the GitHub Copilot app, or 'vscode', the VS Code agent host
 MEMBER_FLAGS = ('scheduled', 'onCall')
 MODES = ('interactive', 'plan', 'autopilot')
 LOCATIONS = ('local', 'cloud')
@@ -398,6 +399,49 @@ def _archivable(row, workspace):
                 'creator_session_id', 'coordinating_creator_session_id', 'parent_session_id')))
 
 
+def survey_vscode(team, host, agents=(), rows_by_file=None):
+    """`survey` for the VS Code agent host: each local member's session is the one unarchived session titled with her
+    session name, with its state, mode, and tool approval read from the host. A cloud member runs elsewhere, so
+    she is left out. Settings the host does not expose (model, effort, context tier, remote control, schedules) are
+    not compared."""
+    listing = host.sessions()
+    found, extras = {}, []
+    for member, spec in team.items():
+        if spec.get('location') == 'cloud':
+            continue
+        mine = sorted((sid for sid, item in listing.items()
+                       if item['title'] == spec['sessionName'] and not item['status'] & host.ARCHIVED),
+                      key=lambda sid: listing[sid]['status'] & (host.IN_PROGRESS | host.INPUT_NEEDED))
+        if not mine:
+            found[member] = {'row': None, 'activity': None, 'drift': []}
+            continue
+        session = mine[-1]
+        word = host.state(listing[session]['status'])
+        row = {'id': session, 'title': listing[session]['title'],
+               'status': {'activity': {'status': 'busy' if word == 'busy' else word},
+                          'awaiting_user_input': word == 'input-needed'}}
+        drift = _profile_drift(member, agents) + _table_drift(member, spec, rows_by_file or {})
+        try:
+            meta = host.metadata(session)
+            row['auto_approve'] = 1 if host.approval(meta) == 'autoApprove' else 0
+            row['mode'] = host.mode(meta)
+        except (OSError, ValueError) as error:
+            drift.append(f'settings unknown ({error})')
+        if row.get('auto_approve') == 0:
+            drift.append('auto-approve off (want on)')
+        found[member] = {'row': row, 'activity': _activity(row), 'drift': drift}
+        extras += [{'id': sid, 'title': listing[sid]['title'], 'stale': member} for sid in mine[:-1]]
+    return {'note': None, 'members': found, 'extras': extras}
+
+
+def live_survey(team, github, agents=(), rows_by_file=None):
+    """`survey` of whichever host runs the team's sessions (`HOST`)."""
+    if HOST == 'vscode':
+        import vscode_host  # pylint: disable=import-outside-toplevel
+        return survey_vscode(team, vscode_host, agents, rows_by_file)
+    return survey(team, app_bridge.list_sessions(github), github, agents, rows_by_file)
+
+
 def survey(team, rows, github, agents=(), rows_by_file=None):
     """What `check` reports, as data: `note` (a problem with the app's settings, or None), each member's `row` (her
     live session with its stored settings and status, or None), `activity`, and `drift` lines, and the `extras`
@@ -438,16 +482,19 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
     The last day of repairs is always listed.
     """
     github, now = app_bridge.github_command(), datetime.now(timezone.utc)
-    try:
-        rows = app_bridge.list_sessions(github)
-    except (ValueError, subprocess.SubprocessError):
-        if not repair:
-            raise
-        team_watchdog.app_down(github, now)
-        return 1
-    if repair:
-        team_watchdog.app_up()
-    found = survey(team, rows, github, agents, rows_by_file)
+    if HOST == 'vscode':
+        found = live_survey(team, github, agents, rows_by_file)
+    else:
+        try:
+            rows = app_bridge.list_sessions(github)
+        except (ValueError, subprocess.SubprocessError):
+            if not repair:
+                raise
+            team_watchdog.app_down(github, now)
+            return 1
+        if repair:
+            team_watchdog.app_up()
+        found = survey(team, rows, github, agents, rows_by_file)
     problems = 0
     if found['note']:
         print(f"note: {found['note']}")
@@ -475,7 +522,9 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
                          _activity(row), app_bridge.label(row)]))
         problems += not archived
     if repair:
-        problems += team_watchdog.repair(github, primaries, escalate, now)
+        # The VS Code host has no command line to resume or wake a session, so only the app's are repaired.
+        if HOST != 'vscode':
+            problems += team_watchdog.repair(github, primaries, escalate, now)
         problems += team_watchdog.credentials(now)
     for line in team_watchdog.recent(now):
         print(line)
