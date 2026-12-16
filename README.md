@@ -381,7 +381,12 @@ copilot-keepalive install` registers the Windows scheduled task "dev_cli
 Copilot app keepalive", run windowless through `pythonw` every 10 minutes and at
 logon, that runs `ai team check --repair`. Once it is registered, install
 removes the task's former name, "dev_cli team watchdog", so reinstalling
-migrates it with no gap. A scheduled
+migrates it with no gap. The task may wake the PC from standby, since a
+Windows Update restart leaves it idle at the lock screen with nothing running;
+every `ai team check` prints a `power:` line for a pending update restart or a
+task that cannot wake. Waking also needs the power plan to allow wake timers on
+the current power source (`powercfg /q SCHEME_CURRENT SUB_SLEEP RTCWAKE`), which
+many plans disable on battery. A scheduled
 run gets none of a dev shell's environment, so install records the shell's
 `DEV` and `DEVCONFIG` (and refuses without them) and the task replays them;
 its output goes to `scheduled.log` in the same folder. `uninstall` removes it

@@ -283,6 +283,7 @@ class TestScheduledTask(unittest.TestCase):
             self.assertEqual(self.watchdog('install', 'D:\\dev', 'delta'), 0)
         self.assertEqual(self.calls[0][:3], ['schtasks', '/Create', '/TN'])
         for part in ('<LogonTrigger>', '<Interval>PT10M</Interval>', '<MultipleInstancesPolicy>IgnoreNew',
+                     '<WakeToRun>true</WakeToRun>',
                      'team_watchdog.py&quot; --env &quot;DEV=D:\\dev&quot; --env &quot;DEVCONFIG=box&quot; '
                      'ai team check --repair --escalate delta', '<WorkingDirectory>D:\\dev</WorkingDirectory>'):
             self.assertIn(part, self.xml)
@@ -299,6 +300,32 @@ class TestScheduledTask(unittest.TestCase):
         self.assertEqual(install(), [('/Create', new), ('/Query', old)])
         self.legacy, self.create = True, 1
         self.assertEqual(install(), [('/Create', new)])
+
+    def test_power_lines_flag_a_pending_restart_a_task_that_cannot_wake_and_an_unreadable_key(self):
+        keys = {team_watchdog.RESTART_KEYS[0]: None, team_watchdog.RESTART_KEYS[1]: FileNotFoundError()}
+
+        def open_key(_hive, key):
+            if keys[key] is not None:
+                raise keys[key]
+            return 'handle'
+        registry = unittest.mock.MagicMock(HKEY_LOCAL_MACHINE='hklm', OpenKey=open_key)
+        xml = '<Task><Settings><StartWhenAvailable>true</StartWhenAvailable></Settings></Task>'
+
+        def lines(task_xml, code=0, error=''):
+            task = subprocess.CompletedProcess([], code, task_xml, error)
+            with patch.dict(sys.modules, {'winreg': registry}), \
+                    patch.object(team_watchdog, '_schtasks', return_value=task):
+                return team_watchdog.power_lines()
+        self.assertEqual([line.split(';')[0].split(' (')[0] for line in lines(xml)],
+                         ['power: a Windows Update restart is pending', f'power: {team_watchdog.TASK} cannot wake '
+                                                                        'the PC from standby'])
+        keys[team_watchdog.RESTART_KEYS[0]] = PermissionError('denied')
+        awake = xml.replace('<Settings>', '<Settings><WakeToRun>true</WakeToRun>')
+        self.assertEqual(lines(awake), ['power: unknown whether an update restart is pending (denied)'])
+        keys[team_watchdog.RESTART_KEYS[0]] = FileNotFoundError()
+        self.assertEqual(lines('', code=1, error='ERROR: The system cannot find the file specified.'), [])
+        self.assertEqual(lines('', code=1, error='ERROR: Access is denied.'),
+                         [f'power: unknown whether {team_watchdog.TASK} can wake the PC (ERROR: Access is denied.)'])
 
     def test_install_refuses_without_the_dev_shell_context(self):
         with patch.dict(team_watchdog.os.environ, {'DEV': 'D:\\dev'}, clear=True), \

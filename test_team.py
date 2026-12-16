@@ -112,6 +112,7 @@ class TestTeamCheck(unittest.TestCase):
         self.acks = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(team, 'ack_dir', return_value=self.acks))
         self.enterContext(patch.object(team.team_watchdog, 'state_dir', return_value=self.acks / 'watchdog'))
+        self.enterContext(patch.object(team.team_watchdog, 'power_lines', return_value=[]))
         with redirect_stdout(io.StringIO()):
             for member in ROSTER:
                 team.ack(member, [self.agents])
