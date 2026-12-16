@@ -92,7 +92,9 @@ def waits_on(pr, threads, evaluations, owner):
     unqueued = [name for name in _policies(evaluations, RUNNING, started=False) if name not in running]
     unanswered = [str(thread['id']) for thread in threads
                   if thread.get('status') in ('active', 'pending')
-                  and not (thread.get('properties') or {}).get('CodeReviewThreadType') and len(_texts(thread)) == 1]
+                  and not (thread.get('properties') or {}).get('CodeReviewThreadType')
+                  and len(texts := _texts(thread)) == 1
+                  and not (texts[0].get('content') or '').lstrip().startswith(BOT_PREFIX)]
     if running:
         return 'policy', f"running: {', '.join(running)}"
     if unanswered:
