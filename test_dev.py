@@ -5733,5 +5733,68 @@ class TestColorsAndEmit(unittest.TestCase):
         self.assertRegex(dev.__version__, r'^\d+\.\d+\.\d+$')
 
 
+class TestPushReview(unittest.TestCase):
+    """dev pr push-review pins the published tip and the reviewed tree; dev pr push refuses anything else."""
+
+    def git(self, repo, *args):
+        return subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    def clone(self, name):
+        repo = self.root / name
+        self.git(self.root, 'clone', '--quiet', str(self.origin), name)
+        self.git(repo, 'config', 'user.email', 'dev@example.com')
+        self.git(repo, 'config', 'user.name', 'Dev')
+        return repo
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.origin = self.root / 'origin.git'
+        self.git(self.root, 'init', '--quiet', '--bare', str(self.origin))
+        self.work = self.clone('work')
+        self.git(self.work, 'checkout', '--quiet', '-b', 'feat')
+        (self.work / 'a.txt').write_text('one\n', encoding='utf-8')
+        self.git(self.work, 'add', 'a.txt')
+        self.git(self.work, 'commit', '--quiet', '-m', 'Base')
+        self.git(self.work, 'push', '--quiet', 'origin', 'feat')
+
+    def test_the_pin_covers_uncommitted_and_untracked_work_and_the_push_refuses_any_other_state(self):
+        (self.work / 'a.txt').write_text('two\n', encoding='utf-8')
+        (self.work / 'b.txt').write_text('new\n', encoding='utf-8')
+        state = dev._push_state(self.work, 'feat')
+        self.assertEqual(state['base'], self.git(self.work, 'rev-parse', 'origin/feat'))
+        self.assertTrue(state['dirty'])
+        self.assertEqual(state['commits'], [])
+        self.assertIn('+new', state['diff'])
+        self.assertIn('b.txt', state['stat'])
+        pin = f"{state['base']}..{state['tree']}"
+        self.assertIn('uncommitted', dev._push_problem(self.work, 'feat', pin))
+        self.git(self.work, 'add', '--all')
+        self.git(self.work, 'commit', '--quiet', '-m', 'Change')
+        self.assertIsNone(dev._push_problem(self.work, 'feat', pin))
+        (self.work / 'c.txt').write_text('late\n', encoding='utf-8')
+        self.git(self.work, 'add', '--all')
+        self.git(self.work, 'commit', '--quiet', '-m', 'Late')
+        self.assertIn('differs from the approved', dev._push_problem(self.work, 'feat', pin))
+        self.git(self.work, 'reset', '--quiet', '--hard', 'HEAD~1')
+        other = self.clone('other')
+        self.git(other, 'checkout', '--quiet', 'feat')
+        (other / 'd.txt').write_text('theirs\n', encoding='utf-8')
+        self.git(other, 'add', '--all')
+        self.git(other, 'commit', '--quiet', '-m', 'Theirs')
+        self.git(other, 'push', '--quiet', 'origin', 'feat')
+        self.assertIn('does not contain the published tip', dev._push_problem(self.work, 'feat', pin))
+        self.assertIn('the pin must be', dev._push_problem(self.work, 'feat', 'abc..def'))
+
+    def test_the_document_carries_the_diff_and_the_push_command(self):
+        (self.work / 'a.txt').write_text('two\n', encoding='utf-8')
+        state = dev._push_state(self.work, 'feat')
+        text = dev._push_review_markdown(7, '[PR 7 Fix](https://x)', {
+            'sourceRefName': 'refs/heads/feat', 'targetRefName': 'refs/heads/main', 'isDraft': False}, 'repo', state)
+        self.assertIn('| State | published |', text)
+        self.assertIn('````diff\n', text)
+        self.assertIn('+two', text)
+        self.assertIn(f"dev pr push --id 7 --pin {state['base']}..{state['tree']}", text)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2, buffer=True)
