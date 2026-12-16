@@ -4945,7 +4945,8 @@ def main():
 
                 board_check, join = check_board, join_board
             return work_check.main(config.get('workLists', {}), args.work_args, expand_config_path,
-                                   fetch_pr=_fetch_pr, roster=roster, board_check=board_check, join=join)
+                                   fetch_pr=_fetch_pr, roster=roster, board_check=board_check, join=join,
+                                   view=config.get('workView'))
         except (OSError, ValueError) as error:
             emit_error(f"Work check failed: {error}")
             return 1

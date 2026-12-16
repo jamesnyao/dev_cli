@@ -1,6 +1,7 @@
 """Check work lists and synchronize work.txt's active view from WIP headers."""
 
 import argparse
+import difflib
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from itertools import groupby, takewhile
@@ -266,6 +267,25 @@ def _tracking_header(text):
     return {'Title': title, **fields}
 
 
+def _milestones(text):
+    """The achieved `- ` bullets of the WIP's optional `## Milestones` section, in authored order."""
+    sections = [section for section in _wip_sections(text) if section.partition('\n')[0].strip() == 'Milestones']
+    if len(sections) > 1:
+        raise ValueError('WIP has more than one Milestones section')
+    bullets = [line[2:].strip() for line in sections[0].splitlines()[1:] if line.startswith('- ')] if sections else []
+    for bullet in bullets:
+        if not bullet or URL.search(bullet) or LONG_NUMBER.search(bullet) or ' - id: ' in bullet:
+            raise ValueError('Milestones bullets must be nonempty plain text suitable for work.txt')
+    return bullets
+
+
+def _status(header):
+    """The generated status bullet, from the checked State and Waiting on fields only."""
+    if header['State'] == 'waiting':
+        return f"waiting on {header['Waiting on']}"
+    return {'active': 'active', 'review': 'in review', 'shipped': 'shipped; closeout pending'}[header['State']]
+
+
 def _closeout(text):
     header = _tracking_header(text)
     if not header or header['State'] != 'closed':
@@ -363,7 +383,9 @@ def check_wip(report, path, text=None):
         report.add(path, 0, 'OPENING', f"Design and goals lacks {', '.join(missing)}")
 
 
-def _read_wip_headers(report, work_path, *, validate=False, fetch_pr=None):
+def _read_wip_headers(report, work_path, *, validate=False, fetch_pr=None, milestones=None):
+    """Valid tracking headers by entry ID, and every WIP's (ID, path). Given a `milestones` dict, also fill it with
+    each in-flight WIP's Milestones bullets; a WIP whose bullets are invalid is reported and left out."""
     headers, ids = {}, []
     for path in sorted((work_path.parent / 'wip').glob('wip-*.md')):
         if '-review-' in path.name:
@@ -382,6 +404,12 @@ def _read_wip_headers(report, work_path, *, validate=False, fetch_pr=None):
         except ValueError as error:
             report.add(path, 0, 'HEADER', str(error))
             continue
+        if header and milestones is not None and header['State'] not in ('backlog', 'closed'):
+            try:
+                milestones[entry_id] = _milestones(text)
+            except ValueError as error:
+                report.add(path, 0, 'HEADER', str(error))
+                continue
         if header:
             if KEBAB.fullmatch(entry_id):
                 headers[entry_id] = header
@@ -411,7 +439,10 @@ def _work_parts(text):
     return prefix, blocks, ''.join(lines[end:])
 
 
-def _render_work_entry(entry_id, header, newline, body=''):
+def _render_work_entry(entry_id, header, newline, body='', milestones=None):
+    """An In Progress entry. Given `milestones` (the generated view), its body is those bullets and the status."""
+    if milestones is not None:
+        body = ''.join(f'  - {line}{newline}' for line in [*milestones, _status(header)]) + newline
     title, owner, state = (header[field] for field in ('Title', 'Owner', 'State'))
     return (f"({header['Priority'][1]}) {title} - id: {entry_id} - owner: {owner}{newline}"
             + (body or f'  - {state}{newline}{newline}'))
@@ -450,7 +481,12 @@ def _preserve_work_body(body):
     return bool(state_line) and state_line not in {f'- {state}' for state in TRACKING_STATES}
 
 
-def _project_work(report, path, text, headers, *, syncing=False):
+def _project_work(report, path, text, headers, *, syncing=False, milestones=None):
+    """Project the headers into work.txt's In Progress and Backlog rows. Given `milestones` (the generated view),
+    a matched entry's body is replaced rather than kept."""
+    def bullets(entry_id):
+        return None if milestones is None else milestones.get(entry_id, [])
+
     prefix, blocks, tail = _work_parts(text)
     backlog_heading, backlog_rows, rest = _backlog_parts(tail)
     newline = '\r\n' if prefix.endswith('\r\n') else '\n'
@@ -476,7 +512,8 @@ def _project_work(report, path, text, headers, *, syncing=False):
         elif (header and priority and header['State'] != 'closed'
                 and counts[entry_id] == 1 and len(ENTRY_ID.findall(block)) == 1):
             body = block.partition('\n')[2]
-            rendered = _render_work_entry(entry_id, header, newline, body if _preserve_work_body(body) else '')
+            rendered = _render_work_entry(entry_id, header, newline, body if _preserve_work_body(body) else '',
+                                          bullets(entry_id))
             if not syncing and rendered.strip() != block.strip():
                 report.add(path, number, 'VIEW', f'{entry_id} differs from its WIP header; run dev work sync')
             rows.append((int(header['Priority'][1]), rendered))
@@ -508,7 +545,8 @@ def _project_work(report, path, text, headers, *, syncing=False):
             if header['State'] == 'backlog':
                 moved.append(_render_backlog_row(entry_id, header, newline))
             else:
-                rows.append((int(header['Priority'][1]), _render_work_entry(entry_id, header, newline)))
+                rows.append((int(header['Priority'][1]), _render_work_entry(
+                    entry_id, header, newline, milestones=bullets(entry_id))))
             generated = True
     if not generated:
         return text
@@ -588,14 +626,32 @@ def _project_done(report, path, text, closeouts):
     return prefix + ''.join(block for _, block in blocks) + tail[:heading.end()] + ''.join(rows)
 
 
-def _sync_work(report, path, board_check=None):
+def _revise(report, path, text, generated):
+    milestones = {} if generated else None
+    headers, wips = _read_wip_headers(report, path, milestones=milestones)
+    closeouts = _read_closeouts(report, path, {entry_id for entry_id, _ in wips})
+    return _project_work(report, path, _project_done(report, path, text, closeouts), headers, syncing=True,
+                         milestones=milestones)
+
+
+def _preview(report, path):
+    """Print the generated view's diff against work.txt without writing; fail if projecting it again changes it."""
+    text = path.read_bytes().decode('utf-8-sig')
+    revised = _revise(report, path, text, True)
+    if _revise(Report(), path, revised, True) != revised:
+        report.add(path, 0, 'VIEW', 'a second projection of the generated view changes it; not stable')
+        return
+    diff = difflib.unified_diff(text.splitlines(), revised.splitlines(), f'{path} (current)', f'{path} (generated)',
+                                lineterm='')
+    print('\n'.join(diff) or f'No changes: {path}')
+
+
+def _sync_work(report, path, board_check=None, generated=False):
     original = path.read_bytes()
     text = original.decode('utf-8-sig')
     if board_check:
         report.lines.extend(board_check(path, text))
-    headers, wips = _read_wip_headers(report, path)
-    closeouts = _read_closeouts(report, path, {entry_id for entry_id, _ in wips})
-    revised = _project_work(report, path, _project_done(report, path, text, closeouts), headers, syncing=True)
+    revised = _revise(report, path, text, generated)
     if revised == text:
         return False
     encoding = 'utf-8-sig' if original.startswith(b'\xef\xbb\xbf') else 'utf-8'
@@ -649,10 +705,11 @@ def configured(options, expand):
     return {expand(path): list_format for path, list_format in options.items()}
 
 
-def check(lists, orphans=False, *, fetch_pr=None, join=None):
+def check(lists, orphans=False, *, fetch_pr=None, join=None, generated=False):
     """Check each configured list, and the WIPs beside each `work` list; return the report's lines.
 
-    `join(report, work_path)`, given for live checks, joins the first work list with ADO.
+    `join(report, work_path)`, given for live checks, joins the first work list with ADO. `generated` checks rows
+    against the generated view (`workView`).
     """
     report = Report()
     work_paths = []
@@ -666,7 +723,8 @@ def check(lists, orphans=False, *, fetch_pr=None, join=None):
             continue
         work_paths.append(path)
         ids = check_work(report, path)
-        headers, wips = _read_wip_headers(report, path, validate=True, fetch_pr=fetch_pr)
+        milestones = {} if generated else None
+        headers, wips = _read_wip_headers(report, path, validate=True, fetch_pr=fetch_pr, milestones=milestones)
         for entry_id, wip in wips:
             if orphans and entry_id not in ids:
                 report.add(wip, 0, 'ORPHAN', f'no entry in {path.name}')
@@ -675,7 +733,7 @@ def check(lists, orphans=False, *, fetch_pr=None, join=None):
         _project_done(report, path, text, _read_closeouts(report, path, {entry_id for entry_id, _ in wips}))
         if headers:
             try:
-                _project_work(report, path, text, headers)
+                _project_work(report, path, text, headers, milestones=milestones)
             except ValueError as error:
                 report.add(path, 0, 'VIEW', str(error))
     if join and work_paths:
@@ -683,15 +741,22 @@ def check(lists, orphans=False, *, fetch_pr=None, join=None):
     return report.lines
 
 
-def sync(lists, *, board_check=None):
-    """Regenerate active work.txt rows from WIP headers; never write a ledger."""
+def sync(lists, *, board_check=None, generated=False, dry_run=False):
+    """Regenerate active work.txt rows from WIP headers; never write a ledger. `dry_run` previews the generated
+    view, whatever `generated` is, and writes nothing."""
     report = Report()
     work_paths = [Path(path) for path, list_format in lists.items() if list_format == 'work']
     if not work_paths:
         raise ValueError('No work.txt is configured')
     for path in work_paths:
+        if dry_run:
+            try:
+                _preview(report, path)
+            except (OSError, ValueError) as error:
+                report.add(path, 0, 'VIEW', f'no preview: {error}')
+            continue
         try:
-            changed = _sync_work(report, path, board_check)
+            changed = _sync_work(report, path, board_check, generated)
         except (OSError, ValueError) as error:
             report.add(path, 0, 'VIEW', f'not written: {error}')
             continue
@@ -786,8 +851,10 @@ def review(lists, since, roster):
     return path
 
 
-def main(options, arguments, expand, *, fetch_pr=None, roster=None, board_check=None, join=None):
-    """Check work lists or sync work.txt from WIPs using the configured list paths."""
+def main(options, arguments, expand, *, fetch_pr=None, roster=None, board_check=None, join=None, view=None):
+    """Check work lists or sync work.txt from WIPs using the configured list paths. `view` is `workView`."""
+    if view not in (None, 'generated'):
+        raise ValueError('workView must be "generated" when set')
     parser = argparse.ArgumentParser(prog='dev work', description='Check work lists and sync the active work view.')
     actions = parser.add_subparsers(dest='action', required=True)
     checking = actions.add_parser('check', help='Report entries and WIPs that break the tracking rules')
@@ -795,7 +862,10 @@ def main(options, arguments, expand, *, fetch_pr=None, roster=None, board_check=
     checking.add_argument('--live', action='store_true',
                           help='Also join WIPs and rows with ADO: closeout age, row item states and iterations, '
                                "the Deliverable cohort, and each active PR's listing and work-item link")
-    actions.add_parser('sync', help='Regenerate active work.txt rows from WIP headers without dropping legacy rows')
+    syncing = actions.add_parser('sync', help='Regenerate active work.txt rows from WIP headers without dropping '
+                                              'legacy rows')
+    syncing.add_argument('--dry-run', action='store_true',
+                         help='Print the generated view (Milestones and status) as a diff; write nothing')
     drafting = actions.add_parser('review', help='Write a review draft from current and snapshotted Done rows')
     drafting.add_argument('--since', required=True, metavar='YYYY-MM-DD',
                           help='Include closeouts on or after this date')
@@ -805,9 +875,9 @@ def main(options, arguments, expand, *, fetch_pr=None, roster=None, board_check=
         if args.live and (fetch_pr is None or join is None):
             raise ValueError('Live checks need workBoard ("ORG/PROJECT") in dev_config.json to join with ADO')
         findings = check(lists, args.orphans, fetch_pr=fetch_pr if args.live else None,
-                         join=join if args.live else None)
+                         join=join if args.live else None, generated=view == 'generated')
     elif args.action == 'sync':
-        findings = sync(lists, board_check=board_check)
+        findings = sync(lists, board_check=board_check, generated=view == 'generated', dry_run=args.dry_run)
     else:
         since = _iso_date(args.since, '--since')
         print(f'Wrote review draft: {review(lists, since, roster() if roster else {})}')
