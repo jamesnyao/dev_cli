@@ -3263,10 +3263,14 @@ def _wi_update_plan(item, args, texts):
 
 
 def _wi_mismatches(item, expected, markdown):
-    """Fields the readback doesn't show as written; text compares with line endings normalized."""
+    """Fields the readback doesn't show as written. Text compares with line endings normalized and HTML entities
+    decoded, since ADO stores a Markdown `&` as `&amp;`."""
     fields, formats = item.get('fields') or {}, item.get('multilineFieldsFormat') or {}
-    wrong = [field for field, value in expected.items()
-             if (fields.get(field) or '').replace('\r\n', '\n').strip() != value.replace('\r\n', '\n').strip()]
+
+    def normal(text):
+        return html.unescape(text.replace('\r\n', '\n')).strip()
+
+    wrong = [field for field, value in expected.items() if normal(fields.get(field) or '') != normal(value)]
     return wrong + [f'{field} format' for field in markdown if (formats.get(field) or '').lower() != 'markdown']
 
 
