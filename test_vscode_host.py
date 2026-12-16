@@ -60,5 +60,31 @@ class TestMetadata(unittest.TestCase):
             vscode_host.metadata('absent', root)
 
 
+class TestAgent(unittest.TestCase):
+    def log(self, *events):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
+        (root / 'cli1').mkdir()
+        (root / 'cli1' / 'events.jsonl').write_text(
+            '\n'.join(json.dumps(event, separators=(',', ':')) for event in events), encoding='utf-8')
+        return root
+
+    selected = {'type': 'subagent.selected', 'data': {'agentDisplayName': 'Infra Engineer - Alfa'}}
+    deselected = {'type': 'subagent.deselected', 'data': {}}
+    meta = {'defaultChatProviderData': '{"sdkSessionId": "cli1"}'}
+
+    def test_the_latest_selection_event_wins_even_past_the_first_chunk(self):
+        # About 2 MB of later events, so the backward read has to widen past its first 1 MB.
+        root = self.log(self.selected, *[{'type': 'assistant.message'}] * 70000)
+        self.assertEqual(vscode_host.agent('s1', self.meta, root), 'Infra Engineer - Alfa')
+        root = self.log(self.selected, self.deselected)
+        self.assertIsNone(vscode_host.agent('s1', self.meta, root))
+
+    def test_a_session_without_a_mapping_uses_its_own_id_and_a_missing_log_raises(self):
+        root = self.log(self.selected)
+        self.assertEqual(vscode_host.agent('cli1', {}, root), 'Infra Engineer - Alfa')
+        with self.assertRaisesRegex(ValueError, 'no event log'):
+            vscode_host.agent('s2', {}, root)
+
+
 if __name__ == '__main__':
     unittest.main()

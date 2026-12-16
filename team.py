@@ -427,6 +427,11 @@ def survey_vscode(team, host, agents=(), rows_by_file=None):
             row['mode'] = host.mode(meta)
         except (OSError, ValueError) as error:
             drift.append(f'settings unknown ({error})')
+        else:
+            try:
+                row['attached'] = host.agent(session, meta) or 'none'
+            except (OSError, ValueError):
+                row['attached'] = '?'
         if row.get('auto_approve') == 0:
             drift.append('auto-approve off (want on)')
         found[member] = {'row': row, 'activity': _activity(row), 'drift': drift}
@@ -509,7 +514,8 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
                          row.get('model') or '?', row.get('reasoning_effort') or '?', row.get('context_tier') or '?',
                          'auto-approve ' + {1: 'on', 0: 'off'}.get(row.get('auto_approve'), '?'),
                          'remote ' + {1: 'on', 0: 'off'}.get(row.get('remote_control_enabled'), '?'),
-                         'schedule ' + (', '.join(row.get('schedules') or []) or '-'), app_bridge.label(row)]))
+                         'schedule ' + (', '.join(row.get('schedules') or []) or '-'), app_bridge.label(row)]
+                        + ([f"agent {row['attached']}"] if 'attached' in row else [])))
         for item in drift:
             print(f'  {item}')
         problems += len(drift)
