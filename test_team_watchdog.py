@@ -289,6 +289,7 @@ class TestScheduledTask(unittest.TestCase):
 
     def test_the_scheduled_entry_replays_the_context_then_runs_dev(self):
         with patch.dict(team_watchdog.os.environ, {}, clear=True), patch.object(sys, 'argv', []), \
+                patch.object(team_watchdog, '_console_less', return_value=False), \
                 patch.object(team_watchdog.runpy, 'run_path') as run:
             team_watchdog.scheduled(['--env', 'DEV=D:\\work', '--env', 'DEVCONFIG=box', 'ai', 'team', 'check',
                                      '--repair'])
@@ -296,6 +297,26 @@ class TestScheduledTask(unittest.TestCase):
             self.assertEqual(sys.argv[1:], ['ai', 'team', 'check', '--repair'])
         self.assertTrue(run.call_args.args[0].endswith('dev.py'))
         self.assertEqual(run.call_args.kwargs, {'run_name': '__main__'})
+
+    @unittest.skipUnless(os.name == 'nt', 'CREATE_NO_WINDOW is Windows-only')
+    def test_a_console_less_run_reruns_itself_with_one_hidden_console(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with patch.object(team_watchdog, 'state_dir', return_value=folder), \
+                patch.object(team_watchdog, '_console_less', return_value=True), \
+                patch.object(team_watchdog.subprocess, 'run', return_value=subprocess.CompletedProcess([], 3)) as rerun, \
+                patch.object(team_watchdog.runpy, 'run_path') as run, self.assertRaises(SystemExit) as stopped:
+            team_watchdog.scheduled(['ai', 'team', 'check', '--repair'])
+        self.assertEqual(stopped.exception.code, 3)
+        run.assert_not_called()
+        command = rerun.call_args.args[0]
+        self.assertEqual((Path(command[0]).name.casefold(), command[2:]),
+                         ('python.exe', ['ai', 'team', 'check', '--repair']))
+        self.assertEqual(rerun.call_args.kwargs['creationflags'], subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(rerun.call_args.kwargs['env'][team_watchdog.HIDDEN], '1')
+
+    def test_the_hidden_rerun_never_reruns_itself(self):
+        with patch.dict(team_watchdog.os.environ, {team_watchdog.HIDDEN: '1'}):
+            self.assertFalse(team_watchdog._console_less())  # pylint: disable=protected-access
 
     def test_status_and_uninstall_query_and_delete_the_task(self):
         self.watchdog('status', 'D:\\work')
