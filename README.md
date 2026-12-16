@@ -804,7 +804,13 @@ policy prints its run URL. A rejected request, or one
 whose response was lost (the run may still have started), returns nonzero.
 `pr.policyQueueHold` lists build definition IDs or names that run only when a
 selector names them exactly, for example a validation that takes a shared
-deployment lock. Inspect the resulting build to verify the correct PR merge
+deployment lock. `pr.policyQueueLimit` maps a build definition ID to the most
+runs of it that may be queued or running, across all PRs, before `--queue`
+holds it, for example `{"35537": 3}` for a pipeline that slows down under its
+own concurrency. A held policy is listed with its active count and isn't
+queued, even when selected exactly; if the count can't be read, nothing is
+queued for that definition and the command returns nonzero. Inspect the
+resulting build to verify the correct PR merge
 revision was validated; an unrelated branch build is not policy evidence.
 Listing policies never queues, retries, activates a PR, or changes policy settings.
 
