@@ -898,6 +898,15 @@ class TestChatCommand(unittest.TestCase):
             with self.subTest(exempt=exempt), self.assertRaisesRegex(ValueError, 'publicNameExempt'):
                 ai.provider_name({'ai': {'publicNameExempt': exempt}})
 
+    def test_the_team_host_is_the_app_or_vscode(self):
+        self.addCleanup(setattr, ai.team, 'HOST', ai.team.HOST)
+        ai.provider_name({'ai': {'teamHost': 'vscode'}})
+        self.assertEqual(ai.team.HOST, 'vscode')
+        ai.provider_name({'ai': {}})
+        self.assertEqual(ai.team.HOST, 'app')
+        with self.assertRaisesRegex(ValueError, 'teamHost'):
+            ai.provider_name({'ai': {'teamHost': 'cloud'}})
+
     def test_configuration_error_is_reported_without_launching(self):
         with patch('sys.argv', ['dev', 'ai']), \
                 patch.object(dev, 'load_config', side_effect=ValueError('invalid configuration')), \

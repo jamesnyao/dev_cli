@@ -80,7 +80,7 @@ class TestTick(unittest.TestCase):
                                                                              'drift': []}}}
         lines = self.tick()
         self.assertIn('check: app settings unavailable', lines)
-        self.assertIn('check: gamma has no app session', lines)
+        self.assertIn('check: gamma has no session', lines)
         self.assertNotIn('idle with no job: gamma', lines)
 
     def test_an_unreachable_app_is_one_failure_line(self):

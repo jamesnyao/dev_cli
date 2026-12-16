@@ -333,6 +333,26 @@ it is a folder session in the workspace root that no other session created or
 coordinates; missing data never allows it, since archiving removes a session's worktree; it prints `archived`
 for each, and reports every other stale or extra session unchanged.
 
+With `ai.teamHost: "vscode"` (the default is `"app"`), `ai team check`,
+`ai team tick`, and `--repair` read the VS Code agent host instead of the app.
+`code agent ps --json --all` lists the sessions, and a member's session is the
+one unarchived session titled with her session name. Its state (`busy`, `idle`,
+or `input-needed`), mode, and tool approval come from a copy of its stored
+settings, and its approval drifts unless it is `autoApprove`; an unreadable copy
+reports the settings as unknown. The host exposes no model, effort, context
+tier, remote control, or automations, so those print `?` and are not compared.
+A cloud member runs elsewhere and is left out. `--repair` restarts nothing on
+this host: it still checks credentials and power, but there is no command line
+to resume or wake a session.
+
+A VS Code custom agent is attached per turn: a person's message in the chat uses
+the chat's selected agent, an automation run uses its `sessionTemplate.agent`,
+and a message from another session (`send_message`) runs with none. So each
+kickoff starts by reading the member's agent file, and an automation names her
+file by its URI in `~/.copilot/agents`, where VS Code registers custom agents
+(for example `file:///c%3A/Users/<user>/.copilot/agents/<member>.agent.md`); a
+URI anywhere else attaches nothing.
+
 Optional `ai.teamTables` lists markdown files, such as a registry and an
 at-a-glance card, whose tables with Name and Title columns describe the team.
 `ai team check` finds each member's row there by its Id cell, else her first

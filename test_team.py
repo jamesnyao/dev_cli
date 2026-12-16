@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import ai
 import team
+import vscode_host
 
 ALFA = {'contextTier': 'long_context', 'kickoff': 'Hi Alfa; say "hi" and continue.'}
 BETA = {'contextTier': 'default', 'kickoff': 'Hi Beta.'}
@@ -119,6 +120,33 @@ class TestTeamCheck(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as out:
             status = team.main(roster, ['check', *flags], '/work', [self.agents])
         return status, out.getvalue().splitlines()
+
+    def test_on_the_vscode_host_each_member_is_her_titled_session_with_its_approval(self):
+        class Host:  # pylint: disable=too-few-public-methods
+            ARCHIVED, IN_PROGRESS, INPUT_NEEDED = 64, 8, 16
+            state = staticmethod(vscode_host.state)
+
+            @staticmethod
+            def sessions():
+                return {'a-old': {'title': 'Infra Engineer (A)', 'status': 1 | 64},
+                        'a-live': {'title': 'Infra Engineer (A)', 'status': 1 | 32},
+                        'b-live': {'title': 'Researcher (B)', 'status': 8}}
+
+            @staticmethod
+            def metadata(session):
+                if session == 'b-live':
+                    raise ValueError('no session database for b-live')
+                return {'configValues': '{"autoApprove": "default", "mode": "interactive"}'}
+
+            approval = staticmethod(lambda meta: json.loads(meta['configValues'])['autoApprove'])
+            mode = staticmethod(lambda meta: json.loads(meta['configValues'])['mode'])
+
+        found = team.survey_vscode(team.members(ROSTER, [self.agents], list(ROSTER)), Host, [self.agents])
+        alfa, beta = found['members']['alfa'], found['members']['beta']
+        self.assertEqual((alfa['row']['id'], alfa['activity'], alfa['row']['mode']), ('a-live', 'idle', 'interactive'))
+        self.assertIn('auto-approve off (want on)', alfa['drift'])
+        self.assertEqual((beta['activity'], beta['drift'][-1]), ('busy', 'settings unknown (no session database for b-live)'))
+        self.assertEqual(found['extras'], [])
 
     def test_a_cloud_member_needs_a_cloud_host_and_no_remote_control(self):
         spec = {'model': None, 'reasoningEffort': None, 'contextTier': None, 'location': 'cloud'}
