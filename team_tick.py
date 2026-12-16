@@ -155,10 +155,12 @@ def _flag_once(found, saved, now, prefix, held=()):
     return new, {prefix + key: stamp for key, stamp in keep.items()}
 
 
-def final_look_lines(lists, now):
+def final_look_lines(lists, now, dev=None):
     """{"<entry>:<handoff line>": line} for each active WIP whose Review coverage section's last "Handed to ... for
     ... final look" line has no later `Ready for User:` line and is over STALL_FINAL old, or carries no readable
-    time. Text only, so a new handoff after re-review is a new item."""
+    time, so a new handoff after re-review is a new item. When the section's PR still waits on something before the
+    final look (a policy that needs a run, an unanswered thread), the line names who it waits on instead, under its
+    own key, so the final-look line still flags once that clears."""
     paths = [path for path, kind in lists.items() if kind == 'work']
     found = {}
     for entry, header, text in team_downtime.active_wips(paths[0]) if paths else ():
@@ -178,9 +180,37 @@ def final_look_lines(lists, now):
             if when and now - when < STALL_FINAL:
                 continue
             since = f'since {when:%m-%d %H:%M}' if when else 'time unknown'
-            found[f'{entry}:{line.strip()}'] = (f"final look: {entry} ({header['Owner']}) handed off for the final "
-                                                f'look {since}, no result')
+            key = f'{entry}:{line.strip()}'
+            kind, detail = _held(text, section, dev, header['Owner'])
+            if kind == 'held':
+                found[f'{key}:held'] = f'final look: {entry} handed off {since}, held: {detail}'
+            else:
+                found[key] = (f"final look: {entry} ({header['Owner']}) handed off for the final look {since}, no "
+                              f"result{f' (checks unknown: {detail})' if kind == 'unknown' else ''}")
     return found
+
+
+def _held(text, section, dev, owner):
+    """("held", "!<pr> <reason>: <who>") when the section's open PR still waits on something before its final look,
+    ("unknown", error) when it cannot be read, else (None, None): it waits on nothing else, is closed, or the section
+    names no one PR."""
+    try:
+        links = work_check._linked_prs(text)  # pylint: disable=protected-access
+    except ValueError:
+        return None, None
+    first = section.splitlines()[0]
+    links = [link for link in links if str(link[3]) in first] or (links if len(links) == 1 else [])
+    if len(links) != 1:
+        return None, None
+    try:
+        read = team_downtime.read_pr(dev, *links[0])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return 'unknown', str(error)
+    if not read:
+        return None, None
+    pr, _, threads, evaluations = read
+    waits, reason = team_downtime.waits_on(pr, threads, evaluations, owner)
+    return (None, None) if waits == 'review' else ('held', f'!{links[0][3]} {reason}: {waits}')
 
 
 def handoff_lines(lists, dev, now):
@@ -308,7 +338,7 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None):  
     lines = tick(members, {**options, 'state': expand(options['state'])}, agents, lists,
                  app_bridge.github_command(), now)
     found, unread, unknown = user_lines(lists, dev)
-    finals = final_look_lines(lists, now)
+    finals = final_look_lines(lists, now, dev)
     handoffs, missing = handoff_lines(lists, dev, now)
     lines += unknown + missing
     record, path = None, team_watchdog.state_dir() / 'tick.json'
