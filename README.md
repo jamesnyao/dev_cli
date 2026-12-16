@@ -385,9 +385,12 @@ it returns; its hold record is the one file it writes. Lines are `check:` (a mem
 who owns active entries and has had no turn for an hour), `ask:` (an open ask whose
 owner is idle), `presence:` (the member's mode no longer follows User), and
 `user:` (an open thread User opened on an open PR that an active WIP lists,
-named with the WIP's owner; `unknown` when a PR can't be read). With `--new`,
-each User thread prints once while it stays open, and again if it is resolved
-and reopened, and it also prints one `hourly:` line on its first run in each clock hour,
+named with the WIP's owner; `unknown` when a PR can't be read), and `final look:`
+(an active WIP whose Review coverage section's last "Handed to ... for ... final
+look" line is over 30 minutes old, or has no readable time, with no later
+`Ready for User:` line). With `--new`,
+each User thread and each stalled handoff prints once while it stays open, and
+again if it is resolved and reopened or handed off anew, and it also prints one `hourly:` line on its first run in each clock hour,
 even when nothing changed, so its caller wakes at least hourly: the three tasks
 `ai team downtime` finds idle longest, and how many it couldn't measure. It needs
 `ai.teamTick`: `{"state": "<path>", "presence": "<member>", "via": ["<member>"],
