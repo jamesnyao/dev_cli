@@ -664,6 +664,7 @@ override these).
 dev pr list --project contoso/platform --json
 dev pr show --id 12345 --json
 dev pr link --ids 12345 12346
+dev pr review-doc --id 12345 --input review.json
 dev pr create --base-pr 12345 --title "Next layer"
 dev pr stack --id 12345
 dev pr stack --id 12345 --json
@@ -695,6 +696,16 @@ success.
 `link --id <PR_ID>` (or `--ids` for several) prints `[PR <id> <title>](<url>)`
 for each PR, with the title and repository resolved from ADO rather than typed. An ID that no known project has is reported and returns
 nonzero after the other links print.
+
+`review-doc --id <PR_ID> --input <JSON>` writes a formatted local review to
+`--out`, or `<pr.reviewDir>/<id>.md` from the private configuration, and posts
+nothing. Its header (PR link, author, repository and branches, head) comes from
+ADO; the JSON supplies `reviewers` (list), `verdict`, `risk` (`Low`, `Medium`
+or `High`), a one-line `summary`, `why`, `risks` (list) and `comments` (list
+of `{label, file, line, text}`, possibly empty). The file has a header table,
+then Summary, Why it's needed, Risk and Proposed comments, and ends with
+"Nothing has been posted or voted." A missing, unknown or malformed section, or
+output that fails `dev md lint`, writes nothing and returns nonzero.
 
 `show` prints one PR's live state: status and draft flag, source and target refs
 at their last merge revisions, merge status and merge commit, auto-complete,

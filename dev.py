@@ -22,13 +22,14 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import textwrap
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from functools import partial
 from pathlib import Path
 
@@ -3749,6 +3750,118 @@ def cmd_pr_link(args):
     return status
 
 
+REVIEW_KEYS = {'reviewers': list, 'verdict': str, 'risk': str, 'summary': str, 'why': str, 'risks': list,
+               'comments': list}
+REVIEW_COMMENT_KEYS = {'label': str, 'file': str, 'line': int, 'text': str}
+REVIEW_WIDTH = 100
+
+
+def _review_input(path):
+    """The reviewers' structured review, validated: every section present and nonempty, nothing unknown."""
+    try:
+        review = json.loads(Path(path).read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError) as error:
+        raise ValueError(f'cannot read review input {path}: {error}') from error
+    if not isinstance(review, dict):
+        raise ValueError('review input must be a JSON object')
+    unknown, missing = review.keys() - REVIEW_KEYS.keys(), REVIEW_KEYS.keys() - review.keys()
+    if unknown or missing:
+        raise ValueError(f"review input has unknown {sorted(unknown)} or missing {sorted(missing)} sections")
+    for key, kind in REVIEW_KEYS.items():
+        value = review[key]
+        if not isinstance(value, kind) or (key != 'comments' and not value):
+            raise ValueError(f'review section {key} must be a nonempty {kind.__name__}')
+        if kind is list and key != 'comments' and not all(isinstance(entry, str) and entry.strip() for entry in value):
+            raise ValueError(f'review section {key} must list nonempty strings')
+    if review['risk'] not in ('Low', 'Medium', 'High'):
+        raise ValueError('review risk must be Low, Medium or High')
+    if '\n' in review['summary'].strip():
+        raise ValueError('review summary must be one line')
+    for number, comment in enumerate(review['comments'], 1):
+        if not isinstance(comment, dict) or comment.keys() != REVIEW_COMMENT_KEYS.keys() or not all(
+                isinstance(comment[key], kind) and (comment[key] if kind is str else comment[key] > 0)
+                for key, kind in REVIEW_COMMENT_KEYS.items()):
+            raise ValueError(f'review comment {number} needs a nonempty label, file and text, and a positive line')
+    return review
+
+
+def _wrap(text, indent='', first=None):
+    """Paragraphs wrapped for Markdown: blank lines separate paragraphs; `first` prefixes the first line."""
+    out = []
+    for paragraph in re.split(r'\n\s*\n', text.strip()):
+        # A Markdown link's text stays on one line, so wrapping never splits it.
+        joined = re.sub(r'\[[^]\n]*\]\([^)\s]*\)', lambda link: link[0].replace(' ', '\0'), ' '.join(paragraph.split()))
+        lines = textwrap.wrap(joined, REVIEW_WIDTH, initial_indent=first or indent, subsequent_indent=indent,
+                              break_long_words=False, break_on_hyphens=False)
+        out.append('\n'.join(lines).replace('\0', ' '))
+        first = None
+    return f'\n{indent.rstrip()}\n'.join(out)
+
+
+def _review_markdown(pr_id, link, pr, repo, review):
+    def cell(value):
+        return value.replace('|', '\\|')
+
+    branches = ' → '.join(f"`{ref.removeprefix('refs/heads/')}`" for ref in (pr['sourceRefName'], pr['targetRefName']))
+    lines = [f'# Review: PR {pr_id}', '', link, '', '| | |', '| --- | --- |',
+             f"| Author | {cell((pr.get('createdBy') or {}).get('displayName') or 'unknown')} |",
+             f'| Repository | {cell(repo)}, {branches} |',
+             f"| Head | `{((pr.get('lastMergeSourceCommit') or {}).get('commitId') or 'unknown')[:10]}` |",
+             f"| Reviewers | {cell(', '.join(review['reviewers']))} |",
+             f"| Verdict | **{cell(review['verdict'].strip())}** |", f"| Risk | **{review['risk']}** |",
+             '', '## Summary', '', _wrap(review['summary']), '', "## Why it's needed", '', _wrap(review['why']),
+             '', '## Risk', '']
+    lines += [_wrap(risk, '  ', '- ') for risk in review['risks']]
+    lines += ['', '## Proposed comments', '']
+    for number, comment in enumerate(review['comments'], 1):
+        lines += [f"{number}. {comment['label'].strip()}, `{comment['file'].strip()}:{comment['line']}`:", '',
+                  _wrap(comment['text'], '   > '), '']
+    if not review['comments']:
+        lines += ['None.', '']
+    lines.append('Nothing has been posted or voted.')
+    return '\n'.join(lines) + '\n'
+
+
+def cmd_pr_review_doc(args):
+    """Write a formatted local review of a PR from the reviewers' JSON; nothing is posted to the PR."""
+    try:
+        review = _review_input(args.input)
+    except ValueError as error:
+        emit_error(f'Review not written: {error}')
+        return 1
+    folder = (load_config().get('pr') or {}).get('reviewDir')
+    out = Path(args.out) if args.out else Path(expand_config_path(folder)) / f'{args.id}.md' if folder else None
+    if out is None:
+        emit_error('Review not written: give --out, or set pr.reviewDir in dev_config.json')
+        return 1
+    lookup = argparse.Namespace(id=args.id, resolved_pr=None)
+    ctx = _resolve_pr_context(lookup)
+    pr = lookup.resolved_pr
+    if not ctx or not isinstance(pr, dict) or not pr.get('sourceRefName') or not pr.get('targetRefName'):
+        emit_error(f'Review not written: cannot read PR {args.id}')
+        return 1
+    org, project, repo = ctx[:3]
+    url = (f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_git/'
+           f'{urllib.parse.quote(repo, safe="")}/pullrequest/{args.id}')
+    label = re.sub(r'([][])', r'\\\1', f"PR {args.id} {pr.get('title', '')}".rstrip())
+    text = _review_markdown(args.id, f'[{label}]({url})', pr, repo, review)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    draft = out.with_name(f'.{out.stem}.draft.md')
+    draft.write_text(text, encoding='utf-8', newline='\n')
+    with redirect_stdout(sys.stderr):
+        lint = cmd_md(argparse.Namespace(paths=[str(draft)], config=None))
+    if lint == 1:
+        draft.unlink()
+        emit_error('Review not written: the generated Markdown fails lint (above)')
+        return 1
+    draft.replace(out)
+    if lint:
+        emit_warn(f'Wrote {out}, but it was not linted (no offline markdownlint)')
+    else:
+        print(f'Wrote {out}')
+    return 0
+
+
 def cmd_pr_show(args):
     """Print one PR's live state: status, draft, refs and revisions, merge, reviewers, labels, work items."""
     target = _require_pr(args)
@@ -4974,6 +5087,13 @@ def main():
     pr_show_p = pr_sub.add_parser('show', help="Print a PR's live state: draft, refs and revisions, merge, "
                                                  'reviewers, labels, and work items (read-only)')
     pr_show_p.add_argument('--json', action='store_true', help='Print JSON')
+    review_doc_p = pr_sub.add_parser(
+        'review-doc', help="Write a formatted local review of a PR from the reviewers' JSON; posts nothing")
+    review_doc_p.add_argument('--id', type=int, required=True, help='PR ID')
+    review_doc_p.add_argument('--input', required=True, metavar='JSON',
+                              help='Review JSON: reviewers, verdict, risk (Low|Medium|High), summary (one line), '
+                                   'why, risks, comments [{label, file, line, text}]')
+    review_doc_p.add_argument('--out', metavar='FILE', help='Output file (default: pr.reviewDir/<id>.md)')
     pr_link_p = pr_sub.add_parser('link', help='Print "[PR <id> <title>](<url>)" for each PR, resolved from ADO')
     pr_link_p.add_argument('--id', type=int, help='PR ID')
     pr_link_p.add_argument('--ids', type=int, nargs='+', metavar='ID', help='Several PR IDs')
@@ -5181,6 +5301,7 @@ def main():
             'policy': cmd_pr_policy,
             'show': cmd_pr_show,
             'link': cmd_pr_link,
+            'review-doc': cmd_pr_review_doc,
             'tag': cmd_pr_tag,
         }
         if args.pr_command in cmd_map:
