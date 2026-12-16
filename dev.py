@@ -1936,6 +1936,127 @@ def cmd_repo_old(args):
     return 0 if failed == 0 else 1
 
 
+def _publish_git(root, *command):
+    return subprocess.run(['git', '-C', str(root), *command], stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, encoding='utf-8', errors='replace', check=False)
+
+
+def _check_pinned_config(root):
+    """Load dev_config.json with the dev_cli that HEAD pins, since the two go live together."""
+    import tempfile  # pylint: disable=import-outside-toplevel
+    pin = _publish_git(root, 'rev-parse', 'HEAD:dev_cli').stdout.strip()
+    _publish_git(SCRIPT_DIR, 'fetch', '-q', 'origin')
+    # Worktrees share objects, so a readable pin may still be unpushed; other machines need it on origin/main.
+    if _publish_git(SCRIPT_DIR, 'merge-base', '--is-ancestor', pin, 'origin/main').returncode:
+        emit_error(f"dev_cli {pin[:12]} is not on its origin/main; push dev_cli first")
+        return 1
+    archive = subprocess.run(['git', '-C', str(SCRIPT_DIR), 'archive', pin], capture_output=True, check=False)
+    if archive.returncode:
+        emit_error(f"Cannot read the pinned dev_cli {pin[:12]}: {archive.stderr.decode(errors='replace').strip()}")
+        return 1
+    with tempfile.TemporaryDirectory() as pinned:
+        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as files:
+            files.extractall(pinned, filter='data')
+        result = subprocess.run(
+            [sys.executable, '-c', 'import sys, ai, configuration; from pathlib import Path; '
+             'ai.provider_name(configuration.load_config(Path("dev_config.json"), Path(sys.argv[1])))',
+             str(root / 'dev_config.json')], cwd=pinned, capture_output=True, text=True, check=False)
+    if result.returncode:
+        emit_error(f"dev_config.json fails with the dev_cli it pins ({pin[:12]}): "
+                   f"{(result.stderr.strip().splitlines() or ['no output'])[-1]}")
+    return result.returncode
+
+
+def _publish_checks(root, checks):
+    """What must pass before a push.
+
+    A private configuration checkout (dev_config.json beside a dev_cli submodule) always loads its
+    configuration with the pinned dev_cli. Then come --check commands, else a dev_cli checkout's own `dev test`.
+    """
+    required = []
+    if (root / 'dev_config.json').is_file() and \
+            _publish_git(root, 'ls-tree', 'HEAD', 'dev_cli').stdout.startswith('160000 '):
+        required.append(_check_pinned_config)
+    if checks:
+        return required + checks
+    if (root / 'dev.py').is_file() and (root / 'parallel_tests.py').is_file():
+        return [[sys.executable, 'dev.py', 'test'] + (['--wsl'] if get_os_type() == 'windows' else [])]
+    return required
+
+
+def _rebase_onto(root, target):
+    fetch = _publish_git(root, 'fetch', 'origin', target)
+    if fetch.returncode:
+        emit_error(f"Not published: git fetch origin {target} failed: {fetch.stderr.strip()}")
+        return False
+    rebase = _publish_git(root, 'rebase', f'origin/{target}')
+    if rebase.returncode:
+        _publish_git(root, 'rebase', '--abort')
+        emit_error(f"Not published: rebasing onto origin/{target} conflicted, so it was aborted:\n"
+                   f"{(rebase.stdout + rebase.stderr).strip()}")
+        return False
+    return True
+
+
+def _run_publish_checks(root, checks):
+    for check in checks:
+        if callable(check):
+            label = check.__doc__.splitlines()[0]
+            print(f"{Colors.BLUE}Check: {label}{Colors.NC}", flush=True)
+            status = check(root)
+        else:
+            label = check if isinstance(check, str) else subprocess.list2cmdline(check)
+            print(f"{Colors.BLUE}Check: {label}{Colors.NC}", flush=True)
+            status = subprocess.run(check, cwd=str(root), shell=isinstance(check, str), check=False).returncode
+        if status:
+            emit_error(f"Not published: check exited {status}: {label}")
+            return False
+    return True
+
+
+def cmd_repo_publish(args):
+    """Rebase the current commits onto origin/<target>, run the checks, then push; retry once if the push races."""
+    found = _publish_git(Path(args.path or '.'), 'rev-parse', '--show-toplevel')
+    if found.returncode:
+        emit_error(f"Not a Git repository: {args.path or os.getcwd()}")
+        return 1
+    root = Path(found.stdout.strip())
+    if _publish_git(root, 'status', '--porcelain', '--untracked-files=no',
+                    '--ignore-submodules').stdout.strip():
+        emit_error("Not published: commit or stash the tracked changes first")
+        return 1
+    target = args.target
+    checks = _publish_checks(root, args.check)
+    if not checks:
+        print(f"{Colors.YELLOW}[!]{Colors.NC} No checks for this repository; pass --check to add one", flush=True)
+    for attempt in (1, 2):
+        if not _rebase_onto(root, target):
+            return 1
+        base = _publish_git(root, 'rev-parse', f'origin/{target}').stdout.strip()
+        head = _publish_git(root, 'rev-parse', 'HEAD').stdout.strip()
+        if base == head:
+            print(f"Nothing to publish: HEAD is origin/{target}")
+            return 0
+        if not _run_publish_checks(root, checks):
+            return 1
+        push = _publish_git(root, 'push', 'origin', f'HEAD:refs/heads/{target}')
+        if push.returncode == 0:
+            break
+        output = (push.stdout + push.stderr).strip()
+        if attempt == 2 or not re.search(r'\[rejected\].*\((fetch first|non-fast-forward)\)', output):
+            emit_error(f"Not published: git push to origin/{target} failed:\n{output}")
+            return 1
+        print(f"{Colors.YELLOW}[!]{Colors.NC} origin/{target} moved during the checks; rebasing and checking again",
+              flush=True)
+    remote = _publish_git(root, 'ls-remote', 'origin', f'refs/heads/{target}').stdout.split()
+    if not remote or remote[0] != head:
+        emit_error(f"Pushed, but origin/{target} is {remote[0][:12] if remote else 'unreadable'}, not {head[:12]}")
+        return 1
+    print(f"{Colors.GREEN}[OK]{Colors.NC} Published to origin/{target}:")
+    print(_publish_git(root, 'log', '--oneline', f'{base}..{head}').stdout.rstrip())
+    return 0
+
+
 
 # =============================================================================
 # Init Command
@@ -4558,6 +4679,13 @@ def main():
     old_p.add_argument('--days', type=int, default=30, help='Age threshold in days (default: 30)')
     old_p.add_argument('path', nargs='?', help='Path to git repository (default: current directory)')
 
+    publish_p = repo_sub.add_parser('publish', help='Rebase onto origin, run the checks, and push to the target branch')
+    publish_p.add_argument('path', nargs='?', help='Repository path (default: current directory)')
+    publish_p.add_argument('--target', default='main', help='Branch to publish to (default: main)')
+    publish_p.add_argument('--check', action='append', metavar='CMD',
+                           help="Command that must exit 0 first, run in the repository root; repeatable "
+                                "(default for a dev_cli checkout: its own 'dev test', with --wsl on Windows)")
+
     # ado subcommand
     ado_parser = subparsers.add_parser('ado', help='Azure DevOps integration')
     ado_sub = ado_parser.add_subparsers(dest='ado_command')
@@ -4881,6 +5009,7 @@ def main():
             'sync': cmd_repo_sync,
             'status': cmd_repo_status,
             'old': cmd_repo_old,
+            'publish': cmd_repo_publish,
             'root': cmd_repo_root,
         }
         if args.repo_command in cmd_map:
