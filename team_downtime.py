@@ -18,6 +18,7 @@ import re
 import urllib.parse
 
 import work_check
+from work_join import NESTED_UNDER
 
 MACHINE = ('Build', 'Status')
 RUNNING = ('queued', 'running')
@@ -38,7 +39,8 @@ def _duration(delta):
 
 
 def _texts(thread):
-    return [comment for comment in thread.get('comments') or [] if comment.get('commentType') == 'text']
+    return [comment for comment in thread.get('comments') or []
+            if comment.get('commentType') == 'text' and not comment.get('isDeleted')]
 
 
 def last_progress(pr, iterations, threads):
@@ -189,7 +191,10 @@ def review_stage(text, pr_id, pr):
 
 def active_wips(work_path):
     """(entry, header, text) per WIP beside `work_path` in State active, waiting, or review; for a WIP it cannot read
-    or whose tracking header is invalid, header is None and text says why."""
+    or whose tracking header is invalid, header is None and text says why. A WIP without a header but with a
+    `Nested under <id>` line takes its nearest headed ancestor's Owner and State, so its waits come from its own PRs
+    rather than the ancestor's Waiting on; a missing or cyclic parent chain is a header-None row."""
+    wips, nested = {}, {}
     for path in sorted((Path(work_path).parent / 'wip').glob('wip-*.md')):
         if '-review-' in path.name:
             continue
@@ -198,8 +203,28 @@ def active_wips(work_path):
             text = path.read_text(encoding='utf-8-sig')
             header = work_check._tracking_header(text)  # pylint: disable=protected-access
         except (OSError, UnicodeDecodeError, ValueError) as error:
-            yield entry, None, f'unreadable: {error}'
+            wips[entry] = (None, None, f'unreadable: {error}')
             continue
+        wips[entry] = (header, text, None)
+        parent = NESTED_UNDER.search(text)
+        if not header and parent:
+            nested[entry] = parent[1]
+    for entry, (header, text, error) in wips.items():
+        if error:
+            yield entry, None, error
+            continue
+        if entry in nested:
+            target, seen = nested[entry], {entry}
+            while target in nested and target not in seen:
+                seen.add(target)
+                target = nested[target]
+            if target in seen or target not in wips:
+                yield entry, None, f'nested under {nested[entry]}, which leads to no WIP (missing or cyclic)'
+                continue
+            inherited, _, error = wips[target]
+            if error or not inherited:
+                continue
+            header = {key: inherited[key] for key in ('Owner', 'State')}
         if header and header['State'] in ('active', 'waiting', 'review'):
             yield entry, header, text
 
