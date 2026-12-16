@@ -212,6 +212,29 @@ class TestFinalLookLines(unittest.TestCase):
         self.assertIn('since 12-15 10:28, no result', found[next(key for key in found if key.startswith('w0:'))])
         self.assertIn('time unknown', found[next(key for key in found if key.startswith('w3:'))])
 
+    def test_a_handoff_whose_pr_needs_a_fresh_run_is_held_for_its_owner(self):
+        text = ('## Review coverage\n\n| Box | Check |\n| --- | --- |\n| Site | Pass |\n\n'
+                'Handed to Lee for her final look (Bea, 2026-12-15 10:28 PST, head `abc1234`).\n')
+        stale = {'status': 'approved', 'context': {'buildId': 5, 'isExpired': True},
+                 'configuration': {'isBlocking': True, 'type': {'displayName': 'Build'}, 'settings': {'displayName': 'EoL'}}}
+        pr = {'isDraft': True, 'creationDate': '2026-12-15T10:00:00Z'}
+
+        def run(read):
+            with patch.object(team_tick.work_check, '_linked_prs', return_value=[('o', 'p', 'r', 5)]), \
+                    patch.object(team_tick.team_downtime, 'read_pr', side_effect=read):
+                return self.found(text)
+        held = run(lambda *_: (pr, [], [], [stale]))
+        self.assertEqual(list(held.values()), ['final look: w0 handed off since 12-15 10:28, held: !5 needs a fresh run '
+                                               '(expired or out of date): EoL: Ann'])
+        self.assertTrue(next(iter(held)).endswith(':held'))
+        fresh = run(lambda *_: (pr, [], [], [{**stale, 'context': {'buildId': 5}}]))
+        self.assertEqual(list(fresh.values()), ['final look: w0 (Ann) handed off for the final look since 12-15 10:28, '
+                                                'no result'])
+
+        def fail(*_):
+            raise OSError('timed out')
+        self.assertIn('(checks unknown: timed out)', next(iter(run(fail).values())))
+
     def test_a_stall_flags_once_and_again_only_after_a_new_handoff(self):
         found = {'w0:Handed A': 'final look: w0 ...'}
         new, record = team_tick._flag_once(found, {}, self.NOW, team_tick.FINAL)  # pylint: disable=protected-access
