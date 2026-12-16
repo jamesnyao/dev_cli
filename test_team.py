@@ -83,11 +83,11 @@ class TestTeamCheck(unittest.TestCase):
             {'id': 'alfa-run', 'name': 'Infra Engineer - Alfa', 'created_at': '2'},
             {'id': 'alfa-new', 'name': 'Infra Engineer', 'created_at': '3'}]
     ALFA = {'agent': 'alfa', 'model': 'claude-opus-5.5', 'reasoning_effort': 'high', 'context_tier': 'long_context',
-            'auto_approve': 1, 'remote_control_enabled': 1, 'schedules': []}
+            'auto_approve': 1, 'remote_control_enabled': 0, 'schedules': []}
     # The live session alfa-new reads is_running 0 in the database; only the app's activity says it is busy.
     SETTINGS = {'alfa-child': {**ALFA, 'is_running': 0}, 'alfa-old': {**ALFA, 'is_running': 1},
                 'alfa-run': {**ALFA, 'is_running': 1},
-                'alfa-new': {**ALFA, 'model': 'gpt', 'remote_control_enabled': 0, 'is_running': 0,
+                'alfa-new': {**ALFA, 'model': 'gpt', 'remote_control_enabled': 1, 'is_running': 0,
                              'schedules': ['every 5m']},
                 'chat-1': {'agent': None, 'is_running': 0}, 'beta-named': {'agent': None, 'is_running': 0}}
     STATUS = {'alfa-child': 'idle', 'alfa-old': 'idle', 'alfa-run': 'waiting', 'alfa-new': 'busy', 'chat-1': 'idle',
@@ -160,6 +160,8 @@ class TestTeamCheck(unittest.TestCase):
         self.assertEqual(team._drift('lambda', spec, hosted), [])  # pylint: disable=protected-access
         del spec['location']
         self.assertEqual(team._drift('lambda', spec, hosted),  # pylint: disable=protected-access
+                         ['runs on a cloud host (want local)'])
+        self.assertEqual(team._drift('lambda', {**spec, 'remoteControl': True}, hosted),  # pylint: disable=protected-access
                          ['runs on a cloud host (want local)', 'remote control off (want on)'])
         with self.assertRaisesRegex(ValueError, 'location'):
             team.roster({'alfa': {**ALFA, 'location': 'moon'}})
@@ -347,7 +349,7 @@ class TestTeamCheck(unittest.TestCase):
 
     def test_auto_approve_and_active_schedules_are_required_and_any_session_name_is_fine(self):
         beta = {'agent': 'beta', 'model': 'm', 'reasoning_effort': 'e', 'context_tier': 'default', 'auto_approve': 0,
-               'remote_control_enabled': 1, 'is_running': 1, 'schedules': ['every 5m paused']}
+               'remote_control_enabled': 0, 'is_running': 1, 'schedules': ['every 5m paused']}
         with patch.object(team.app_bridge, 'list_sessions', return_value=[{'id': 'beta-1', 'name': 'Beta'}]), \
                 patch.object(team.app_bridge, 'settings', return_value={'beta-1': beta}), \
                 patch.dict(self.STATUS, {'beta-1': 'busy'}):
@@ -361,10 +363,10 @@ class TestTeamCheck(unittest.TestCase):
 
     def test_reports_drift_missing_members_and_extra_sessions(self):
         self.assertEqual(self.check(), (1, [
-            'alfa  drift  alfa-new  busy  gpt  high  long_context  auto-approve on  remote off  schedule every 5m  '
+            'alfa  drift  alfa-new  busy  gpt  high  long_context  auto-approve on  remote on  schedule every 5m  '
             'Infra Engineer',
             '  model gpt (want claude-opus-5.5)',
-            '  remote control off (want on)',
+            '  remote control on (want off)',
             'beta  missing',  # a session named for her is not hers unless it runs her agent
             'extra  chat-1  idle  James chat',
             'extra  beta-named  idle  Researcher - Beta',
