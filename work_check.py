@@ -35,7 +35,9 @@ TRACKING_KINDS = ('fix-squad', 'team-found', 'requested')
 WAITING_ON = re.compile(r'^(\S.*?) since (\d{4}-\d{2}-\d{2} \d{2}:\d{2})$')
 LEDGER_WAITING_ON = re.compile(r'^\s+- Waiting on: (.*)$')
 DONE_HEADING = re.compile(r'^# Work Done since[^\r\n]*', re.MULTILINE)
-PR_SECTION = re.compile(r'^#{3,5} Work items and PRs[ \t]*\n(.*?)(?=^#{1,6} |\Z)', re.MULTILINE | re.DOTALL)
+# Every "Work items and PRs" section, including a prefixed one that a consolidated WIP keeps.
+PR_SECTION = re.compile(r'^#{3,5} (?:[^\n]* )?[Ww]ork items and PRs[ \t]*\n(.*?)(?=^#{1,6} |\Z)',
+                        re.MULTILINE | re.DOTALL)
 ADO_PR_LINK = re.compile(r'https://(?:dev\.azure\.com/([^/\s]+)/'
                          r'|([a-z0-9-]+)\.visualstudio\.com/(?:DefaultCollection/)?)'
                          r'([^/\s]+)/_git/([^/\s]+)/pullrequests?/(\d+)\b', re.IGNORECASE)
@@ -329,10 +331,9 @@ def _read_closeouts(report, work_path, wip_ids):
 
 
 def _linked_prs(text):
-    section = PR_SECTION.search(text)
-    if not section:
+    body = ''.join(section.group(1) for section in PR_SECTION.finditer(text))
+    if not body:
         return []
-    body = section.group(1)
     definitions = dict(re.findall(r'^\[([^]\n]+)\]:[ \t]*(\S+)', text, re.MULTILINE))
 
     def resolve(match):
