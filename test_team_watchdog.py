@@ -258,7 +258,7 @@ class TestGreet(unittest.TestCase):
 
 class TestScheduledTask(unittest.TestCase):
     def setUp(self):
-        self.calls = []
+        self.calls, self.legacy, self.create = [], True, 0
         self.enterContext(patch.object(team_watchdog, 'WINDOWS', True))
         self.enterContext(patch.object(team_watchdog.subprocess, 'run', side_effect=self.schtasks))
 
@@ -266,7 +266,8 @@ class TestScheduledTask(unittest.TestCase):
         self.calls.append(command)
         if '/XML' in command:
             self.xml = Path(command[command.index('/XML') + 1]).read_text(encoding='utf-16')
-        return subprocess.CompletedProcess(command, 0, 'SUCCESS', '')
+        code = self.create if '/Create' in command else int(team_watchdog.LEGACY_TASK in command and not self.legacy)
+        return subprocess.CompletedProcess(command, code, 'SUCCESS', '')
 
     def watchdog(self, *arguments):
         with redirect_stdout(io.StringIO()):
@@ -280,6 +281,19 @@ class TestScheduledTask(unittest.TestCase):
                      'team_watchdog.py&quot; --env &quot;DEV=D:\\dev&quot; --env &quot;DEVCONFIG=box&quot; '
                      'ai team check --repair --escalate delta', '<WorkingDirectory>D:\\dev</WorkingDirectory>'):
             self.assertIn(part, self.xml)
+
+    def test_install_removes_the_old_task_name_only_after_the_new_task_is_registered(self):
+        def install():
+            self.calls.clear()
+            with patch.dict(team_watchdog.os.environ, {'DEV': 'D:\\dev', 'DEVCONFIG': 'box'}):
+                self.watchdog('install', 'D:\\dev')
+            return [(call[1], call[3]) for call in self.calls]
+        new, old = team_watchdog.TASK, team_watchdog.LEGACY_TASK
+        self.assertEqual(install(), [('/Create', new), ('/Query', old), ('/Delete', old)])
+        self.legacy = False
+        self.assertEqual(install(), [('/Create', new), ('/Query', old)])
+        self.legacy, self.create = True, 1
+        self.assertEqual(install(), [('/Create', new)])
 
     def test_install_refuses_without_the_dev_shell_context(self):
         with patch.dict(team_watchdog.os.environ, {'DEV': 'D:\\dev'}, clear=True), \
@@ -321,8 +335,9 @@ class TestScheduledTask(unittest.TestCase):
     def test_status_and_uninstall_query_and_delete_the_task(self):
         self.watchdog('status', 'D:\\dev')
         self.watchdog('uninstall', 'D:\\dev')
-        self.assertEqual([call[1] for call in self.calls], ['/Query', '/Delete'])
-        self.assertTrue(all(team_watchdog.TASK in call for call in self.calls))
+        self.assertEqual([(call[1], call[3]) for call in self.calls],
+                         [('/Query', team_watchdog.TASK), ('/Delete', team_watchdog.TASK),
+                          ('/Query', team_watchdog.LEGACY_TASK), ('/Delete', team_watchdog.LEGACY_TASK)])
 
     def test_status_is_healthy_only_when_enabled_and_a_check_finished_recently(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))

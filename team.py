@@ -652,7 +652,7 @@ def cost(team, root, since=None, now=None):
 
 def main(options, arguments, workspace, agents, work_lists=None, expand=None, team_tables=None,  # pylint: disable=too-many-arguments
          greeting=None, config_file=None):
-    """Run `ai team specs|check|stats|ack|presence|greet|kickoff|set-session|watchdog` (`ai team tick` is
+    """Run `ai team specs|check|stats|ack|presence|greet|kickoff|set-session|copilot-keepalive` (`ai team tick` is
     team_tick.main); `config_file` is the roster's
     file, for set-session; `agents` are the agent directories in Copilot's
     precedence order,
@@ -700,7 +700,8 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
     pinning.add_argument('--probe', metavar='SESSION', help='Pin only after the chat answers a probe in this idle '
                                                             'session (not your own)')
     starting.add_argument('--send', metavar='CHAT', help='Send it to this app chat instead of printing it')
-    watching = actions.add_parser('watchdog', help='Install, remove, or show the scheduled `check --repair` run')
+    watching = actions.add_parser('copilot-keepalive', help='Install, remove, or show the scheduled `check --repair` '
+                                                            'run that keeps the Copilot app and team sessions up')
     watching.add_argument('task', choices=['install', 'uninstall', 'status'])
     watching.add_argument('--escalate', metavar='MEMBER', help='Passed to the scheduled check --repair')
     args = parser.parse_args(arguments)
@@ -731,7 +732,7 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
                            args.probe)
     if args.action == 'greet':
         return greet(team, greeting, app_bridge.github_command())
-    if args.action == 'watchdog':
+    if args.action == 'copilot-keepalive':
         return team_watchdog.watchdog(args.task, workspace, args.escalate)
     if args.action == 'ack':
         if args.member not in team:
