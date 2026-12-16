@@ -354,6 +354,36 @@ class TestTeamCheck(unittest.TestCase):
             self.assertTrue(self.check()[1][0].startswith('alfa  ok  alfa-old  idle'))
 
 
+class TestTeamCost(unittest.TestCase):
+    TEAM = {'alfa': {'agent': 'Infra Engineer - Alfa', 'name': 'Alfa'},
+            'beta': {'agent': 'ES Researcher - Beta', 'name': 'Beta'}}
+    NOW = datetime(2026, 12, 14, 11, 0, tzinfo=timezone.utc)
+
+    def test_units_and_credits_sum_per_member_inside_the_window_and_an_unpriced_call_is_counted(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+        def usage(minutes_ago, model, cost=None, nano=0, prompt=100):
+            data = {'model': model, 'inputTokens': prompt, 'copilotUsage': {'totalNanoAiu': nano}}
+            if cost is not None:
+                data['cost'] = cost
+            return {'type': 'session.usage_record', 'data': {'usage': data},
+                    'timestamp': (self.NOW - timedelta(minutes=minutes_ago)).isoformat()}
+        for name, agent, records in (
+                ('a1', 'Infra Engineer - Alfa', [usage(30, 'opus', 15, 12e9, 300), usage(10, 'opus', 15, 13e9, 500),
+                                                 usage(60 * 24, 'opus', 15, 1e9)]),
+                ('b1', 'ES Researcher - Beta', [usage(5, 'sol', 1, 12e9), usage(4, 'sol')])):
+            path = root / name / 'events.jsonl'
+            path.parent.mkdir()
+            events = [{'type': 'subagent.selected', 'data': {'agentName': agent}}, *records]
+            path.write_text('\n'.join(json.dumps(event) for event in events) + '\n', encoding='utf-8')
+        with redirect_stdout(io.StringIO()) as out:
+            team.cost(self.TEAM, root, self.NOW - timedelta(hours=2), self.NOW)
+        lines = [' '.join(line.split()) for line in out.getvalue().splitlines()[1:]]
+        self.assertEqual(lines, ['alfa calls 2 units 30 credits 25.0 avg prompt 400 opus',
+                                 'beta calls 2 units 1 credits 12.0 avg prompt 100 sol unpriced 1',
+                                 'team calls 4 units 31 credits 37.0'])
+
+
 class TestTeamStats(unittest.TestCase):
     TEAM = {'alfa': {'agent': 'Infra Engineer - Alfa', 'name': 'Alfa'},
             'beta': {'agent': 'ES Researcher - Beta', 'name': 'Beta'}}
