@@ -848,7 +848,9 @@ A `closed` record may omit Priority, and Owner when it sets `Area`. Every other
 state needs both. A draft PR listed by a backlog WIP still needs its
 Owner (see `OWNER` below). A `waiting` WIP adds
 `- Waiting on: <who> since <yyyy-mm-dd HH:MM>` (local time, not in the future);
-other states must not have it. A ledger entry under In Progress can carry the
+other states must not have it. An optional `- Kind:` names the effort's origin:
+`fix-squad` for a fix found proactively rather than asked for, or `requested`.
+A ledger entry under In Progress can carry the
 same text as an indented `- Waiting on:` detail line, checked when present.
 `dev work sync` projects
 the title, stable WIP ID, owner, and one state line into the In Progress
@@ -917,6 +919,8 @@ reports:
 | `LINK` | An active PR with no work item, only closed or cut ones, or no open Task under its effort's open primary Deliverable (or that effort's Bug); an unlisted PR needs some open Task under an open Deliverable, or an open Bug |
 | `DUPLICATE` | A PR listed by more than one effort; one owns it, others cite it elsewhere |
 | `OWNER` | A draft PR whose owning WIP names no owner |
+| `KIND` | An effort with an active PR you authored but no `Kind` |
+| `FIXSQUAD` | `HOLD` when the open fix-squad PRs (drafts and nested efforts' PRs included) plus PRs of unknown origin (unlisted, or their effort has no `Kind`) reach 5; `OVER CAP` when the fix-squad PRs alone exceed 5 |
 | `DESCRIPTION` | An open Bug or Deliverable the work links to (an effort's primary item, the cohort, a PR's work item, or a linked Task's parent) whose Description, or for a Bug Description or Repro Steps, is empty or one sentence under 160 characters |
 | `NESTED` / `UNCLASSIFIED` | A nesting line that leads to no row (or cycles) or sits in a WIP with its own row; a headerless WIP with neither a row nor a nesting line |
 | `UNKNOWN` | Any read that failed or was partial, or no unique dated iteration; it is never a pass |

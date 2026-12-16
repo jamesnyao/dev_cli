@@ -304,6 +304,16 @@ Shipped the old thing. Impact: unproven - id: old-thing
 ''')
         self.assertEqual(work_check.check({path: 'work'}), [])
 
+    def test_kind_is_optional_and_names_the_efforts_origin(self):
+        path = self.root / 'work.txt'
+        wip = self.root / 'wip' / 'wip-ship-thing.md'
+        for kind, findings in (('fix-squad', []), ('requested', []), ('proactive', ['HEADER'])):
+            with self.subTest(kind=kind):
+                self.track('ship-thing', title='Ship the thing', priority='P1', owner='Zeta')
+                wip.write_text(wip.read_text(encoding='utf-8').replace('- Impact:', f'- Kind: {kind}\n- Impact:'),
+                               encoding='utf-8')
+                self.assertEqual(rules(work_check.check({path: 'work'})), findings)
+
     def test_only_backlog_headers_may_omit_priority_and_owner(self):
         path = self.root / 'work.txt'
         for priority, owner, missing in ((None, 'Zeta', 'Priority'), ('P2', None, 'Owner')):
