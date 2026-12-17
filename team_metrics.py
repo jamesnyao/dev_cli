@@ -1,7 +1,7 @@
 """The team's improvement metrics, for `ai team stats` and the scheduled tick's hourly line.
 
 From dated logs (`ai.teamLogs`): corrections per day, handbacks per member per day, and manual asks per change.
-From the work list and its WIPs: goal coverage of active P1 and P2 efforts and items shipped per day by their Impact
+From the work list and its WIPs: goal coverage of active P0 to P2 efforts and items shipped per day by their Impact
 evidence. Given a live reader, the open fix-squad PRs. A source that can't be read is reported as unknown, never as
 zero; a source that isn't configured is left out.
 """
@@ -66,13 +66,13 @@ def manual_asks(path):
 
 
 def goals(work_path):
-    """Active P1 and P2 WIPs with a confirmed goal, an unconfirmed draft, or none (named)."""
+    """Active P0 to P2 WIPs with a confirmed goal, an unconfirmed draft, or none (named)."""
     confirmed, unconfirmed, missing, unread = 0, 0, [], 0
     for entry, header, text in team_downtime.active_wips(work_path):
         if header is None:
             unread += 1
             continue
-        if header.get('Priority') not in ('P1', 'P2'):
+        if header.get('Priority') not in ('P0', 'P1', 'P2'):
             continue
         goal = GOAL.search(text)
         if not goal:
@@ -82,7 +82,7 @@ def goals(work_path):
         else:
             confirmed += 1
     total = confirmed + unconfirmed + len(missing)
-    return (f'goals P1-P2 {total}: {confirmed} confirmed, {unconfirmed} unconfirmed, {len(missing)} missing'
+    return (f'goals P0-P2 {total}: {confirmed} confirmed, {unconfirmed} unconfirmed, {len(missing)} missing'
             + (f" ({', '.join(missing)})" if missing else '') + (f', {unread} WIPs unknown' if unread else ''))
 
 

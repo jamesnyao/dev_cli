@@ -615,7 +615,7 @@ the downtime line. Optional `ai.teamLogs` maps `corrections`, `handbacks`, and
   or more.
 - Manual asks (`- HH:MM <change>: ...`): changes asked about more than once in
   the whole log.
-- Goals: among active P1 and P2 WIPs, those with a `Goal (<who>): <text>` line,
+- Goals: among active P0 to P2 WIPs, those with a `Goal (<who>): <text>` line,
   those whose text starts with `unconfirmed`, and those missing one, by ID.
 - Shipped: today's and yesterday's Done lines by the Impact's evidence kind:
   `unproven`, `none`, or `modeled` by prefix, otherwise `observed` when it has a
@@ -1195,7 +1195,7 @@ line, and the exit status is 1 when there are any:
 | Rule | Checks |
 | --- | --- |
 | `HEADING` | `work`: `# Work In Progress`, then `# Work Done since ...`; `ledger`: In Progress, Published, closeout pending, Backlog, Done, in that order |
-| `ENTRY` | `work`: `(N) <title> - id: <id> - owner: <name>`, a `(N) Backlog` bucket, and space-indented detail lines; `ledger`: `- (P1|P2|P3) <title> - id: <id> - owner: <name>` |
+| `ENTRY` | `work`: `(N) <title> - id: <id> - owner: <name>`, a `(N) Backlog` bucket, and space-indented detail lines; `ledger`: `- (P0|P1|P2|P3) <title> - id: <id> - owner: <name>` |
 | `OWNER` | `work` entries in Work In Progress (not Backlog) and ledger entries in In Progress and Published name an owner |
 | `PRIORITY` | Ledger entries in In Progress and Backlog start with `(P1)`, `(P2)`, or `(P3)` |
 | `ID`, `ONE` | IDs are kebab-case and appear once per list |

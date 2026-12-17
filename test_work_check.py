@@ -438,6 +438,15 @@ Shipped the old thing. Impact: unproven - id: old-thing
             with self.assertRaisesRegex(ValueError, 'User waits|Waiting on must be'):
                 work_check._tracking_header(header.format(state, line))
 
+    def test_p0_is_a_priority_in_a_wip_header_and_the_ledger(self):
+        header = '# T\n\n## Work tracking\n\n- Priority: {}\n- Owner: Zeta\n- State: active\n- Impact: unproven\n'
+        self.assertEqual(work_check._tracking_header(header.format('P0'))['Priority'], 'P0')
+        with self.assertRaisesRegex(ValueError, 'Priority must be P0, P1, P2, or P3'):
+            work_check._tracking_header(header.format('P4'))
+        self.write('team/ledger.txt', LEDGER.replace('- (P1) Build the tool', '- (P0) Build the tool'))
+        lines = work_check.check({self.root / 'team' / 'ledger.txt': 'ledger'})
+        self.assertFalse(any('PRIORITY' in line for line in lines))
+
     def test_generated_view_refuses_unsuitable_milestones_and_an_unstable_projection(self):
         path = self.root / 'work.txt'
         self.track('ship-thing', title='Ship the thing', priority='P1', owner='Zeta')
