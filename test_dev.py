@@ -5815,8 +5815,53 @@ class TestPushReview(unittest.TestCase):
         self.git(other, 'add', '--all')
         self.git(other, 'commit', '--quiet', '-m', 'Theirs')
         self.git(other, 'push', '--quiet', 'origin', 'feat')
-        self.assertIn('does not contain the published tip', dev._push_problem(self.work, 'feat', pin))
+        self.assertIn('published branch moved', dev._push_problem(self.work, 'feat', pin))
         self.assertIn('the pin must be', dev._push_problem(self.work, 'feat', 'abc..def'))
+
+    def test_a_rewrite_is_pinned_to_its_commit_and_leased_on_the_reviewed_tip(self):
+        published = self.git(self.work, 'rev-parse', 'HEAD')
+        (self.work / 'a.txt').write_text('rewritten\n', encoding='utf-8')
+        self.git(self.work, 'commit', '--quiet', '--amend', '--only', '-m', 'Base, reworded')  # leaves the edit out
+        with self.assertRaisesRegex(ValueError, 'commit the whole rewrite'):
+            dev._push_state(self.work, 'feat')
+        self.git(self.work, 'commit', '--quiet', '--amend', '-am', 'Base, rewritten')
+        state = dev._push_state(self.work, 'feat')
+        self.assertTrue(state['rewrite'])
+        pin = dev._push_pin(state)
+        self.assertEqual(pin, f"{published}..{state['head']}:{state['tree']}")
+        self.assertIsNone(dev._push_problem(self.work, 'feat', pin))
+        self.assertIn('does not cover', dev._push_problem(self.work, 'feat', f"{published}..{state['tree']}"))
+        (self.work / 'b.txt').write_text('late\n', encoding='utf-8')
+        self.git(self.work, 'add', '--all')
+        self.git(self.work, 'commit', '--quiet', '-m', 'Late')
+        self.assertIn('differs from the approved', dev._push_problem(self.work, 'feat', pin))
+        self.git(self.work, 'reset', '--quiet', '--hard', 'HEAD~1')
+        command = dev._push_command('feat', pin)
+        self.assertIn(f'--force-with-lease=refs/heads/feat:{published}', command)
+        self.assertNotIn('--force-with-lease', ' '.join(dev._push_command('feat', f"{published}..{state['tree']}")))
+        other = self.clone('other')
+        self.git(other, 'checkout', '--quiet', 'feat')
+        (other / 'c.txt').write_text('theirs\n', encoding='utf-8')
+        self.git(other, 'add', '--all')
+        self.git(other, 'commit', '--quiet', '-m', 'Theirs')
+        self.git(other, 'push', '--quiet', 'origin', 'feat')
+        self.assertIn('published branch moved', dev._push_problem(self.work, 'feat', pin))
+        moved = subprocess.run(['git', '-C', str(self.work), *command], capture_output=True, text=True, check=False)
+        self.assertNotEqual(moved.returncode, 0)  # the lease alone refuses a branch that moved
+        self.git(other, 'push', '--quiet', '--force', 'origin', f'{published}:refs/heads/feat')
+        self.git(self.work, *command)
+        self.assertEqual(self.git(self.work, 'ls-remote', 'origin', 'refs/heads/feat').split()[0], state['head'])
+
+    def test_a_rewrite_document_says_so_in_plain_words(self):
+        (self.work / 'a.txt').write_text('rewritten\n', encoding='utf-8')
+        self.git(self.work, 'commit', '--quiet', '--amend', '-am', 'Base, rewritten')
+        state = dev._push_state(self.work, 'feat')
+        text = dev._push_review_markdown(7, '[PR 7 Fix](https://x)', {
+            'sourceRefName': 'refs/heads/feat', 'targetRefName': 'refs/heads/main', 'isDraft': False}, 'repo', state)
+        self.assertIn(', rewrites history', text.splitlines()[0])
+        self.assertIn('**rewrites history**: the published commits are replaced', text)
+        self.assertIn(f'dev pr push --id 7 --pin {dev._push_pin(state)}', text)
+        self.assertNotIn('git push', text)
 
     def test_the_document_carries_the_diff_and_the_push_command(self):
         (self.work / 'a.txt').write_text('two\n', encoding='utf-8')

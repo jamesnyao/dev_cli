@@ -87,6 +87,16 @@ class TestTeamBox(unittest.TestCase):
         self.tick()
         self.assertIn('touched by edit in session bbbbbbbb', self.check()[0])
 
+    def test_a_rewrite_box_binds_its_rewrite_pin(self):
+        rewrite = 'a' * 40 + '..' + 'c' * 40 + ':' + 'b' * 40
+        self.source.write_text(DOC.replace(PIN, rewrite), encoding='utf-8', newline='\n')
+        number, self.copy = team_box.arm(self.source, self.root / 'files', self.record, self.sessions)
+        self.copy.write_text(DOC.replace(PIN, rewrite).replace('- [ ]', '- [x]', 1), encoding='utf-8', newline='\n')
+        self.check()
+        with self.assertRaisesRegex(ValueError, 'approves pin'):
+            team_box.verify(number, PIN, self.record, self.sessions)
+        team_box.verify(number, rewrite, self.record, self.sessions)
+
     def test_arm_needs_an_unticked_box_and_supersedes_the_last_copy(self):
         self.source.write_text('# Push review\n', encoding='utf-8')
         with self.assertRaisesRegex(ValueError, 'does not start with an unticked'):

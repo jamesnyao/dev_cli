@@ -25,7 +25,7 @@ import tempfile
 RECORD = Path.home() / '.dev_temp' / 'dev_cli' / 'approval-boxes.json'
 SESSIONS = Path.home() / '.copilot' / 'session-state'
 BOX = re.compile(r'- \[([ xX])\] User approves: (.+)')
-PIN = re.compile(r'^Pin: `([0-9a-f]{40}\.\.[0-9a-f]{40})`$', re.MULTILINE)
+PIN = re.compile(r'^Pin: `([0-9a-f]{40}\.\.(?:[0-9a-f]{40}:)?[0-9a-f]{40})`$', re.MULTILINE)
 # Tools that only read or message; any other tool call naming the doc's file counts as a touch.
 READS = frozenset({'view', 'open_canvas', 'grep', 'rg', 'glob', 'send_session_message', 'write_agent', 'ask_user'})
 FINAL = ('changed', 'touched', 'used', 'superseded')
