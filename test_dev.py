@@ -2498,8 +2498,22 @@ class TestCmdPrDesc(unittest.TestCase):
             dev.cmd_pr_desc(self._make_args(
                 description=['Base: https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/41']))
         self.assertEqual(sent, ['Base: !41'])
-        self.pending.assert_called_once_with('contoso', 42, 'Base: !41')
-        self.remember.assert_called_once_with('contoso', 'Platform', 'repo', 42, 'Base: !41')
+        self.pending.assert_called_once_with('contoso', 42, 'Base: !41', None)
+        self.remember.assert_called_once_with('contoso', 'Platform', 'repo', 42, 'Base: !41', None)
+
+    @patch('dev._resolve_pr_context', return_value=('contoso', 'Platform', 'repo', 'main', 42, 'az', None))
+    def test_a_title_alone_is_set_recorded_with_the_live_description_and_warned(self, _ctx):
+        live = {'pullRequestId': 42, 'description': 'Body.'}
+        with patch('subprocess.run', return_value=type('R', (), {'returncode': 0})()) as run, \
+                patch('dev._fetch_pr', return_value=live), patch('dev._print_pr_description', return_value=0), \
+                patch('sys.stdout', new_callable=StringIO) as out:
+            self.assertEqual(dev.cmd_pr_desc(self._make_args(title='[A] Fix x, add y')), 0)
+        command = run.call_args.args[0]
+        self.assertEqual(command[command.index('--title') + 1], '[A] Fix x, add y')
+        self.assertNotIn('--description', command)
+        self.pending.assert_called_once_with('contoso', 42, 'Body.', '[A] Fix x, add y')
+        self.remember.assert_called_once_with('contoso', 'Platform', 'repo', 42, 'Body.', '[A] Fix x, add y')
+        self.assertIn('Title: the title joins changes (",")', out.getvalue())
 
     @patch('dev._resolve_pr_context', return_value=('contoso', 'Platform', 'repo', 'main', 42, 'az', None))
     def test_a_description_breaking_an_exact_rule_is_not_sent_and_check_reads_the_live_one(self, _ctx):

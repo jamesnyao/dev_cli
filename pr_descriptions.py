@@ -34,6 +34,9 @@ PR_URL = re.compile(r'https://\S+/pullrequest/(\d+)')
 VERSION_CHAIN = re.compile(r'!\d+\s*\(v?\d+\.\d+(?:\.\d+)?\)')
 MENTION = re.compile(r'(?<![\w&])!(\d+)\b')
 COUNTED = ('test run', 'motivating build', 'parent')
+TITLE_WIDTH = 72
+AREA_TAG = re.compile(r'^\s*\[[^\]]*\]\s*')
+TITLE_JOIN = re.compile(r',| and ')
 
 
 def words(text):
@@ -75,6 +78,17 @@ def problems(text, own_run=None):
     return refusals, warnings
 
 
+def title_warnings(title):
+    """Warnings for a title that lists changes instead of naming the one that matters most, or runs long."""
+    warnings = []
+    if match := TITLE_JOIN.search(AREA_TAG.sub('', title or '')):
+        warnings.append(f'the title joins changes ("{match[0].strip()}"); name the one change that matters most and '
+                        'let the description carry the rest')
+    if len((title or '').strip()) > TITLE_WIDTH:
+        warnings.append(f'the title is {len(title.strip())} characters; keep it within {TITLE_WIDTH}')
+    return warnings
+
+
 def fingerprint(text):
     """sha256 of a description as ADO stores it, with line endings and trailing spaces normalized."""
     lines = [line.rstrip() for line in (text or '').replace('\r\n', '\n').split('\n')]
@@ -95,17 +109,20 @@ def _read(path):
     return data
 
 
-def remember(org, pr_id, text, path=None, now=None, pending=False):
-    """Record the fingerprint of the description the tooling just wrote to PR `pr_id`; with `pending`, of one it is
-    about to write, which counts as its own alongside the last write until that write is recorded."""
+def remember(org, pr_id, text, path=None, now=None, pending=False, title=None):  # pylint: disable=too-many-arguments
+    """Record the fingerprint of the description, and the title when given, that the tooling just wrote to PR
+    `pr_id`; with `pending`, of ones it is about to write, which count as its own alongside the last write until
+    that write is recorded."""
     path = Path(path or RECORD)
     data = _read(path)
     key = _key(org, pr_id)
     if pending:
         entry = data.get(key) if isinstance(data.get(key), dict) else {}
-        data[key] = {**entry, 'pending': fingerprint(text)}
+        data[key] = {**entry, 'pending': fingerprint(text),
+                     **({'pendingTitle': fingerprint(title)} if title is not None else {})}
     else:
         data[key] = {'sha256': fingerprint(text),
+                     **({'title': fingerprint(title)} if title is not None else {}),
                      'at': (now or datetime.now(timezone.utc)).isoformat(timespec='seconds')}
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=Path(path).parent, delete=False) as stream:
@@ -120,3 +137,12 @@ def written(org, pr_id, path=None):
     if not isinstance(entry, dict) or not entry.get('sha256'):
         return set()
     return {entry['sha256'], *([entry['pending']] if entry.get('pending') else [])}
+
+
+def titles(org, pr_id, path=None):
+    """The title fingerprints the tooling counts as its own for PR `pr_id`, like `written`; empty until a write
+    recorded the title."""
+    entry = _read(path or RECORD).get(_key(org, pr_id))
+    if not isinstance(entry, dict) or not entry.get('title'):
+        return set()
+    return {entry['title'], *([entry['pendingTitle']] if entry.get('pendingTitle') else [])}

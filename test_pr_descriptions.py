@@ -53,6 +53,14 @@ class TestProblems(unittest.TestCase):
                          ([], ['the prose names 2 PRs (!17929220, !17930125); keep stack order and other PRs out of it']))
         self.assertEqual(pr_descriptions.problems('It needs !17929220 first.\n\nParent: !17934524'), ([], []))
 
+    def test_a_title_listing_changes_or_running_long_only_warns(self):
+        self.assertEqual(pr_descriptions.title_warnings('[BicepShared] Support private access in Edge ES Linux Functions'),
+                         [])
+        self.assertEqual(len(pr_descriptions.title_warnings(
+            '[BicepShared] Fix deploys, add private access and turn off SCM basic auth in Edge ES Linux Functions')), 2)
+        self.assertIn('joins changes ("and")', ' '.join(pr_descriptions.title_warnings('[A, B] Fix x and y')))
+        self.assertEqual(pr_descriptions.title_warnings('[A, B] Replace the grants'), [])
+
 
 class TestRecord(unittest.TestCase):
     def test_the_last_write_and_one_in_flight_count_as_ours_by_normalized_fingerprint(self):
@@ -66,6 +74,10 @@ class TestRecord(unittest.TestCase):
         self.assertEqual(pr_descriptions.written('org', 7, record), {first, second})
         pr_descriptions.remember('Org', 7, 'Fix it now.', record)
         self.assertEqual(pr_descriptions.written('org', 7, record), {second})
+        self.assertEqual(pr_descriptions.titles('org', 7, record), set())
+        pr_descriptions.remember('Org', 7, 'Fix it now.', record, pending=True, title='[A] New')
+        pr_descriptions.remember('Org', 7, 'Fix it now.', record, title='[A] Old')
+        self.assertEqual(pr_descriptions.titles('org', 7, record), {pr_descriptions.fingerprint('[A] Old')})
 
 
 if __name__ == '__main__':

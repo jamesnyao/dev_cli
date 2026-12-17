@@ -4605,6 +4605,7 @@ def cmd_pr_create(args):
         _, args.title = git('log', '-1', '--format=%s')
     if _refuse_teammate_names(args.title, description, branch) or _description_refused(description):
         return 1
+    _title_warned(args.title)
 
     if getattr(args, 'base_pr', None) is not None:
         return _create_stacked_pr(args, ctx, description)
@@ -4642,7 +4643,7 @@ def cmd_pr_create(args):
     if returncode == 0:
         created = _resolve_pr_context(args)
         if created and created[4]:
-            _remember_description(org, project, repo, created[4], description)
+            _remember_description(org, project, repo, created[4], description, title)
     return returncode
 
 
@@ -4699,23 +4700,32 @@ def _description_refused(description, own_run=None, names=False):
     return bool(refusals)
 
 
-def _remember_pending(org, pr_id, description):
-    """Record the description about to be written, so the team's check counts it as the tooling's own while the
-    write is in flight."""
+def _title_warned(title):
+    """Print the title's warnings (`pr_descriptions.title_warnings`); a title is never refused."""
+    import pr_descriptions  # pylint: disable=import-outside-toplevel
+    for warning in pr_descriptions.title_warnings(title):
+        print(f"{Colors.YELLOW}[!]{Colors.NC} Title: {warning}")
+
+
+def _remember_pending(org, pr_id, description, title=None):
+    """Record the description (and title) about to be written, so the team's check counts it as the tooling's own
+    while the write is in flight."""
     import pr_descriptions  # pylint: disable=import-outside-toplevel
     try:
-        pr_descriptions.remember(org, pr_id, description, pending=True)
+        pr_descriptions.remember(org, pr_id, description, pending=True, title=title)
     except (OSError, ValueError) as error:
         print(f"{Colors.YELLOW}[!]{Colors.NC} Could not record the description about to be written: {error}")
 
 
-def _remember_description(org, project, repo, pr_id, written):
-    """Record what the tooling wrote to the PR's description, as ADO stored it when it can be read back, so the
-    team's check can tell a later edit made outside the tooling. Returns the PR read back, or None."""
+def _remember_description(org, project, repo, pr_id, written, title=None):  # pylint: disable=too-many-arguments
+    """Record the PR's description and title after the tooling wrote one, as ADO stored them when they can be read
+    back, so the team's check can tell a later edit made outside the tooling. Returns the PR read back, or None."""
     import pr_descriptions  # pylint: disable=import-outside-toplevel
     pr = _fetch_pr(org, project, repo, pr_id)
+    read = isinstance(pr, dict)
     try:
-        pr_descriptions.remember(org, pr_id, (pr.get('description') or '') if isinstance(pr, dict) else written)
+        pr_descriptions.remember(org, pr_id, (pr.get('description') or '') if read else written,
+                                 title=pr.get('title') if read else title)
     except (OSError, ValueError) as error:
         print(f"{Colors.YELLOW}[!]{Colors.NC} Could not record the description written to !{pr_id}: {error}")
     return pr if isinstance(pr, dict) else None
@@ -4735,33 +4745,40 @@ def cmd_pr_desc(args):
             emit_error(f"Failed to fetch PR !{pr_id}")
             return 1
         text = _ado_pr_mentions(description, org, project)[0] if description else pr.get('description') or ''
+        _title_warned(getattr(args, 'title', None) or pr.get('title') or '')
         if _description_refused(text, _own_policy_run(org, project, repo, pr_id, pr), names=True):
             return 1
         print(f"{Colors.GREEN}[OK]{Colors.NC} Description of !{pr_id} follows the checked rules")
         return 0
 
-    if not description:
+    title = getattr(args, 'title', None)
+    if not description and not title:
         return _print_pr_description(org, project, repo, pr_id)
 
-    description = _with_ado_pr_mentions(description, org, project)
-    if _refuse_teammate_names(description):
+    if description:
+        description = _with_ado_pr_mentions(description, org, project)
+    if _refuse_teammate_names(description, title or ''):
         return 1
-    if _description_refused(description, _own_policy_run(org, project, repo, pr_id)):
+    if description and _description_refused(description, _own_policy_run(org, project, repo, pr_id)):
         return 1
-    _remember_pending(org, pr_id, description)
+    if title:
+        _title_warned(title)
+    current = description or (_fetch_pr(org, project, repo, pr_id) or {}).get('description') or ''
+    _remember_pending(org, pr_id, current, title)
     az_cmd = shutil.which('az') or 'az'
     with _description_as_file_arg(description) as desc_arg:
         result = subprocess.run([
             az_cmd, 'repos', 'pr', 'update',
             '--org', f'https://dev.azure.com/{org}',
             '--id', str(pr_id),
-            *desc_arg,
+            *(desc_arg if description else []),
+            *(['--title', title] if title else []),
             '--output', 'none',
         ])
     if result.returncode != 0:
         return result.returncode
 
-    _remember_description(org, project, repo, pr_id, description)
+    _remember_description(org, project, repo, pr_id, current, title)
     return _print_pr_description(org, project, repo, pr_id)
 
 
@@ -5461,6 +5478,7 @@ def main():
     pr_desc_p.add_argument('--repo', '-r', help='Path to git repository (default: current directory)')
     pr_desc_p.add_argument('--branch', '-b', help='Source branch (default: current branch)')
     pr_desc_p.add_argument('--id', type=int, help='PR ID (alternative to --repo/--branch)')
+    pr_desc_p.add_argument('--title', help='Set the PR title too (or alone), recorded as the tooling\'s own')
     pr_desc_p.add_argument('--check', action='store_true',
                            help='Check the given text, or the live description, against the exact PR description '
                                 'rules without writing; exit 1 on a refusal')
