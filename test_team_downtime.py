@@ -37,6 +37,28 @@ class TestLastProgress(unittest.TestCase):
         self.assertEqual(team_downtime.last_progress(PR, [], []), datetime(2026, 12, 14, 10, tzinfo=timezone.utc))
 
 
+class TestJamesAction(unittest.TestCase):
+    PR = {'createdBy': {'displayName': 'Ann Lee'}}
+
+    @staticmethod
+    def system(minute, content):
+        return {'comments': [{'commentType': 'system', 'content': content,
+                              'publishedDate': f'2026-12-17T00:{minute:02}:00Z'}]}
+
+    def test_publish_and_auto_complete_count_and_an_auto_completion_does_not(self):
+        threads = [self.system(7, 'Ann Lee published the pull request.'), self.system(14, 'Ann Lee set auto-complete'),
+                   self.system(27, 'Ann Lee updated the pull request status to Completed'),
+                   self.system(30, 'Bea Kim set auto-complete'),
+                   {'comments': [{'commentType': 'text', 'content': 'Ann Lee set auto-complete',
+                                  'publishedDate': '2026-12-17T00:31:00Z'}]}]
+        self.assertEqual(team_downtime.james_action(self.PR, threads),
+                         datetime(2026, 12, 17, 0, 14, tzinfo=timezone.utc))
+        threads.insert(3, self.system(20, 'Ann Lee cancelled auto-complete'))
+        self.assertEqual(team_downtime.james_action(self.PR, threads),
+                         datetime(2026, 12, 17, 0, 27, tzinfo=timezone.utc))
+        self.assertIsNone(team_downtime.james_action({}, threads))
+
+
 class TestWaitsOn(unittest.TestCase):
     def waits(self, pr=None, threads=(), evaluations=()):
         return team_downtime.waits_on(pr or PR, list(threads), list(evaluations), 'Gamma')[0]

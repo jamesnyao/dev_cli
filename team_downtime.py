@@ -119,13 +119,42 @@ def waits_on(pr, threads, evaluations, owner):
     return 'review', 'draft with green checks'
 
 
-def read_threads(dev, org, project, repo, pr_id):
-    """(pr, threads) for an active PR, None for a closed one; raises when unreadable."""
+# Actions only James takes on a team PR (a team rule), as ADO's system threads name them under his account.
+JAMES_ACTIONS = ('published the pull request', 'set auto-complete', 'cancelled auto-complete',
+                 'updated the pull request status to Completed')
+
+
+def james_action(pr, threads):
+    """When James last took an action only he takes on this PR (publish, set or cancel auto-complete, complete), from
+    its system threads, or None. ADO completes an auto-complete PR under the setter's name when its policies pass, so a
+    completion while auto-complete is on is ADO's, not his."""
+    name = (pr.get('createdBy') or {}).get('displayName')
+    if not name:
+        return None
+    events = sorted((comment['publishedDate'], ' '.join(str(comment.get('content') or '').split()).rstrip('.'))
+                    for thread in threads for comment in thread.get('comments') or []
+                    if comment.get('commentType') == 'system' and isinstance(comment.get('publishedDate'), str))
+    auto, newest = False, None
+    for stamp, content in events:
+        action = content.removeprefix(f'{name} ') if content.startswith(f'{name} ') else None
+        if action not in JAMES_ACTIONS:
+            continue
+        if action == 'updated the pull request status to Completed' and auto:
+            continue
+        auto = {'set auto-complete': True, 'cancelled auto-complete': False}.get(action, auto)
+        newest = _time(stamp)
+    return newest
+
+
+def read_threads(dev, org, project, repo, pr_id, closed_since=None):
+    """(pr, threads) for an active PR, or for one closed at or after `closed_since`; None for another closed one;
+    raises when unreadable."""
     parts = [urllib.parse.quote(urllib.parse.unquote(part), safe='') for part in (org, project, repo)]
     pr = dev._fetch_pr(*parts, pr_id)  # pylint: disable=protected-access
     if not isinstance(pr, dict) or pr.get('pullRequestId') != pr_id:
         raise ValueError(f'could not read PR {pr_id}')
-    if pr.get('status') != 'active':
+    if pr.get('status') != 'active' and not (
+            closed_since and isinstance(pr.get('closedDate'), str) and _time(pr['closedDate']) >= closed_since):
         return None
     threads = dev._fetch_pr_threads(*parts, pr_id)  # pylint: disable=protected-access
     if threads is None:

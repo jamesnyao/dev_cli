@@ -431,6 +431,10 @@ even when nothing changed, so its caller wakes at least hourly: the three tasks
 lists asks as `- [open] Owner: text`, where Owner is a roster first name. A
 message from James is a return only when it is newer than the member's last
 switch to autopilot, so the message that sent her away never reads as one.
+A James-only action on a PR an active WIP lists counts as presence too:
+publishing it, setting or cancelling auto-complete, or completing it, from the
+PR's system threads, including PRs closed within the idle window. A completion
+while auto-complete is on is ADO's, under his name, so it doesn't count.
 Only one host may run the scheduled tick. With `--new`, the tick first reads
 the calling session from `COPILOT_AGENT_SESSION_ID`, which the Copilot runtime
 sets in each session's tool shells, and checks it against the live session of
