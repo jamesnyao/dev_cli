@@ -3965,7 +3965,8 @@ class TestCmdPrReviewDoc(unittest.TestCase):
         self.lint = self.enterContext(patch('dev.cmd_md', return_value=0))
         self.review = {
             'reviewers': ['Area owner', 'Security'], 'verdict': 'Comment, no blockers', 'risk': 'Low',
-            'summary': 'Adds a cache.', 'why': 'Builds fetch the tool [from the store](https://x/y) every time.',
+            'summary': 'Adds a cache.', 'change': 'Nothing blocks it.',
+            'why': 'Builds fetch the tool [from the store](https://x/y) every time.',
             'risks': ['Only one | template line changes.'],
             'comments': [{'label': 'Optional, Low', 'file': 'a/b.yml', 'line': 12, 'text': 'Could you pin it?'}]}
 
@@ -3992,18 +3993,17 @@ class TestCmdPrReviewDoc(unittest.TestCase):
 
 [PR 5 Add \\[cache\\]](https://dev.azure.com/contoso/Platform/_git/repo%20one/pullrequest/5)
 
+- **What it does:** Adds a cache.
+- **Verdict:** Comment, no blockers
+- **What must change:** Nothing blocks it.
+
 | | |
 | --- | --- |
 | Author | Ada |
 | Repository | repo one, `user/x/cache` → `main` |
 | Head | `e33c34b108` |
 | Reviewers | Area owner, Security |
-| Verdict | **Comment, no blockers** |
 | Risk | **Low** |
-
-## Summary
-
-Adds a cache.
 
 ## Why it's needed
 
@@ -4022,6 +4022,16 @@ Builds fetch the tool [from the store](https://x/y) every time.
 Nothing has been posted or voted.
 ''')
         self.assertEqual(list((self.tmp / 'out').iterdir()), [self.tmp / 'out' / '5.md'])
+        self.assertNotIn('Review readability', self.errors.getvalue())
+
+    def test_warns_on_long_paragraphs_and_file_refs_outside_the_comments(self):
+        review = {**self.review, 'change': 'Drop the retry in src/build/fetch.py:40.',
+                  'why': ' '.join(['The store throttles every build that fetches the tool.'] * 8)}
+        self.assertEqual(self.run_doc(review), 0)
+        warnings = [line for line in self.errors.getvalue().splitlines() if 'Review readability' in line]
+        self.assertEqual(len(warnings), 2, warnings)
+        self.assertIn('why has a 5-line paragraph', warnings[0])
+        self.assertIn('change names src/build/fetch.py:40', warnings[1])
 
     def test_no_comments_still_ends_with_the_closing_line(self):
         self.assertEqual(self.run_doc({**self.review, 'comments': []}), 0)
@@ -4031,6 +4041,7 @@ Nothing has been posted or voted.
     def test_a_missing_or_malformed_section_writes_nothing_and_reads_no_pr(self):
         cases = ({key: value for key, value in self.review.items() if key != 'why'}, {**self.review, 'extra': 1},
                  {**self.review, 'risk': 'Severe'}, {**self.review, 'summary': 'One.\nTwo.'},
+                 {**self.review, 'change': 'One.\nTwo.'},
                  {**self.review, 'risks': []}, {**self.review, 'comments': [{'label': 'Low', 'file': 'a', 'line': 0,
                                                                               'text': 'x'}]})
         for review in cases:

@@ -3884,8 +3884,8 @@ def cmd_pr_link(args):
     return status
 
 
-REVIEW_KEYS = {'reviewers': list, 'verdict': str, 'risk': str, 'summary': str, 'why': str, 'risks': list,
-               'comments': list}
+REVIEW_KEYS = {'reviewers': list, 'verdict': str, 'risk': str, 'summary': str, 'change': str, 'why': str,
+               'risks': list, 'comments': list}
 REVIEW_COMMENT_KEYS = {'label': str, 'file': str, 'line': int, 'text': str}
 REVIEW_WIDTH = 100
 
@@ -3909,8 +3909,10 @@ def _review_input(path):
             raise ValueError(f'review section {key} must list nonempty strings')
     if review['risk'] not in ('Low', 'Medium', 'High'):
         raise ValueError('review risk must be Low, Medium or High')
-    if '\n' in review['summary'].strip():
-        raise ValueError('review summary must be one line')
+    for key in ('summary', 'verdict', 'change'):
+        if '\n' in review[key].strip():
+            raise ValueError(f'review {key} must be one line: the doc opens with what the PR does, the verdict and '
+                             'why, and what must change')
     for number, comment in enumerate(review['comments'], 1):
         if not isinstance(comment, dict) or comment.keys() != REVIEW_COMMENT_KEYS.keys() or not all(
                 isinstance(comment[key], kind) and (comment[key] if kind is str else comment[key] > 0)
@@ -3937,13 +3939,14 @@ def _review_markdown(pr_id, link, pr, repo, review):
         return value.replace('|', '\\|')
 
     branches = ' → '.join(f"`{ref.removeprefix('refs/heads/')}`" for ref in (pr['sourceRefName'], pr['targetRefName']))
-    lines = [f'# Review: PR {pr_id}', '', link, '', '| | |', '| --- | --- |',
+    lines = [f'# Review: PR {pr_id}', '', link, '', f"- **What it does:** {review['summary'].strip()}",
+             f"- **Verdict:** {review['verdict'].strip()}", f"- **What must change:** {review['change'].strip()}",
+             '', '| | |', '| --- | --- |',
              f"| Author | {cell((pr.get('createdBy') or {}).get('displayName') or 'unknown')} |",
              f'| Repository | {cell(repo)}, {branches} |',
              f"| Head | `{((pr.get('lastMergeSourceCommit') or {}).get('commitId') or 'unknown')[:10]}` |",
-             f"| Reviewers | {cell(', '.join(review['reviewers']))} |",
-             f"| Verdict | **{cell(review['verdict'].strip())}** |", f"| Risk | **{review['risk']}** |",
-             '', '## Summary', '', _wrap(review['summary']), '', "## Why it's needed", '', _wrap(review['why']),
+             f"| Reviewers | {cell(', '.join(review['reviewers']))} |", f"| Risk | **{review['risk']}** |",
+             '', "## Why it's needed", '', _wrap(review['why']),
              '', '## Risk', '']
     lines += [_wrap(risk, '  ', '- ') for risk in review['risks']]
     lines += ['', '## Proposed comments', '']
@@ -3954,6 +3957,28 @@ def _review_markdown(pr_id, link, pr, repo, review):
         lines += ['None.', '']
     lines.append('Nothing has been posted or voted.')
     return '\n'.join(lines) + '\n'
+
+
+REVIEW_REF = re.compile(r'(?<![\w/])[\w./-]+\.\w{1,8}:\d+\b')
+
+
+def _review_warnings(review):
+    """Readability misses in a review: a paragraph over 3 wrapped lines, or a file:line reference outside the
+    proposed comments."""
+    found = []
+    parts = [('why', review['why']), *((f'risk {n}', risk) for n, risk in enumerate(review['risks'], 1)),
+             *((f'comment {n}', comment['text']) for n, comment in enumerate(review['comments'], 1))]
+    for name, text in parts:
+        longest = max((len(textwrap.wrap(' '.join(paragraph.split()), REVIEW_WIDTH))
+                       for paragraph in re.split(r'\n\s*\n', text.strip())), default=0)
+        if longest > 3:
+            found.append(f'{name} has a {longest}-line paragraph; keep each to about 3 lines')
+    for name in ('summary', 'verdict', 'change', 'why', *(f'risk {n}' for n in range(1, len(review['risks']) + 1))):
+        text = review[name] if name in review else review['risks'][int(name.split()[1]) - 1]
+        if REVIEW_REF.search(text):
+            found.append(f'{name} names {REVIEW_REF.search(text)[0]}; keep file:line references in the proposed '
+                         'comments')
+    return found
 
 
 def cmd_pr_review_doc(args):
@@ -3989,6 +4014,8 @@ def cmd_pr_review_doc(args):
         emit_error('Review not written: the generated Markdown fails lint (above)')
         return 1
     draft.replace(out)
+    for warning in _review_warnings(review):
+        emit_warn(f'Review readability: {warning}')
     if lint:
         emit_warn(f'Wrote {out}, but it was not linted (no offline markdownlint)')
     else:
@@ -5735,8 +5762,9 @@ def main():
         'review-doc', help="Write a formatted local review of a PR from the reviewers' JSON; posts nothing")
     review_doc_p.add_argument('--id', type=int, required=True, help='PR ID')
     review_doc_p.add_argument('--input', required=True, metavar='JSON',
-                              help='Review JSON: reviewers, verdict, risk (Low|Medium|High), summary (one line), '
-                                   'why, risks, comments [{label, file, line, text}]')
+                              help='Review JSON: reviewers, verdict (one line, with why), risk (Low|Medium|High), '
+                                   'summary (one line), change (one line: what must change), why, risks, '
+                                   'comments [{label, file, line, text}]')
     review_doc_p.add_argument('--out', metavar='FILE', help='Output file (default: pr.reviewDir/<id>.md)')
     push_review_p = pr_sub.add_parser(
         'push-review', help="Write a push's review document (link, base check, commits, inventory, diff, pin)")
