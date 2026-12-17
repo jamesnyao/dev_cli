@@ -763,9 +763,10 @@ workspace's `_wt` folder (or `--root`). Per worktree it shows the branch, its
 ADO PR found by source branch (active, else the newest, with its state), local
 changes (tracked edits, untracked files, ignored files), and a verdict:
 
-- `keep` when the work lists (above any heading naming done work), an active
-  WIP, or the team state file names its folder or branch (it says which), its
-  PR is active, or an
+- `keep` when it changed in the last 24 hours (its HEAD commit, HEAD or reflog,
+  or a changed file), when the work lists (above any heading naming done work),
+  any WIP that isn't closed (backlog included), or the team state file names its
+  folder, branch, or PR ID (it says which), when its PR is active, or when an
   app session works in it;
 - `remove` when only ignored files are left in it, its PR (if any) is completed
   or abandoned, and its HEAD is published: a cached remote branch or the PR's
@@ -775,10 +776,11 @@ changes (tracked edits, untracked files, ignored files), and a verdict:
 - `ask` for everything else, including local changes, folders that aren't
   linked worktrees, and anything a failed read left unknown.
 
-Nothing is fetched. `--remove` removes only the `remove` ones with `git worktree
-remove` (`--force` only when ignored files are all that's left), then deletes a
-branch only when its PR is completed and the branch tip is the PR's last source
-commit.
+Nothing is fetched. `--remove` removes only the `remove` ones. It reads each
+one's HEAD and status again first and leaves it, as `ask`, if anything changed
+since the survey; it uses `git worktree remove`, with `--force` only when that
+fresh read finds nothing but ignored files, then deletes a branch only when its
+PR is completed and the branch tip, read then, is the PR's last source commit.
 
 ## Publish
 

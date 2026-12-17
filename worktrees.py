@@ -1,19 +1,22 @@
 """`dev wt stale`: every Git worktree under a folder, what it holds, and whether it can go.
 
-A worktree is kept when tracked work names it (its folder or branch appears in an active WIP, an open ledger
-section, or the state file), its PR is active, or an app session works in it. It can be removed when nothing but
-ignored files is left in it, its PR (if any) is completed or abandoned, and its HEAD is published: a cached remote
-branch or the PR's last source commit contains it, every commit on it is already upstream by content (as after a
-rebased publish), or the server has its commit (as for a review checkout of a PR's commit). Everything else, and
-anything a failed read leaves unknown, is for a person to decide. Nothing is fetched.
+A worktree is kept when it changed in the last day, tracked work names it (its folder, branch, or PR appears in an
+open WIP, an open ledger or work-list section, or the state file), its PR is active, or an app session works in it.
+It can be removed when nothing but ignored files is left in it, its PR (if any) is completed or abandoned, and its
+HEAD is published: a cached remote branch or the PR's last source commit contains it, every commit on it is already
+upstream by content (as after a rebased publish), or the server has its commit (as for a review checkout of a PR's
+commit). Everything else, and anything a failed read leaves unknown, is for a person to decide. Nothing is fetched.
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 import re
 import subprocess
 
 CLOSED = ('completed', 'abandoned')
+RECENT = timedelta(hours=24)
 
 
 def _git(path, *arguments, timeout=600):
@@ -39,7 +42,27 @@ def _named(item, tracking):
         return None
     names = {item['name'], item.get('branch') or '', (item.get('branch') or '').rsplit('/', 1)[-1]} - {''}
     patterns = [re.compile(rf'(?<![\w.-]){re.escape(name)}(?![\w-])', re.I) for name in names]
+    if isinstance(item.get('pr'), dict):
+        patterns.append(re.compile(rf'(?<!\d){item["pr"]["id"]}(?!\d)'))
     return next((source for source, text in tracking if any(pattern.search(text) for pattern in patterns)), '')
+
+
+def _changed(path, lines):
+    """When the worktree last changed: its HEAD commit, its HEAD or reflog moving, or a changed file's write."""
+    times = []
+    ok, committed = _git(path, 'log', '-1', '--format=%ct')
+    if ok and committed.isdigit():
+        times.append(int(committed))
+    ok, git_dir = _git(path, 'rev-parse', '--absolute-git-dir')
+    candidates = [Path(git_dir) / 'HEAD', Path(git_dir) / 'logs' / 'HEAD'] if ok else []
+    candidates += [Path(path) / line[3:].strip().strip('"').split(' -> ')[-1] for line in lines
+                   if not line.startswith('!!')]
+    for candidate in candidates:
+        try:
+            times.append(os.stat(candidate).st_mtime)
+        except OSError:
+            continue
+    return datetime.fromtimestamp(max(times), timezone.utc) if times else None
 
 
 def _upstream(path):
@@ -65,7 +88,7 @@ def _published(item, path, url, find_commit):
         return None
 
 
-def inspect(path, find_pr, tracking, sessions, find_commit=lambda url, sha: False):  # pylint: disable=too-many-arguments
+def inspect(path, find_pr, tracking, sessions, find_commit=lambda url, sha: False, now=None):  # pylint: disable=R0913
     """What one folder under the root holds: its branch, HEAD, PR, containment, local changes, and uses.
 
     `find_pr(remote_url, branch)` returns None (no PR, or not an ADO repository) or {id, status, source}, and
@@ -94,6 +117,9 @@ def inspect(path, find_pr, tracking, sessions, find_commit=lambda url, sha: Fals
     item['tracked'] = sum(1 for line in lines if not line.startswith(('??', '!!')))
     item['untracked'] = sum(1 for line in lines if line.startswith('??'))
     item['ignored'] = any(line.startswith('!!') for line in lines)
+    changed = _changed(path, lines)
+    item['changed'] = changed.isoformat(timespec='minutes') if changed else None
+    item['recent'] = bool(changed) and (now or datetime.now(timezone.utc)) - changed < RECENT
     ok, contains = _git(path, 'for-each-ref', '--contains', 'HEAD', '--count=1', '--format=%(refname)', 'refs/remotes')
     item['on_remote'] = bool(contains) if ok and item['head'] else None
     ok, url = _git(path, 'remote', 'get-url', 'origin')
@@ -119,7 +145,8 @@ def verdict(item):
     if item.get('error'):
         return 'ask', item['error']
     pr = item['pr']
-    kept = [why for why, holds in ((f"tracked work names it ({item['named']})", item['named']),
+    kept = [why for why, holds in (('it changed in the last 24 hours', item['recent']),
+                                   (f"tracked work names it ({item['named']})", item['named']),
                                    ('its PR is active', isinstance(pr, dict) and pr['status'] == 'active'),
                                    ('an app session uses it', item['session'])) if holds]
     if kept:
@@ -166,11 +193,11 @@ def remove(item):
     return 'removed'
 
 
-def survey(root, find_pr, tracking, sessions, find_commit=lambda url, sha: False):
+def survey(root, find_pr, tracking, sessions, find_commit=lambda url, sha: False, now=None):  # pylint: disable=R0913
     """Every folder under `root`, inspected in parallel and judged, sorted by verdict then name."""
     folders = sorted(path for path in Path(root).iterdir() if path.is_dir())
     with ThreadPoolExecutor(max_workers=8) as pool:
-        items = list(pool.map(lambda path: inspect(path, find_pr, tracking, sessions, find_commit), folders))
+        items = list(pool.map(lambda path: inspect(path, find_pr, tracking, sessions, find_commit, now), folders))
     for item in items:
         item['verdict'], item['why'] = verdict(item)
     order = {'remove': 0, 'ask': 1, 'keep': 2}

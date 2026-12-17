@@ -1,11 +1,15 @@
 """dev wt stale: each worktree is kept, removed, or left for a person under the cleanup rules."""
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
+import dev
 import worktrees
+
+LATER = datetime.now(timezone.utc) + timedelta(days=2)
 
 
 class TestStaleWorktrees(unittest.TestCase):
@@ -50,9 +54,9 @@ class TestStaleWorktrees(unittest.TestCase):
             raise found
         return found
 
-    def survey(self, tracking=(), sessions=()):
+    def survey(self, tracking=(), sessions=(), now=LATER):
         items = worktrees.survey(self.wt, self.find_pr, list(tracking) if tracking is not None else None,
-                                 list(sessions) if sessions is not None else None, self.find_commit)
+                                 list(sessions) if sessions is not None else None, self.find_commit, now)
         return {item['name']: (item['verdict'], item['why']) for item in items}, items
 
     def test_each_rule_gives_its_verdict(self):
@@ -78,6 +82,23 @@ class TestStaleWorktrees(unittest.TestCase):
         self.assertEqual(self.survey()[0]['local'], ('ask', "couldn't read whether HEAD is published"))
         self.assertEqual(self.survey(tracking=None)[0]['pushed'], ('ask', "couldn't read tracked work"))
         self.assertEqual(self.survey(sessions=None)[0]['pushed'], ('ask', "couldn't read app sessions"))
+
+    def test_a_worktree_changed_today_or_whose_pr_tracked_work_names_is_kept(self):
+        self.add('fresh')
+        self.assertEqual(self.survey(now=None)[0]['fresh'], ('keep', 'it changed in the last 24 hours'))
+        done = self.add('companion')
+        self.prs['companion'] = {'id': 17082598, 'status': 'completed', 'source': self.git(done, 'rev-parse', 'HEAD')}
+        verdicts, _ = self.survey(tracking=[('wip-android-candidate-channels', 'Its companion !17082598 shipped.')])
+        self.assertEqual(verdicts['companion'], ('keep', 'tracked work names it (wip-android-candidate-channels)'))
+
+    def test_open_wips_include_backlog_and_leave_out_closed_ones_and_review_records(self):
+        work = self.root / 'docs' / 'work.txt'
+        (work.parent / 'wip').mkdir(parents=True)
+        header = '# T\n\n## Work tracking\n\n- Priority: P2\n- Owner: Zeta\n- State: {}\n- Impact: unproven\n'
+        for name, state in (('later', 'backlog'), ('done', 'closed'), ('live', 'active')):
+            (work.parent / 'wip' / f'wip-{name}.md').write_text(header.format(state), encoding='utf-8')
+        (work.parent / 'wip' / 'wip-live-review-1.md').write_text('# Review\n', encoding='utf-8')
+        self.assertEqual([source for source, _ in dev._open_wips(work)], ['wip-later', 'wip-live'])
 
     def test_a_rebased_publish_counts_as_published_by_content(self):
         path = self.add('rebased', push=False)
