@@ -74,6 +74,18 @@ class TestTick(unittest.TestCase):
         self.assertIn('stalled: gamma idle 75m with y, z', lines)
         self.assertFalse([line for line in lines if line.startswith('stalled: delta')])
 
+    def test_only_a_live_idle_session_with_a_stale_turn_has_stalled_and_an_unreadable_history_is_unknown(self):
+        self.owners.return_value = ({'gamma': ['y']}, [])
+        self.write('6dbd86b4', [_event('assistant.turn_end', NOW - timedelta(minutes=64))])
+        busy = {**SURVEY, 'members': {**SURVEY['members'], 'gamma': {
+            'row': {'id': '6dbd86b4'}, 'activity': 'busy', 'drift': []}}}
+        self.survey.return_value = busy
+        self.assertFalse([line for line in self.tick() if line.startswith('stalled: gamma')])
+        self.survey.return_value = SURVEY
+        self.assertIn('stalled: gamma idle 64m with y', self.tick())
+        (self.root / '6dbd86b4' / 'events.jsonl').unlink()
+        self.assertTrue([line for line in self.tick() if line.startswith('stalled: gamma unknown: could not read')])
+
     def test_a_member_without_a_session_and_a_settings_note_are_lines(self):
         self.survey.return_value = {**SURVEY, 'note': 'app settings unavailable',
                                     'members': {**SURVEY['members'], 'gamma': {'row': None, 'activity': None,
