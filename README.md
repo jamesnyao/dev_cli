@@ -282,6 +282,7 @@ ai team specs [--json]             # each member's spec; JSON adds her "id", "ti
 ai team check [--archive-stale]    # app sessions versus the roster
 ai team stats [--since 2h|<time>]  # busy and idle time per member, then the improvement metrics
 ai team report [--since <date>]    # an EOD report draft from the dated team logs
+ai team order [list|add|done|check] # the state file's Review order for James
 ai team ack <member>               # record that she read and confirmed her current agent file
 ai team kickoff <member> [--send <chat>]  # a cloud member's first message: print and copy, or send it
 ai team set-session <member> <id> --config <worktree dev_config.json> [--probe <session>]  # pin her chat by ID
@@ -480,6 +481,14 @@ teammate's, not his. The header's
 `external`. Rows run worst first, then the tasks it couldn't measure (`?`: an
 unreadable WIP or PR, or no PR section), then the idle time summed by what it
 waits on; it exits 1 when any task is `?`.
+
+`ai team order` keeps the `## Review order` section of the `ai.teamTick` state
+file: `list` prints its numbered items; `add "<text>" [--at N]` inserts one;
+`done N` moves one to the `Done by James:` line with the time; both renumber from
+the first item's number and leave every other line as written. `check` flags
+each active WIP waiting on James that the section never names (by WIP ID or a
+listed PR) and each item naming a PR that is completed, abandoned, or unreadable;
+the scheduled tick adds these `order:` lines on its hourly pass.
 
 `ai team report [--since YYYY-MM-DD] [--out FILE]` writes an EOD report draft
 for the lead to edit, from `ai.teamReport`: `{"logs": "<folder>", "state":
