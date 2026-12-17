@@ -4111,6 +4111,99 @@ def cmd_wt_stale(args):
     return 1 if failed else 0
 
 
+def _pr_roll(org, repo, pr):
+    """([(PR ID, title)], [(sha, subject)]) a roll PR brings in (`pr_rolls`), or None when `pr` moves no pinned ref
+    that `pr.rolls` configures for `repo`. Raises ValueError or OSError when it can't tell."""
+    import pr_rolls  # pylint: disable=import-outside-toplevel
+    entries = pr_rolls.configured((load_config().get('pr') or {}).get('rolls'), repo)
+    if not entries:
+        return None
+    project = ((pr.get('repository') or {}).get('project') or {}).get('name')
+    sides = {'target': (pr.get('lastMergeTargetCommit') or {}).get('commitId'),
+             'source': (pr.get('lastMergeSourceCommit') or {}).get('commitId')}
+    if not project or not all(sides.values()):
+        raise ValueError('the PR has no merge commits to compare yet')
+    base = (f'https://dev.azure.com/{org}/{urllib.parse.quote(project)}/_apis/git/repositories/'
+            f'{urllib.parse.quote(repo, safe="")}')
+
+    def read_file(path, side):
+        query = urllib.parse.urlencode({'path': '/' + path.lstrip('/'), 'versionDescriptor.version': sides[side],
+                                        'versionDescriptor.versionType': 'commit', 'includeContent': 'true',
+                                        '$format': 'json', 'api-version': ADO_API_VERSION})
+        try:
+            item = _ado_request('GET', f'{base}/items?{query}')
+        except AdoError as error:
+            if error.code == 404:
+                return None
+            raise
+        return item.get('content') if isinstance(item, dict) else None
+
+    found = pr_rolls.detect(entries, read_file)
+    if not found:
+        return None
+    entry, old, new = found
+    pin_project, pin_repo = (urllib.parse.quote(part, safe='') for part in entry['pins'].split('/', 1))
+    pinned = f'https://dev.azure.com/{org}/{pin_project}/_apis/git'
+    query = urllib.parse.urlencode({'searchCriteria.itemVersion.version': old, 'searchCriteria.itemVersion.versionType':
+                                    'commit', 'searchCriteria.compareVersion.version': new,
+                                    'searchCriteria.compareVersion.versionType': 'commit', '$top': 2000,
+                                    'api-version': ADO_API_VERSION})
+    data = _ado_request('GET', f'{pinned}/repositories/{pin_repo}/commits?{query}')
+    if not isinstance(data, dict) or not isinstance(data.get('value'), list):
+        raise ValueError('unexpected commits response')
+
+    def title_of(pr_id):
+        found = _ado_request('GET', f'{pinned}/pullrequests/{pr_id}?api-version={ADO_API_VERSION}')
+        return found.get('title', '?') if isinstance(found, dict) else '?'
+
+    return pr_rolls.brought_in([(commit['commitId'], commit.get('comment', '')) for commit in reversed(data['value'])],
+                               title_of)
+
+
+def _roll_warned(target, description, pr=None):
+    """Warn when a roll PR's description doesn't list every PR it brings in, or when it can't tell. `target` is
+    (org, project, repo, PR ID); the PR is read only when `pr.rolls` configures its repository."""
+    import pr_rolls  # pylint: disable=import-outside-toplevel
+    org, project, repo, pr_id = target
+    try:
+        if not pr_rolls.configured((load_config().get('pr') or {}).get('rolls'), repo):
+            return
+        pr = pr or _fetch_pr(org, project, urllib.parse.quote(repo, safe=''), pr_id)
+        if not isinstance(pr, dict):
+            raise ValueError(f'cannot read PR {pr_id}')
+        roll = _pr_roll(org, repo, pr)
+    except (OSError, ValueError) as error:
+        print(f"{Colors.YELLOW}[!]{Colors.NC} Description: could not tell whether this PR is a roll: {error}")
+        return
+    if roll and (absent := pr_rolls.missing(description, roll[0])):
+        print(f"{Colors.YELLOW}[!]{Colors.NC} Description: this roll brings in {len(roll[0])} PRs, and "
+              f"{len(absent)} aren't listed in a fenced block (first: {absent[0]}); `dev pr roll --id "
+              f"{pr.get('pullRequestId')}` prints the block")
+
+
+def cmd_pr_roll(args):
+    """Print the fenced list of PRs a roll PR brings in, for its description."""
+    import pr_rolls  # pylint: disable=import-outside-toplevel
+    target = _require_pr(args)
+    if not target:
+        return 1
+    org, project, repo, pr_id = target
+    pr = _fetch_pr(org, project, urllib.parse.quote(repo, safe=''), pr_id)
+    if not isinstance(pr, dict):
+        emit_error(f"Failed to fetch PR !{pr_id}")
+        return 1
+    try:
+        roll = _pr_roll(org, repo, pr)
+    except (OSError, ValueError) as error:
+        emit_error(f"Cannot read PR !{pr_id}'s roll: {error}")
+        return 1
+    if roll is None:
+        print(f"PR !{pr_id} moves no pinned ref that pr.rolls configures; it is not a roll")
+        return 0
+    print(pr_rolls.block(*roll))
+    return 0
+
+
 def cmd_pr_show(args):
     """Print one PR's live state: status, draft, refs and revisions, merge, reviewers, labels, work items, and the
     history of who published it, set auto-complete, changed its status, or changed its reviewers."""
@@ -4861,6 +4954,7 @@ def cmd_pr_desc(args):
             return 1
         text = _ado_pr_mentions(description, org, project)[0] if description else pr.get('description') or ''
         _title_warned(getattr(args, 'title', None) or pr.get('title') or '')
+        _roll_warned(target, text, pr)
         if _description_refused(text, _own_policy_run(org, project, repo, pr_id, pr), names=True):
             return 1
         print(f"{Colors.GREEN}[OK]{Colors.NC} Description of !{pr_id} follows the checked rules")
@@ -4878,6 +4972,8 @@ def cmd_pr_desc(args):
         return 1
     if title:
         _title_warned(title)
+    if description:
+        _roll_warned(target, description)
     current = description or (_fetch_pr(org, project, repo, pr_id) or {}).get('description') or ''
     _remember_pending(org, pr_id, current, title)
     az_cmd = shutil.which('az') or 'az'
@@ -5667,7 +5763,8 @@ def main():
     pr_policy_p.add_argument('--timeout', type=float, metavar='MINUTES',
                              help='With --wait, stop waiting after this many minutes (default: 120)')
     pr_tag_p = pr_sub.add_parser('tag', help='List, add, or remove PR tags')
-    for command_parser in (pr_show_p, pr_stack_p, pr_policy_p, pr_tag_p):
+    pr_roll_p = pr_sub.add_parser('roll', help='Print the fenced list of PRs a roll PR brings in (pr.rolls)')
+    for command_parser in (pr_show_p, pr_stack_p, pr_policy_p, pr_tag_p, pr_roll_p):
         command_parser.add_argument('--repo', '-r', help='Path to git repository (default: current directory)')
         command_parser.add_argument('--branch', '-b', help='Source branch (default: current branch)')
         command_parser.add_argument('--id', type=int, help='PR ID (alternative to --repo/--branch)')
@@ -5867,6 +5964,7 @@ def main():
             'comments': cmd_pr_comments,
             'policy': cmd_pr_policy,
             'show': cmd_pr_show,
+            'roll': cmd_pr_roll,
             'link': cmd_pr_link,
             'review-doc': cmd_pr_review_doc,
             'push-review': cmd_pr_push_review,

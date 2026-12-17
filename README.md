@@ -294,7 +294,13 @@ the same for the live description, or the given text, without writing, and also
 applies the names rule. They and `dev pr create` also warn, never refuse, on a
 title that joins changes after its `[Area]` tag (a comma or " and ") or runs past
 72 characters. `dev pr desc --title "<title>"` sets the title, alone or with a
-new description. Each description the tooling writes is recorded as a
+new description. A roll, a PR that moves a pinned repository's `ref:` in
+pipeline YAML files that `pr.rolls` configures, lists every PR between the old
+and new ref in one fenced block; `dev pr roll --id <PR_ID>` prints that block
+(one `<id> - <title>` line per PR, in merge order, reading the title of a true
+merge from ADO), and `dev pr desc` warns when a roll's description misses one.
+Each `pr.rolls` entry is `{"repository": "<repo>", "files": ["<path>", ...],
+"pins": "<project>/<repo>"}`. Each description the tooling writes is recorded as a
 fingerprint of what ADO stored, with the PR's title beside it, in
 `~/.dev_temp/dev_cli/pr-descriptions.json`.
 
