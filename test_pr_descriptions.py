@@ -52,6 +52,10 @@ class TestProblems(unittest.TestCase):
         self.assertEqual(pr_descriptions.problems('It merges after !17929220 and !17930125.\n\nParent: !17934524'),
                          ([], ['the prose names 2 PRs (!17929220, !17930125); keep stack order and other PRs out of it']))
         self.assertEqual(pr_descriptions.problems('It needs !17929220 first.\n\nParent: !17934524'), ([], []))
+        self.assertEqual(pr_descriptions.problems("Fix it.\n\nI'll enable it once the pin moves."),
+                         ([], ['a plan in the prose ("I\'ll enable it once the pin moves."); plans and enablement steps '
+                               'live in the WIP']))
+        self.assertEqual(pr_descriptions.problems("Fix it.\n\n```text\nI will not trip in code\n```"), ([], []))
 
     def test_a_title_listing_changes_or_running_long_only_warns(self):
         self.assertEqual(pr_descriptions.title_warnings('[BicepShared] Support private access in Edge ES Linux Functions'),
