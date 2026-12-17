@@ -205,6 +205,21 @@ class TestWorkJoin(unittest.TestCase):
                 self.assertFalse([line for line in lines if 'live-effort' in line and 'Bug 200' in line], lines)
                 self.assertFalse([line for line in lines if 'live-effort item 200' in line], lines)
 
+    def test_an_open_item_linked_by_two_active_prs_is_shared(self):
+        self.write('live-effort', wip(200, prs=[('repo', 11), ('repo', 12), ('repo', 13), ('repo', 14)]))
+        prs = [pr(11, 302), pr(12, 302, 200), pr(13, 401), pr(14, 301, 200)]
+        lines = self.rules(self.run_join(Reads(self.items, prs)), 'SHARED')
+        self.assertEqual(lines, [
+            'SHARED Deliverable 200 is linked by active PRs 12, 14; completing one completes it for all, so give each '
+            'PR its own Task or Bug',
+            'SHARED Task 302 is linked by active PRs 11, 12; completing one completes it for all, so give each PR its '
+            'own Task or Bug'])
+        self.assertFalse([line for line in lines if '401' in line or '301' in line])
+        lines = self.rules(self.run_join(Reads(self.items, [*prs, pr(15, 401, 301)])), 'SHARED')
+        self.assertIn('SHARED Bug 401 is linked by active PRs 13, 15; completing one completes it for all, so give each '
+                      'PR its own Task or Bug', lines)
+        self.assertFalse([line for line in lines if '301' in line])
+
     def test_excluded_prs_are_skipped_by_their_canonical_identity_only(self):
         excluded = work_join.excluded_prs(['https://dev.azure.com/contoso/Platform/_git/Repo/pullrequest/51'])
         lines = self.run_join(Reads(self.items, [pr(51, draft=True), pr(51, repo='other-repo')]), excluded)

@@ -191,6 +191,7 @@ def check(report, work_path, org, project, reads, today=None, excluded=frozenset
     _check_prs(report, work_path, efforts, owners, authored, items, org, project)
     _check_fix_squad(report, work_path, efforts, owners, authored, org, project)
     _check_stacks(report, work_path, efforts, owners, authored, org, project)
+    _check_shared_items(report, work_path, authored, items)
     linked = {effort.primary for effort in efforts.values()} | set(cohort) | {
         item for pr in authored for item in pr['workItems']}
     linked |= {items[item].get('parent') for item in linked if item in items and _kind(items[item])[0] == 'task'}
@@ -388,3 +389,18 @@ def _check_stacks(report, work_path, efforts, owners, authored, org, project):
                               for entry_id, ids in sorted(listed.items()))
             report.add(work_path, 0, 'STACK', f'one native stack is listed by {parts}; one effort owns a stack, or '
                                               'the upper effort records "Stacked on <id>"')
+
+
+def _check_shared_items(report, work_path, authored, items):
+    """An open work item that more than one active PR links: completing either PR completes the item for all of them
+    (ADO's "complete associated work items"), so each PR links its own Task or Bug."""
+    linked = {}
+    for pr in authored:
+        for ref in pr['workItems']:
+            linked.setdefault(ref, set()).add(pr['id'])
+    for item, prs in sorted(linked.items()):
+        if len(prs) < 2 or (item in items and _kind(items[item])[1] in TERMINAL_STATES):
+            continue
+        label = f"{items[item]['type']} {item}" if item in items else f'work item {item} (unread)'
+        report.add(work_path, 0, 'SHARED', f"{label} is linked by active PRs {', '.join(map(str, sorted(prs)))}; "
+                                           'completing one completes it for all, so give each PR its own Task or Bug')
