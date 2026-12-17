@@ -3,8 +3,8 @@
 `problems` returns (refusals, warnings) for a description: refusals break a rule outright (an em or en dash, bold, an
 emoji, a work-item link or ID, local validation, a `Test run:` that is the PR's own policy run, or more than one
 `Test run:` or `Motivating build:` line); warnings are judgment calls (length, a PR URL where `!id` belongs).
-`remember` and `last_written` keep a fingerprint of each description the tooling wrote, so a later change made
-outside the tooling shows as a mismatch.
+`remember` and `written` keep a fingerprint of each description the tooling wrote, and of one it is about to write,
+so a later change made outside the tooling shows as a mismatch while its own write in flight doesn't.
 """
 
 from collections import Counter
@@ -86,19 +86,28 @@ def _read(path):
     return data
 
 
-def remember(org, pr_id, text, path=None, now=None):
-    """Record the fingerprint of the description the tooling just wrote to PR `pr_id`."""
+def remember(org, pr_id, text, path=None, now=None, pending=False):
+    """Record the fingerprint of the description the tooling just wrote to PR `pr_id`; with `pending`, of one it is
+    about to write, which counts as its own alongside the last write until that write is recorded."""
     path = Path(path or RECORD)
     data = _read(path)
-    data[_key(org, pr_id)] = {'sha256': fingerprint(text),
-                              'at': (now or datetime.now(timezone.utc)).isoformat(timespec='seconds')}
+    key = _key(org, pr_id)
+    if pending:
+        entry = data.get(key) if isinstance(data.get(key), dict) else {}
+        data[key] = {**entry, 'pending': fingerprint(text)}
+    else:
+        data[key] = {'sha256': fingerprint(text),
+                     'at': (now or datetime.now(timezone.utc)).isoformat(timespec='seconds')}
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=Path(path).parent, delete=False) as stream:
         json.dump(data, stream, indent=1, sort_keys=True)
     os.replace(stream.name, path)
 
 
-def last_written(org, pr_id, path=None):
-    """The fingerprint of the tooling's last write to PR `pr_id`, or None when it has written none."""
+def written(org, pr_id, path=None):
+    """The fingerprints the tooling counts as its own for PR `pr_id`: its last recorded write and any write it is
+    about to make; empty until one write has been recorded."""
     entry = _read(path or RECORD).get(_key(org, pr_id))
-    return entry.get('sha256') if isinstance(entry, dict) else None
+    if not isinstance(entry, dict) or not entry.get('sha256'):
+        return set()
+    return {entry['sha256'], *([entry['pending']] if entry.get('pending') else [])}

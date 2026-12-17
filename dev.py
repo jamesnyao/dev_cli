@@ -4605,6 +4605,16 @@ def _description_refused(description, own_run=None, names=False):
     return bool(refusals)
 
 
+def _remember_pending(org, pr_id, description):
+    """Record the description about to be written, so the team's check counts it as the tooling's own while the
+    write is in flight."""
+    import pr_descriptions  # pylint: disable=import-outside-toplevel
+    try:
+        pr_descriptions.remember(org, pr_id, description, pending=True)
+    except (OSError, ValueError) as error:
+        print(f"{Colors.YELLOW}[!]{Colors.NC} Could not record the description about to be written: {error}")
+
+
 def _remember_description(org, project, repo, pr_id, written):
     """Record what the tooling wrote to the PR's description, as ADO stored it when it can be read back, so the
     team's check can tell a later edit made outside the tooling. Returns the PR read back, or None."""
@@ -4644,6 +4654,7 @@ def cmd_pr_desc(args):
         return 1
     if _description_refused(description, _own_policy_run(org, project, repo, pr_id)):
         return 1
+    _remember_pending(org, pr_id, description)
     az_cmd = shutil.which('az') or 'az'
     with _description_as_file_arg(description) as desc_arg:
         result = subprocess.run([
