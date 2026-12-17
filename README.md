@@ -1263,9 +1263,9 @@ Windows Terminal integration, and checks dev_cli's public text for roster names
 final summary counts passed, failed, and skipped cases. Use `dev test --serial`
 for single-process unittest discovery when debugging. On Windows, `dev test --wsl`
 also runs the unit suite in WSL on a temporary copy of the working tree (tracked
-files with their Git modes plus untracked, unignored files); pylint runs only on
-Windows. The tests cover onboarding, launchers, and sync using local Git
-repositories. Run them natively on Windows and Unix after changing shell
+files with their Git modes plus untracked, unignored files); pylint checks every
+top-level module except `test_*.py`, and runs only on Windows. The tests cover
+onboarding, launchers, and sync using local Git repositories. Run them natively on Windows and Unix after changing shell
 behavior.
 
 Tests that need repository-local temporary files use ignored `.dev_temp/`

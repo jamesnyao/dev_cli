@@ -1,10 +1,11 @@
 """`ai team order`: the lead's ranked queue for User, the `## Review order` section of the team state file.
 
 Only the section's numbered `N. ` item lines and its `Done by User:` line are read and written; every other line
-stays as written. Items are numbered from 0 (FIRST) after each change, whichever item left; `move` reorders item texts across
-the item lines, so the lines between them stay put. An item may start with the tag of where User acts on it, `[PC]`,
-`[browser]` or `[decide]`, which `todo` groups by. `check` reports every untagged item, every active WIP waiting on
-User that the section never mentions (by PR ID or WIP ID), and every item naming a PR that is no longer active.
+stays as written. Items are numbered from 0 (FIRST) after each change, whichever item left; `move` reorders item
+texts across the item lines, so the lines between them stay put. An item may start with the tag of where User acts
+on it, `[PC]`, `[browser]` or `[decide]`, which `todo` groups by. `check` reports every untagged item, every active
+WIP waiting on User that the section never mentions (by PR ID or WIP ID), and every item naming a PR that is no
+longer active.
 """
 
 import argparse
@@ -142,7 +143,7 @@ def todo(section, link, top=3, read_pr=None):
                     lines.append(f'   - {links[pr_id]}')
                 if read_pr and (problem := _merge_problem(read_pr(int(pr_id)))):
                     problems.append(f'item {number}: PR {pr_id} {problem}')
-            why = PR_ID.sub(lambda match: f'[{match[0]}]({URL.search(links[match[0]])[1]})'
+            why = PR_ID.sub(lambda match, links=links: f'[{match[0]}]({URL.search(links[match[0]])[1]})'
                             if links.get(match[0]) else match[0], text)
             lines.append(f'   - Item {number}: {why}')
     rest = len(found) - len(shown)

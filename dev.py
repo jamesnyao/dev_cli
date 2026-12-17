@@ -2602,12 +2602,8 @@ def cmd_test(args):
 
     print(f"\n{Colors.BLUE}Running pylint...{Colors.NC}", flush=True)
     lint = subprocess.run(
-        [sys.executable, '-u', '-m', 'pylint', 'dev.py', 'checkouts.py', 'configuration.py',
-         'environments.py', 'runtime.py', 'ai.py', 'terminal.py', 'diff_view.py',
-         'parallel_tests.py', 'app_bridge.py', 'team.py', 'team_dispatch.py', 'team_downtime.py', 'team_tick.py',
-         'team_watchdog.py', 'vscode_host.py',
-         'work_check.py', 'work_board.py', 'work_join.py',
-         'pipelines.py', 'builds.py', 'pr_policies.py', 'pr_descriptions.py'],
+        [sys.executable, '-u', '-m', 'pylint',
+         *sorted(path.name for path in SCRIPT_DIR.glob('*.py') if not path.name.startswith('test_'))],
         cwd=str(SCRIPT_DIR))
     names_status = _check_public_names(SCRIPT_DIR)
     return test_status or lint.returncode or names_status
