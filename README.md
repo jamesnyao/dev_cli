@@ -979,7 +979,7 @@ parent's. The join reports:
 | `ITERATION` | An active row's item outside the one dated iteration containing today |
 | `COHORT` | A Proposed Deliverable assigned to you under `workBoardArea` with no Backlog row, a Started one with no active row, or a Committed one with no row |
 | `UNLISTED` | An active PR you authored (drafts included) that no WIP lists |
-| `LINK` | An active PR with no work item, only closed or cut ones, or no open Task under its effort's open primary Deliverable (or that effort's Bug); an unlisted PR needs some open Task under an open Deliverable, or an open Bug |
+| `LINK` | An active PR with no work item, only closed or cut ones, or no open Task under its effort's open primary Deliverable or Bug (nor that Bug itself); an unlisted PR needs some open Task under an open Deliverable or Bug, or an open Bug |
 | `DUPLICATE` | A PR listed by more than one effort; one owns it, others cite it elsewhere |
 | `STACK` | A native stack (PRs joined by their base PR) whose different PRs more than one effort lists, unless each effort but one has a `Stacked on <effort-id>` line naming another |
 | `OWNER` | A draft PR whose owning WIP names no owner |

@@ -124,7 +124,7 @@ class TestWorkJoin(unittest.TestCase):
         self.items[303] = item('Task', 'Started', parent=100)
         self.items[100] = item('Deliverable', 'Started')
         lines = self.run_join(Reads(self.items, [pr(11, 303)]))
-        self.assertIn("LINK active PR 11 links no Task under live-effort's open Deliverable 200 (or its Bug); "
+        self.assertIn("LINK active PR 11 links no Task under live-effort's open Deliverable 200; "
                       'it links Task 303 (Started)', lines)
 
     def test_nested_wips_join_their_parent_and_bad_nesting_or_duplicates_are_reported(self):
@@ -204,6 +204,16 @@ class TestWorkJoin(unittest.TestCase):
                 lines = self.run_join(Reads(self.items))
                 self.assertFalse([line for line in lines if 'live-effort' in line and 'Bug 200' in line], lines)
                 self.assertFalse([line for line in lines if 'live-effort item 200' in line], lines)
+
+    def test_an_effort_whose_primary_is_a_bug_accepts_a_task_per_pr_under_it(self):
+        self.write('old-sprint', wip(210, prs=[('repo', 61), ('repo', 62), ('repo', 63)]))
+        self.items.update({601: item('Task', 'Started', parent=210), 602: item('Task', 'Started', parent=210),
+                           603: item('Task', 'Started', parent=200)})
+        lines = self.run_join(Reads(self.items, [pr(61, 601), pr(62, 602), pr(63, 603)]))
+        self.assertFalse([line for line in lines if 'PR 61 ' in line or 'PR 62 ' in line], lines)
+        self.assertFalse(self.rules(lines, 'SHARED'))
+        self.assertIn("LINK active PR 63 links neither old-sprint's open Bug 210 nor a Task under it; "
+                      'it links Task 603 (Started)', lines)
 
     def test_an_open_item_linked_by_two_active_prs_is_shared(self):
         self.write('live-effort', wip(200, prs=[('repo', 11), ('repo', 12), ('repo', 13), ('repo', 14)]))
@@ -286,7 +296,7 @@ class TestWorkJoin(unittest.TestCase):
     def test_a_task_under_a_closed_deliverable_is_not_a_valid_link(self):
         self.items[304] = item('Task', 'Started', parent=100)
         lines = self.run_join(Reads(self.items, [pr(41, 304)]))
-        self.assertIn('LINK active PR 41 links no Task under an open Deliverable and no Bug; '
+        self.assertIn('LINK active PR 41 links no Task under an open Deliverable or Bug, and no open Bug; '
                       'it links Task 304 (Started)', lines)
 
     def test_an_effort_whose_primary_is_a_task_accepts_prs_linking_that_task(self):
