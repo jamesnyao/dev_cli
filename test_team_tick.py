@@ -132,6 +132,23 @@ class TestTick(unittest.TestCase):
         self.assertEqual(found, {f'17936938:{edited}': "desc edited by User: !17936938 (trusted, Ada), no longer "
                                                        "the tooling's last write"})
 
+    def test_a_title_that_no_longer_matches_the_recorded_one_is_user_edit_and_an_untitled_record_never_is(self):
+        record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'record.json'
+        team_tick.pr_descriptions.remember('o', 17886617, 'Body.', record, title='[Area] Fix a, add b and c')
+        team_tick.pr_descriptions.remember('o', 17935552, 'Body.', record)
+        wips = [('functions', {'Owner': 'Ada', 'State': 'review'}, 'a')]
+        links = {'a': [('o', 'p', 'r', 17886617), ('o', 'p', 'r', 17935552)]}
+        title = '[Area] Support private access'
+        with patch.object(team_tick.pr_descriptions, 'RECORD', record), \
+                patch.object(team_tick, '_work_wips', return_value=wips), \
+                patch.object(team_tick.work_check, '_linked_prs', side_effect=lambda text: links[text]), \
+                patch.object(team_tick.team_downtime, 'read_threads',
+                             side_effect=lambda dev, *link: ({'description': 'Body.', 'title': title}, [])):
+            found = team_tick.desc_lines({}, None)
+        key = f"17886617:title:{team_tick.pr_descriptions.fingerprint(title)[:12]}"
+        self.assertEqual(found, {key: "title edited by User: !17886617 (functions, Ada), no longer the tooling's "
+                                      'last write'})
+
     def test_an_unreadable_pr_names_its_failure_class_after_one_retry(self):
         class Rejected(ValueError):
             code = 401

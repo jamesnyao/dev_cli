@@ -314,7 +314,7 @@ def desc_lines(lists, dev):
                 continue
             seen.add(link[3])
             try:
-                ours = pr_descriptions.written(link[0], link[3])
+                ours, titled = pr_descriptions.written(link[0], link[3]), pr_descriptions.titles(link[0], link[3])
                 read = team_downtime.read_threads(dev, *link) if ours else None
             except (OSError, ValueError, KeyError, TypeError):
                 continue
@@ -322,6 +322,10 @@ def desc_lines(lists, dev):
             if live and live not in ours:
                 found[f'{link[3]}:{live[:12]}'] = (f"desc edited by User: !{link[3]} ({entry}, {header['Owner']}), "
                                                    'no longer the tooling\'s last write')
+            title = pr_descriptions.fingerprint(read[0].get('title')) if read and titled else None
+            if title and title not in titled:
+                found[f'{link[3]}:title:{title[:12]}'] = (f"title edited by User: !{link[3]} ({entry}, "
+                                                          f"{header['Owner']}), no longer the tooling's last write")
     return found
 
 

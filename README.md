@@ -291,8 +291,12 @@ the PR's own policy runs (a policy evaluation's build, or a build triggered by t
 PR's merge ref). They warn above 250 words, not counting link lines, on a PR
 URL where `!<id>` belongs, and when the prose names more than one PR. `dev pr desc --check [--id <PR_ID>] ["<text>"]` reports
 the same for the live description, or the given text, without writing, and also
-applies the names rule. Each description the tooling writes is recorded as a
-fingerprint of what ADO stored, in `~/.dev_temp/dev_cli/pr-descriptions.json`.
+applies the names rule. They and `dev pr create` also warn, never refuse, on a
+title that joins changes after its `[Area]` tag (a comma or " and ") or runs past
+72 characters. `dev pr desc --title "<title>"` sets the title, alone or with a
+new description. Each description the tooling writes is recorded as a
+fingerprint of what ADO stored, with the PR's title beside it, in
+`~/.dev_temp/dev_cli/pr-descriptions.json`.
 
 ```shell
 ai team specs [--json]             # each member's spec; JSON adds her "id", "title", and "sessionName"
@@ -459,7 +463,8 @@ in review that passed with no handoff or `Ready for User:` line for its head,
 which `--new` prints once per head), and `desc edited by User:` (an open PR an
 active WIP lists whose live description no longer matches the tooling's last
 write to it; the team writes under his account, so that edit is his; printed
-once per edit). With `--new`,
+once per edit), and `title edited by User:` the same for a title recorded with
+a write. With `--new`,
 each User thread and each stalled handoff prints once while it stays open, and
 again if it is resolved and reopened or handed off anew, and it also prints one `hourly:` line on its first run in each clock hour,
 even when nothing changed, so its caller wakes at least hourly: the three tasks
