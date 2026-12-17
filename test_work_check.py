@@ -421,6 +421,11 @@ Shipped the old thing. Impact: unproven - id: old-thing
         log = (self.root / 'work' / 'dropped.txt').read_text(encoding='utf-8')
         self.assertRegex(log, r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2} Untracked idea with no id: superseded by an alert\n$')
 
+    def test_check_validates_a_headerless_wips_own_waiting_on_line(self):
+        self.write('wip/wip-nested.md', '# Nested\n\nNested under ship-thing.\n\n- Waiting on: User\n')
+        self.assertTrue(any('wip-nested.md: HEADER Waiting on must be' in line
+                            for line in work_check.check({self.root / 'work.txt': 'work'})))
+
     def test_user_waits_names_prs_and_a_time_on_an_active_or_review_wip_only(self):
         header = '# T\n\n## Work tracking\n\n- Priority: P1\n- Owner: Zeta\n- State: {}\n- Impact: unproven\n{}'
         valid = work_check._tracking_header(header.format('active', '- User waits: 17809434, 17809435 since '

@@ -287,7 +287,8 @@ def active_wips(work_path):
     """(entry, header, text) per WIP beside `work_path` in State active, waiting, or review; for a WIP it cannot read
     or whose tracking header is invalid, header is None and text says why. A WIP without a header but with a
     `Nested under <id>` line takes its nearest headed ancestor's Owner and State, so its waits come from its own PRs
-    rather than the ancestor's Waiting on; a missing or cyclic parent chain is a header-None row."""
+    rather than the ancestor's Waiting on, unless it has its own `- Waiting on:` line, which makes it waiting on that;
+    a missing or cyclic parent chain, or a malformed own wait, is a header-None row."""
     wips, nested = {}, {}
     for path in sorted((Path(work_path).parent / 'wip').glob('wip-*.md')):
         if '-review-' in path.name:
@@ -319,6 +320,13 @@ def active_wips(work_path):
             if error or not inherited:
                 continue
             header = {key: inherited[key] for key in ('Owner', 'State')}
+            try:
+                waiting = work_check.nested_waiting(text)
+            except ValueError as error:
+                yield entry, None, f'unreadable: {error}'
+                continue
+            if waiting and header['State'] in ('active', 'waiting', 'review'):
+                header.update({'State': 'waiting', 'Waiting on': waiting})
         if header and header['State'] in ('active', 'waiting', 'review'):
             yield entry, header, text
 

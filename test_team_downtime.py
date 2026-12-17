@@ -213,11 +213,18 @@ class TestTasks(unittest.TestCase):
             '- Waiting on: User since 2026-12-15 16:29\n- Impact: unproven\n', encoding='utf-8')
         (root / 'wip' / 'wip-leaf.md').write_text('# Leaf\n\nNested under top.\n\n' + TestTask.SECTION.format(1),
                                                   encoding='utf-8')
+        # Its own Waiting on line outranks the PR it would otherwise read; a malformed one is unknown.
+        (root / 'wip' / 'wip-own.md').write_text('# Own\n\nNested under top.\n\n' + TestTask.SECTION.format(1)
+                                                 + '\n## Tracking\n\n- Waiting on: Bea since 2026-12-15 16:40\n',
+                                                 encoding='utf-8')
+        (root / 'wip' / 'wip-bad.md').write_text('# Bad\n\nNested under top.\n\n- Waiting on: Bea\n', encoding='utf-8')
         running = (PR, [], [], [_policy('Build', 'running', name='Build', build=5)])
         with patch.object(team_downtime, 'read_pr', return_value=running):
             rows = {row[2]: row[1:] for row in team_downtime.tasks(root / 'work.txt', None, NOW)}
         self.assertEqual(rows['top'][0], 'User')
         self.assertEqual(rows['leaf'][:3], ('policy', 'leaf', 'Ann'))
+        self.assertEqual(rows['own'], ('Bea', 'own', 'Ann', 'Bea since 2026-12-15 16:40'))
+        self.assertEqual(rows['bad'][0], '?')
 
     def test_a_wip_with_a_bad_header_is_a_question_mark_not_skipped(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
