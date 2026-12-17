@@ -57,6 +57,13 @@ class TestRepair(unittest.TestCase):
         self.repair({**primaries, 'gamma': row('z2', 'idle', True)}, 132)
         self.assertEqual([call.args[1] for call in self.send.call_args_list[3:]], ['z1', 'z2'])
 
+    def test_a_wake_names_her_active_work(self):
+        with redirect_stdout(io.StringIO()):
+            team_watchdog.repair('github', {'gamma': row('z1', 'idle', True), 'theta': row('r1', 'idle', True)},
+                                 'delta', NOW, (), {'gamma': ['mac-cap', 'friction-1217'], 'theta': []})
+        self.assertEqual([call.args[2] for call in self.send.call_args_list],
+                         [f'{team_watchdog.WAKE} Your active work: mac-cap, friction-1217.', team_watchdog.WAKE])
+
     def test_a_held_member_is_never_messaged_and_goes_straight_to_the_escalation(self):
         primaries = {'gamma': row('z1', 'idle', True), 'delta': row('l1', 'busy')}
         for minutes in (0, 31, 62):

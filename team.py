@@ -520,14 +520,15 @@ def survey(team, rows, github, agents=(), rows_by_file=None):
     return {'note': note, 'members': found, 'extras': extras}
 
 
-def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=False, escalate=None):
+def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=False, escalate=None, jobs=None):  # pylint: disable=too-many-arguments
     """Print each member's live app session and its drift from the roster; return 1 when anything is off.
 
     `github session list` decides which sessions exist; the app's database adds the settings it does not print, and
     each member's `ai team ack` record says whether she acknowledged her current agent file in `agents`, and
     `rows_by_file` holds the team tables, whose rows must match her spec.
     With `archive_stale`, archive members' stale sessions that `_archivable` allows; the rest are only reported.
-    With `repair`, start the app when it does not answer, and resume or wake members through `team_watchdog`.
+    With `repair`, start the app when it does not answer, and resume or wake members through `team_watchdog`, naming
+    each woken member's active work from `jobs`.
     The last day of repairs is always listed.
     """
     github, now = app_bridge.github_command(), datetime.now(timezone.utc)
@@ -575,7 +576,7 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
         # The VS Code host has no command line to resume or wake a session, so only the app's are repaired.
         if HOST != 'vscode':
             held = {member for member, spec in team.items() if spec.get('location') == 'cloud'}
-            problems += team_watchdog.repair(github, primaries, escalate, now, held)
+            problems += team_watchdog.repair(github, primaries, escalate, now, held, jobs)
         problems += team_watchdog.credentials(now)
     for line in team_watchdog.recent(now):
         print(line)
@@ -587,6 +588,17 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
 
 def event_time(stamp):
     return datetime.fromisoformat(stamp.replace('Z', '+00:00'))
+
+
+def _jobs(team, work_lists, expand):
+    """Each member's active entry IDs, from the work lists' owner fields (her first name); empty when unreadable,
+    since a wake still goes out without them."""
+    import work_check  # pylint: disable=import-outside-toplevel
+    try:
+        owners, _ = work_check.active_owners(work_check.configured(work_lists, expand)) if work_lists else ({}, [])
+    except ValueError:
+        return {}
+    return {member: owners.get(spec['name'].split()[0].casefold(), []) for member, spec in team.items()}
 
 
 def turns(path):
@@ -873,7 +885,8 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
         if args.repair and not repair:
             print('repairs paused: the team ledger does not say State: running')
         status = check(team, args.archive_stale, workspace, agents,
-                       tables(team_tables, expand) if team_tables is not None else None, repair, args.escalate)
+                       tables(team_tables, expand) if team_tables is not None else None, repair, args.escalate,
+                       _jobs(team, work_lists, expand) if repair else None)
         if args.repair:
             team_watchdog.mark_checked(datetime.now(timezone.utc))
         return status

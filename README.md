@@ -407,7 +407,8 @@ or a deliberate stop is never undone. When the app does not answer on two runs
 in a row, it starts `github` detached, minimized, and without focus, and stops
 there. A member whose session is offline gets `github session resume`; a member
 whose last turn was interrupted for a recorded reason other than a user's Stop,
-and who sits idle, gets a wake message (a cloud member gets none and goes straight
+and who sits idle, gets a wake message naming her active entries from the work
+lists' owner fields, such as after an app restart (a cloud member gets none and goes straight
 to the escalation). Each happens at most once
 per 30 minutes per member; after two wakes that did not take, `--escalate`'s
 member gets one message naming her. It also checks that `az` can mint an Azure

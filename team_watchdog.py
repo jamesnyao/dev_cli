@@ -171,9 +171,10 @@ def _due(entry, key, now):
         return True
 
 
-def repair(github, primaries, escalate, now, held=()):  # pylint: disable=too-many-arguments
+def repair(github, primaries, escalate, now, held=(), jobs=None):  # pylint: disable=too-many-arguments
     """Resume each member's offline session, and wake an interrupted idle one whose recorded interruption reason is
-    not a user's Stop (a missing reason is never woken), each at most once per GAP.
+    not a user's Stop (a missing reason is never woken), each at most once per GAP; the wake names her active work
+    from `jobs` (member to entry IDs), when it lists any.
     After WAKE_LIMIT wakes that did not take, message the `escalate` member's session once. A `held` member takes
     messages only from people, so she is never woken and goes straight to the escalation. Returns how many members
     still need attention. `primaries` maps each member to her session's row, with its `status`."""
@@ -199,7 +200,9 @@ def repair(github, primaries, escalate, now, held=()):  # pylint: disable=too-ma
         attention += 1
         wakes = entry.get('wakes', 0) if isinstance(entry.get('wakes'), int) else 0
         if _due(entry, 'wakeAt', now) and wakes < WAKE_LIMIT and member not in held:
-            sent = app_bridge.send_message(github, row['id'], WAKE).returncode == 0
+            work = (jobs or {}).get(member)
+            text = WAKE + (f" Your active work: {', '.join(work)}." if work else '')
+            sent = app_bridge.send_message(github, row['id'], text).returncode == 0
             _log(now, member, 'wake', row['id'], 'ok' if sent else 'failed')
             entry.update(wakes=wakes + 1, wakeAt=now.isoformat())
         elif _due(entry, 'wakeAt', now) and not entry.get('escalated'):
