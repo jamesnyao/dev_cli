@@ -141,11 +141,22 @@ def verdict(item):
 
 
 def remove(item):
-    """Remove one worktree judged `remove` (with --force only when ignored files are all that's left), then its branch
-    when its PR is completed and the branch tip is the PR's last source commit. Returns what happened."""
-    ok, output = _git(item['main'], 'worktree', 'remove', *(['--force'] if item['ignored'] else []), item['path'])
+    """Remove one worktree judged `remove`, then its branch when its PR is completed and the branch tip is the PR's
+    last source commit. Its HEAD and status are read again first: anything that changed since the survey leaves it
+    for a person, and --force is used only when that fresh read finds nothing but ignored files. Returns what
+    happened; a refusal starts with "not removed"."""
+    ok, head = _git(item['path'], 'rev-parse', 'HEAD')
+    if not ok or head != item['head']:
+        return 'not removed: its HEAD changed since the survey; ask'
+    ok, status = _git(item['path'], 'status', '--porcelain', '--ignored')
     if not ok:
-        return f'not removed: {output}'
+        return f'not removed: cannot read its status again ({status}); ask'
+    lines = status.splitlines()
+    if any(not line.startswith('!!') for line in lines):
+        return 'not removed: it has local changes since the survey; ask'
+    ok, output = _git(item['main'], 'worktree', 'remove', *(['--force'] if lines else []), item['path'])
+    if not ok:
+        return f'not removed: {output}; ask'
     pr, branch = item['pr'], item['branch']
     if isinstance(pr, dict) and pr['status'] == 'completed' and branch and pr.get('source'):
         ok, tip = _git(item['main'], 'rev-parse', f'refs/heads/{branch}')
