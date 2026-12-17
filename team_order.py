@@ -1,7 +1,7 @@
 """`ai team order`: the lead's ranked queue for James, the `## Review order` section of the team state file.
 
 Only the section's numbered `N. ` item lines and its `Done by James:` line are read and written; every other line
-stays as written. Items renumber from the first item's number after each change; `move` reorders item texts across
+stays as written. Items are numbered from 0 (FIRST) after each change, whichever item left; `move` reorders item texts across
 the item lines, so the lines between them stay put. An item may start with the tag of where James acts on it, `[PC]`,
 `[browser]` or `[decide]`, which `todo` groups by. `check` reports every untagged item, every active WIP waiting on
 James that the section never mentions (by PR ID or WIP ID), and every item naming a PR that is no longer active.
@@ -21,6 +21,7 @@ HEADING = '## Review order'
 ITEM = re.compile(r'^(\d+)\. (.*)$')
 DONE = 'Done by James:'
 WITHDRAWN = 'Withdrawn:'
+FIRST = 0  # the top item's number, kept whichever item leaves, so `add --at 0` always names the top
 PR_ID = re.compile(r'(?<![\w.])1\d{7}(?![\w])')
 # Where James acts on an item: its tag, and its to-do heading.
 PLACES = {'pc': ('PC', "Act at the PC, in the lead's chat"), 'browser': ('browser', 'Act in the browser'),
@@ -47,7 +48,7 @@ def items(section):
 
 def _renumber(section):
     found = items(section)
-    first = found[0][1] if found else 1
+    first = FIRST
     for offset, (index, _, text) in enumerate(found):
         ending = '\r' if section[index].endswith('\r') else ''
         section[index] = f'{first + offset}. {text}{ending}'
@@ -59,7 +60,7 @@ def add(section, text, at=None):
     found = items(section)
     ending = '\r' if any(line.endswith('\r') for line in section) else ''
     if not found:
-        section[1:1] = [f'1. {text}{ending}']
+        section[1:1] = [f'{FIRST}. {text}{ending}']
         return _renumber(section)
     numbers = [number for _, number, _ in found]
     if at is None or at > numbers[-1]:

@@ -124,6 +124,13 @@ class TestTeamOrder(unittest.TestCase):
             self.assertIn("order: gone waits on James since 2026-12-16 09:00 but the Review order doesn't name it or "
                           'its PRs (17886617)', self.run_order('check')[1])
 
+    def test_items_stay_numbered_from_0_so_dropping_the_top_and_adding_it_back_round_trips(self):
+        before = self.run_order()[1]
+        self.run_order('drop', '0', '--reason', 'resent')
+        self.assertTrue(self.run_order()[1].startswith('0. [browser] Publish 0b 17886617'))
+        self.run_order('add', 'READY: step 1 of the package.', '--at', '0', '--where', 'pc')
+        self.assertEqual(self.run_order()[1], before)
+
     def test_check_flags_a_missed_james_wait_and_an_item_whose_pr_closed(self):
         wips = [('missed', {'State': 'waiting', 'Waiting on': 'James since 2026-12-16 09:00'}, 'missed-text'),
                 ('named', {'State': 'waiting', 'Waiting on': 'James since 2026-12-16 09:00'}, 'named-text'),
