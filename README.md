@@ -920,11 +920,14 @@ nonzero after the other links print.
 `--out`, or `<pr.reviewDir>/<id>.md` from the private configuration, and posts
 nothing. Its header (PR link, author, repository and branches, head) comes from
 ADO; the JSON supplies `reviewers` (list), `verdict`, `risk` (`Low`, `Medium`
-or `High`), a one-line `summary`, `why`, `risks` (list) and `comments` (list
-of `{label, file, line, text}`, possibly empty). The file has a header table,
-then Summary, Why it's needed, Risk and Proposed comments, and ends with
-"Nothing has been posted or voted." A missing, unknown or malformed section, or
-output that fails `dev md lint`, writes nothing and returns nonzero.
+or `High`), a one-line `summary`, a one-line `change` (what must change), `why`,
+`risks` (list) and `comments` (list of `{label, file, line, text}`, possibly
+empty). The file opens with three plain lines (what the PR does, the verdict and
+why, and what must change), then a header table, Why it's needed, Risk and
+Proposed comments, and ends with "Nothing has been posted or voted." A missing,
+unknown or malformed section, or output that fails `dev md lint`, writes nothing
+and returns nonzero. It warns, after writing, on a paragraph over 3 wrapped
+lines and on a `file:line` reference outside the proposed comments.
 
 `push-review --id <PR_ID>` writes the review of a push to the PR, run in the
 PR's worktree (or `--repo`), to `--out` or `<pr.reviewDir>/<id>-push.md`: the PR
