@@ -183,7 +183,10 @@ after editing a list or WIP and fix each `<file>:<line>: <RULE>` finding; add
 `--orphans` to list WIPs that no entry references. The README lists the rules.
 
 `dev work sync` regenerates active rows from WIP headers and dated Done rows
-from promoted Closeout records. It preserves entries it cannot project.
+from promoted Closeout records. It preserves entries it cannot project, except
+the row of an effort another WIP's `- Merged:` header names once its own WIP is
+gone. `dev work drop <id or title> --reason <why>` removes a Backlog row that
+has no WIP and logs it in `work/dropped.txt`.
 `dev work check --live` verifies merge age for shipped WIPs and, with `workBoard`
 set, joins rows and WIPs with ADO read-only: row item states and iterations, the
 Deliverable cohort under `workBoardArea`, and each active PR's WIP listing and

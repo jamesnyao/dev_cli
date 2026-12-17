@@ -387,6 +387,40 @@ Shipped the old thing. Impact: unproven - id: old-thing
         self.assertNotIn('waiting on James', text)
         self.assertEqual(work_check.check({path: 'work'}, generated=True), [])
 
+    def test_sync_drops_the_row_of_an_effort_merged_into_another_wip(self):
+        path = self.root / 'work.txt'
+        self.track('ship-thing', title='Ship the thing', priority='P1', owner='Zeta', state='active')
+        wip = self.root / 'wip' / 'wip-ship-thing.md'
+        wip.write_text(wip.read_text(encoding='utf-8').replace('- Impact: unproven\n',
+                                                              '- Impact: unproven\n- Merged: later-idea\n'),
+                       encoding='utf-8')
+        self.assertTrue(any('HEADER Merged names later-idea, which still has a WIP' in line
+                            for line in work_check.check({path: 'work'})))
+        (self.root / 'wip' / 'wip-later-idea.md').unlink()
+        self.assertTrue(any('VIEW later-idea was merged into ship-thing' in line
+                            for line in work_check.check({path: 'work'})))
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(work_check.sync({path: 'work'}), [])
+        text = path.read_text(encoding='utf-8')
+        self.assertNotIn('later-idea', text)
+        self.assertIn('(2) Backlog\n  - Untracked idea with no id\n\n# Work Done', text)
+        self.assertEqual(work_check.check({path: 'work'}), [])
+
+    def test_drop_removes_one_backlog_row_without_a_wip_and_logs_why(self):
+        path = self.root / 'work.txt'
+        with self.assertRaisesRegex(ValueError, 'later-idea has a WIP'):
+            work_check.drop({path: 'work'}, 'later-idea', 'parked')
+        with self.assertRaisesRegex(ValueError, 'No Backlog rows match'):
+            work_check.drop({path: 'work'}, 'Untracked idea', 'parked')
+        self.assertEqual(path.read_text(encoding='utf-8'), WORK)
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(work_check.main({str(path): 'work'}, ['drop', 'Untracked idea with no id', '--reason',
+                                                                   'superseded by an alert'], str), 0)
+        self.assertIn('Dropped: Untracked idea with no id', output.getvalue())
+        self.assertEqual(path.read_text(encoding='utf-8'), WORK.replace('  - Untracked idea with no id\n', ''))
+        log = (self.root / 'work' / 'dropped.txt').read_text(encoding='utf-8')
+        self.assertRegex(log, r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2} Untracked idea with no id: superseded by an alert\n$')
+
     def test_generated_view_refuses_unsuitable_milestones_and_an_unstable_projection(self):
         path = self.root / 'work.txt'
         self.track('ship-thing', title='Ship the thing', priority='P1', owner='Zeta')

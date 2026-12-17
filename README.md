@@ -946,7 +946,10 @@ Owner (see `OWNER` below). A `waiting` WIP adds
 `- Waiting on: <who> since <yyyy-mm-dd HH:MM>` (local time, not in the future);
 other states must not have it. An optional `- Kind:` names the effort's origin:
 `fix-squad` for a fix the researcher found proactively rather than asked for,
-`team-found` for one another teammate found, or `requested`.
+`team-found` for one another teammate found, or `requested`. An optional
+`- Merged: <id>, <id>` names efforts merged into this one: once a merged
+effort's WIP is deleted, `dev work sync` drops its row, and `dev work check`
+reports a merged ID whose WIP still exists.
 A ledger entry under In Progress can carry the
 same text as an indented `- Waiting on:` detail line, checked when present.
 `dev work sync` projects
@@ -958,6 +961,9 @@ separated by non-entry blocks. A `backlog` WIP is projected as
 missing), moving out of the In Progress entries with its milestone lines indented
 beneath it; other Backlog rows, and the
 ledger, are not rewritten. Unmatched and grouped rows are kept and reported.
+`dev work drop <id or title> --reason <why>` removes one Backlog row that has
+no WIP, such as a legacy row, and appends the time, the row and the reason to
+`work/dropped.txt` beside the list. A row with a WIP changes through its header.
 Owners can migrate WIPs individually without deleting old text.
 `dev work check` validates headers and flags generated rows that are stale.
 
