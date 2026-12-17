@@ -276,22 +276,34 @@ class TestReport(unittest.TestCase):
 
 
 class TestReadOnce(unittest.TestCase):
-    def test_readers_share_one_fetch_and_a_failed_or_empty_read_is_tried_again(self):
+    def test_a_failed_read_is_retried_once_and_a_second_failure_names_its_class_for_the_run(self):
+        class Rejected(ValueError):
+            code = 429
         pr = {'pullRequestId': 5, 'status': 'active', 'repository': {'project': {'id': 'pid'}}}
+        answers = {'5': [OSError('timed out'), pr], '5/threads': [None, {'value': []}],
+                   '6': [Rejected('ADO GET failed (429): TF400733: request was blocked'), Rejected('again TF400733')]}
+
+        def request(method, url):
+            del method
+            if '/iterations' in url:
+                return {'value': []}
+            answer = answers[url.split('/pullrequests/')[1].split('?')[0]].pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
         dev = MagicMock(ADO_API_VERSION='7.1')
-        dev._fetch_pr.side_effect = [OSError('timed out'), pr]  # pylint: disable=protected-access
-        dev._fetch_pr_threads.side_effect = [None, []]  # pylint: disable=protected-access
-        dev._ado_get_json.return_value = {'value': []}  # pylint: disable=protected-access
+        dev._ado_request.side_effect = request  # pylint: disable=protected-access
         dev._fetch_pr_policy_evaluations.return_value = []  # pylint: disable=protected-access
         reads = team_downtime.ReadOnce(dev)
-        with self.assertRaises(OSError):
-            team_downtime.read_threads(reads, 'o', 'p', 'r', 5)
-        with self.assertRaisesRegex(ValueError, 'threads'):
-            team_downtime.read_threads(reads, 'o', 'p', 'r', 5)
-        self.assertEqual(team_downtime.read_threads(reads, 'o', 'p', 'r', 5), (pr, []))
-        self.assertEqual(team_downtime.read_pr(reads, 'o', 'p', 'r', 5), (pr, [], [], []))
-        self.assertEqual((dev._fetch_pr.call_count, dev._fetch_pr_threads.call_count),  # pylint: disable=protected-access
-                         (2, 2))
+        with patch.object(team_downtime.time, 'sleep') as sleep:
+            self.assertEqual(team_downtime.read_threads(reads, 'o', 'p', 'r', 5), (pr, []))
+            self.assertEqual(team_downtime.read_pr(reads, 'o', 'p', 'r', 5), (pr, [], [], []))
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, r'^could not read PR 6 \(HTTP 429 TF400733\)$'):
+                    team_downtime.read_threads(reads, 'o', 'p', 'r', 6)
+        self.assertEqual(sleep.call_count, 3)
+        self.assertEqual(dev._ado_request.call_count, 7)  # pylint: disable=protected-access
+        self.assertEqual(team_downtime.failure(OSError('timed out')), 'OSError: timed out')
 
 
 if __name__ == '__main__':

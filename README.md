@@ -420,7 +420,8 @@ it returns; its hold record is the one file it writes. Lines are `check:` (a mem
 who owns active entries and has had no turn for an hour), `ask:` (an open ask whose
 owner is idle), `presence:` (the member's mode no longer follows James), and
 `james:` (an open thread James opened on an open PR that an active WIP lists,
-named with the WIP's owner; `unknown` when a PR can't be read), and `final look:`
+named with the WIP's owner; `unknown` when a PR can't be read, naming the
+failure: the HTTP status and ADO's TF code, or the network error), and `final look:`
 (an active WIP whose Review coverage section's last "Handed to ... for ... final
 look" line is over 30 minutes old, or has no readable time, with no later
 `Ready for James:` line), and `policy done:` (a WIP waiting on `policy` whose
@@ -432,7 +433,9 @@ which `--new` prints once per head). With `--new`,
 each James thread and each stalled handoff prints once while it stays open, and
 again if it is resolved and reopened or handed off anew, and it also prints one `hourly:` line on its first run in each clock hour,
 even when nothing changed, so its caller wakes at least hourly: the three tasks
-`ai team downtime` finds idle longest, and how many it couldn't measure. It needs
+`ai team downtime` finds idle longest, and how many it couldn't measure. Within
+one run each ADO read happens once and is shared by every line; a read that
+fails is retried once after 3 seconds, and its outcome is kept for the run. It needs
 `ai.teamTick`: `{"state": "<path>", "presence": "<member>", "via": ["<member>"],
 "idleMinutes": 30}`. `state` is a Markdown file whose `## James's asks` section
 lists asks as `- [open] Owner: text`, where Owner is a roster first name. A

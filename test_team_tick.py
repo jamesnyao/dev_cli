@@ -7,8 +7,9 @@ from contextlib import redirect_stdout
 import io
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import team
 import team_tick
@@ -111,6 +112,18 @@ class TestTick(unittest.TestCase):
             lines = team_tick.tick(MEMBERS, options, [], {Path('work.txt'): 'work'}, 'github', NOW)
         self.assertIn('stalled: gamma idle 75m with trusted-pool', lines)
         self.assertIn('idle with no job: delta', lines)
+
+    def test_an_unreadable_pr_names_its_failure_class_after_one_retry(self):
+        class Rejected(ValueError):
+            code = 401
+        dev = team_tick.team_downtime.ReadOnce(SimpleNamespace(ADO_API_VERSION='7.1', _ado_request=Mock(
+            side_effect=Rejected('ADO GET failed (401): TF400813: The user is not authorized'))))
+        wips = [('gated', {'Owner': 'Ada', 'State': 'active'}, 'text')]
+        with patch.object(team_tick, '_work_wips', return_value=wips), \
+                patch.object(team_tick.work_check, '_linked_prs', return_value=[('o', 'p', 'r', 17808172)]), \
+                patch.object(team_tick.team_downtime.time, 'sleep'):
+            unknown = team_tick.james_lines({}, dev)[2]
+        self.assertEqual(unknown, ['james: unknown: !17808172: could not read PR 17808172 (HTTP 401 TF400813)'])
 
     def test_a_wip_waiting_on_policy_whose_checks_passed_wakes_its_owner(self):
         text = '- PR: [PR 17936830](https://dev.azure.com/o/p/_git/r/pullrequest/17936830)'
