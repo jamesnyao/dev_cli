@@ -282,7 +282,7 @@ ai team specs [--json]             # each member's spec; JSON adds her "id", "ti
 ai team check [--archive-stale]    # app sessions versus the roster
 ai team stats [--since 2h|<time>]  # busy and idle time per member, then the improvement metrics
 ai team report [--since <date>]    # an EOD report draft from the dated team logs
-ai team order [list|add|where|move|done|todo|check] # the state file's Review order for User
+ai team order [list|add|where|move|done|drop|todo|check] # the state file's Review order for User
 ai team ack <member>               # record that she read and confirmed her current agent file
 ai team kickoff <member> [--send <chat>]  # a cloud member's first message: print and copy, or send it
 ai team set-session <member> <id> --config <worktree dev_config.json> [--probe <session>]  # pin her chat by ID
@@ -495,7 +495,9 @@ waits on; it exits 1 when any task is `?`.
 file: `list` prints its numbered items; `add "<text>" [--at N] [--where PLACE]`
 inserts one; `move N --to M` gives item N rank M, shifting the items between
 across the same item lines; `done N` moves one to the `Done by User:` line with
-the time. Each renumbers from the first item's number and leaves every other line
+the time, and `drop N --reason "<why>"` withdraws one he didn't do to the
+`Withdrawn:` line with the time and reason, which `check` doesn't count as naming
+anything. Each renumbers from the first item's number and leaves every other line
 as written. An item starts with the tag of where User acts on it, `[PC]`,
 `[browser]` or `[decide]` (`where N pc|browser|decide` sets it). `todo [--top N]`
 prints his to-do from the top N items (default 3) by rank: one numbered heading

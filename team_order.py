@@ -20,6 +20,7 @@ import work_check
 HEADING = '## Review order'
 ITEM = re.compile(r'^(\d+)\. (.*)$')
 DONE = 'Done by User:'
+WITHDRAWN = 'Withdrawn:'
 PR_ID = re.compile(r'(?<![\w.])1\d{7}(?![\w])')
 # Where User acts on an item: its tag, and its to-do heading.
 PLACES = {'pc': ('PC', "Act at the PC, in the lead's chat"), 'browser': ('browser', 'Act in the browser'),
@@ -138,23 +139,33 @@ def todo(section, link, top=3):
     return lines, problems
 
 
-def done(section, number, now):
-    """Move item `number` to the `Done by User:` line with the time, adding that line after the items if missing."""
-    found = {num: (index, text) for index, num, text in items(section)}
-    if number not in found:
-        raise ValueError(f'no item {number} in the Review order')
-    index, text = found[number]
+def _record(section, number, label, entry):
+    """Move item `number` to the `label` line as `entry(text)`, adding that line after the items if missing."""
+    index, text = _item(section, number)
     del section[index]
-    entry = f'{now:%H:%M} {TAG.sub("", text, count=1)}'
-    line = next((i for i, value in enumerate(section) if value.startswith(DONE)), None)
+    entry = entry(TAG.sub('', text, count=1))
+    line = next((i for i, value in enumerate(section) if value.startswith(label)), None)
     if line is None:
         last = max((i for i, _, _ in items(section)), default=0)
         ending = '\r' if section[last].endswith('\r') else ''
-        section[last + 1:last + 1] = [ending, f'{DONE} {entry}{ending}']
+        section[last + 1:last + 1] = [ending, f'{label} {entry}{ending}']
     else:
         ending = '\r' if section[line].endswith('\r') else ''
         section[line] = f"{section[line].rstrip(chr(13))}; {entry}{ending}"
     return _renumber(section)
+
+
+def done(section, number, now):
+    """Move item `number` to the `Done by User:` line with the time."""
+    return _record(section, number, DONE, lambda text: f'{now:%H:%M} {text}')
+
+
+def drop(section, number, reason, now):
+    """Withdraw item `number`, which User didn't do: move it to the `Withdrawn:` line with the time and `reason`."""
+    reason = ' '.join(reason.split())
+    if not reason:
+        raise ValueError('drop needs a --reason')
+    return _record(section, number, WITHDRAWN, lambda text: f'{now:%H:%M} {text} (reason: {reason})')
 
 
 def _with_user(header):
@@ -171,7 +182,7 @@ def check(section, work_path, read_status):
     """Lines for each active WIP waiting on User that the section never mentions, each item naming a PR whose
     active WIP doesn't wait on User, and each item naming a PR that `read_status(pr_id)` says is completed or
     abandoned (or couldn't read)."""
-    text = '\n'.join(section)
+    text = '\n'.join(line for line in section if not line.startswith(WITHDRAWN))
     mentioned = set(PR_ID.findall(text))
     found = [f'order: item {number} has no place; run ai team order where {number} pc|browser|decide'
              for _, number, item in items(section) if place(item) is None]
@@ -238,7 +249,7 @@ def lines_for_tick(state, lists, dev):
 
 
 def main(options, work_lists, expand, arguments, dev):
-    """Run `ai team order list|add|where|move|done|todo|check` on the `ai.teamTick` state file."""
+    """Run `ai team order list|add|where|move|done|drop|todo|check` on the `ai.teamTick` state file."""
     parser = argparse.ArgumentParser(prog='ai team order', description="User's ranked Review order in the state file.")
     actions = parser.add_subparsers(dest='action')
     actions.add_parser('list', help='Print the numbered items')
@@ -256,6 +267,10 @@ def main(options, work_lists, expand, arguments, dev):
     listing.add_argument('--top', type=int, default=3, help='How many items (default 3)')
     finishing = actions.add_parser('done', help='Move an item to the "Done by User:" line with the time')
     finishing.add_argument('number', type=int)
+    dropping = actions.add_parser('drop', help='Withdraw an item User didn\'t do, to the "Withdrawn:" line with the '
+                                               'time and reason')
+    dropping.add_argument('number', type=int)
+    dropping.add_argument('--reason', required=True)
     actions.add_parser('check', help='Flag WIPs waiting on User that the order misses, and items whose PR closed')
     args = parser.parse_args(list(arguments))
     if not isinstance(options, dict) or not isinstance(options.get('state'), str):
@@ -290,6 +305,8 @@ def main(options, work_lists, expand, arguments, dev):
         section = where(section, args.number, args.spot)
     elif action == 'move':
         section = move(section, args.number, args.to)
+    elif action == 'drop':
+        section = drop(section, args.number, args.reason, datetime.now())
     else:
         section = done(section, args.number, datetime.now())
     with open(path, 'w', encoding='utf-8', newline='') as stream:
