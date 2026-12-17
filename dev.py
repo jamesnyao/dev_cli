@@ -1256,8 +1256,62 @@ def _self_update(repo_path):
     return True
 
 
+def _sync_tooling():
+    """Fast-forward the sync repository to its upstream and check out its pinned submodules, or refuse and say why.
+    Never commits, pushes, stashes, switches branches, prompts, or touches another repository."""
+    try:
+        repo = _sync_repo_dir()
+    except RuntimeError as exc:
+        emit_error(f'Tooling not synced: {exc}')
+        return 1
+
+    def refuse(reason):
+        emit_error(f'Tooling not synced: {reason}')
+        return 1
+
+    if not run_git(repo, 'symbolic-ref', '--quiet', '--short', 'HEAD')[0]:
+        return refuse(f'{repo} has a detached HEAD')
+    success, status = run_git(repo, 'status', '--porcelain', '--ignore-submodules=all')
+    if not success or status:
+        return refuse(f'{repo} has local changes: {status}')
+    success, paths = run_git(repo, 'config', '--file', '.gitmodules', '--get-regexp', r'^submodule\..*\.path$')
+    children = [repo / line.split(None, 1)[1] for line in paths.splitlines()] if success else []
+    for child in (child for child in children if (child / '.git').exists()):
+        success, status = run_git(child, 'status', '--porcelain')
+        if not success or status:
+            return refuse(f'{child} has local changes: {status}')
+        success, unpublished = run_git(child, 'rev-list', 'HEAD', '--not', '--remotes')
+        if not success or unpublished:
+            return refuse(f'{child} has unpublished commits: {unpublished}')
+    success, output = run_git(repo, 'fetch', '--quiet', 'origin')
+    if not success:
+        return refuse(f'cannot fetch {repo}: {output}')
+    upstream = _sync_upstream(repo)
+    success, counts = run_git(repo, 'rev-list', '--left-right', '--count', f'HEAD...{upstream}')
+    if not success:
+        return refuse(f'cannot compare {repo} with {upstream}: {counts}')
+    ahead, behind = (int(count) for count in counts.split())
+    if ahead:
+        return refuse(f'{repo} has {ahead} commit(s) not on {upstream}')
+    heads = {path: run_git(path, 'rev-parse', '--short', 'HEAD')[1] for path in (repo, *children)}
+    if behind:
+        success, output = run_git(repo, 'merge', '--ff-only', '--quiet', upstream)
+        if not success:
+            return refuse(f'cannot fast-forward {repo}: {output}')
+    success, output = run_git(repo, 'submodule', 'update', '--init', '--recursive')
+    if not success:
+        return refuse(f'cannot check out the pinned submodules: {output}')
+    moved = [f'{path.name} {old}..{new}' for path, old in heads.items()
+             if (new := run_git(path, 'rev-parse', '--short', 'HEAD')[1]) != old]
+    emit_ok(f"Tooling {'updated: ' + ', '.join(moved) if moved else 'up to date'} ({repo.name} at "
+            f"{run_git(repo, 'rev-parse', '--short', 'HEAD')[1]})")
+    return 0
+
+
 def cmd_repo_sync(args):
     """Update the sync repository, its submodules, and tracked repositories."""
+    if getattr(args, 'tooling', False):
+        return _sync_tooling()
     assume_yes = getattr(args, 'force', False)
     config = load_config()
     bootstrap_path = _bootstrap_repo_path(config)
@@ -5257,6 +5311,10 @@ def main():
     sync_p = repo_sub.add_parser('sync', help='Clone missing repositories')
     sync_p.add_argument('-f', '--force', action='store_true',
                         help="Answer 'y' to every prompt (switch stale branches, clone missing repos)")
+    sync_p.add_argument('--tooling', action='store_true',
+                        help='Only fast-forward this tool\'s repository and its pinned submodules; never commits, '
+                             'pushes, stashes, switches branches, prompts, or touches other repositories, and refuses '
+                             'local changes or divergence')
     repo_sub.add_parser('status', help='Show repo status on this machine')
     repo_sub.add_parser('root', help='Print workspace root for this machine')
 
