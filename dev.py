@@ -3805,6 +3805,19 @@ def _print_pr_show(entry):
     print(f"  {entry['url']}")
 
 
+def pr_link(pr_id):
+    """`[PR <id> <title>](<url>)` for one PR, with its repository and URL resolved from ADO; None if it can't be."""
+    lookup = argparse.Namespace(id=pr_id, resolved_pr=None)
+    ctx = _resolve_pr_context(lookup)
+    if not ctx:
+        return None
+    org, project, repo = ctx[:3]
+    url = (f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_git/'
+           f'{urllib.parse.quote(repo, safe="")}/pullrequest/{pr_id}')
+    label = re.sub(r'([][])', r'\\\1', f"PR {pr_id} {(lookup.resolved_pr or {}).get('title', '')}".rstrip())
+    return f'[{label}]({url})'
+
+
 def cmd_pr_link(args):
     """Print a Markdown link for each PR, with its repository and URL resolved from ADO, never typed by hand."""
     ids = list(dict.fromkeys([*([args.id] if args.id else []), *(args.ids or [])]))
@@ -3813,16 +3826,11 @@ def cmd_pr_link(args):
         return 1
     status = 0
     for pr_id in ids:
-        lookup = argparse.Namespace(id=pr_id, resolved_pr=None)
-        ctx = _resolve_pr_context(lookup)
-        if not ctx:
+        link = pr_link(pr_id)
+        if link is None:
             status = 1
             continue
-        org, project, repo = ctx[:3]
-        url = (f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_git/'
-               f'{urllib.parse.quote(repo, safe="")}/pullrequest/{pr_id}')
-        label = re.sub(r'([][])', r'\\\1', f"PR {pr_id} {(lookup.resolved_pr or {}).get('title', '')}".rstrip())
-        print(f'[{label}]({url})')
+        print(link)
     return status
 
 

@@ -17,15 +17,15 @@ STATE = """# Team state
 James's ranked queue: the top 1 to 3 at a time.
 
 With James (sent 16:56):
-0. READY: step 1 of the package.
+0. [PC] READY: step 1 of the package.
 
-1. Publish 0b 17886617 and solicit reviews.
+1. [browser] Publish 0b 17886617 and solicit reviews.
 
 Done by James: 17929381 published 15:45
 
 Queued, in order:
-2. Complete 17889772 (browser).
-3. Abandon 17892069 (recommend yes).
+2. [browser] Complete 17889772.
+3. [decide] Abandon 17892069 (recommend yes).
 
 Waiting on James's own action, not brought: JIT 17828260.
 
@@ -54,9 +54,9 @@ class TestTeamOrder(unittest.TestCase):
         return status, out.getvalue()
 
     def test_add_and_done_renumber_and_leave_every_other_line_as_written(self):
-        self.assertEqual(self.run_order()[1].splitlines()[1], '1. Publish 0b 17886617 and solicit reviews.')
-        self.run_order('add', 'Publish 17913646 (browser).', '--at', '2')
-        self.run_order('add', 'Retire pipeline 137595.')
+        self.assertEqual(self.run_order()[1].splitlines()[1], '1. [browser] Publish 0b 17886617 and solicit reviews.')
+        self.run_order('add', 'Publish 17913646.', '--at', '2', '--where', 'browser')
+        self.run_order('add', 'Retire pipeline 137595.', '--where', 'decide')
         with patch.object(team_order, 'datetime') as clock:
             clock.now.return_value = datetime(2026, 12, 16, 20, 5)
             self.run_order('done', '1')
@@ -64,8 +64,8 @@ class TestTeamOrder(unittest.TestCase):
         self.assertNotIn('\n', text.replace('\r\n', ''))
         text = text.replace('\r\n', '\n')
         self.assertEqual([line for line in text.splitlines() if line[:1].isdigit()], [
-            '0. READY: step 1 of the package.', '1. Publish 17913646 (browser).', '2. Complete 17889772 (browser).',
-            '3. Abandon 17892069 (recommend yes).', '4. Retire pipeline 137595.'])
+            '0. [PC] READY: step 1 of the package.', '1. [browser] Publish 17913646.', '2. [browser] Complete 17889772.',
+            '3. [decide] Abandon 17892069 (recommend yes).', '4. [decide] Retire pipeline 137595.'])
         self.assertIn('Done by James: 17929381 published 15:45; 20:05 Publish 0b 17886617 and solicit reviews.\n',
                       text)
         for kept in ("James's ranked queue: the top 1 to 3 at a time.", 'With James (sent 16:56):',
@@ -74,6 +74,37 @@ class TestTeamOrder(unittest.TestCase):
             self.assertIn(kept, text)
         with self.assertRaisesRegex(ValueError, 'no item 9'):
             self.run_order('done', '9')
+
+    def test_where_and_move_change_one_item_and_todo_groups_the_top_by_place(self):
+        self.run_order('add', 'Approve PA-070; push 17871264.', '--where', 'pc')
+        self.run_order('where', '3', 'browser')
+        self.run_order('move', '4', '--to', '1')
+        text = self.state.read_bytes().decode('utf-8').replace('\r\n', '\n')
+        self.assertIn('With James (sent 16:56):\n0. [PC] READY: step 1 of the package.\n\n'
+                      '1. [PC] Approve PA-070; push 17871264.\n\nDone by James:', text)
+        self.assertIn('Queued, in order:\n2. [browser] Publish 0b 17886617 and solicit reviews.\n'
+                      '3. [browser] Complete 17889772.\n4. [browser] Abandon 17892069 (recommend yes).\n\n', text)
+        dev = type('Dev', (), {})()
+        dev.pr_link = lambda pr_id: None if pr_id == 17889772 else f'[PR {pr_id} T](https://x/{pr_id})'
+        with redirect_stdout(io.StringIO()) as out:
+            status = team_order.main({'state': str(self.state)}, {}, str, ['todo'], dev)
+        self.assertEqual(status, 0)
+        self.assertEqual(out.getvalue().splitlines(), [
+            "1. Act at the PC, in the lead's chat", '   - Item 0: READY: step 1 of the package.',
+            '   - [PR 17871264 T](https://x/17871264)',
+            '   - Item 1: Approve PA-070; push [17871264](https://x/17871264).',
+            '2. Act in the browser', '   - [PR 17886617 T](https://x/17886617)',
+            '   - Item 2: Publish 0b [17886617](https://x/17886617) and solicit reviews.',
+            '2 more items in the order.'])
+        lines, problems = team_order.todo(team_order._split(self.state.read_text(encoding='utf-8'))[1],
+                                          dev.pr_link, top=4)
+        self.assertEqual(lines[-2:], ['   - Item 3: Complete 17889772.', '1 more item in the order.'])
+        self.assertEqual(problems, ['item 3: PR 17889772 could not be resolved'])
+        with self.assertRaisesRegex(ValueError, 'no item 9'):
+            self.run_order('move', '9', '--to', '0')
+        self.run_order('add', 'Untagged.')
+        self.assertIn('order: item 5 has no place; run ai team order where 5 pc|browser|decide',
+                      self.run_order('check')[1].splitlines())
 
     def test_check_flags_a_missed_james_wait_and_an_item_whose_pr_closed(self):
         wips = [('missed', {'State': 'waiting', 'Waiting on': 'James since 2026-12-16 09:00'}, 'missed-text'),

@@ -282,7 +282,7 @@ ai team specs [--json]             # each member's spec; JSON adds her "id", "ti
 ai team check [--archive-stale]    # app sessions versus the roster
 ai team stats [--since 2h|<time>]  # busy and idle time per member, then the improvement metrics
 ai team report [--since <date>]    # an EOD report draft from the dated team logs
-ai team order [list|add|done|check] # the state file's Review order for James
+ai team order [list|add|where|move|done|todo|check] # the state file's Review order for James
 ai team ack <member>               # record that she read and confirmed her current agent file
 ai team kickoff <member> [--send <chat>]  # a cloud member's first message: print and copy, or send it
 ai team set-session <member> <id> --config <worktree dev_config.json> [--probe <session>]  # pin her chat by ID
@@ -487,9 +487,17 @@ unreadable WIP or PR, or no PR section), then the idle time summed by what it
 waits on; it exits 1 when any task is `?`.
 
 `ai team order` keeps the `## Review order` section of the `ai.teamTick` state
-file: `list` prints its numbered items; `add "<text>" [--at N]` inserts one;
-`done N` moves one to the `Done by James:` line with the time; both renumber from
-the first item's number and leave every other line as written. `check` flags
+file: `list` prints its numbered items; `add "<text>" [--at N] [--where PLACE]`
+inserts one; `move N --to M` gives item N rank M, shifting the items between
+across the same item lines; `done N` moves one to the `Done by James:` line with
+the time. Each renumbers from the first item's number and leaves every other line
+as written. An item starts with the tag of where James acts on it, `[PC]`,
+`[browser]` or `[decide]` (`where N pc|browser|decide` sets it). `todo [--top N]`
+prints his to-do from the top N items (default 3) by rank: one numbered heading
+per place, in the order of each place's first item; under it each item's PRs, one
+`dev pr link` line each, then the item's text with its PR IDs linked; and a last
+line counting the items not shown. It exits 1, naming the item on stderr, when a
+shown item has no tag or a PR can't be resolved. `check` flags each untagged item,
 each active WIP waiting on James that the section never names (by WIP ID or a
 listed PR) or a PR its `James waits:` line names, each item naming a PR whose
 active WIP neither waits on James nor names it in `James waits:` (so the tick
