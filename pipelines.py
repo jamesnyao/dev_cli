@@ -8,7 +8,7 @@ run queues only when a row of the register's Standing grants table covers it, or
 """
 
 import argparse
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import fnmatch
 import json
 from pathlib import Path
@@ -24,6 +24,11 @@ GRANT_COLUMNS = ['Decision', 'Project', 'Pipelines', 'Branches', 'Parameters', '
 PR_POLICY = 'pr-policy'
 DELEGATION = 'Standing delegation'
 USE = re.compile(r'\bUse (\d+)\b')
+POOL = re.compile(r'^(\s*)pool:\s*(.*?)\s*$')
+# Template repositories that run only from one tag; the 1ES templates refuse any other ref when the job starts.
+TAG_ONLY = {'1espipelinetemplates/1espipelinetemplates': 'refs/tags/release'}
+RECENT_DAYS = 7
+SHOWN = 8  # a pool's busiest other definitions named in a preview
 
 
 def parameters_block(text):
@@ -326,6 +331,85 @@ def cmd_allowed(args, dev):
     return 1
 
 
+def _block(lines, index, indent):
+    """The lines indented under `lines[index]`, whose own indent is `indent`."""
+    found = []
+    for line in lines[index + 1:]:
+        if line.strip() and len(line) - len(line.lstrip()) <= indent:
+            break
+        found.append(line)
+    return found
+
+
+def _key(lines, key):
+    """The value of the first `key:` line in `lines`, unquoted, or None."""
+    match = next((found for line in lines if (found := re.match(rf'^\s*-?\s*{key}:\s*(\S.*?)\s*$', line))), None)
+    return match[1].strip('\'"') if match else None
+
+
+def yaml_pools(final_yaml):
+    """The agent pool names the expanded YAML's jobs ask for, in order, each once."""
+    lines, names = final_yaml.split('\n'), []
+    for index, line in enumerate(lines):
+        match = POOL.match(line)
+        if not match:
+            continue
+        name = match[2].strip('\'"') if match[2] else _key(_block(lines, index, len(match[1])), 'name')
+        # `pool: server` marks an agentless job, which takes no agent pool.
+        if name and name != 'server' and name not in names:
+            names.append(name)
+    return names
+
+
+def yaml_repositories(final_yaml):
+    """(alias, repository name, ref) for each repository resource the expanded YAML declares."""
+    lines, found = final_yaml.split('\n'), []
+    for index, line in enumerate(lines):
+        match = re.match(r'^(\s*)- repository:\s*(\S+)', line)
+        if match:
+            entry = _block(lines, index, len(match[1]))
+            found.append((match[2], _key(entry, 'name'), _key(entry, 'ref')))
+    return found
+
+
+def preview_context(org, final_yaml, pipeline, dev, now=None):
+    """Lines naming what a preview passes but a run meets: each pool the jobs use, with its ID and the other
+    definitions that queued jobs on it in the last RECENT_DAYS days, and each template repository's ref, flagging a
+    tag-only template at another ref."""
+    since = (now or datetime.now(timezone.utc)) - timedelta(days=RECENT_DAYS)
+    lines, cutoff = [], since.strftime('%Y-%m-%dT%H:%M:%S')
+    root = f'https://dev.azure.com/{urllib.parse.quote(org)}/_apis/distributedtask/pools'
+    for name in yaml_pools(final_yaml):
+        found = dev._ado_get_json(f'{root}?poolName={urllib.parse.quote(name)}&api-version={API}', timeout=30)  # pylint: disable=protected-access
+        pools = [pool for pool in (found or {}).get('value', []) if pool.get('name') == name] \
+            if isinstance(found, dict) else []
+        if len(pools) != 1:
+            lines.append(f'Pool {name}: could not be resolved to one pool')
+            continue
+        requests = dev._ado_get_json(f"{root}/{pools[0]['id']}/jobrequests?api-version={API}", timeout=60)  # pylint: disable=protected-access
+        users, listed = {}, (requests or {}).get('value', []) if isinstance(requests, dict) else []
+        for request in listed:
+            definition = request.get('definition') or {}
+            if str(request.get('queueTime', ''))[:19] >= cutoff and definition.get('id') != pipeline:
+                key = (definition.get('name', '?'), definition.get('id'))
+                users[key] = users.get(key, 0) + 1
+        ranked = sorted(users.items(), key=lambda item: -item[1])
+        shared = ', '.join(f'{label} ({number}) x{count}' for (label, number), count in ranked[:SHOWN]) + (
+            f', and {len(ranked) - SHOWN} more' if len(ranked) > SHOWN else '')
+        oldest = min((str(request.get('queueTime', '')) for request in listed), default='')
+        partial = f' (its job list reaches back only to {oldest[:16]}Z)' if listed and oldest[:19] > cutoff else ''
+        lines.append(f"Pool {name} ({pools[0]['id']}): "
+                     + (f'also used in the last {RECENT_DAYS} days by {shared}' if ranked
+                        else f'no other definition used it in the last {RECENT_DAYS} days'
+                        if isinstance(requests, dict) else 'its recent jobs could not be read') + partial)
+    for alias, repository, ref in yaml_repositories(final_yaml):
+        needed = TAG_ONLY.get((repository or '').casefold())
+        lines.append(f"Template {alias}: {repository} at {ref or 'its default branch'}"
+                     + (f'; it runs only from {needed}, so the run would fail when its job starts'
+                        if needed and ref != needed else ''))
+    return lines
+
+
 def _cancel(base, build, dev):
     """Ask ADO to cancel the build; False when it was not confirmed, including a lost response."""
     try:
@@ -365,6 +449,8 @@ def cmd_run(args, dev):
     if args.yaml:
         print(preview['finalYaml'])
     if args.preview:
+        for line in preview_context(org, preview['finalYaml'], args.pipeline, dev):
+            print(line)
         coverage = '' if not path else f' Authorized by {authorized}.' if authorized else (
             ' No standing grant covers it.')
         dev.emit_ok(f'Pipeline {args.pipeline} accepts this request on {where}; preview only, no run was created.'

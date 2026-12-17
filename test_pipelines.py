@@ -127,6 +127,43 @@ class TestCommands(PipelineTestCase):
              'resources': {'repositories': {'self': {'refName': 'refs/heads/user/me/x', 'version': 'abc123'}}}})
         self.assertIn('no run was created', self.dev.emit_ok.call_args.args[0])
 
+    def test_preview_names_each_pool_its_other_recent_users_and_a_tag_only_template_off_its_tag(self):
+        self.dev._ado_post_json.return_value = {'finalYaml': '''resources:
+  repositories:
+  - repository: 1esPipelines
+    type: git
+    name: 1ESPipelineTemplates/1ESPipelineTemplates
+    ref: 0123456789abcdef
+  - repository: templates
+    name: Edge/templates
+    ref: refs/heads/main
+stages:
+- stage: build
+  jobs:
+  - job: compile
+    pool:
+      name: mac-stateless
+      os: macos
+  - job: gate
+    pool: server
+'''}  # pylint: disable=protected-access
+        requests = [{'queueTime': '2026-12-17T20:00:00.1234567Z', 'definition': {'id': 7, 'name': 'Official Mac'}},
+                    {'queueTime': '2026-12-16T20:00:00Z', 'definition': {'id': 7, 'name': 'Official Mac'}},
+                    {'queueTime': '2026-12-17T21:00:00Z', 'definition': {'id': 42, 'name': 'Query'}},
+                    {'queueTime': '2026-12-01T20:00:00Z', 'definition': {'id': 9, 'name': 'Old'}}]
+        self.dev._ado_get_json.side_effect = lambda url, timeout=None: (  # pylint: disable=protected-access
+            {'value': [{'id': 4698, 'name': 'mac-stateless'}]} if 'poolName=mac-stateless' in url
+            else {'value': requests} if '/pools/4698/jobrequests' in url else None)
+        with patch.object(pipelines, 'datetime', wraps=pipelines.datetime) as clock:
+            clock.now.return_value = pipelines.datetime(2026, 12, 17, 22, 0, tzinfo=pipelines.timezone.utc)
+            status, output = self.run_command('run', '42', '--preview', '-b', 'main')
+        self.assertEqual(status, 0)
+        self.assertEqual(output.splitlines(), [
+            'Pool mac-stateless (4698): also used in the last 7 days by Official Mac (7) x2',
+            'Template 1esPipelines: 1ESPipelineTemplates/1ESPipelineTemplates at 0123456789abcdef; it runs only from '
+            'refs/tags/release, so the run would fail when its job starts',
+            'Template templates: Edge/templates at refs/heads/main'])
+
     def test_rejected_preview_and_bad_requests_never_queue(self):
         self.dev._ado_post_json.return_value = None  # pylint: disable=protected-access
         self.assertEqual(self.run_command('run', '42', '-b', 'main')[0], 1)

@@ -1320,7 +1320,12 @@ as written (not validated), read at `--branch` (a branch, or a tag as
 DevOps expands the templates and validates the branch and parameters without
 creating a run; unknown parameter names, disallowed values, and bad branches
 fail there with Azure DevOps' own message, and nothing is queued. `--preview`
-stops after that check; `--yaml` also prints the expanded YAML. Otherwise `run`
+stops after that check; `--yaml` also prints the expanded YAML. A preview also
+prints what it can't check but the run meets: each agent pool the expanded jobs
+ask for, with its ID and the other definitions that queued jobs on it in the
+last 7 days (the busiest 8, from the pool's job list), and each template
+repository with its ref, flagging the 1ES Pipeline Templates at any ref but
+`refs/tags/release`, which they refuse when the job starts. Otherwise `run`
 queues the same request, re-reads the build, and cancels it at once if its
 pipeline, branch, commit, or any requested parameter differs, printing what
 differed and whether the cancel succeeded. A matching run prints its build ID
