@@ -50,6 +50,7 @@ class Effort:  # pylint: disable=too-many-instance-attributes
     def __init__(self, line, entry_id, section, document):
         self.line, self.id, self.section, self.document = line, entry_id, section, document
         self.owner = self.primary = self.kind = None
+        self.rollout = False
         self.prs, self.stacked_on = set(), set()
 
 
@@ -150,6 +151,7 @@ def _read_effort(report, effort, path, org, project, nested=False):
     except ValueError:
         header = None  # The offline WIP checks already report a malformed header.
     effort.owner, effort.kind = (header or {}).get('Owner'), (header or {}).get('Kind')
+    effort.rollout = work_check.awaits_rollout(header)
     _, primary = work_board._item_ids(text, org, project)  # pylint: disable=protected-access
     if len(primary) == 1:
         effort.primary = primary.pop()
@@ -228,6 +230,8 @@ def _check_rows(report, work_path, efforts, items, leaf):
             report.add(work_path, effort.line, 'UNKNOWN', f'{effort.id} primary item {effort.primary} was not readable')
             continue
         kind, state = _kind(fields)
+        if effort.section == 'active' and effort.rollout and kind == 'bug' and state in work_check.ROLLOUT_STATES:
+            continue
         allowed = {'active': ACTIVE_STATES, 'backlog': BACKLOG_STATES, 'done': DONE_STATES}[effort.section]
         if kind not in allowed:
             report.add(work_path, effort.line, 'STATE', f'{effort.id} primary item {effort.primary} is a '
