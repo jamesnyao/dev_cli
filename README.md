@@ -1305,7 +1305,7 @@ checks a run against a register of standing grants, and cancels builds, using
 
 ```shell
 dev pipeline show <id> [--branch B] [--json]
-dev pipeline run <id> --branch B [--commit SHA] [--param NAME=VALUE ...] [--preview] [--yaml] [--pa DECISION]
+dev pipeline run <id> --branch B [--commit SHA] [--param NAME=VALUE ...] [--preview] [--yaml] [--pa DECISION [--use TEXT]]
 dev pipeline allowed <id> --branch B [--param NAME=VALUE ...]
 dev pipeline cancel <build-id>
 ```
@@ -1348,10 +1348,16 @@ A `pr-policy` row marks PR-policy evaluations, which queue through the PR's
 policy and never match a standalone run. `allowed` prints the covering grant
 and its condition, or "not authorized", exiting 1. With a register configured,
 `run` refuses an uncovered run before previewing it, unless `--pa` names a
-one-off decision: its one row in a register table with Decision, Pipeline, and
-State columns must name the run's pipeline ID and have a State that starts
-with `Approved` and is not standing, since standing approvals belong in the
-grants table. The tool cannot tell whether a one-off approval was already
+one-off decision or a standing delegation: its one row in a register table with
+Decision, Pipeline, and State columns must name the run's pipeline ID and have a
+State that starts with `Approved`. A standing one counts only as a delegation,
+whose limits cell (the one after Pipeline) opens `Standing delegation`; its
+Pipeline cell may say `Any ...` instead, and the run needs `--use "<what this
+use is, who approved it, when>"`. Before submitting, `run` appends `Use N
+(<time>, recorded by dev pipeline run): <text>; pipeline <id> on <ref>.` to
+that cell, then `Use N: queued as run <ID>.` or why it wasn't, refusing if the
+register changed meanwhile. Other standing approvals belong in the grants table.
+The tool cannot tell whether a one-off approval was already
 used, so mark it consumed right after its run. `--preview` still validates
 without either. A malformed or missing grants table fails closed. Without a
 register, authorization stays with the caller.

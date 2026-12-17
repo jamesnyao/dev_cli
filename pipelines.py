@@ -8,11 +8,13 @@ run queues only when a row of the register's Standing grants table covers it, or
 """
 
 import argparse
+from datetime import datetime
 import fnmatch
 import json
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import urllib.parse
 
 
@@ -20,6 +22,8 @@ API = '7.1'
 PARAMETERS = re.compile(r'^parameters:\s*(#.*)?$')
 GRANT_COLUMNS = ['Decision', 'Project', 'Pipelines', 'Branches', 'Parameters', 'Condition']
 PR_POLICY = 'pr-policy'
+DELEGATION = 'Standing delegation'
+USE = re.compile(r'\bUse (\d+)\b')
 
 
 def parameters_block(text):
@@ -234,22 +238,68 @@ def _covering(text, org, name, pipeline, ref, parameters, commit=None):
                 None)
 
 
-def _approved(text, decision, pipeline):
+def _approved(text, decision, pipeline, use=None):
     """The State of the decision's one row, in a register table with Decision, Pipeline, and State columns, when it is
-    approved but not standing (standing approvals cover runs through the grants table) and its Pipeline cell names
-    this pipeline ID; otherwise a ValueError saying why."""
+    approved and its Pipeline cell names this pipeline ID; otherwise a ValueError saying why. A standing approval
+    covers runs through the grants table, except a standing delegation (its limits cell, after Pipeline, opens
+    `Standing delegation`), which a run may use with `use`, the one line saying what this use is; its Pipeline cell may
+    instead start with "Any"."""
     rows = [dict(zip(header, cells)) for _, header, cells_list in _tables(text)
             if {'Decision', 'Pipeline', 'State'} <= set(header) for cells in cells_list
             if len(cells) == len(header) and cells[header.index('Decision')] == decision]
     if len(rows) != 1:
         raise ValueError(f'--pa {decision}: the register has {len(rows)} decision rows for it, not one.')
     state = rows[0]['State']
-    if not state.startswith('Approved') or 'standing' in state.casefold():
-        raise ValueError(f'--pa {decision} is {state}; --pa takes an approved one-off decision, and standing '
-                         f'approvals cover runs through the Standing grants table.')
-    if not re.search(rf'\b{pipeline}\b', rows[0]['Pipeline']):
+    keys = list(rows[0])
+    delegation = rows[0][keys[keys.index('Pipeline') + 1]].startswith(DELEGATION) if 'standing' in state.casefold() \
+        else False
+    if not state.startswith('Approved') or 'standing' in state.casefold() and not delegation:
+        raise ValueError(f'--pa {decision} is {state}; --pa takes an approved one-off decision or a standing '
+                         f'delegation, and other standing approvals cover runs through the Standing grants table.')
+    if delegation and not use:
+        raise ValueError(f'--pa {decision} is a standing delegation; add --use "<this use: what it runs, who approved '
+                         'it, when>", which the register records with the run ID.')
+    if use and not delegation:
+        raise ValueError(f'--use records a use of a standing delegation; {decision} is a one-off decision.')
+    if not (re.search(rf'\b{pipeline}\b', rows[0]['Pipeline'])
+            or delegation and rows[0]['Pipeline'].casefold().startswith('any')):
         raise ValueError(f'--pa {decision} does not name pipeline {pipeline} in its Pipeline cell.')
     return state
+
+
+def _note(path, decision, addition):
+    """Append `addition` to the decision row's limits cell, the one after Pipeline, in the register at `path`; return
+    the row's next use number when `addition` is a callable taking it. Refuses when the register changed meanwhile."""
+    original = path.read_bytes()
+    text = original.decode('utf-8-sig')
+    lines, header, found = text.split('\n'), None, []
+    for index, line in enumerate(lines):
+        if not line.lstrip().startswith('|'):
+            header = None
+        elif header is None:
+            header = _cells(line)
+        elif ({'Decision', 'Pipeline', 'State'} <= set(header) and len(_cells(line)) == len(header)
+              and _cells(line)[header.index('Decision')] == decision):
+            found.append((index, header.index('Pipeline') + 1))
+    if len(found) != 1:
+        raise ValueError(f'the register has {len(found)} rows for {decision}, not one')
+    index, column = found[0]
+    number = max(map(int, USE.findall(_cells(lines[index])[column])), default=0) + 1
+    addition = addition(number) if callable(addition) else addition
+    bars = [at for at, char in enumerate(lines[index]) if char == '|']
+    end = bars[column + 1]
+    lines[index] = f'{lines[index][:end].rstrip()} {addition} {lines[index][end:]}'
+    revised = '\n'.join(lines)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        stream.write(revised.encode('utf-8-sig' if original.startswith(b'\xef\xbb\xbf') else 'utf-8'))
+    try:
+        if path.read_bytes() != original:
+            raise ValueError(f'{path.name} changed while recording the use; nothing written')
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return number
 
 
 def _grant_line(grant):
@@ -292,7 +342,12 @@ def cmd_run(args, dev):
     base, ref, parameters = _base(org, name), _ref(args.branch), _requested(args)
     path, text = _register(dev)
     grant = _covering(text, org, name, args.pipeline, ref, parameters, args.commit) if path else None
-    authorized = (_grant_line(grant) if grant else f'{args.pa} ({_approved(text, args.pa, args.pipeline)})'
+    use = ' '.join((args.use or '').split()).rstrip('.')
+    if use and (not args.pa or not path):
+        raise ValueError('--use records a use of the standing delegation --pa names, in the configured register.')
+    if '|' in use:
+        raise ValueError('--use cannot contain "|", which would split the register row.')
+    authorized = (_grant_line(grant) if grant else f'{args.pa} ({_approved(text, args.pa, args.pipeline, use)})'
                   if path and args.pa
                   else None)
     if path and not authorized and not args.preview:
@@ -315,18 +370,25 @@ def cmd_run(args, dev):
         dev.emit_ok(f'Pipeline {args.pipeline} accepts this request on {where}; preview only, no run was created.'
                     f'{coverage}')
         return 0
+    receipt = _receipt(path, args, use, where, dev) if use and not grant else None
+
+    def done(status, outcome):
+        if receipt:
+            receipt(outcome)
+        return status
+
     uncertain = "and it may have created a run; check the pipeline's runs before queueing again."
     try:
         queued = dev._ado_request('POST', url, body, timeout=60)  # pylint: disable=protected-access
     except dev.AdoError as error:
         dev.emit_error(f'Queueing pipeline {args.pipeline} failed ({error}); no run was created.')
-        return 1
+        return done(1, f'not queued ({error})')
     except OSError as error:
         dev.emit_error(f'Queueing pipeline {args.pipeline} lost its response ({error}), {uncertain}')
-        return 1
+        return done(1, 'queue response lost; check the pipeline runs')
     if not isinstance(queued, dict) or 'id' not in queued:
         dev.emit_error(f'Queueing pipeline {args.pipeline} returned no run ID, {uncertain}')
-        return 1
+        return done(1, 'queued with no run ID returned; check the pipeline runs')
     link = ((queued.get('_links') or {}).get('web') or {}).get('href', '')
     build = dev._ado_get_json(f"{base}/build/builds/{queued['id']}?api-version={API}", timeout=30)  # pylint: disable=protected-access
     problems = (['the queued build could not be re-read'] if not isinstance(build, dict)
@@ -335,10 +397,28 @@ def cmd_run(args, dev):
         cancelled = _cancel(base, queued['id'], dev)
         dev.emit_error(f"Build {queued['id']} did not match the request ({'; '.join(problems)}); "
                        f"{'cancelled it' if cancelled else 'CANCEL FAILED, cancel it now'}: {link}")
-        return 1
+        return done(1, f"run {queued['id']} did not match the request and was "
+                       f"{'cancelled' if cancelled else 'NOT cancelled'}")
     dev.emit_ok(f"Queued pipeline {args.pipeline} build {queued['id']} on {where}: {link}"
                 f"{f' (authorized by {authorized})' if authorized else ''}")
-    return 0
+    return done(0, f"queued as run {queued['id']}")
+
+
+def _receipt(path, args, use, where, dev):
+    """Record a standing delegation's use in its register row before submission, and return the function that records
+    its outcome there after."""
+    now = datetime.now()
+    number = _note(path, args.pa, lambda number: f'Use {number} ({now:%B} {now.day}, {now:%H:%M}, recorded by dev '
+                                                 f'pipeline run): {use}; pipeline {args.pipeline} on {where}.')
+    dev.emit_ok(f'Recorded {args.pa} use {number} in {path.name}.')
+
+    def outcome(text):
+        try:
+            _note(path, args.pa, f'Use {number}: {text}.')
+        except (OSError, ValueError) as error:
+            dev.emit_error(f'Could not record {args.pa} use {number}\'s outcome ({text}) in {path.name}: {error}; '
+                           'record it by hand.')
+    return outcome
 
 
 def cmd_cancel(args, dev):
@@ -366,7 +446,10 @@ def main(arguments, dev):
     run.add_argument('--preview', action='store_true', help='Only validate the request; create no run')
     run.add_argument('--yaml', action='store_true', help='Also print the expanded YAML')
     run.add_argument('--pa', metavar='DECISION', help='Approved register decision that authorizes this run when no '
-                                                      'standing grant covers it')
+                                                      'standing grant covers it: a one-off, or a standing delegation '
+                                                      'with --use')
+    run.add_argument('--use', metavar='TEXT', help="With a standing delegation's --pa: what this use is, who approved "
+                                                   "it and when; recorded in its register row with the run ID")
     allowed = actions.add_parser('allowed', help="Print the register's standing grant that covers a run")
     allowed.add_argument('pipeline', type=int, help='Pipeline (definition) ID')
     allowed.add_argument('--branch', '-b', required=True, help='Source branch (refs/heads/ is added if missing)')
