@@ -1,0 +1,62 @@
+"""Tests for the PR description rules a tool can check exactly, and the record of what the tooling wrote."""
+
+from pathlib import Path
+import tempfile
+import unittest
+
+import pr_descriptions
+
+GOOD = """Seven of the ten Blink presubmit tests fail on Windows: the shared mock returns an iterator.
+
+Make the mock return a list. `--flag` and `a \u2014 b` in code don't count.
+
+Motivating build: https://dev.azure.com/o/p/_build/results?buildId=167974483 (7 of 10 failed)
+Parent: !17934524"""
+
+
+class TestProblems(unittest.TestCase):
+    def test_a_description_following_the_exact_rules_passes(self):
+        self.assertEqual(pr_descriptions.problems(GOOD, lambda build_id: False), ([], []))
+
+    def test_each_exact_rule_refuses(self):
+        cases = {'an em or en dash': ['Fix it \u2013 now.'], 'bold': ['Fix **it**.'], 'an emoji': ['Ship it \U0001F680'],
+                 'a work-item link or ID': ['Fixes AB#66317790.', 'See #66317790.',
+                                            'https://dev.azure.com/o/p/_workitems/edit/66317790'],
+                 'local validation': ['Local validation: ran it.', '- Tests: all green', '12 tests passed.',
+                                      'pylint rated 10.00/10'],
+                 '"test run" lines; keep one': ['Test run: https://x/r?buildId=1\nTest run: https://x/r?buildId=2'],
+                 '"motivating build" lines; keep one': ['Motivating build: https://x/r?buildId=1\n'
+                                                        'Motivating build: https://x/r?buildId=2']}
+        for expected, texts in cases.items():
+            for text in texts:
+                with self.subTest(text=text):
+                    refusals, _ = pr_descriptions.problems(text)
+                    self.assertEqual(len(refusals), 1)
+                    self.assertIn(expected, refusals[0])
+
+    def test_a_test_run_that_is_the_prs_own_policy_run_refuses_and_an_unreadable_one_warns(self):
+        text = 'Fix it.\n\nTest run: https://dev.azure.com/o/p/_build/results?buildId=168011025'
+        self.assertEqual(pr_descriptions.problems(text, lambda build_id: build_id == 168011025)[0],
+                         ["test run 168011025 is one of the PR's own policy runs; its policies already show it"])
+        self.assertEqual(pr_descriptions.problems(text, lambda build_id: None),
+                         ([], ["test run 168011025: could not tell whether it is one of the PR's own policy runs"]))
+
+    def test_length_and_a_pr_url_only_warn(self):
+        long = ' '.join(['word'] * 251) + '\n\nMotivating build: https://x/r?buildId=1'
+        self.assertEqual(pr_descriptions.problems(long), ([], ['251 words; keep it under about 250']))
+        self.assertEqual(pr_descriptions.words(long[:-40] + '\nmore'), 252)
+        self.assertEqual(pr_descriptions.problems('Base: https://dev.azure.com/o/p/_git/r/pullrequest/41'),
+                         ([], ['a link to PR 41; write !41']))
+
+
+class TestRecord(unittest.TestCase):
+    def test_the_last_write_is_kept_per_pr_and_compared_by_normalized_fingerprint(self):
+        record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'nested' / 'record.json'
+        self.assertIsNone(pr_descriptions.last_written('Org', 7, record))
+        pr_descriptions.remember('Org', 7, 'Fix it.  \r\nNow.\r\n', record)
+        self.assertEqual(pr_descriptions.last_written('org', 7, record), pr_descriptions.fingerprint('Fix it.\nNow.'))
+        self.assertNotEqual(pr_descriptions.fingerprint('Fix it.\nNow.'), pr_descriptions.fingerprint('Fix it now.'))
+
+
+if __name__ == '__main__':
+    unittest.main()

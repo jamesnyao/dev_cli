@@ -277,6 +277,18 @@ Names match case-insensitively as whole names, including in identifiers such as
 `alfa_id`. Optional `ai.publicNameExempt` lists roster IDs that are ordinary
 words, such as `["cloud"]`, and skips them.
 
+`dev pr create` and `dev pr desc` also refuse a description that breaks an exact
+rule: an em or en dash, bold, an emoji, a work-item link or ID (`AB#<id>`,
+`#<6+ digits>`, or a work-item URL; the native link is enough), local validation
+("Local validation", a "Tests:" bullet, "<n> passed", or a lint score), more
+than one `Test run:` or `Motivating build:` line, or a `Test run:` that is one of
+the PR's own policy runs (a policy evaluation's build, or a build triggered by the
+PR's merge ref). They warn above 250 words, not counting link lines, and on a PR
+URL where `!<id>` belongs. `dev pr desc --check [--id <PR_ID>] ["<text>"]` reports
+the same for the live description, or the given text, without writing, and also
+applies the names rule. Each description the tooling writes is recorded as a
+fingerprint of what ADO stored, in `~/.dev_temp/dev_cli/pr-descriptions.json`.
+
 ```shell
 ai team specs [--json]             # each member's spec; JSON adds her "id", "title", and "sessionName"
 ai team check [--archive-stale]    # app sessions versus the roster
@@ -429,7 +441,10 @@ open PRs' checks have all passed: every blocking build or status-check policy
 approved and not expired, and each PR status context's latest status, such as an
 aggregate policy service's, succeeded on the newest push; and a draft in a WIP
 in review that passed with no handoff or `Ready for User:` line for its head,
-which `--new` prints once per head). With `--new`,
+which `--new` prints once per head), and `desc edited by User:` (an open PR an
+active WIP lists whose live description no longer matches the tooling's last
+write to it; the team writes under his account, so that edit is his; printed
+once per edit). With `--new`,
 each User thread and each stalled handoff prints once while it stays open, and
 again if it is resolved and reopened or handed off anew, and it also prints one `hourly:` line on its first run in each clock hour,
 even when nothing changed, so its caller wakes at least hourly: the three tasks

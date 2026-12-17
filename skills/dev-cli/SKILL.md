@@ -237,7 +237,10 @@ review (header, Summary, Why it's needed, Risk, Proposed comments) to
 It refuses a missing section and lints its output.
 
 `dev pr create` and `dev pr desc` send same-project PR links as `!<id>`
-mentions; deep links such as `?_a=files&path=...` are kept as written.
+mentions; deep links such as `?_a=files&path=...` are kept as written. They
+refuse a description that breaks an exact rule (dashes, bold, emojis, work-item
+IDs, local validation, a repeated or own-policy `Test run:`), and
+`dev pr desc --check` reports the same without writing.
 
 For native ADO stacks, use the bundled `stacked-prs` skill.
 `dev pr create --base-pr <PR_ID>` sets the native parent at creation and keeps the

@@ -2424,6 +2424,9 @@ class TestCmdPrLink(unittest.TestCase):
 
 class TestCmdPrDesc(unittest.TestCase):
 
+    def setUp(self):
+        self.remember = self.enterContext(patch('dev._remember_description'))
+
     def _make_args(self, **kwargs):
         defaults = dict(description=None, repo=None, branch=None, id=None)
         defaults.update(kwargs)
@@ -2494,6 +2497,33 @@ class TestCmdPrDesc(unittest.TestCase):
             dev.cmd_pr_desc(self._make_args(
                 description=['Base: https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/41']))
         self.assertEqual(sent, ['Base: !41'])
+        self.remember.assert_called_once_with('contoso', 'Platform', 'repo', 42, 'Base: !41')
+
+    @patch('dev._resolve_pr_context', return_value=('contoso', 'Platform', 'repo', 'main', 42, 'az', None))
+    def test_a_description_breaking_an_exact_rule_is_not_sent_and_check_reads_the_live_one(self, _ctx):
+        own = {'pullRequestId': 42, 'repository': {'project': {'id': 'pid'}}, 'description': 'Fix it.\n\n'
+               'Test run: https://dev.azure.com/contoso/Platform/_build/results?buildId=9'}
+        with patch('subprocess.run') as run, patch('sys.stderr', new_callable=StringIO) as err, \
+                patch('dev._fetch_pr', return_value=own), \
+                patch('dev._fetch_pr_policy_evaluations', return_value=[{'context': {'buildId': 9}}]):
+            self.assertEqual(dev.cmd_pr_desc(self._make_args(description=['Fix it \u2014 now.'])), 1)
+            run.assert_not_called()
+            self.assertIn('an em or en dash', err.getvalue())
+            self.assertEqual(dev.cmd_pr_desc(self._make_args(check=True)), 1)
+            self.assertIn("test run 9 is one of the PR's own policy runs", err.getvalue())
+            with patch('sys.stdout', new_callable=StringIO):
+                self.assertEqual(dev.cmd_pr_desc(self._make_args(description=['Fix it.'], check=True)), 0)
+        self.remember.assert_not_called()
+
+
+class TestRememberDescription(unittest.TestCase):
+    def test_what_the_tooling_wrote_is_recorded_as_ado_stored_it(self):
+        import pr_descriptions  # pylint: disable=import-outside-toplevel
+        record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'record.json'
+        with patch.object(pr_descriptions, 'RECORD', record), \
+                patch('dev._fetch_pr', return_value={'description': 'Fix it.\r\n'}):
+            dev._remember_description('contoso', 'Platform', 'repo', 42, 'Fix it.')
+        self.assertEqual(pr_descriptions.last_written('contoso', 42, record), pr_descriptions.fingerprint('Fix it.'))
 
 
 class TestTeammateNameGuard(unittest.TestCase):
@@ -2723,6 +2753,7 @@ class TestCmdPrCreate(unittest.TestCase):
 class TestNativePrCreate(unittest.TestCase):
 
     def setUp(self):
+        self.remember = self.enterContext(patch('dev._remember_description'))
         self.args = argparse.Namespace(title='Next layer', description_file=None, repo=None,
                                        branch=None, id=None, draft=True, base_pr=42)
         self.git = Mock(return_value=(0, 'Commit title'))

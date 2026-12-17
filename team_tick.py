@@ -14,6 +14,7 @@ import re
 import subprocess
 
 import app_bridge
+import pr_descriptions
 import team
 import team_downtime
 import team_order
@@ -38,6 +39,7 @@ STALL_FINAL = timedelta(minutes=30)
 HANDOFF = 'handoff '  # tick.json key prefix for a ready draft already flagged as missing its handoff
 STALL_HANDOFF = timedelta(minutes=30)
 POLICY = 'policy '  # tick.json key prefix for a reviewed draft whose checks passed, already flagged
+DESC = 'desc '  # tick.json key prefix for a description edited outside the tooling, already flagged
 HANDOFF_TIME = re.compile(r'(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})')
 DURATION = re.compile(r'\b\d+[mh]\b')
 OPEN_ASK = re.compile(r'- \[open\] (\w+): (.+)')
@@ -294,6 +296,32 @@ def policy_lines(lists, dev):
     return lines, once
 
 
+def desc_lines(lists, dev):
+    """{"<pr>:<fingerprint>": line} for each open PR an active WIP lists whose live description no longer matches the
+    tooling's last write to it (`pr_descriptions.last_written`). The team writes under User's account, so such an
+    edit is his. A PR the tooling never wrote, or that can't be read, is skipped; `user_lines` reports unread PRs."""
+    found, seen = {}, set()
+    for entry, header, text in _work_wips(lists):
+        try:
+            links = work_check._linked_prs(text) if header else []  # pylint: disable=protected-access
+        except ValueError:
+            continue
+        for link in links:
+            if link[3] in seen:
+                continue
+            seen.add(link[3])
+            try:
+                written = pr_descriptions.last_written(link[0], link[3])
+                read = team_downtime.read_threads(dev, *link) if written else None
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            live = pr_descriptions.fingerprint(read[0].get('description')) if read else written
+            if live != written:
+                found[f'{link[3]}:{live[:12]}'] = (f"desc edited by User: !{link[3]} ({entry}, {header['Owner']}), "
+                                                   'no longer the tooling\'s last write')
+    return found
+
+
 def _flag_once(found, saved, now, prefix, held=()):
     """(the found lines not flagged before, the record entries to keep under `prefix`). A flagged key stays flagged
     while it is found again, or while it is in `held` (its source could not be read); once it is gone it is
@@ -510,6 +538,7 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, me
     finals = final_look_lines(lists, now, dev)
     handoffs, missing = handoff_lines(lists, dev, now)
     policies, passed = policy_lines(lists, dev)
+    descs = desc_lines(lists, dev)
     lines += unknown + missing + policies
     record, path = None, team_watchdog.state_dir() / 'tick.json'
     if args.new:
@@ -524,7 +553,7 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, me
         unread_threads = {key[len(USER):] for key in saved
                           if key.startswith(USER) and int(key[len(USER):].split(':')[0]) in unread}
         for items, prefix, held in ((threads, USER, unread_threads), (finals, FINAL, ()), (handoffs, HANDOFF, ()),
-                                    (passed, POLICY, ())):
+                                    (passed, POLICY, ()), (descs, DESC, ())):
             new, flagged = _flag_once(items, saved, now, prefix, held)
             lines += new
             record.update(flagged)
@@ -536,7 +565,7 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, me
             last = now
         record[HOURLY] = last.isoformat()
     else:
-        lines += [*threads.values(), *finals.values(), *handoffs.values(), *passed.values()]
+        lines += [*threads.values(), *finals.values(), *handoffs.values(), *passed.values(), *descs.values()]
     for line in lines:
         print(line)
     failed = record is not None and remember(record, path)
