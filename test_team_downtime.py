@@ -92,8 +92,23 @@ class TestWaitsOn(unittest.TestCase):
         status['comments'][0]['content'] = 'Code-review-bot: pushed abc1234'
         self.assertEqual(self.waits(threads=[status]), 'review')
         self.assertEqual(self.waits(evaluations=[_policy('Status', 'rejected')]), 'Gamma')
-        self.assertEqual(team_downtime.waits_on(PR, [], [_policy('Build', 'queued', name='pr_analytics')], 'Gamma'),
-                         ('Gamma', 'not queued: pr_analytics'))
+
+    def test_only_a_live_run_is_running_and_a_queued_evaluation_with_no_live_run_needs_a_requeue(self):
+        no_run = _policy('Build', 'queued', name='pr_analytics')
+        lapsed = _policy('Build', 'queued', name='pr_analytics', build=5)
+        lapsed['context'].update(isExpired=True, buildIsNotCurrent=True)
+        for waiting in (no_run, lapsed):
+            self.assertEqual(team_downtime.waits_on(PR, [], [waiting], 'Gamma'),
+                             ('Gamma', 'waiting to queue (needs requeue): pr_analytics'))
+        running = _policy('Build', 'running', name='pr_analytics', build=6)
+        running['context'].update(isExpired=False, buildIsNotCurrent=False)
+        self.assertEqual(team_downtime.waits_on(PR, [], [running, lapsed], 'Gamma'),
+                         ('policy', 'running: pr_analytics'))
+        not_current = _policy('Build', 'approved', name='pr_analytics', build=5)
+        not_current['context'].update(isExpired=False, buildIsNotCurrent=True)
+        not_current['configuration']['settings'].update(queueOnSourceUpdateOnly=True, validDuration=720)
+        self.assertEqual(team_downtime.waits_on(PR, [], [not_current], 'Gamma'),
+                         ('review', 'draft with green checks'))
 
     def test_a_published_pr_waits_on_reviewers_unless_james_has_an_open_thread_or_a_requested_vote(self):
         published = {**PR, 'isDraft': False, 'createdBy': {'id': 'james'}, 'reviewers': [{'id': 'owners', 'vote': 0}]}

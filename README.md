@@ -467,9 +467,10 @@ member's name), so once that passes the line says the call has ended and to set
 `ai team downtime` measures productivity as each task's downtime. A task is a WIP
 beside the `work` list in State active, waiting, or review; its progress is the
 newest push or comment on the ADO PRs its "Work items and PRs" section links, and
-its newest PR decides. A PR waits on `policy` while a queued blocking build or a
+its newest PR decides. A PR waits on `policy` while a blocking build runs or a
 status check is pending, on its owner while a human thread has no reply, a
-blocking build was never queued, or a check failed; once it is published, on
+blocking build waits to be queued (no run behind it, or its pass expired, as
+`dev pr policy` reads `needsRun`), or a check failed; once it is published, on
 `James` while a thread he opened is open or his vote is requested, else on
 `reviewers` (code owners). A draft with green checks waits, per the WIP's Review
 coverage section for that PR (the one whose heading names it, or the only one), on

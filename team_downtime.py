@@ -2,8 +2,9 @@
 
 A task is a WIP in State active, waiting, or review, with the ADO PRs its "Work items and PRs" section links; it moved
 when any of them moved, so its newest PR decides. A PR's progress is a push or a comment (`last_progress`). A PR waits
-on, in order: `policy` while a blocking build that was queued, or a status check, is pending; its owner while a human
-thread has no reply, a blocking build was never queued, or a blocking check failed; once it is published, `James`
+on, in order: `policy` while a blocking build runs or a status check is pending; its owner while a human thread has
+no reply, a blocking build waits to be queued (no run behind it, or its pass expired, as `dev pr policy` reads
+`needsRun`), or a blocking check failed; once it is published, `James`
 while a thread he opened is open or his vote is requested, else `reviewers` (code owners). A draft with green checks
 waits, from the WIP's Review coverage section for that PR, on `James` once a `Ready for James:` line names its current
 head, on `final look` once every cell passes and it was handed off for the final look, else on `review`. The header's
@@ -55,18 +56,19 @@ def last_progress(pr, iterations, threads):
 
 
 def _policies(evaluations, states, started=None, stale=False):
-    """The blocking machine checks (builds and status checks) in `states`; with `started`, only builds that have
-    (True) or have not (False) been queued; with `stale`, only passes ADO no longer accepts, as in dev's
+    """The blocking machine checks (builds and status checks) in `states`; with `started`, only builds with (True)
+    or without (False) a live run behind them: an evaluation that went back to queued when its pass expired keeps the
+    old run's buildId, so `pr_policies.needs_run` decides, not the buildId; with `stale`, only passes ADO no longer
+    accepts, as in dev's
     `needsRun`; one that is only not current still counts. Reviewer policies are approvals, which a published PR
     waits on James for, and others resolve at completion."""
     names = set()
     for item in evaluations:
         config = item.get('configuration') or {}
         kind = (config.get('type') or {}).get('displayName')
-        context = item.get('context') or {}
         if not (config.get('isBlocking') and kind in MACHINE and item.get('status') in states):
             continue
-        if started is not None and kind == 'Build' and bool(context.get('buildId')) != started:
+        if started is not None and kind == 'Build' and pr_policies.needs_run(item) == started:
             continue
         if stale and not pr_policies.expired(item):
             continue
@@ -108,7 +110,7 @@ def waits_on(pr, threads, evaluations, owner):
     if unanswered:
         return owner, f"unanswered thread {', '.join(unanswered)}"
     if unqueued:
-        return owner, f"not queued: {', '.join(unqueued)}"
+        return owner, f"waiting to queue (needs requeue): {', '.join(unqueued)}"
     if stale:
         return owner, f"needs a fresh run (expired): {', '.join(stale)}"
     if failed:
