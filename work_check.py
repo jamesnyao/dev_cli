@@ -284,7 +284,7 @@ def _tracking_header(text):
     if not text.startswith('# ') or not title:
         raise ValueError('Work tracking needs a document title')
     fields = _fields(sections[0], TRACKING_HEADING, ('State', 'Impact'),
-                     ('Priority', 'Owner', 'Area', 'Waiting on', 'Kind', 'Merged'))
+                     ('Priority', 'Owner', 'Area', 'Waiting on', 'Kind', 'Merged', 'User waits'))
     if fields['State'] not in TRACKING_STATES:
         raise ValueError(f"Work tracking State must be one of {', '.join(TRACKING_STATES)}")
     # A backlog idea may be unprioritized and unassigned. A closed record needs no Priority, and no Owner when its
@@ -304,12 +304,26 @@ def _tracking_header(text):
         raise ValueError('Work tracking needs Waiting on exactly when State is waiting')
     if 'Waiting on' in fields:
         _waiting_since(fields['Waiting on'])
+    if 'User waits' in fields:
+        if fields['State'] not in ('active', 'review'):
+            raise ValueError('Work tracking User waits belongs to an active or review WIP; a waiting one uses '
+                             'Waiting on')
+        _waiting_since(fields['User waits'])
+        if not all(pr_id.isdigit() for pr_id in user_waits(fields)):
+            raise ValueError('Work tracking User waits must be "<PR ID>[, <PR ID>] since <yyyy-mm-dd HH:MM>"')
     if not _has_impact(fields['Impact']):
         raise ValueError('Work tracking Impact needs an observed number or unproven')
     for value in (title, fields.get('Owner', '')):
         if URL.search(value) or LONG_NUMBER.search(value) or ' - id: ' in value or ' - owner: ' in value:
             raise ValueError('Work tracking title and owner must be plain text suitable for work.txt')
     return {'Title': title, **fields}
+
+
+def user_waits(header):
+    """The PR IDs an active WIP's `- User waits:` line says sit with User while the rest of its work goes on."""
+    if not header or 'User waits' not in header:
+        return []
+    return [pr_id.strip() for pr_id in header['User waits'].rpartition(' since ')[0].split(',')]
 
 
 def _merged(header):

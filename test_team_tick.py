@@ -100,6 +100,18 @@ class TestTick(unittest.TestCase):
         self.assertFalse([line for line in lines if line.startswith('stalled: gamma')])
         self.assertIn('stalled: delta idle 75m with live', lines)
 
+    def test_an_active_wip_with_a_pr_waiting_on_user_stays_workable_and_an_all_waiting_owner_has_no_job(self):
+        self.owners.return_value = ({'gamma': ['trusted-pool'], 'delta': ['gated']}, [])
+        self.write('6dbd86b4', [_event('assistant.turn_end', NOW - timedelta(minutes=75))])
+        self.write('delta', [_event('assistant.turn_end', NOW - timedelta(minutes=75))])
+        wips = [('trusted-pool', {'State': 'active', 'User waits': '17809434 since 2026-12-14 09:00'}, ''),
+                ('gated', {'State': 'waiting', 'Waiting on': 'User since 2026-12-14 09:00'}, '')]
+        with patch.object(team_tick.team_downtime, 'active_wips', return_value=wips):
+            options = {'state': str(self.state), 'presence': 'delta', 'via': ['lambda']}
+            lines = team_tick.tick(MEMBERS, options, [], {Path('work.txt'): 'work'}, 'github', NOW)
+        self.assertIn('stalled: gamma idle 75m with trusted-pool', lines)
+        self.assertIn('idle with no job: delta', lines)
+
     def test_a_ledger_entry_waiting_on_a_trigger_is_not_stalled_work(self):
         self.owners.return_value = ({'gamma': ['read', 'later']}, [])
         self.write('6dbd86b4', [_event('assistant.turn_end', NOW - timedelta(minutes=75))])

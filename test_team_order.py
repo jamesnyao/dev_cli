@@ -33,6 +33,7 @@ Waiting on User's own action, not brought: JIT 17828260.
 
 - Nothing.
 """
+HINT = 'set its Waiting on: User (or, while other work goes on, User waits: <PR> since <time>) or drop the item'
 
 
 class TestTeamOrder(unittest.TestCase):
@@ -107,15 +108,26 @@ class TestTeamOrder(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertEqual(out.splitlines(), [
             'order: item 1 names PR 17886617, but gated is waiting on reviewers since 2026-12-16 09:00, not waiting '
-            'on User; set its Waiting on: User or drop the item',
-            'order: item 3 names PR 17892069, but reviewing is in review, not waiting on User; set its Waiting on: '
-            'User or drop the item',
+            f'on User; {HINT}',
+            f'order: item 3 names PR 17892069, but reviewing is in review, not waiting on User; {HINT}',
             '2 findings'])
         with patch.object(team_order.team_downtime, 'active_wips', return_value=wips), \
                 patch.object(team_order.work_check, '_linked_prs', side_effect=lambda text: links[text]), \
                 patch.object(team_order.work_check, 'configured', return_value={Path('work.txt'): 'work'}):
             self.assertNotIn('item 3', self.run_order('check')[1])
 
+
+    def test_user_waits_on_an_active_wip_covers_its_named_prs_in_both_directions(self):
+        waits = {'State': 'active', 'User waits': '17886617, 17930125 since 2026-12-16 09:00'}
+        wips = [('big', waits, 'big-text')]
+        links = {'big-text': [('o', 'p', 'r', 17886617), ('o', 'p', 'r', 17889772), ('o', 'p', 'r', 17930125)]}
+        with patch.object(team_order.team_downtime, 'active_wips', return_value=wips), \
+                patch.object(team_order.work_check, '_linked_prs', side_effect=lambda text: links[text]), \
+                patch.object(team_order.work_check, 'configured', return_value={Path('work.txt'): 'work'}):
+            out = self.run_order('check')[1].splitlines()
+        self.assertEqual(out, ["order: big says User waits on 17930125 but the Review order doesn't name it",
+                               f'order: item 2 names PR 17889772, but big is active, not waiting on User; {HINT}',
+                               '2 findings'])
 
 if __name__ == '__main__':
     unittest.main()

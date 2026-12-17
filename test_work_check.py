@@ -421,6 +421,18 @@ Shipped the old thing. Impact: unproven - id: old-thing
         log = (self.root / 'work' / 'dropped.txt').read_text(encoding='utf-8')
         self.assertRegex(log, r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2} Untracked idea with no id: superseded by an alert\n$')
 
+    def test_user_waits_names_prs_and_a_time_on_an_active_or_review_wip_only(self):
+        header = '# T\n\n## Work tracking\n\n- Priority: P1\n- Owner: Zeta\n- State: {}\n- Impact: unproven\n{}'
+        valid = work_check._tracking_header(header.format('active', '- User waits: 17809434, 17809435 since '
+                                                                    '2026-12-16 18:00\n'))
+        self.assertEqual(work_check.user_waits(valid), ['17809434', '17809435'])
+        for state, line in (('waiting', '- Waiting on: User since 2026-12-16 18:00\n- User waits: 17809434 since '
+                                        '2026-12-16 18:00\n'),
+                            ('active', '- User waits: the push since 2026-12-16 18:00\n'),
+                            ('review', '- User waits: 17809434\n')):
+            with self.assertRaisesRegex(ValueError, 'User waits|Waiting on must be'):
+                work_check._tracking_header(header.format(state, line))
+
     def test_generated_view_refuses_unsuitable_milestones_and_an_unstable_projection(self):
         path = self.root / 'work.txt'
         self.track('ship-thing', title='Ship the thing', priority='P1', owner='Zeta')

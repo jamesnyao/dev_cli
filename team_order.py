@@ -112,16 +112,22 @@ def check(section, work_path, read_status):
         if _with_user(header) and entry not in text and not mentioned.intersection(prs):
             found.append(f"order: {entry} waits on {header['Waiting on']} but the Review order doesn't name it"
                          + (f" or its PRs ({', '.join(prs)})" if prs else ''))
+        unnamed = [pr_id for pr_id in work_check.user_waits(header) if pr_id not in mentioned]
+        if unnamed:
+            found.append(f"order: {entry} says User waits on {', '.join(unnamed)} but the Review order doesn't "
+                         'name it')
     statuses = {}
     for _, number, item in items(section):
         for pr_id in dict.fromkeys(PR_ID.findall(item)):
             # A nested WIP inherits its parent's State but not its Waiting on, so it can't say who it waits on.
             owning = [(entry, header) for entry, header in owners.get(pr_id, [])
                       if header['State'] != 'waiting' or 'Waiting on' in header]
-            if owning and not any(_with_user(header) for _, header in owning):
+            if owning and not any(_with_user(header) or pr_id in work_check.user_waits(header)
+                                  for _, header in owning):
                 entry, header = owning[0]
                 found.append(f'order: item {number} names PR {pr_id}, but {entry} is {_standing(header)}, not '
-                             'waiting on User; set its Waiting on: User or drop the item')
+                             'waiting on User; set its Waiting on: User (or, while other work goes on, User '
+                             'waits: <PR> since <time>) or drop the item')
             if pr_id not in statuses:
                 statuses[pr_id] = read_status(int(pr_id))
             status = statuses[pr_id]
