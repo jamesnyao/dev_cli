@@ -979,6 +979,7 @@ parent's. The join reports:
 | `DUPLICATE` | A PR listed by more than one effort; one owns it, others cite it elsewhere |
 | `STACK` | A native stack (PRs joined by their base PR) whose different PRs more than one effort lists, unless each effort but one has a `Stacked on <effort-id>` line naming another |
 | `OWNER` | A draft PR whose owning WIP names no owner |
+| `SHARED` | An open work item (Task, Deliverable, or Bug) that more than one active PR you authored links: completing either PR completes the item for all, through ADO's "complete associated work items", so each PR links its own Task or Bug |
 | `KIND` | An effort with an active PR you authored but no `Kind` |
 | `FIXSQUAD` | `HOLD` when the open fix-squad PRs (drafts and nested efforts' PRs included) plus PRs of unknown origin (unlisted, or their effort has no `Kind`) reach 5; `OVER CAP` when the fix-squad PRs alone exceed 5 |
 | `DESCRIPTION` | An open Bug or Deliverable the work links to (an effort's primary item, the cohort, a PR's work item, or a linked Task's parent) whose Description, or for a Bug Description or Repro Steps, is empty or one sentence under 160 characters |
