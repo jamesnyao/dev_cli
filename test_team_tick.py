@@ -149,6 +149,21 @@ class TestTick(unittest.TestCase):
         self.assertEqual(found, {key: "title edited by James: !17886617 (functions, Ada), no longer the tooling's "
                                       'last write'})
 
+    def test_a_tooling_write_landing_between_the_record_and_live_reads_is_ours(self):
+        record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'record.json'
+        team_tick.pr_descriptions.remember('o', 17931979, 'Body.', record, title='[Pump] Old title')
+        wips = [('trusted', {'Owner': 'Ada', 'State': 'review'}, 'a')]
+
+        def write_then_read(dev, *link):
+            # The tooling records its write in flight and writes it while the check is reading the PR.
+            team_tick.pr_descriptions.remember('o', 17931979, 'New body.', record, pending=True, title='[Pump] New')
+            return {'description': 'New body.', 'title': '[Pump] New'}, []
+        with patch.object(team_tick.pr_descriptions, 'RECORD', record), \
+                patch.object(team_tick, '_work_wips', return_value=wips), \
+                patch.object(team_tick.work_check, '_linked_prs', return_value=[('o', 'p', 'r', 17931979)]), \
+                patch.object(team_tick.team_downtime, 'read_threads', side_effect=write_then_read):
+            self.assertEqual(team_tick.desc_lines({}, None), {})
+
     def test_an_unreadable_pr_names_its_failure_class_after_one_retry(self):
         class Rejected(ValueError):
             code = 401

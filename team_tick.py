@@ -314,8 +314,11 @@ def desc_lines(lists, dev):
                 continue
             seen.add(link[3])
             try:
-                ours, titled = pr_descriptions.written(link[0], link[3]), pr_descriptions.titles(link[0], link[3])
+                ours = pr_descriptions.written(link[0], link[3])
                 read = team_downtime.read_threads(dev, *link) if ours else None
+                # Read again after the live PR: a tooling write that landed between the two reads recorded its
+                # in-flight fingerprint before it wrote, so only this second read is sure to see it.
+                ours, titled = pr_descriptions.written(link[0], link[3]), pr_descriptions.titles(link[0], link[3])
             except (OSError, ValueError, KeyError, TypeError):
                 continue
             live = pr_descriptions.fingerprint(read[0].get('description')) if read else None
