@@ -436,6 +436,10 @@ A User-only action on a PR an active WIP lists counts as presence too:
 publishing it, setting or cancelling auto-complete, or completing it, from the
 PR's system threads, including PRs closed within the idle window. A completion
 while auto-complete is on is ADO's, under his name, so it doesn't count.
+An `idle with no job` line stays held for its hour even when the member takes a
+turn in between (a review or a reply) and goes idle again; only gaining a job
+clears it, so a new no-job notice is immediate.
+
 Only one host may run the scheduled tick. With `--new`, the tick first reads
 the calling session from `COPILOT_AGENT_SESSION_ID`, which the Copilot runtime
 sets in each session's tool shells, and checks it against the live session of

@@ -177,6 +177,21 @@ class TestProxyLine(unittest.TestCase):
         self.sent(1, heard=9)
         self.assertIsNone(self.line())
 
+    def test_a_jobless_line_stays_held_across_a_busy_turn_until_its_hour_or_a_job(self):
+        path = self.root / 'tick.json'
+        idle, sticky = ['idle with no job: bea'], {'idle with no job: bea'}
+
+        def run(lines, minutes, keep=sticky):
+            shown, record = team_tick.fresh(lines, NOW + timedelta(minutes=minutes), path, keep)
+            path.write_text(json.dumps(record), encoding='utf-8')
+            return shown
+        self.assertEqual(run(idle, 0), idle)
+        self.assertEqual(run([], 6), [])
+        self.assertEqual(run(idle, 12), [])
+        self.assertEqual(run(idle, 61), idle)
+        self.assertEqual(run([], 66, keep=set()), [])
+        self.assertEqual(run(idle, 72), idle)
+
     def test_a_proxy_line_prints_on_every_run_while_other_lines_are_held(self):
         path = self.root / 'tick.json'
         lines = ['idle with no job: delta', 'proxy: on, and Lead last wrote to User through Cloud 11m ago; x']
