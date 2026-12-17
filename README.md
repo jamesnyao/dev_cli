@@ -500,7 +500,7 @@ inserts one; `move N --to M` gives item N rank M, shifting the items between
 across the same item lines; `done N` moves one to the `Done by User:` line with
 the time, and `drop N --reason "<why>"` withdraws one he didn't do to the
 `Withdrawn:` line with the time and reason, which `check` doesn't count as naming
-anything. Each renumbers from the first item's number and leaves every other line
+anything. Each renumbers the items from 0 and leaves every other line
 as written. An item starts with the tag of where User acts on it, `[PC]`,
 `[browser]` or `[decide]` (`where N pc|browser|decide` sets it). `todo [--top N]`
 prints his to-do from the top N items (default 3) by rank: one numbered heading
