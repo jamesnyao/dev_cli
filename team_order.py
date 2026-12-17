@@ -109,11 +109,19 @@ def move(section, number, to):
     return _renumber(section)
 
 
-def todo(section, link, top=3):
+def _merge_problem(pr):
+    """Why an active PR can't be merged as it stands (its `mergeStatus` isn't `succeeded`), else None."""
+    merge = (pr or {}).get('mergeStatus')
+    if (pr or {}).get('status') != 'active' or merge in (None, 'succeeded'):
+        return None
+    return 'has merge conflicts' if merge == 'conflicts' else f'has merge status {merge}'
+
+
+def todo(section, link, top=3, read_pr=None):
     """James's to-do: the top `top` items by rank under one numbered heading per place, in the order of each place's
     first item. Each item's PRs come first, one `link(pr_id)` line each, then the item's text with its PR IDs linked;
-    the last line counts the items not shown. Returns (lines, problems): an untagged item among the top, or a PR
-    `link` couldn't resolve, is a problem."""
+    the last line counts the items not shown. Returns (lines, problems): an untagged item among the top, a PR `link`
+    couldn't resolve, or one `read_pr` says can't be merged as it stands, is a problem."""
     found = items(section)
     shown, problems, groups = found[:top], [], {}
     for _, number, text in shown:
@@ -132,6 +140,8 @@ def todo(section, link, top=3):
                     problems.append(f'item {number}: PR {pr_id} could not be resolved')
                 else:
                     lines.append(f'   - {links[pr_id]}')
+                if read_pr and (problem := _merge_problem(read_pr(int(pr_id)))):
+                    problems.append(f'item {number}: PR {pr_id} {problem}')
             why = PR_ID.sub(lambda match: f'[{match[0]}]({URL.search(links[match[0]])[1]})'
                             if links.get(match[0]) else match[0], text)
             lines.append(f'   - Item {number}: {why}')
@@ -179,9 +189,10 @@ def _standing(header):
     return {'review': 'in review'}.get(header['State'], header['State'])
 
 
-def check(section, work_path, read_status):
+def check(section, work_path, read_pr):
     """Lines for each active WIP waiting on James that the section never mentions, each item naming a PR whose
-    active WIP doesn't wait on James, and each item naming a PR that `read_status(pr_id)` says is completed or
+    active WIP doesn't wait on James, and each item naming a PR that `read_pr(pr_id)` says can't be merged as it stands,
+    is completed or
     abandoned (or couldn't read)."""
     text = '\n'.join(line for line in section if not line.startswith(WITHDRAWN))
     mentioned = set(PR_ID.findall(text))
@@ -217,24 +228,32 @@ def check(section, work_path, read_status):
                              'waiting on James; set its Waiting on: James (or, while other work goes on, James '
                              'waits: <PR> since <time>) or drop the item')
             if pr_id not in statuses:
-                statuses[pr_id] = read_status(int(pr_id))
-            status = statuses[pr_id]
-            if status is None:
+                statuses[pr_id] = read_pr(int(pr_id))
+            pr = statuses[pr_id]
+            if not pr:
                 found.append(f'order: unknown: item {number} names PR {pr_id}, which could not be read')
-            elif status in ('completed', 'abandoned'):
-                found.append(f'order: item {number} names PR {pr_id}, which is {status}; move it to Done or drop it')
+            elif pr.get('status') in ('completed', 'abandoned'):
+                found.append(f"order: item {number} names PR {pr_id}, which is {pr['status']}; move it to Done or "
+                             'drop it')
+            elif problem := _merge_problem(pr):
+                found.append(f'order: item {number}: PR {pr_id} {problem}')
     return found
 
 
-def _status_reader(dev):
+def _pr_reader(dev):
+    """read(pr_id): the PR as `dev` resolves it, or None when it can't be read; each PR is read once."""
+    reads = {}
+
     def read(pr_id):
-        lookup = argparse.Namespace(id=pr_id, resolved_pr=None)
-        try:
-            with redirect_stderr(io.StringIO()):
-                dev._resolve_pr_context(lookup)  # pylint: disable=protected-access
-        except (OSError, ValueError, KeyError, TypeError):
-            return None
-        return (lookup.resolved_pr or {}).get('status')
+        if pr_id not in reads:
+            lookup = argparse.Namespace(id=pr_id, resolved_pr=None)
+            try:
+                with redirect_stderr(io.StringIO()):
+                    dev._resolve_pr_context(lookup)  # pylint: disable=protected-access
+            except (OSError, ValueError, KeyError, TypeError):
+                lookup.resolved_pr = None
+            reads[pr_id] = lookup.resolved_pr
+        return reads[pr_id]
     return read
 
 
@@ -246,7 +265,7 @@ def lines_for_tick(state, lists, dev):
     except (OSError, ValueError) as error:
         return [f'order: unknown: {error}']
     work = [path for path, kind in lists.items() if kind == 'work']
-    return check(section, work[0] if work else None, _status_reader(dev))
+    return check(section, work[0] if work else None, _pr_reader(dev))
 
 
 def main(options, work_lists, expand, arguments, dev):
@@ -286,7 +305,7 @@ def main(options, work_lists, expand, arguments, dev):
             print(f'{number}. {item}')
         return 0
     if action == 'todo':
-        lines, problems = todo(section, dev.pr_link, args.top)
+        lines, problems = todo(section, dev.pr_link, args.top, _pr_reader(dev))
         for line in lines:
             print(line)
         for problem in problems:
@@ -295,7 +314,7 @@ def main(options, work_lists, expand, arguments, dev):
     if action == 'check':
         lists = work_check.configured(work_lists, expand) if work_lists else {}
         work = [p for p, kind in lists.items() if kind == 'work']
-        found = check(section, work[0] if work else None, _status_reader(dev))
+        found = check(section, work[0] if work else None, _pr_reader(dev))
         for line in found:
             print(line)
         print(f"{len(found)} finding{'s' if len(found) != 1 else ''}")

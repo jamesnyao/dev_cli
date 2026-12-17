@@ -526,8 +526,10 @@ shown item has no tag or a PR can't be resolved. `check` flags each untagged ite
 each active WIP waiting on James that the section never names (by WIP ID or a
 listed PR) or a PR its `James waits:` line names, each item naming a PR whose
 active WIP neither waits on James nor names it in `James waits:` (so the tick
-won't nudge an owner whose item sits with James), and each item naming a PR
-that is completed, abandoned, or unreadable;
+won't nudge an owner whose item sits with James), each item naming an active PR
+whose merge status isn't `succeeded` (such as merge conflicts; `todo` reports it
+too, so a PR James can't merge never reaches his to-do), and each item naming a
+PR that is completed, abandoned, or unreadable;
 the scheduled tick adds these `order:` lines on its hourly pass.
 
 `ai team report [--since YYYY-MM-DD] [--out FILE]` writes an EOD report draft
