@@ -72,7 +72,8 @@ def refusals(now):
             continue
     if not found:
         return []
-    return [f'runner: {len(found)} scheduled tick(s) refused in the last hour, latest {found[-1][0][11:16]} from '
+    latest = datetime.fromisoformat(found[-1][0]).astimezone()
+    return [f'runner: {len(found)} scheduled tick(s) refused in the last hour, latest {latest:%H:%M} from '
             f'session {found[-1][1]}: {found[-1][2]}; stop that host']
 
 
