@@ -48,6 +48,34 @@ def _log(now, member, action, session, result):
     print('  '.join(['repair', member, action, session, result]))
 
 
+def log_refusal(now, session, reason):
+    """Record a scheduled tick that a session other than the runner's tried to run."""
+    folder = state_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / 'tick-refused.log').open('a', encoding='utf-8') as stream:
+        stream.write('\t'.join([now.isoformat(timespec='seconds'), session or '?', reason]) + '\n')
+
+
+def refusals(now):
+    """A `runner:` line when a scheduled tick was refused in the last hour: a second host is still running it."""
+    try:
+        lines = (state_dir() / 'tick-refused.log').read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return []
+    found = []
+    for line in lines:
+        fields = line.split('\t')
+        try:
+            if len(fields) == 3 and now - datetime.fromisoformat(fields[0]) <= timedelta(hours=1):
+                found.append(fields)
+        except (ValueError, TypeError):
+            continue
+    if not found:
+        return []
+    return [f'runner: {len(found)} scheduled tick(s) refused in the last hour, latest {found[-1][0][11:16]} from '
+            f'session {found[-1][1]}: {found[-1][2]}; stop that host']
+
+
 def recent(now):
     """The repair log's entries from the last day as printable lines; a missing log or malformed line is skipped."""
     try:

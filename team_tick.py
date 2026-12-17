@@ -8,6 +8,7 @@ so its caller wakes at least hourly; its one write is that hold record."""
 import argparse
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -22,6 +23,8 @@ ASKS = "## User's asks"
 REPEAT = timedelta(hours=1)
 STALL = timedelta(hours=1)
 HOURLY = 'hourly'
+# The Copilot runtime names the session whose tool shell runs a command.
+RUNNER_ENV = 'COPILOT_AGENT_SESSION_ID'
 PROXY = re.compile(r'^Proxy: (on|off)\b', re.MULTILINE)
 PROXY_GAP = timedelta(minutes=5)
 # Printed on every run, never held for the hour: while proxy mode is on, User is owed an update every 5 minutes.
@@ -130,13 +133,29 @@ def proxy_line(state, member, row, channels, root, now):
             'ago; send him an update (at least every 5m)')
 
 
-def tick(members, options, agents, lists, github, now):  # pylint: disable=too-many-arguments
+def runner_problem(members, found, caller):
+    """Why `caller` may not run the scheduled tick, or None. Only the scheduled member's live session consumes the
+    hold record, so a host left running after a cutover can't take its lines or its hourly line."""
+    runners = [member for member, spec in members.items() if spec.get('scheduled')]
+    if len(runners) != 1:
+        return f'{len(runners)} roster members are scheduled; exactly one runs the tick'
+    row = (found['members'].get(runners[0]) or {}).get('row')
+    if not row:
+        return f'{runners[0]} has no live session to run the tick'
+    if caller != row['id']:
+        return (f"session {caller or 'unknown'} is not {runners[0]}'s live session {row['id']}"
+                + ('' if caller else f' ({RUNNER_ENV} is unset)'))
+    return None
+
+
+def tick(members, options, agents, lists, github, now, found=None):  # pylint: disable=too-many-arguments
     """Return the action lines: team check problems, work check findings, idle members with no job, idle owners whose
     jobs have stalled, open User asks whose owner is idle, and presence."""
-    try:
-        found = team.live_survey(members, github, agents)
-    except (ValueError, OSError, subprocess.SubprocessError) as error:
-        return [f'check: failed: {error}']
+    if found is None:
+        try:
+            found = team.live_survey(members, github, agents)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            return [f'check: failed: {error}']
     lines, activity = _check_lines(found)
     lines += [f'work: {finding}' for finding in work_check.check(lists)]
     owners, _ = work_check.active_owners(lists)
@@ -395,8 +414,19 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, me
                          '"idleMinutes": minutes}.')
     now = datetime.now(timezone.utc)
     lists = work_check.configured(work_lists or {}, expand)
-    lines = tick(members, {**options, 'state': expand(options['state'])}, agents, lists,
-                 app_bridge.github_command(), now)
+    github, found = app_bridge.github_command(), None
+    if args.new:
+        caller = os.environ.get(RUNNER_ENV)
+        try:
+            found = team.live_survey(members, github, agents)
+            problem = runner_problem(members, found, caller)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            problem = f'could not verify the runner: {error}'
+        if problem:
+            print(f'tick: refused, nothing consumed: {problem}')
+            team_watchdog.log_refusal(now, caller, problem)
+            return 1
+    lines = tick(members, {**options, 'state': expand(options['state'])}, agents, lists, github, now, found)
     found, unread, unknown = user_lines(lists, dev)
     finals = final_look_lines(lists, now, dev)
     handoffs, missing = handoff_lines(lists, dev, now)

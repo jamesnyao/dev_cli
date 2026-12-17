@@ -551,7 +551,7 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
         problems += team_watchdog.credentials(now)
     for line in team_watchdog.recent(now):
         print(line)
-    for line in team_watchdog.power_lines():
+    for line in [*team_watchdog.power_lines(), *team_watchdog.refusals(now)]:
         print(line)
         problems += 1
     return 1 if problems else 0

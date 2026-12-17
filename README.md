@@ -431,6 +431,15 @@ even when nothing changed, so its caller wakes at least hourly: the three tasks
 lists asks as `- [open] Owner: text`, where Owner is a roster first name. A
 message from User is a return only when it is newer than the member's last
 switch to autopilot, so the message that sent her away never reads as one.
+Only one host may run the scheduled tick. With `--new`, the tick first reads
+the calling session from `COPILOT_AGENT_SESSION_ID`, which the Copilot runtime
+sets in each session's tool shells, and checks it against the live session of
+the one roster member marked `scheduled`. Any other caller, an unset variable,
+or a survey that fails prints `tick: refused, nothing consumed: ...` and exits 1
+without reading or writing the hold record, so a host left running after a
+cutover can't take the lines or the hourly line. Each refusal is logged, and
+`ai team check` prints a `runner:` line while one happened in the last hour.
+
 While the state file has a `Proxy: on` line, the tick also prints a `proxy:`
 line on every run, never held for the hour, when the `presence` member last
 sent a `via` session a message 5 or more minutes ago (or never, in her current
