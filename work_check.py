@@ -36,6 +36,7 @@ TRACKING_KINDS = ('fix-squad', 'team-found', 'requested')
 ROLLOUT_STATES = {'resolved', 'closed'}
 WAITING_ON = re.compile(r'^(\S.*?) since (\d{4}-\d{2}-\d{2} \d{2}:\d{2})$')
 LEDGER_WAITING_ON = re.compile(r'^\s+- Waiting on: (.*)$')
+OWN_WAITING_ON = re.compile(r'^- Waiting on: (.*)$', re.MULTILINE)
 # A status line the generated view writes (`_status`), which only an in-flight entry has.
 VIEW_STATUS = re.compile(r'^\s+- (?:active|in review|shipped; closeout pending|'
                          r'waiting on \S.* since \d{4}-\d{2}-\d{2} \d{2}:\d{2})\s*$')
@@ -319,6 +320,16 @@ def _tracking_header(text):
     return {'Title': title, **fields}
 
 
+def nested_waiting(text):
+    """A headerless (nested) WIP's own `- Waiting on: <who> since <time>` line, else None; one is allowed."""
+    found = OWN_WAITING_ON.findall(text)
+    if len(found) > 1:
+        raise ValueError('a WIP without a tracking header takes at most one "- Waiting on:" line')
+    if found:
+        _waiting_since(found[0].strip())
+    return found[0].strip() if found else None
+
+
 def james_waits(header):
     """The PR IDs an active WIP's `- James waits:` line says sit with James while the rest of its work goes on."""
     if not header or 'James waits' not in header:
@@ -464,6 +475,8 @@ def _read_wip_headers(report, work_path, *, validate=False, fetch_pr=None, miles
             check_wip(report, path, text)
         try:
             header = _tracking_header(text)
+            if not header and validate:
+                nested_waiting(text)
         except ValueError as error:
             report.add(path, 0, 'HEADER', str(error))
             continue

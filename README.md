@@ -479,7 +479,9 @@ coverage section for that PR (the one whose heading names it, or the only one), 
 is there, and otherwise on `review`.
 James is the PR's creator; a comment with the `Code-review-bot:` prefix is a
 teammate's, not his. The header's
-`Waiting on` field takes precedence, and an `upstream (<event>)` wait counts as
+`Waiting on` field takes precedence, as does a nested WIP's single column-0
+`- Waiting on: <who> since <yyyy-mm-dd HH:MM>` line (it has no header; `dev work
+check` validates the line), and an `upstream (<event>)` wait counts as
 `external`. Rows run worst first, then the tasks it couldn't measure (`?`: an
 unreadable WIP or PR, or no PR section), then the idle time summed by what it
 waits on; it exits 1 when any task is `?`.
