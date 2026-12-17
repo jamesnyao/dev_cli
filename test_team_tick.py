@@ -423,6 +423,7 @@ class TestMain(unittest.TestCase):
         self.enterContext(patch.object(team, 'live_survey', return_value={'members': {'delta': {'row': {'id': 'run-1'}}}}))
         self.enterContext(patch.dict(team_tick.os.environ, {team_tick.RUNNER_ENV: 'run-1'}))
         self.enterContext(patch.object(team_tick, 'hourly_line', return_value='hourly: downtime worst: a'))
+        self.order = self.enterContext(patch.object(team_tick.team_order, 'lines_for_tick', return_value=[]))
         self.user = self.enterContext(patch.object(team_tick, 'user_lines', return_value=({}, set(), [], None)))
         self.enterContext(patch.object(team_tick, 'final_look_lines', return_value={}))
         self.handoffs = self.enterContext(patch.object(team_tick, 'handoff_lines', return_value=({}, [])))
@@ -464,6 +465,14 @@ class TestMain(unittest.TestCase):
         self.handoffs.return_value = ({'5:abc': 'handoff: !5 ...'}, [])
         _Clock.moment += timedelta(minutes=5)
         self.assertEqual(self.run_tick('--new')[1], 'handoff: !5 ...\n')
+
+    def test_the_review_order_check_joins_the_hourly_pass(self):
+        self.order.return_value = ['order: gated waits on User since 2026-12-16 09:00 but the Review order misses it']
+        self.assertEqual(self.run_tick('--new')[1], 'check: delta: drift\nhourly: downtime worst: a\n'
+                                                    'order: gated waits on User since 2026-12-16 09:00 but the '
+                                                    'Review order misses it\n')
+        _Clock.moment += timedelta(minutes=5)
+        self.assertEqual(self.run_tick('--new'), (0, ''))
 
     def test_a_manual_run_records_nothing_so_the_scheduled_one_still_wakes(self):
         self.assertEqual(self.run_tick(), (1, 'check: delta: drift\n'))

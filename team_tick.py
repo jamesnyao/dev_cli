@@ -16,6 +16,7 @@ import subprocess
 import app_bridge
 import team
 import team_downtime
+import team_order
 import team_watchdog
 import work_check
 
@@ -492,6 +493,7 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, me
             lines.append(hourly_line(lists, dev, now))
             if metrics:
                 lines.append('hourly: metrics: ' + '; '.join(metrics(now)))
+            lines += team_order.lines_for_tick(expand(options['state']), lists, dev)
             last = now
         record[HOURLY] = last.isoformat()
     else:
