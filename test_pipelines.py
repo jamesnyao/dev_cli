@@ -222,6 +222,7 @@ REGISTER = '''# Pipeline authorizations
 | PA-098 | Query (42) | Target=Prod | Consumed | run 1 |
 | PA-099 | Query (42) | Target=Preprod | Approved once | "yes" |
 | PA-097 | Query (42) | any | Approved standing | "always" |
+| PA-096 | Any existing pipeline | Standing delegation: the lead approves read-only runs. Use 1 (old): x. | Approved standing | "go" |
 
 ## Standing grants
 
@@ -296,6 +297,25 @@ class TestAuthorization(QueueTestCase):
                 self.assertIn(f'--pa {decision} {reason}'.replace(f'{decision} has', f'{decision}: the register has'),
                               self.dev.emit_error.call_args.args[0])
                 self.dev._ado_request.assert_not_called()  # pylint: disable=protected-access
+
+    def test_a_standing_delegation_runs_only_with_use_and_records_each_use_with_its_run(self):
+        for arguments, reason in ((('--pa', 'PA-096'), 'is a standing delegation; add --use'),
+                                  (('--pa', 'PA-099', '--use', 'x'), 'is a one-off decision'),
+                                  (('--use', 'x'), '--use records a use of the standing delegation')):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.queue(*arguments), 1)
+                self.assertIn(reason, self.dev.emit_error.call_args.args[0])
+        self.dev._ado_request.assert_not_called()  # pylint: disable=protected-access
+        self.assertEqual(self.queue('--pa', 'PA-096', '--use', 'Read-only check, approved by the lead 14:40.'), 0,
+                         self.dev.emit_error.call_args)
+        self.dev._ado_request.side_effect = dev.AdoError('ADO POST failed (400): bad parameter', 400)  # pylint: disable=protected-access
+        self.assertEqual(self.queue('--pa', 'PA-096', '--use', 'Retry with a fixed parameter'), 1)
+        row = next(line for line in self.register.read_text(encoding='utf-8').splitlines()
+                   if line.startswith('| PA-096 |'))
+        self.assertRegex(row, r'Use 1 \(old\): x\. Use 2 \(\w+ \d+, \d\d:\d\d, recorded by dev pipeline run\): '
+                              r'Read-only check, approved by the lead 14:40; pipeline 42 on refs/heads/main at abc123\. '
+                              r'Use 2: queued as run 7\. Use 3 \(.+\): Retry with a fixed parameter; .+ Use 3: not '
+                              r'queued \(ADO POST failed \(400\): bad parameter\)\. \| Approved standing \| "go" \|$')
 
     def test_run_queues_a_covered_run_and_names_its_grant(self):
         self.build['definition'] = {'id': 43}
