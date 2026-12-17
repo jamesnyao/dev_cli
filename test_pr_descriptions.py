@@ -26,7 +26,9 @@ class TestProblems(unittest.TestCase):
                                       'pylint rated 10.00/10'],
                  '"test run" lines; keep one': ['Test run: https://x/r?buildId=1\nTest run: https://x/r?buildId=2'],
                  '"motivating build" lines; keep one': ['Motivating build: https://x/r?buildId=1\n'
-                                                        'Motivating build: https://x/r?buildId=2']}
+                                                        'Motivating build: https://x/r?buildId=2'],
+                 '"parent" lines; keep one': ['Parent: !17934524\nParent: !17929220'],
+                 'a version chain': ['This is version 1.2.1, on !17929220 (1.2.0).']}
         for expected, texts in cases.items():
             for text in texts:
                 with self.subTest(text=text):
@@ -47,6 +49,9 @@ class TestProblems(unittest.TestCase):
         self.assertEqual(pr_descriptions.words(long[:-40] + '\nmore'), 252)
         self.assertEqual(pr_descriptions.problems('Base: https://dev.azure.com/o/p/_git/r/pullrequest/41'),
                          ([], ['a link to PR 41; write !41']))
+        self.assertEqual(pr_descriptions.problems('It merges after !17929220 and !17930125.\n\nParent: !17934524'),
+                         ([], ['the prose names 2 PRs (!17929220, !17930125); keep stack order and other PRs out of it']))
+        self.assertEqual(pr_descriptions.problems('It needs !17929220 first.\n\nParent: !17934524'), ([], []))
 
 
 class TestRecord(unittest.TestCase):
