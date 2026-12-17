@@ -265,8 +265,8 @@ def _check_cohort(report, work_path, efforts, cohort, items):
 
 
 def _link_verdict(refs, primary, items):
-    """'valid' when an open Task under an open Deliverable (the primary one, when the PR has an owning effort) or
-    an open Bug (the primary one, likewise) is linked; 'unknown' when only an unreadable parent could make it valid;
+    """'valid' when an open Task under an open Deliverable or Bug (the primary one, when the PR has an owning effort)
+    or an open Bug (the primary one, likewise) is linked; 'unknown' when only an unreadable parent could make it valid;
     otherwise 'invalid'. Closed historical links beside a valid one don't matter."""
     unknown = False
     for ref in refs:
@@ -280,7 +280,7 @@ def _link_verdict(refs, primary, items):
             continue
         if parent not in items:
             unknown = True
-        elif _kind(items[parent])[0] == 'deliverable' and _kind(items[parent])[1] not in TERMINAL_STATES:
+        elif _kind(items[parent])[0] in ('deliverable', 'bug') and _kind(items[parent])[1] not in TERMINAL_STATES:
             return 'valid'
     return 'unknown' if unknown else 'invalid'
 
@@ -307,9 +307,12 @@ def _check_prs(report, work_path, efforts, owners, authored, items, org, project
             if all(_kind(items[ref])[1] in TERMINAL_STATES for ref in refs):
                 detail = 'links only closed or cut items'
             elif primary:
-                detail = f'links no Task under {owning[0]}\'s open Deliverable {primary} (or its Bug)'
+                kind = items[primary]['type'] if primary in items else 'primary item'
+                detail = (f"links neither {owning[0]}'s open Bug {primary} nor a Task under it"
+                          if _kind(items.get(primary, {}))[0] == 'bug'
+                          else f"links no Task under {owning[0]}'s open {kind} {primary}")
             else:
-                detail = 'links no Task under an open Deliverable and no Bug'
+                detail = 'links no Task under an open Deliverable or Bug, and no open Bug'
             report.add(work_path, 0, 'LINK', f'active PR {pr_id} {detail}; it links {linked}')
         if pr['draft'] and len(owning) == 1 and not efforts[owning[0]].owner:
             report.add(work_path, 0, 'OWNER', f'draft PR {pr_id} has no confirmed owner in {owning[0]}\'s WIP')
