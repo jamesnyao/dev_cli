@@ -33,6 +33,7 @@ BUILD_ID = re.compile(r'[?&]buildId=(\d+)')
 PR_URL = re.compile(r'https://\S+/pullrequest/(\d+)')
 VERSION_CHAIN = re.compile(r'!\d+\s*\(v?\d+\.\d+(?:\.\d+)?\)')
 MENTION = re.compile(r'(?<![\w&])!(\d+)\b')
+PLAN = re.compile(r"\bI(?:'|\u2019)ll\b|\bI will\b")
 COUNTED = ('test run', 'motivating build', 'parent')
 TITLE_WIDTH = 72
 AREA_TAG = re.compile(r'^\s*\[[^\]]*\]\s*')
@@ -72,6 +73,9 @@ def problems(text, own_run=None):
     warnings += [f'a link to PR {pr_id}; write !{pr_id}' for pr_id in dict.fromkeys(PR_URL.findall(prose))]
     named = dict.fromkeys(pr_id for line in prose.splitlines() if not LINK_LINE.match(line)
                           for pr_id in MENTION.findall(line))
+    plan = next((line.strip() for line in prose.splitlines() if not LINK_LINE.match(line) and PLAN.search(line)), None)
+    if plan:
+        warnings.append(f'a plan in the prose ("{plan[:60]}"); plans and enablement steps live in the WIP')
     if len(named) > 1:
         warnings.append(f"the prose names {len(named)} PRs ({', '.join(f'!{pr_id}' for pr_id in named)}); keep "
                         'stack order and other PRs out of it')

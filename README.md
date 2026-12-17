@@ -289,7 +289,8 @@ than one `Test run:`, `Motivating build:` or `Parent:` line, a version chain in
 prose (`!<id> (<x.y.z>)`), or a `Test run:` that is one of
 the PR's own policy runs (a policy evaluation's build, or a build triggered by the
 PR's merge ref). They warn above 250 words, not counting link lines, on a PR
-URL where `!<id>` belongs, and when the prose names more than one PR. `dev pr desc --check [--id <PR_ID>] ["<text>"]` reports
+URL where `!<id>` belongs, when the prose names more than one PR, and on a
+plan in the prose ("I'll" or "I will"), which belongs in the WIP. `dev pr desc --check [--id <PR_ID>] ["<text>"]` reports
 the same for the live description, or the given text, without writing, and also
 applies the names rule. They and `dev pr create` also warn, never refuse, on a
 title that joins changes after its `[Area]` tag (a comma or " and ") or runs past
