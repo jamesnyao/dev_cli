@@ -22,6 +22,8 @@ LOCATIONS = ('local', 'cloud')
 IDLE_GAP = timedelta(minutes=10)
 PROBE_WAIT = timedelta(minutes=5)
 PROBE_POLL = 10
+RELOAD = ('That is the full text of your updated profile, which replaces the one you have. Read it in full and follow '
+          'it from now on, then reply in one line with what changed for you.')
 
 
 def _valid(spec):
@@ -235,7 +237,8 @@ def greet(team, greeting, github):
     """Send `ai.teamGreeting`'s message to every idle member but its `except` list, each at the session running her
     agent; a busy one is skipped so her work isn't interrupted. Return 1 when any could not be reached."""
     _check_greeting(team, greeting)
-    names = [member for member in team if member not in greeting.get('except', [])]
+    names = [member for member in team if member not in greeting.get('except', [])
+             and team[member].get('location') != 'cloud']
     missed = 0
     for member, row in newest_sessions(github, names, team).items():
         activity = _activity({'status': app_bridge.session_status(github, row['id'])}) if row else None
@@ -316,26 +319,31 @@ def _profile_drift(member, agents):
     return [f'agent file {since} (read it in full, confirm it, then `ai team ack {member}`)']
 
 
-def kickoff(member, team, agents, github, send=None):
+def kickoff(member, team, agents, github, send=None, reload=False):
     """A cloud member's first message: her agent file's body, which a cloud host can't load itself, then her roster
     kickoff with each `{session:<member>}` replaced by that member's live session ID. Send it to the `send` chat, or
-    print it and, on Windows, copy it to the clipboard when the clipboard is available."""
+    print it and, on Windows, copy it to the clipboard when the clipboard is available. With `reload`, the message is
+    the body and a note to read it in full and confirm, for a profile changed since her kickoff; send it to whoever
+    relays to her, since it never goes to her chat by default."""
     path = agent_file(member, agents)
     if not path:
         raise ValueError(f'Team member {member} has no agent file {member}.agent.md.')
     text = path.read_text(encoding='utf-8-sig')
     body = text.split('---', 2)[2].strip() if text.startswith('---') else text.strip()
-    names = re.findall(r'\{session:(\w+)\}', team[member]['kickoff'])
-    sessions = newest_sessions(github, names, team) if names else {}
-    missing = [name for name in names if not sessions.get(name)]
-    if missing:
-        raise ValueError(f"No app session for {', '.join(missing)}, named in {member}'s kickoff.")
-    message = body + '\n\n' + re.sub(r'\{session:(\w+)\}', lambda match: sessions[match.group(1)]['id'],
-                                       team[member]['kickoff'])
+    if reload:
+        message, what = body + '\n\n' + RELOAD, 'updated profile'
+    else:
+        names = re.findall(r'\{session:(\w+)\}', team[member]['kickoff'])
+        sessions = newest_sessions(github, names, team) if names else {}
+        missing = [name for name in names if not sessions.get(name)]
+        if missing:
+            raise ValueError(f"No app session for {', '.join(missing)}, named in {member}'s kickoff.")
+        message, what = body + '\n\n' + re.sub(r'\{session:(\w+)\}', lambda match: sessions[match.group(1)]['id'],
+                                                 team[member]['kickoff']), 'kickoff'
     if send:
         result = app_bridge.send_message(github, send, message)
-        print(f'sent {member} her kickoff at {send}' if result.returncode == 0 else
-              f'could not send {member} her kickoff at {send}: {(result.stderr or result.stdout).strip()}')
+        print(f'sent {member} her {what} at {send}' if result.returncode == 0 else
+              f'could not send {member} her {what} at {send}: {(result.stderr or result.stdout).strip()}')
         return result.returncode
     print(message)
     if os.name == 'nt':
@@ -564,7 +572,8 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
     if repair:
         # The VS Code host has no command line to resume or wake a session, so only the app's are repaired.
         if HOST != 'vscode':
-            problems += team_watchdog.repair(github, primaries, escalate, now)
+            held = {member for member, spec in team.items() if spec.get('location') == 'cloud'}
+            problems += team_watchdog.repair(github, primaries, escalate, now, held)
         problems += team_watchdog.credentials(now)
     for line in team_watchdog.recent(now):
         print(line)
@@ -816,6 +825,9 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
     pinning.add_argument('--probe', metavar='SESSION', help='Pin only after the chat answers a probe in this idle '
                                                             'session (not your own)')
     starting.add_argument('--send', metavar='CHAT', help='Send it to this app chat instead of printing it')
+    starting.add_argument('--reload', action='store_true',
+                          help='Her updated profile with a note to read it and confirm, printed or sent to --send '
+                               '(whoever relays to her), never to her chat by default')
     watching = actions.add_parser('copilot-keepalive', help='Install, remove, or show the scheduled `check --repair` '
                                                             'run that keeps the Copilot app and team sessions up')
     watching.add_argument('task', choices=['install', 'uninstall', 'status'])
@@ -842,7 +854,7 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
     if args.action in ('kickoff', 'set-session') and args.member not in team:
         raise ValueError(f"Unknown team member {args.member}; choose from {', '.join(team)}.")
     if args.action == 'kickoff':
-        return kickoff(args.member, team, agents, app_bridge.github_command(), args.send)
+        return kickoff(args.member, team, agents, app_bridge.github_command(), args.send, args.reload)
     if args.action == 'set-session':
         return set_session(args.config, args.member, args.session, app_bridge.github_command(), config_file,
                            args.probe)

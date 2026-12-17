@@ -171,10 +171,11 @@ def _due(entry, key, now):
         return True
 
 
-def repair(github, primaries, escalate, now):
+def repair(github, primaries, escalate, now, held=()):  # pylint: disable=too-many-arguments
     """Resume each member's offline session, and wake an interrupted idle one whose recorded interruption reason is
     not a user's Stop (a missing reason is never woken), each at most once per GAP.
-    After WAKE_LIMIT wakes that did not take, message the `escalate` member's session once. Returns how many members
+    After WAKE_LIMIT wakes that did not take, message the `escalate` member's session once. A `held` member takes
+    messages only from people, so she is never woken and goes straight to the escalation. Returns how many members
     still need attention. `primaries` maps each member to her session's row, with its `status`."""
     state, attention = _load(), 0
     for member, row in primaries.items():
@@ -197,13 +198,13 @@ def repair(github, primaries, escalate, now):
             continue
         attention += 1
         wakes = entry.get('wakes', 0) if isinstance(entry.get('wakes'), int) else 0
-        if _due(entry, 'wakeAt', now) and wakes < WAKE_LIMIT:
+        if _due(entry, 'wakeAt', now) and wakes < WAKE_LIMIT and member not in held:
             sent = app_bridge.send_message(github, row['id'], WAKE).returncode == 0
             _log(now, member, 'wake', row['id'], 'ok' if sent else 'failed')
             entry.update(wakes=wakes + 1, wakeAt=now.isoformat())
         elif _due(entry, 'wakeAt', now) and not entry.get('escalated'):
             target = primaries.get(escalate) if escalate != member else None
-            text = f'Watchdog: {member} is still interrupted and idle after {WAKE_LIMIT} wakes (session {row["id"]}).'
+            text = f'Watchdog: {member} is still interrupted and idle after {wakes} wakes (session {row["id"]}).'
             sent = bool(target) and app_bridge.send_message(github, target['id'], text).returncode == 0
             _log(now, member, 'escalate', row['id'], f"{escalate or 'nobody'} {'ok' if sent else 'failed'}")
             entry['escalated'] = True

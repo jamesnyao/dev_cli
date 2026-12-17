@@ -32,9 +32,9 @@ class TestRepair(unittest.TestCase):
         self.resume = self.enterContext(patch.object(team_watchdog.app_bridge, 'resume', return_value=OK))
         self.send = self.enterContext(patch.object(team_watchdog.app_bridge, 'send_message', return_value=OK))
 
-    def repair(self, primaries, minutes=0):
+    def repair(self, primaries, minutes=0, held=()):
         with redirect_stdout(io.StringIO()):
-            return team_watchdog.repair('github', primaries, 'delta', NOW + timedelta(minutes=minutes))
+            return team_watchdog.repair('github', primaries, 'delta', NOW + timedelta(minutes=minutes), held)
 
     def test_an_offline_session_is_resumed_at_most_once_per_half_hour_and_unknown_is_left_alone(self):
         primaries = {'gamma': row('z1', 'offline'), 'theta': row('r1', 'unknown'), 'alfa': row('a1', 'busy')}
@@ -56,6 +56,14 @@ class TestRepair(unittest.TestCase):
         self.repair(primaries, 131)
         self.repair({**primaries, 'gamma': row('z2', 'idle', True)}, 132)
         self.assertEqual([call.args[1] for call in self.send.call_args_list[3:]], ['z1', 'z2'])
+
+    def test_a_held_member_is_never_messaged_and_goes_straight_to_the_escalation(self):
+        primaries = {'gamma': row('z1', 'idle', True), 'delta': row('l1', 'busy')}
+        for minutes in (0, 31, 62):
+            self.repair(primaries, minutes, held={'gamma'})
+        sent = [call.args[1:] for call in self.send.call_args_list]
+        self.assertEqual([session for session, _ in sent], ['l1'])
+        self.assertIn('gamma is still interrupted and idle after 0 wakes (session z1)', sent[0][1])
 
     def test_a_user_stop_an_unknown_reason_and_a_busy_or_uninterrupted_member_are_left_alone(self):
         self.assertEqual(self.repair({'gamma': row('z1', 'busy', True), 'theta': row('r1', 'idle'),
@@ -229,7 +237,7 @@ class TestPresence(unittest.TestCase):
 
 
 class TestGreet(unittest.TestCase):
-    TEAM = {'lead': {}, 'ann': {}, 'bea': {}, 'cy': {}}
+    TEAM = {'lead': {}, 'ann': {}, 'bea': {}, 'cy': {}, 'dee': {'location': 'cloud'}}
     GREETING = {'message': 'He is back; greet him in your own chat.', 'except': ['lead']}
 
     def setUp(self):
