@@ -537,8 +537,13 @@ unreadable WIP or PR, or no PR section), then the idle time summed by what it
 waits on; it exits 1 when any task is `?`.
 
 `ai team order` keeps the `## Review order` section of the `ai.teamTick` state
-file: `list` prints its numbered items; `add "<text>" [--at N] [--where PLACE]`
-inserts one; `move N --to M` gives item N rank M, shifting the items between
+file: `list` prints its numbered items; `add "<text>" --gate GATE [--why
+"<line>"] [--at N] [--where PLACE]` inserts one. An item comes to User only
+through a gate, which `add` records at its end as `(gate: GATE)`: `publish`,
+`complete`, `push-to-published`, `prod-or-security`, `new-deliverable`,
+`pipeline-outside-grant`, `importance`, or `user-decision`, which also needs
+`--why`, the line saying why only he can decide it. Without a known gate, `add`
+changes nothing, prints the list, and exits 2. `move N --to M` gives item N rank M, shifting the items between
 across the same item lines; `done N` moves one to the `Done by User:` line with
 the time, and `drop N --reason "<why>"` withdraws one he didn't do to the
 `Withdrawn:` line with the time and reason, which `check` doesn't count as naming

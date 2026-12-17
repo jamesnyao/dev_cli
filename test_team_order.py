@@ -2,7 +2,7 @@
 
 from datetime import datetime
 import io
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import tempfile
 import unittest
@@ -56,8 +56,9 @@ class TestTeamOrder(unittest.TestCase):
 
     def test_add_and_done_renumber_and_leave_every_other_line_as_written(self):
         self.assertEqual(self.run_order()[1].splitlines()[1], '1. [browser] Publish 0b 17886617 and solicit reviews.')
-        self.run_order('add', 'Publish 17913646.', '--at', '2', '--where', 'browser')
-        self.run_order('add', 'Retire pipeline 137595.', '--where', 'decide')
+        self.run_order('add', 'Publish 17913646.', '--at', '2', '--where', 'browser', '--gate', 'publish')
+        self.run_order('add', 'Retire pipeline 137595.', '--where', 'decide', '--gate', 'user-decision', '--why',
+                       'its owner left')
         with patch.object(team_order, 'datetime') as clock:
             clock.now.return_value = datetime(2026, 12, 16, 20, 5)
             self.run_order('done', '1')
@@ -65,8 +66,10 @@ class TestTeamOrder(unittest.TestCase):
         self.assertNotIn('\n', text.replace('\r\n', ''))
         text = text.replace('\r\n', '\n')
         self.assertEqual([line for line in text.splitlines() if line[:1].isdigit()], [
-            '0. [PC] READY: step 1 of the package.', '1. [browser] Publish 17913646.', '2. [browser] Complete 17889772.',
-            '3. [decide] Abandon 17892069 (recommend yes).', '4. [decide] Retire pipeline 137595.'])
+            '0. [PC] READY: step 1 of the package.', '1. [browser] Publish 17913646. (gate: publish)',
+            '2. [browser] Complete 17889772.',
+            '3. [decide] Abandon 17892069 (recommend yes).',
+            '4. [decide] Retire pipeline 137595. (gate: user-decision: its owner left)'])
         self.assertIn('Done by User: 17929381 published 15:45; 20:05 Publish 0b 17886617 and solicit reviews.\n',
                       text)
         for kept in ("User's ranked queue: the top 1 to 3 at a time.", 'With User (sent 16:56):',
@@ -77,12 +80,12 @@ class TestTeamOrder(unittest.TestCase):
             self.run_order('done', '9')
 
     def test_where_and_move_change_one_item_and_todo_groups_the_top_by_place(self):
-        self.run_order('add', 'Approve PA-070; push 17871264.', '--where', 'pc')
+        self.run_order('add', 'Approve PA-070; push 17871264.', '--where', 'pc', '--gate', 'push-to-published')
         self.run_order('where', '3', 'browser')
         self.run_order('move', '4', '--to', '1')
         text = self.state.read_bytes().decode('utf-8').replace('\r\n', '\n')
         self.assertIn('With User (sent 16:56):\n0. [PC] READY: step 1 of the package.\n\n'
-                      '1. [PC] Approve PA-070; push 17871264.\n\nDone by User:', text)
+                      '1. [PC] Approve PA-070; push 17871264. (gate: push-to-published)\n\nDone by User:', text)
         self.assertIn('Queued, in order:\n2. [browser] Publish 0b 17886617 and solicit reviews.\n'
                       '3. [browser] Complete 17889772.\n4. [browser] Abandon 17892069 (recommend yes).\n\n', text)
         dev = type('Dev', (), {})()
@@ -94,7 +97,7 @@ class TestTeamOrder(unittest.TestCase):
         self.assertEqual(out.getvalue().splitlines(), [
             "1. Act at the PC, in the lead's chat", '   - Item 0: READY: step 1 of the package.',
             '   - [PR 17871264 T](https://x/17871264)',
-            '   - Item 1: Approve PA-070; push [17871264](https://x/17871264).',
+            '   - Item 1: Approve PA-070; push [17871264](https://x/17871264). (gate: push-to-published)',
             '2. Act in the browser', '   - [PR 17886617 T](https://x/17886617)',
             '   - Item 2: Publish 0b [17886617](https://x/17886617) and solicit reviews.',
             '2 more items in the order.'])
@@ -104,9 +107,19 @@ class TestTeamOrder(unittest.TestCase):
         self.assertEqual(problems, ['item 3: PR 17889772 could not be resolved'])
         with self.assertRaisesRegex(ValueError, 'no item 9'):
             self.run_order('move', '9', '--to', '0')
-        self.run_order('add', 'Untagged.')
+        self.run_order('add', 'Untagged.', '--gate', 'importance')
         self.assertIn('order: item 5 has no place; run ai team order where 5 pc|browser|decide',
                       self.run_order('check')[1].splitlines())
+
+    def test_add_refuses_an_item_without_a_gate_and_lists_them(self):
+        before = self.state.read_bytes()
+        with redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.run_order('add', 'Background User knew.', '--where', 'decide')[0], 2)
+            self.assertEqual(self.run_order('add', 'Pick a tool.', '--gate', 'user-decision')[0], 2)
+            self.assertEqual(self.run_order('add', 'Fix it.', '--gate', 'technical')[0], 2)
+        self.assertEqual(self.state.read_bytes(), before)
+        self.assertIn('  user-decision: a decision only User can make (--why)', err.getvalue())
+        self.assertIn('--gate user-decision needs --why', err.getvalue())
 
     def test_drop_withdraws_an_item_to_its_own_line_and_check_no_longer_counts_it(self):
         with patch.object(team_order, 'datetime') as clock:
@@ -130,8 +143,8 @@ class TestTeamOrder(unittest.TestCase):
         before = self.run_order()[1]
         self.run_order('drop', '0', '--reason', 'resent')
         self.assertTrue(self.run_order()[1].startswith('0. [browser] Publish 0b 17886617'))
-        self.run_order('add', 'READY: step 1 of the package.', '--at', '0', '--where', 'pc')
-        self.assertEqual(self.run_order()[1], before)
+        self.run_order('add', 'READY: step 1 of the package.', '--at', '0', '--where', 'pc', '--gate', 'publish')
+        self.assertEqual(self.run_order()[1], before.replace('package.', 'package. (gate: publish)', 1))
 
     def test_an_item_whose_pr_cant_be_merged_is_flagged_by_check_and_todo(self):
         merges = {17886617: 'conflicts', 17889772: 'rejectedByPolicy'}

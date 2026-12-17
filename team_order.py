@@ -29,6 +29,23 @@ PLACES = {'pc': ('PC', "Act at the PC, in the lead's chat"), 'browser': ('browse
           'decide': ('decide', 'Decide')}
 TAG = re.compile(r'^\[(PC|browser|decide)\] ')
 URL = re.compile(r'\]\((\S+)\)$')
+# Why an item needs User: an item comes to him only through one of these gates.
+GATES = {'publish': 'publish (activate) a PR', 'complete': 'complete a PR',
+         'push-to-published': 'a push to a published PR', 'prod-or-security': 'a Prod or security approval',
+         'new-deliverable': 'a new Deliverable', 'pipeline-outside-grant': 'a pipeline run outside a standing grant',
+         'importance': 'importance guidance on new work', 'user-decision': 'a decision only User can make (--why)'}
+
+
+def gated(text, gate, why=None):
+    """`text` with its gate recorded, as ` (gate: <gate>)`; raises ValueError naming every gate when it has none."""
+    why = ' '.join((why or '').split())
+    if gate not in GATES:
+        listed = '\n'.join(f'  {name}: {meaning}' for name, meaning in GATES.items())
+        raise ValueError(f"an item needs User only through a gate; give --gate with one of:\n{listed}\n"
+                         'Anything else is decided by the team, not brought to User.')
+    if gate == 'user-decision' and not why:
+        raise ValueError('--gate user-decision needs --why: the one line saying why only User can decide it')
+    return f"{text} (gate: {gate}{f': {why}' if why else ''})"
 
 
 def _split(text):
@@ -278,6 +295,8 @@ def main(options, work_lists, expand, arguments, dev):
     adding.add_argument('text')
     adding.add_argument('--at', type=int, help='Its number (default: last)')
     adding.add_argument('--where', choices=PLACES, help='Where User acts on it')
+    adding.add_argument('--gate', metavar='GATE', help=f"Why it needs User: {', '.join(GATES)}")
+    adding.add_argument('--why', help='For --gate user-decision: why only User can decide it')
     placing = actions.add_parser('where', help='Tag an item with where User acts on it')
     placing.add_argument('number', type=int)
     placing.add_argument('spot', choices=PLACES, metavar='pc|browser|decide')
@@ -321,7 +340,12 @@ def main(options, work_lists, expand, arguments, dev):
         print(f"{len(found)} finding{'s' if len(found) != 1 else ''}")
         return 1 if found else 0
     if action == 'add':
-        section = add(section, f'[{PLACES[args.where][0]}] {args.text}' if args.where else args.text, args.at)
+        try:
+            text = gated(args.text, args.gate, args.why)
+        except ValueError as error:
+            print(f'ai team order add: {error}', file=sys.stderr)
+            return 2
+        section = add(section, f'[{PLACES[args.where][0]}] {text}' if args.where else text, args.at)
     elif action == 'where':
         section = where(section, args.number, args.spot)
     elif action == 'move':
