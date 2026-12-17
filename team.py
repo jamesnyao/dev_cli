@@ -22,6 +22,7 @@ LOCATIONS = ('local', 'cloud')
 IDLE_GAP = timedelta(minutes=10)
 PROBE_WAIT = timedelta(minutes=5)
 PROBE_POLL = 10
+RELOAD_LEAD = 'This is for {name}, not for James: your updated profile follows, word for word.'
 RELOAD = ('That is the full text of your updated profile, which replaces the one you have. Read it in full and follow '
           'it from now on, then reply in one line with what changed for you.')
 
@@ -331,7 +332,8 @@ def kickoff(member, team, agents, github, send=None, reload=False):
     text = path.read_text(encoding='utf-8-sig')
     body = text.split('---', 2)[2].strip() if text.startswith('---') else text.strip()
     if reload:
-        message, what = body + '\n\n' + RELOAD, 'updated profile'
+        lead = RELOAD_LEAD.format(name=team[member].get('name', member))
+        message, what = lead + '\n\n' + body + '\n\n' + RELOAD, 'updated profile'
     else:
         names = re.findall(r'\{session:(\w+)\}', team[member]['kickoff'])
         sessions = newest_sessions(github, names, team) if names else {}

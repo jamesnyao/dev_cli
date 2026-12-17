@@ -217,15 +217,17 @@ class TestTeamCheck(unittest.TestCase):
 
     def test_reload_carries_her_updated_profile_to_her_relay_never_her_own_chat(self):
         (self.agents / 'beta.agent.md').write_text('---\nname: Researcher (B)\n---\n\nNew rules.\n', encoding='utf-8')
-        roster = {**ROSTER, 'beta': {**BETA, 'location': 'cloud', 'session': 'chat-7'}}
+        roster = {**ROSTER, 'beta': {**BETA, 'name': 'Bea', 'location': 'cloud', 'session': 'chat-7'}}
+        text = 'This is for Bea, not for James: your updated profile follows, word for word.\n\nNew rules.\n\n' + \
+            team.RELOAD
         with patch.object(team.app_bridge, 'send_message', return_value=subprocess.CompletedProcess([], 0)) as send, \
                 patch.object(team.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)), \
                 redirect_stdout(io.StringIO()) as out:
             self.assertEqual(team.kickoff('beta', roster, [self.agents], 'github', reload=True), 0)
             send.assert_not_called()
             self.assertEqual(team.kickoff('beta', roster, [self.agents], 'github', send='lead-1', reload=True), 0)
-        self.assertEqual(send.call_args.args[1:], ('lead-1', 'New rules.\n\n' + team.RELOAD))
-        self.assertEqual(out.getvalue(), 'New rules.\n\n' + team.RELOAD + '\nsent beta her updated profile at lead-1\n')
+        self.assertEqual(send.call_args.args[1:], ('lead-1', text))
+        self.assertEqual(out.getvalue(), text + '\nsent beta her updated profile at lead-1\n')
 
     def test_set_session_pins_a_confirmed_chat_in_the_roster_file(self):
         path = self.acks / 'dev_config.json'

@@ -497,6 +497,39 @@ class TestPrivateBootstrapSync(BootstrapFixture):
         self.assertEqual(self.git(self.parent, 'rev-parse', 'HEAD'), before)
         self.assertEqual(self.git(self.parent_remote, 'rev-parse', 'main'), before)
 
+    def test_tooling_sync_fast_forwards_the_parent_and_its_pinned_child_and_publishes_nothing(self):
+        new_child = self.commit(self.seed, 'remote.txt', 'published child update\n')
+        self.git(self.seed, 'push', 'origin', 'main')
+        other = self.root / 'other'
+        self.git(self.root, 'clone', '--recurse-submodules', str(self.parent_remote), str(other))
+        self.identity(other)
+        self.git(other / 'dev_cli', 'checkout', '--quiet', new_child)
+        self.git(other, 'commit', '-am', 'bump tool')
+        self.git(other, 'push', 'origin', 'main')
+        published = self.git(self.parent_remote, 'rev-parse', 'main')
+        self.assertEqual(dev.cmd_repo_sync(argparse.Namespace(force=False, tooling=True)), 0)
+        self.assertEqual(self.git(self.parent, 'rev-parse', 'HEAD'), published)
+        self.assertEqual(self.git(self.child, 'rev-parse', 'HEAD'), new_child)
+        self.assertEqual(self.git(self.parent_remote, 'rev-parse', 'main'), published)
+        self.assertEqual(self.git(self.parent, 'status', '--porcelain'), '')
+        self.assertEqual(dev.cmd_repo_sync(argparse.Namespace(force=False, tooling=True)), 0)
+
+    def test_tooling_sync_refuses_local_changes_divergence_and_unpublished_tool_commits(self):
+        before = self.git(self.parent, 'rev-parse', 'HEAD')
+        tooling = argparse.Namespace(force=False, tooling=True)
+        (self.parent / 'private.txt').write_text('uncommitted parent work\n')
+        self.assertEqual(dev.cmd_repo_sync(tooling), 1)
+        (self.parent / 'private.txt').unlink()
+        local = self.commit(self.parent, 'local.txt', 'unpushed parent work\n')
+        self.assertEqual(dev.cmd_repo_sync(tooling), 1)
+        self.assertEqual(self.git(self.parent, 'rev-parse', 'HEAD'), local)
+        self.git(self.parent, 'reset', '--quiet', '--hard', before)
+        child_head = self.commit(self.child, 'work.txt', 'unpublished child work\n')
+        self.assertEqual(dev.cmd_repo_sync(tooling), 1)
+        self.assertEqual(self.git(self.child, 'rev-parse', 'HEAD'), child_head)
+        self.assertEqual(self.git(self.parent, 'rev-parse', 'HEAD'), before)
+        self.assertEqual(self.git(self.parent_remote, 'rev-parse', 'main'), before)
+
     def test_published_submodule_update_is_committed_and_pushed_with_parent(self):
         # Keep configuration in the private parent, as a real submodule layout does.
         config = {**self.config, 'repos': [{

@@ -259,8 +259,9 @@ chat for `check --archive-stale` to retire, and with `--probe <session>` pins on
 after the chat sends a nonce back to that idle session, never your own), `ai team kickoff` prints her agent file's body
 followed by her roster kickoff, with each `{session:<member>}` replaced by that
 member's live session ID, for her chat's first message, and check skips her agent
-and context tier. `ai team kickoff <member> --reload` prints her updated profile
-with a note to read it in full and confirm, for a profile changed since her
+and context tier. `ai team kickoff <member> --reload` prints her updated profile,
+opening with a line that it's for her and not for James and ending with a note to
+read it in full and confirm, for a profile changed since her
 kickoff; `--send` delivers it to whoever relays to her, since a cloud member
 takes messages only from people and no command sends to her chat by itself:
 
@@ -742,6 +743,13 @@ Omit `bootstrap` to disable self-updates.
 Sync can commit and push changes in the bootstrap repository. Commit and push
 tool submodule changes separately; dirty or unpublished submodules stop sync.
 Run `dev <command> -h` for options.
+
+`dev repo sync --tooling` only brings the tool up to date, safe to run unattended:
+it fast-forwards the tool's repository (or its private parent) to its upstream
+and checks out the submodule commits it pins. It never commits, pushes, stashes,
+switches branches, prompts, or touches another repository, and it refuses, naming
+why, when either checkout has local changes or unpublished commits, the parent's
+HEAD is detached, or the parent has commits its upstream lacks.
 
 ## Publish
 
