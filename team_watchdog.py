@@ -309,9 +309,7 @@ def presence(github, member, row, channels, root, now, idle, action, on_back=Non
     and with `action` keep her mode with it: `switch` sets autopilot once he has been idle `idle` and interactive once
     he writes after she went to autopilot; `away` sets autopilot now, after his explicit "I'm away". `on_back` runs
     once when it switches her to interactive."""
-    times = [stamp for session in [row['id'], *channels]
-             if (stamp := last_user_message(root / session / 'events.jsonl', relay_headers(channels)))]
-    last = max(times) if times else None
+    last = james_last(row, channels, root)
     mode = row.get('mode') or '?'
     want = 'autopilot' if action == 'away' else wanted_mode(mode, last, away_since(root / row['id'] / 'events.jsonl'),
                                                             now, idle)
@@ -323,6 +321,14 @@ def presence(github, member, row, channels, root, now, idle, action, on_back=Non
             on_back()
         return 0 if done else 1
     return 0
+
+
+def james_last(row, channels, root):
+    """When James last wrote in the member's session or one of her `channels` sessions, whose relays count, or
+    None."""
+    return max((stamp for session in [row['id'], *channels]
+                if (stamp := last_user_message(root / session / 'events.jsonl', relay_headers(channels)))),
+               default=None)
 
 
 def relay_headers(channels):

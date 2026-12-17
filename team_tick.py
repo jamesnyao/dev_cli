@@ -79,25 +79,25 @@ def stalled(member, jobs, row, root, now):
     last = last_turn(path)
     if last and now - last < STALL:
         return None
-    quiet = f'{int((now - last).total_seconds() // 60)}m' if last else 'all day'
-    return f"stalled: {member} idle {quiet} with {', '.join(jobs)}"
+    return f"stalled: {member} idle {_quiet(now, last, 'all day')} with {', '.join(jobs)}"
+
+
+def _quiet(now, last, never=None):
+    """Whole minutes since `last`, such as "31m", or `never` when there is no `last`."""
+    return f'{int((now - last).total_seconds() // 60)}m' if last else never
 
 
 def presence(member, row, channels, root, now, idle, acted=None):  # pylint: disable=too-many-arguments
     """A line when the member's mode no longer follows James, by `team_watchdog.wanted_mode`. James is present when he
     wrote, or took a James-only action on a team PR (`acted`), within `idle`."""
-    times = [stamp for session in [row['id'], *channels]
-             if (stamp := team_watchdog.last_user_message(root / session / 'events.jsonl',
-                                                          team_watchdog.relay_headers(channels)))]
-    last = max([*times, *([acted] if acted else [])], default=None)
+    last = max(filter(None, [team_watchdog.james_last(row, channels, root), acted]), default=None)
     mode = row.get('mode')
     want = team_watchdog.wanted_mode(mode, last, team_watchdog.away_since(root / row['id'] / 'events.jsonl'), now,
                                      idle)
     if mode not in ('interactive', 'autopilot') or want == mode:
         return None
     if want == 'autopilot':
-        quiet = f'{int((now - last).total_seconds() // 60)}m' if last else 'all day'
-        return f'presence: James idle {quiet}: set {member} to autopilot'
+        return f"presence: James idle {_quiet(now, last, 'all day')}: set {member} to autopilot"
     how = 'acted on a PR' if acted and last == acted else 'wrote'
     return f'presence: James back ({how} {last.astimezone():%H:%M}): set {member} interactive and greet him'
 
@@ -148,16 +148,15 @@ def proxy_line(state, member, row, channels, root, now):  # pylint: disable=too-
         return None
     heard = last_relayed(root / row['id'] / 'events.jsonl', channels)
     if heard is None or now - heard >= PROXY_QUIET:
-        quiet = f'{int((now - heard).total_seconds() // 60)}m' if heard else 'all session'
-        return (f'proxy: James quiet {quiet} through Cloud, so the call has ended (every call ends after 10 quiet '
-                'minutes): set Proxy: off in state.md')
+        return (f"proxy: James quiet {_quiet(now, heard, 'all session')} through Cloud, so the call has ended (every "
+                'call ends after 10 quiet minutes): set Proxy: off in state.md')
     last = last_send(root / row['id'] / 'events.jsonl', list(channels))
     if last is None:
         return f'proxy: on, and {member} has sent James nothing through Cloud in this session; send him an update'
     if now - last < PROXY_GAP:
         return None
-    return (f'proxy: on, and {member} last wrote to James through Cloud {int((now - last).total_seconds() // 60)}m '
-            'ago; send him an update (at least every 5m)')
+    return (f'proxy: on, and {member} last wrote to James through Cloud {_quiet(now, last)} ago; send him an '
+            'update (at least every 5m)')
 
 
 def runner_problem(members, found, caller):
@@ -218,13 +217,18 @@ def tick(members, options, agents, lists, github, now, found=None, acted=None): 
     return [line for line in lines if line]
 
 
+def _work_wips(lists):
+    """The active WIPs of the configured work list, as `team_downtime.active_wips` yields them; none without one."""
+    paths = [path for path, kind in lists.items() if kind == 'work']
+    return team_downtime.active_wips(paths[0]) if paths else ()
+
+
 def james_lines(lists, dev, since=None):
     """({"<pr>:<thread>": line} for each open thread James opened on an open PR that an active WIP lists, the PR IDs
     it could not read, a line for each read that failed, and when James last took a James-only action on one of those
     PRs, including PRs closed at or after `since`). A PR two WIPs list is read once."""
-    paths = [path for path, kind in lists.items() if kind == 'work']
-    found, failed, unknown, reads, acted = {}, set(), [], {}, None
-    for entry, header, text in team_downtime.active_wips(paths[0]) if paths else ():
+    found, failed, unknown, reads, actions = {}, set(), [], {}, []
+    for entry, header, text in _work_wips(lists):
         if header is None:
             continue
         try:
@@ -237,9 +241,8 @@ def james_lines(lists, dev, since=None):
             if pr_id not in reads:
                 try:
                     reads[pr_id] = team_downtime.read_threads(dev, *link, closed_since=since)
-                    if reads[pr_id]:
-                        stamp = team_downtime.james_action(*reads[pr_id])
-                        acted = max(acted or stamp, stamp or acted) if stamp or acted else None
+                    if reads[pr_id] and (stamp := team_downtime.james_action(*reads[pr_id])):
+                        actions.append(stamp)
                 except (OSError, ValueError, KeyError, TypeError) as error:
                     reads[pr_id] = None
                     failed.add(pr_id)
@@ -250,7 +253,7 @@ def james_lines(lists, dev, since=None):
                 first = ' '.join((thread['comments'][0].get('content') or '').split())[:100]
                 found[f"{pr_id}:{thread['id']}"] = (f"james: new thread {thread['id']} on !{pr_id} for "
                                                     f"{header['Owner']} ({entry}): {first}")
-    return found, failed, unknown, acted
+    return found, failed, unknown, max(actions, default=None)
 
 
 def _flag_once(found, saved, now, prefix, held=()):
@@ -270,9 +273,8 @@ def final_look_lines(lists, now, dev=None):
     time, so a new handoff after re-review is a new item. When the section's PR still waits on something before the
     final look (a policy that needs a run, an unanswered thread), the line names who it waits on instead, under its
     own key, so the final-look line still flags once that clears."""
-    paths = [path for path, kind in lists.items() if kind == 'work']
     found = {}
-    for entry, header, text in team_downtime.active_wips(paths[0]) if paths else ():
+    for entry, header, text in _work_wips(lists):
         if header is None:
             continue
         for start, end in work_check._coverage_sections(text):  # pylint: disable=protected-access
@@ -338,9 +340,8 @@ def handoff_lines(lists, dev, now):
     thread, whose coverage passes at its current head, and which has no final-look handoff or Ready line for that head,
     once it has not moved for STALL_HANDOFF; and a line for each read that failed). A WIP with a Waiting on line is
     skipped, since that wait is its gate."""
-    paths = [path for path, kind in lists.items() if kind == 'work']
     found, unknown = {}, []
-    for entry, header, text in team_downtime.active_wips(paths[0]) if paths else ():
+    for entry, header, text in _work_wips(lists):
         if header is None or header.get('Waiting on'):
             continue
         try:
@@ -367,14 +368,6 @@ def handoff_lines(lists, dev, now):
                                         f"checks, idle {quiet}, but has no final-look handoff: "
                                         f"{header['Owner']}")
     return found, unknown
-
-
-def _flag_new(found, failed, saved, now):
-    """(the James threads not flagged before, the record entries to keep). A flagged thread stays flagged while it is
-    open, or while its PR could not be read; once it closes it is forgotten, so it flags again if it reopens."""
-    held = {key[len(JAMES):] for key in saved if key.startswith(JAMES)
-            and int(key[len(JAMES):].split(':')[0]) in failed}
-    return _flag_once(found, saved, now, JAMES, held)
 
 
 def hourly_line(lists, dev, now):
@@ -473,9 +466,9 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, me
             team_watchdog.log_refusal(now, caller, problem)
             return 1
     idle = timedelta(minutes=options.get('idleMinutes', 30))
-    found_threads, unread, unknown, acted = james_lines(lists, dev, now - idle)
+    dev = team_downtime.ReadOnce(dev)
+    threads, unread, unknown, acted = james_lines(lists, dev, now - idle)
     lines = tick(members, {**options, 'state': expand(options['state'])}, agents, lists, github, now, found, acted)
-    found = found_threads
     finals = final_look_lines(lists, now, dev)
     handoffs, missing = handoff_lines(lists, dev, now)
     lines += unknown + missing
@@ -488,15 +481,13 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, me
         jobless = {f'idle with no job: {member}' for member, spec in members.items()
                    if not owners.get(spec['name'].casefold())}
         lines, record = fresh(lines, now, path, jobless)
-        new, flagged = _flag_new(found, unread, saved, now)
-        lines += new
-        record.update(flagged)
-        new, flagged = _flag_once(finals, saved, now, FINAL)
-        lines += new
-        record.update(flagged)
-        new, flagged = _flag_once(handoffs, saved, now, HANDOFF)
-        lines += new
-        record.update(flagged)
+        # A James thread stays flagged while its PR can't be read, so it doesn't flag again when the read recovers.
+        unread_threads = {key[len(JAMES):] for key in saved
+                          if key.startswith(JAMES) and int(key[len(JAMES):].split(':')[0]) in unread}
+        for items, prefix, held in ((threads, JAMES, unread_threads), (finals, FINAL, ()), (handoffs, HANDOFF, ())):
+            new, flagged = _flag_once(items, saved, now, prefix, held)
+            lines += new
+            record.update(flagged)
         if last is None or _hour(last) != _hour(now):
             lines.append(hourly_line(lists, dev, now))
             if metrics:
@@ -504,7 +495,7 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, me
             last = now
         record[HOURLY] = last.isoformat()
     else:
-        lines += [*found.values(), *finals.values(), *handoffs.values()]
+        lines += [*threads.values(), *finals.values(), *handoffs.values()]
     for line in lines:
         print(line)
     failed = record is not None and remember(record, path)
