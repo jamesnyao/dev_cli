@@ -281,10 +281,11 @@ words, such as `["cloud"]`, and skips them.
 rule: an em or en dash, bold, an emoji, a work-item link or ID (`AB#<id>`,
 `#<6+ digits>`, or a work-item URL; the native link is enough), local validation
 ("Local validation", a "Tests:" bullet, "<n> passed", or a lint score), more
-than one `Test run:` or `Motivating build:` line, or a `Test run:` that is one of
+than one `Test run:`, `Motivating build:` or `Parent:` line, a version chain in
+prose (`!<id> (<x.y.z>)`), or a `Test run:` that is one of
 the PR's own policy runs (a policy evaluation's build, or a build triggered by the
-PR's merge ref). They warn above 250 words, not counting link lines, and on a PR
-URL where `!<id>` belongs. `dev pr desc --check [--id <PR_ID>] ["<text>"]` reports
+PR's merge ref). They warn above 250 words, not counting link lines, on a PR
+URL where `!<id>` belongs, and when the prose names more than one PR. `dev pr desc --check [--id <PR_ID>] ["<text>"]` reports
 the same for the live description, or the given text, without writing, and also
 applies the names rule. Each description the tooling writes is recorded as a
 fingerprint of what ADO stored, in `~/.dev_temp/dev_cli/pr-descriptions.json`.

@@ -1,8 +1,9 @@
 """PR description rules a tool can apply exactly, and the record of what the team's tooling last wrote.
 
 `problems` returns (refusals, warnings) for a description: refusals break a rule outright (an em or en dash, bold, an
-emoji, a work-item link or ID, local validation, a `Test run:` that is the PR's own policy run, or more than one
-`Test run:` or `Motivating build:` line); warnings are judgment calls (length, a PR URL where `!id` belongs).
+emoji, a work-item link or ID, local validation, a version chain such as `!12 (1.2.0)`, a `Test run:` that is the
+PR's own policy run, or more than one `Test run:`, `Motivating build:` or `Parent:` line); warnings are judgment calls
+(length, a PR URL where `!id` belongs, prose naming more than one PR).
 `remember` and `written` keep a fingerprint of each description the tooling wrote, and of one it is about to write,
 so a later change made outside the tooling shows as a mismatch while its own write in flight doesn't.
 """
@@ -30,7 +31,9 @@ LINK_LINE = re.compile(r'^\s*(?:[-*]\s*)?([A-Za-z][A-Za-z ]{0,30}?):\s*(?:https?
 TEST_RUN = re.compile(r'^\s*(?:[-*]\s*)?test run:\s*(\S+)', re.I | re.M)
 BUILD_ID = re.compile(r'[?&]buildId=(\d+)')
 PR_URL = re.compile(r'https://\S+/pullrequest/(\d+)')
-COUNTED = ('test run', 'motivating build')
+VERSION_CHAIN = re.compile(r'!\d+\s*\(v?\d+\.\d+(?:\.\d+)?\)')
+MENTION = re.compile(r'(?<![\w&])!(\d+)\b')
+COUNTED = ('test run', 'motivating build', 'parent')
 
 
 def words(text):
@@ -46,7 +49,8 @@ def problems(text, own_run=None):
     refusals, warnings = [], []
     for pattern, what in ((DASH, 'an em or en dash'), (BOLD, 'bold'), (EMOJI, 'an emoji'),
                           (WORK_ITEM, 'a work-item link or ID; the native link is enough'),
-                          (LOCAL, 'local validation (test counts, lint scores, a Tests: line)')):
+                          (LOCAL, 'local validation (test counts, lint scores, a Tests: line)'),
+                          (VERSION_CHAIN, 'a version chain; name only the immediate parent, on a Parent: line')):
         if match := pattern.search(prose):
             refusals.append(f'{what}: "{match[0].strip()}"')
     kinds = Counter(match[1].strip().lower() for line in prose.splitlines() if (match := LINK_LINE.match(line)))
@@ -63,6 +67,11 @@ def problems(text, own_run=None):
     if (count := words(text)) > MAX_WORDS:
         warnings.append(f'{count} words; keep it under about {MAX_WORDS}')
     warnings += [f'a link to PR {pr_id}; write !{pr_id}' for pr_id in dict.fromkeys(PR_URL.findall(prose))]
+    named = dict.fromkeys(pr_id for line in prose.splitlines() if not LINK_LINE.match(line)
+                          for pr_id in MENTION.findall(line))
+    if len(named) > 1:
+        warnings.append(f"the prose names {len(named)} PRs ({', '.join(f'!{pr_id}' for pr_id in named)}); keep "
+                        'stack order and other PRs out of it')
     return refusals, warnings
 
 
