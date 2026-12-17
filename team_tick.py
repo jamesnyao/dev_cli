@@ -175,6 +175,15 @@ def runner_problem(members, found, caller):
     return None
 
 
+def workable(lists):
+    """Each owner's active entries, as `work_check.active_owners` maps them, without those whose WIP header says
+    `State: waiting`: an item gated on someone else is not work she can be stalled on."""
+    owners, _ = work_check.active_owners(lists)
+    waiting = {entry for path, kind in lists.items() if kind == 'work'
+               for entry, header, _ in team_downtime.active_wips(path) if header and header.get('State') == 'waiting'}
+    return {name: [entry for entry in entries if entry not in waiting] for name, entries in owners.items()}
+
+
 def tick(members, options, agents, lists, github, now, found=None, acted=None):  # pylint: disable=too-many-arguments
     """Return the action lines: team check problems, work check findings, idle members with no job, idle owners whose
     jobs have stalled, open James asks whose owner is idle, and presence."""
@@ -185,7 +194,7 @@ def tick(members, options, agents, lists, github, now, found=None, acted=None): 
             return [f'check: failed: {error}']
     lines, activity = _check_lines(found)
     lines += [f'work: {finding}' for finding in work_check.check(lists)]
-    owners, _ = work_check.active_owners(lists)
+    owners = workable(lists)
     names = {spec['name'].casefold(): member for member, spec in members.items()}
     rows = {member: entry['row'] for member, entry in found['members'].items()}
     for member, spec in members.items():
@@ -474,7 +483,7 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, me
     if args.new:
         saved = _saved(path)
         last = _last_hourly(saved)
-        owners, _ = work_check.active_owners(lists)
+        owners = workable(lists)
         # A member with no job who takes a turn (a review, a reply) and goes idle again is no news within the hour.
         jobless = {f'idle with no job: {member}' for member, spec in members.items()
                    if not owners.get(spec['name'].casefold())}
