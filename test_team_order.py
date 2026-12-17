@@ -93,6 +93,29 @@ class TestTeamOrder(unittest.TestCase):
             'order: unknown: item 3 names PR 17892069, which could not be read',
             '3 findings'])
 
+    def test_check_flags_an_item_whose_pr_belongs_to_a_wip_not_waiting_on_user(self):
+        wips = [('gated', {'State': 'waiting', 'Waiting on': 'reviewers since 2026-12-16 09:00'}, 'gated-text'),
+                ('nested', {'Owner': 'Bea', 'State': 'waiting'}, 'nested-text'),
+                ('reviewing', {'State': 'review'}, 'review-text'),
+                ('named', {'State': 'waiting', 'Waiting on': 'User since 2026-12-16 09:00'}, 'named-text')]
+        links = {'gated-text': [('o', 'p', 'r', 17886617)], 'nested-text': [('o', 'p', 'r', 17889772)],
+                 'review-text': [('o', 'p', 'r', 17892069)], 'named-text': [('o', 'p', 'r', 17892069)]}
+        with patch.object(team_order.team_downtime, 'active_wips', return_value=wips[:3]), \
+                patch.object(team_order.work_check, '_linked_prs', side_effect=lambda text: links[text]), \
+                patch.object(team_order.work_check, 'configured', return_value={Path('work.txt'): 'work'}):
+            status, out = self.run_order('check')
+        self.assertEqual(status, 1)
+        self.assertEqual(out.splitlines(), [
+            'order: item 1 names PR 17886617, but gated is waiting on reviewers since 2026-12-16 09:00, not waiting '
+            'on User; set its Waiting on: User or drop the item',
+            'order: item 3 names PR 17892069, but reviewing is in review, not waiting on User; set its Waiting on: '
+            'User or drop the item',
+            '2 findings'])
+        with patch.object(team_order.team_downtime, 'active_wips', return_value=wips), \
+                patch.object(team_order.work_check, '_linked_prs', side_effect=lambda text: links[text]), \
+                patch.object(team_order.work_check, 'configured', return_value={Path('work.txt'): 'work'}):
+            self.assertNotIn('item 3', self.run_order('check')[1])
+
 
 if __name__ == '__main__':
     unittest.main()
