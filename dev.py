@@ -4185,32 +4185,50 @@ def _git_out(repo, *cmd_args, env=None, binary=False):
 def _push_state(repo, branch):
     """The outgoing change if the worktree were pushed to origin's `branch`: the published tip (`base`), HEAD, the
     tree it would commit with everything added (`tree`, untracked files included), whether anything is uncommitted,
-    the outgoing commits, and the stat and diff from base to tree. Raises ValueError unless it fast-forwards."""
+    whether it rewrites history (HEAD doesn't contain the published tip), the outgoing commits, and the stat and diff
+    from base to tree. A rewrite must be committed first, so its commit can be pinned; otherwise ValueError."""
     _git_out(repo, 'fetch', '--quiet', 'origin', f'+refs/heads/{branch}:refs/remotes/origin/{branch}')
     base = _git_out(repo, 'rev-parse', f'refs/remotes/origin/{branch}^{{commit}}')
     head = _git_out(repo, 'rev-parse', 'HEAD^{commit}')
-    if subprocess.run(['git', '-C', str(repo), 'merge-base', '--is-ancestor', base, head], capture_output=True,
-                      check=False).returncode:
-        raise ValueError(f'HEAD {head[:10]} does not contain the published tip {base[:10]}; the push would need a '
-                         'rewrite')
+    rewrite = bool(subprocess.run(['git', '-C', str(repo), 'merge-base', '--is-ancestor', base, head],
+                                  capture_output=True, check=False).returncode)
+    if rewrite and _git_out(repo, 'status', '--porcelain'):
+        raise ValueError(f'HEAD {head[:10]} rewrites the published history; commit the whole rewrite before '
+                         'reviewing it')
     import tempfile  # pylint: disable=import-outside-toplevel
     with tempfile.TemporaryDirectory() as folder:
         index = {**os.environ, 'GIT_INDEX_FILE': str(Path(folder) / 'index')}
         _git_out(repo, 'read-tree', 'HEAD', env=index)
         _git_out(repo, 'add', '--all', env=index)
         tree = _git_out(repo, 'write-tree', env=index)
-    return {'base': base, 'head': head, 'tree': tree, 'dirty': bool(_git_out(repo, 'status', '--porcelain')),
+    return {'base': base, 'head': head, 'tree': tree, 'rewrite': rewrite,
+            'dirty': bool(_git_out(repo, 'status', '--porcelain')),
             'commits': _git_out(repo, 'log', '--format=%h %s', f'{base}..{head}').splitlines(),
             'stat': _git_out(repo, 'diff', '--stat', base, tree),
             'diff': _git_out(repo, 'diff', '--no-ext-diff', '--binary', base, tree, binary=True).decode(
                 'utf-8', 'replace')}
 
 
+def _push_pin(state):
+    """The pin a reviewer approves: `<published tip>..<tree>`, or for a rewrite `<published tip>..<commit>:<tree>`,
+    so a fast-forward approval can never authorize replacing published history."""
+    if state['rewrite']:
+        return f"{state['base']}..{state['head']}:{state['tree']}"
+    return f"{state['base']}..{state['tree']}"
+
+
+def _parse_pin(pin):
+    """(base, rewritten commit or None, tree) from a pin, or None when it isn't one."""
+    match = re.fullmatch(r'([0-9a-f]{40})\.\.(?:([0-9a-f]{40}):)?([0-9a-f]{40})', pin or '')
+    return match.groups() if match else None
+
+
 def _push_problem(repo, branch, pin):
-    """Why HEAD may not be pushed under an approved `pin` (`<published tip>..<reviewed tree>`), or None."""
-    base, _, tree = pin.partition('..')
-    if not (re.fullmatch(r'[0-9a-f]{40}', base) and re.fullmatch(r'[0-9a-f]{40}', tree)):
-        return 'the pin must be <base>..<tree>, the two full SHAs dev pr push-review printed'
+    """Why HEAD may not be pushed under an approved `pin` (see `_push_pin`), or None."""
+    parsed = _parse_pin(pin)
+    if not parsed:
+        return 'the pin must be the one dev pr push-review printed: <base>..<tree>, or <base>..<commit>:<tree>'
+    base, commit, tree = parsed
     try:
         if _git_out(repo, 'status', '--porcelain'):
             return 'the worktree has uncommitted changes; commit exactly the reviewed change first'
@@ -4221,7 +4239,20 @@ def _push_problem(repo, branch, pin):
         return f"the published branch moved to {state['base'][:10]} since the review at {base[:10]}; review again"
     if state['tree'] != tree:
         return f"HEAD's tree {state['tree'][:10]} differs from the approved {tree[:10]}; review again"
+    if state['rewrite'] and not commit:
+        return ('HEAD rewrites the published history, which this fast-forward approval does not cover; review the '
+                'rewrite')
+    if commit and state['head'] != commit:
+        return f"HEAD {state['head'][:10]} is not the approved rewrite {commit[:10]}; review again"
     return None
+
+
+def _push_command(branch, pin):
+    """The git push arguments for an approved pin: a normal push, or for a rewrite pin a push leased on the
+    reviewed published tip, so it replaces history only if the branch is still where the review saw it."""
+    base, commit, _ = _parse_pin(pin)
+    lease = [f'--force-with-lease=refs/heads/{branch}:{base}'] if commit else []
+    return ['push', *lease, 'origin', f'HEAD:refs/heads/{branch}']
 
 
 def _push_target(args):
@@ -4244,17 +4275,27 @@ def _push_target(args):
     return org, project, name, pr, repo, branch
 
 
+REWRITE_NOTE = (' It replaces the published history only through this pin, and only if the branch is still at the '
+                'published tip above.')
+
+
 def _push_review_markdown(pr_id, link, pr, name, state):
-    pin = f"{state['base']}..{state['tree']}"
+    pin = _push_pin(state)
     branches = ' → '.join(f"`{ref.removeprefix('refs/heads/')}`" for ref in (pr['sourceRefName'], pr['targetRefName']))
     pending = (f"{len(state['commits'])} commit(s)" + (', plus uncommitted changes' if state['dirty'] else '')
                if state['commits'] else 'uncommitted changes only')
     commit = (f"commit {state['head'][:10]}" if state['commits'] and not state['dirty']
               else 'commit after review (uncommitted changes)')
+    if state['rewrite']:
+        commit += ', rewrites history'
+        tip = (f"`{state['base'][:10]}`, **rewrites history**: the published commits are replaced by the ones below, "
+               'not added to')
+    else:
+        tip = f"`{state['base'][:10]}`, fast-forwards"
     lines = [f"- [ ] James approves: push to PR {pr_id}, pin {state['base'][:10]}..{state['tree'][:10]}, {commit}",
              '', f'# Push review: PR {pr_id}', '', link, '', '| | |', '| --- | --- |',
              f'| Repository | {name}, {branches} |', f"| State | {'draft' if pr.get('isDraft') else 'published'} |",
-             f"| Published tip | `{state['base'][:10]}`, fast-forwards |", f'| Pushes | {pending} |',
+             f'| Published tip | {tip} |', f'| Pushes | {pending} |',
              f"| Reviewed tree | `{state['tree'][:10]}` |", '', '## Outgoing commits', '']
     lines += [f'- {commit}' for commit in state['commits']] or ['None yet: commit the whole reviewed change.']
     lines += ['', '## Inventory', '', '```text', state['stat'] or '(no changes)', '```', '', '## Diff', '',
@@ -4262,7 +4303,7 @@ def _push_review_markdown(pr_id, link, pr, name, state):
               'After approval, commit exactly this change if any of it is uncommitted (`git add --all`), then:', '',
               '```text', f'dev pr push --id {pr_id} --pin {pin}', '```', '',
               'The push refuses if the published branch moved, the committed tree differs from this review, or the '
-              'worktree is not clean.']
+              'worktree is not clean.' + REWRITE_NOTE * state['rewrite']]
     return '\n'.join(lines) + '\n'
 
 
@@ -4274,7 +4315,7 @@ def cmd_pr_push_review(args):
     except ValueError as error:
         emit_error(f'Push review not written: {error}')
         return 1
-    if state['tree'] == _git_out(repo, 'rev-parse', f"{state['base']}^{{tree}}"):
+    if not state['rewrite'] and state['tree'] == _git_out(repo, 'rev-parse', f"{state['base']}^{{tree}}"):
         emit_skip(f'Nothing to push: the worktree matches the published tip {state["base"][:10]}')
         return 0
     folder = (load_config().get('pr') or {}).get('reviewDir')
@@ -4289,7 +4330,7 @@ def cmd_pr_push_review(args):
     out.write_text(_push_review_markdown(args.id, f'[{label}]({url})', pr, name, state), encoding='utf-8',
                    newline='\n')
     emit_ok(f'Wrote {out}')
-    print(f"pin {state['base']}..{state['tree']}")
+    print(f'pin {_push_pin(state)}')
     return 0
 
 
@@ -4305,7 +4346,7 @@ def cmd_pr_push(args):
         emit_error(f'Not pushed: {problem}')
         return 1
     head = _git_out(repo, 'rev-parse', 'HEAD')
-    result = subprocess.run(['git', '-C', str(repo), 'push', 'origin', f'HEAD:refs/heads/{branch}'],
+    result = subprocess.run(['git', '-C', str(repo), *_push_command(branch, args.pin)],
                             capture_output=True, text=True, check=False)
     if result.returncode:
         emit_error(f'Push failed: {result.stderr.strip()}')

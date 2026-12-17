@@ -881,10 +881,15 @@ tip>..<reviewed tree>`. Its first line is an unticked approval box naming the
 PR, the pin and the commit (see `ai team box`). The tree is what the worktree would commit with every
 change added, untracked files included, so a reviewer sees uncommitted work
 too. It refuses when the worktree isn't on the PR's source branch of the PR's
-repository, or when the push would need a rewrite. `push --id <PR_ID> --pin
-<pin>` then pushes HEAD normally only when the worktree is clean, the published
-branch is still at the pinned tip, and HEAD's tree is the pinned tree, and reads
-the PR's head back from ADO; anything else returns nonzero without pushing.
+repository. When HEAD no longer contains the published tip, the push rewrites
+history: the doc says so in plain words, the rewrite must be committed first, and
+the pin names the new commit too, `<published tip>..<commit>:<tree>`, so a
+fast-forward approval can never authorize it. `push --id <PR_ID> --pin <pin>`
+then pushes HEAD only when the worktree is clean, the published branch is still
+at the pinned tip, HEAD's tree is the pinned tree, and for a rewrite HEAD is the
+pinned commit; a rewrite pushes with a lease on the pinned tip, so git itself
+refuses if the branch moved. It reads the PR's head back from ADO; anything else
+returns nonzero without pushing.
 
 `show` prints one PR's live state: status and draft flag, source and target refs
 at their last merge revisions, merge status and merge commit, auto-complete,
