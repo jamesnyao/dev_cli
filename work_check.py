@@ -155,6 +155,25 @@ def check_ledger(report, path):
     _check_ids(report, path, entries, None)
 
 
+def ledger_waiting(path):
+    """The IDs of a ledger's In Progress entries that carry a `- Waiting on:` detail line; none if it can't be read."""
+    try:
+        lines = Path(path).read_text(encoding='utf-8-sig').splitlines()
+    except (OSError, UnicodeDecodeError):
+        return set()
+    waiting, in_progress, entry_id = set(), False, None
+    for line in lines:
+        if line.startswith('# '):
+            in_progress, entry_id = line[2:].startswith('In Progress'), None
+        elif entry := LEDGER_ENTRY.match(line):
+            entry_id = entry.group(2)
+        elif not line.startswith(' '):
+            entry_id = None
+        elif entry_id and in_progress and LEDGER_WAITING_ON.match(line):
+            waiting.add(entry_id)
+    return waiting
+
+
 def _coverage_sections(text):
     """(start, end) of each Review coverage section, up to the next heading at its level or higher, so nested
     subsections (such as an author's handoff) stay inside it."""
