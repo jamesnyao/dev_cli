@@ -488,7 +488,9 @@ file: `list` prints its numbered items; `add "<text>" [--at N]` inserts one;
 `done N` moves one to the `Done by James:` line with the time; both renumber from
 the first item's number and leave every other line as written. `check` flags
 each active WIP waiting on James that the section never names (by WIP ID or a
-listed PR) and each item naming a PR that is completed, abandoned, or unreadable;
+listed PR), each item naming a PR whose active WIP doesn't wait on James (so
+the tick won't nudge an owner whose item sits with James), and each item naming
+a PR that is completed, abandoned, or unreadable;
 the scheduled tick adds these `order:` lines on its hourly pass.
 
 `ai team report [--since YYYY-MM-DD] [--out FILE]` writes an EOD report draft

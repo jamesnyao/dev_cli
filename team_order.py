@@ -83,25 +83,45 @@ def done(section, number, now):
     return _renumber(section)
 
 
+def _with_james(header):
+    return header.get('State') == 'waiting' and header.get('Waiting on', '').startswith('James')
+
+
+def _standing(header):
+    if 'Waiting on' in header:
+        return f"waiting on {header['Waiting on']}"
+    return {'review': 'in review'}.get(header['State'], header['State'])
+
+
 def check(section, work_path, read_status):
-    """Lines for each active WIP waiting on James that the section never mentions, and each item naming a PR that
-    `read_status(pr_id)` says is completed or abandoned (or couldn't read)."""
+    """Lines for each active WIP waiting on James that the section never mentions, each item naming a PR whose
+    active WIP doesn't wait on James, and each item naming a PR that `read_status(pr_id)` says is completed or
+    abandoned (or couldn't read)."""
     text = '\n'.join(section)
     mentioned = set(PR_ID.findall(text))
-    found = []
+    found, owners = [], {}
     for entry, header, body in team_downtime.active_wips(work_path) if work_path else ():
-        if not header or header.get('State') != 'waiting' or not header.get('Waiting on', '').startswith('James'):
+        if not header:
             continue
         try:
             prs = [str(link[3]) for link in work_check._linked_prs(body)]  # pylint: disable=protected-access
         except ValueError:
             prs = []
-        if entry not in text and not mentioned.intersection(prs):
+        for pr_id in prs:
+            owners.setdefault(pr_id, []).append((entry, header))
+        if _with_james(header) and entry not in text and not mentioned.intersection(prs):
             found.append(f"order: {entry} waits on {header['Waiting on']} but the Review order doesn't name it"
                          + (f" or its PRs ({', '.join(prs)})" if prs else ''))
     statuses = {}
     for _, number, item in items(section):
         for pr_id in dict.fromkeys(PR_ID.findall(item)):
+            # A nested WIP inherits its parent's State but not its Waiting on, so it can't say who it waits on.
+            owning = [(entry, header) for entry, header in owners.get(pr_id, [])
+                      if header['State'] != 'waiting' or 'Waiting on' in header]
+            if owning and not any(_with_james(header) for _, header in owning):
+                entry, header = owning[0]
+                found.append(f'order: item {number} names PR {pr_id}, but {entry} is {_standing(header)}, not '
+                             'waiting on James; set its Waiting on: James or drop the item')
             if pr_id not in statuses:
                 statuses[pr_id] = read_status(int(pr_id))
             status = statuses[pr_id]
