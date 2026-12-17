@@ -265,23 +265,23 @@ class TestProxyLine(unittest.TestCase):
 
     def line(self, state='# Team state\n\nProxy: on\n'):
         self.state.write_text(state, encoding='utf-8')
-        return team_tick.proxy_line(self.state, 'Lead', {'id': 'lead'}, {'cloud-1': 'Cloud'}, self.root, NOW)
+        return team_tick.proxy_line(self.state, 'Lead', {'id': 'lead'}, {'cloud-1': 'relay'}, self.root, NOW)
 
     def test_while_proxy_mode_is_on_a_silent_five_minutes_nudges_the_lead(self):
         self.sent(30, 6)
-        self.assertEqual(self.line(), 'proxy: on, and Lead last wrote to User through Cloud 6m ago; send him an '
+        self.assertEqual(self.line(), 'proxy: on, and Lead last wrote to User through relay 6m ago; send him an '
                                       'update (at least every 5m)')
         self.sent(12, 4)
         self.assertIsNone(self.line())
         self.sent(4, target='someone-else')
-        self.assertIn('has sent User nothing through Cloud', self.line())
+        self.assertIn('has sent User nothing through relay', self.line())
         self.sent(30)
         self.assertIsNone(self.line('Proxy: off\n'))
         self.assertIsNone(self.line('# no proxy line\n'))
 
     def test_a_call_ends_after_ten_minutes_without_a_message_from_user_through_cloud(self):
         self.sent(1, heard=11)
-        self.assertEqual(self.line(), 'proxy: User quiet 11m through Cloud, so the call has ended (every call ends '
+        self.assertEqual(self.line(), 'proxy: User quiet 11m through relay, so the call has ended (every call ends '
                                       'after 10 quiet minutes): set Proxy: off in state.md')
         self.sent(1, heard=None)
         self.assertIn('User quiet all session', self.line())
