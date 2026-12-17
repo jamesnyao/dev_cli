@@ -3996,6 +3996,106 @@ def cmd_pr_review_doc(args):
     return 0
 
 
+def _worktree_pr(url, branch):
+    """The PR whose source is `branch` in the ADO repository at `url`: its active one, else its newest, as
+    {id, status, source}; None when it has none or `url` isn't an ADO repository. Raises ValueError or OSError when
+    ADO can't be read."""
+    remote = _parse_ado_remote(url)
+    if not remote:
+        return None
+    org, project, repo = remote
+    query = urllib.parse.urlencode({'searchCriteria.sourceRefName': f'refs/heads/{branch}',
+                                    'searchCriteria.status': 'all', '$top': 20, 'api-version': ADO_API_VERSION})
+    try:
+        data = _ado_request('GET', f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/'
+                                   f'{urllib.parse.quote(repo, safe="")}/pullrequests?{query}')
+    except AdoError as error:
+        raise ValueError(str(error)) from error
+    if not isinstance(data, dict) or not isinstance(data.get('value'), list):
+        raise ValueError('unexpected PR search response')
+    prs = [pr for pr in data['value'] if isinstance(pr, dict) and pr.get('pullRequestId')]
+    if not prs:
+        return None
+    pr = next((pr for pr in prs if pr.get('status') == 'active'), None) or max(
+        prs, key=lambda pr: pr.get('creationDate') or '')
+    return {'id': pr['pullRequestId'], 'status': pr.get('status'),
+            'source': (pr.get('lastMergeSourceCommit') or {}).get('commitId')}
+
+
+def _worktree_commit(url, sha):
+    """Whether the ADO repository at `url` has commit `sha`; None when `url` isn't an ADO repository. Raises
+    ValueError or OSError when ADO can't be read."""
+    remote = _parse_ado_remote(url)
+    if not remote:
+        return None
+    org, project, repo = remote
+    try:
+        _ado_request('GET', f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/'
+                            f'{urllib.parse.quote(repo, safe="")}/commits/{sha}?api-version={ADO_API_VERSION}')
+    except AdoError as error:
+        if error.code == 404:
+            return False
+        raise
+    return True
+
+
+def _tracking_text(config):
+    """Tracked work as (source, text): the work lists, up to a heading that names done work (`# Done`, `# Work Done
+    since ...`), the work list's active WIPs, and the team state file."""
+    import team_downtime  # pylint: disable=import-outside-toplevel
+    import work_check  # pylint: disable=import-outside-toplevel
+    parts = []
+    for path, kind in work_check.configured(config.get('workLists') or {}, expand_config_path).items():
+        text = Path(path).read_text(encoding='utf-8-sig')
+        parts.append((Path(path).name, re.split(r'(?m)^# .*\bDone\b.*$', text)[0]))
+        if kind == 'work':
+            parts += [(f'wip-{entry}', f'{entry}\n{text}') for entry, _, text in team_downtime.active_wips(path)]
+    state = ((config.get('ai') or {}).get('teamTick') or {}).get('state')
+    if state:
+        path = Path(expand_config_path(state))
+        parts.append((path.name, path.read_text(encoding='utf-8-sig')))
+    return parts
+
+
+def cmd_wt_stale(args):
+    """List every worktree under the workspace's `_wt` folder (or --root) with a keep, remove, or ask verdict, and
+    with --remove, remove the `remove` ones."""
+    import app_bridge  # pylint: disable=import-outside-toplevel
+    import worktrees  # pylint: disable=import-outside-toplevel
+    config = load_config()
+    root = Path(args.root) if args.root else Path(get_base_path(config)) / '_wt'
+    if not root.is_dir():
+        emit_error(f'No worktree folder at {root}')
+        return 1
+    try:
+        tracking = _tracking_text(config)
+    except (OSError, ValueError) as error:
+        emit_warn(f'Tracked work unknown, so nothing is removed for lack of it: {error}')
+        tracking = None
+    try:
+        sessions = [row['path'] for row in app_bridge.list_sessions(app_bridge.github_command()) if row.get('path')]
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        emit_warn(f'App sessions unknown, so nothing is removed for lack of them: {error}')
+        sessions = None
+    get_ado_token()
+    items = worktrees.survey(root, _worktree_pr, tracking, sessions, _worktree_commit)
+    if args.json:
+        print(json.dumps(items, indent=1))
+    else:
+        for item in items:
+            print(worktrees.describe(item))
+    counts = {verdict: sum(item['verdict'] == verdict for item in items) for verdict in ('remove', 'ask', 'keep')}
+    print(f"{len(items)} folders under {root}: {counts['remove']} remove, {counts['ask']} ask, {counts['keep']} keep")
+    if not args.remove:
+        return 0
+    failed = 0
+    for item in (item for item in items if item['verdict'] == 'remove'):
+        result = worktrees.remove(item)
+        print(f"{item['name']}: {result}")
+        failed += result.startswith('not removed')
+    return 1 if failed else 0
+
+
 def cmd_pr_show(args):
     """Print one PR's live state: status, draft, refs and revisions, merge, reviewers, labels, work items, and the
     history of who published it, set auto-complete, changed its status, or changed its reviewers."""
@@ -5615,6 +5715,14 @@ def main():
     test_parser.add_argument('--wsl', action='store_true',
                              help='Also run the unit suite in WSL on a copy of this working tree (Windows)')
 
+    wt_parser = subparsers.add_parser('wt', help='Worktrees under the workspace\'s _wt folder')
+    wt_sub = wt_parser.add_subparsers(dest='wt_command', required=True)
+    stale_p = wt_sub.add_parser('stale', help='Judge every worktree keep, remove, or ask; --remove removes the '
+                                              'remove ones')
+    stale_p.add_argument('--remove', action='store_true', help='Remove the worktrees judged remove')
+    stale_p.add_argument('--root', help='Folder of worktrees (default: <workspace>/_wt)')
+    stale_p.add_argument('--json', action='store_true', help='Print every worktree\'s details as JSON')
+
     work_parser = subparsers.add_parser('work', help='Check work lists and sync the active work view')
     work_parser.add_argument('work_args', nargs=argparse.REMAINDER,
                              help='check [--orphans] [--live]|sync|review --since YYYY-MM-DD')
@@ -5700,6 +5808,8 @@ def main():
         except (OSError, ValueError) as error:
             emit_error(f"Work check failed: {error}")
             return 1
+    elif args.command == 'wt':
+        return cmd_wt_stale(args)
     elif args.command == 'diff':
         return cmd_diff(args)
     elif args.command == 'python':

@@ -756,6 +756,30 @@ switches branches, prompts, or touches another repository, and it refuses, namin
 why, when either checkout has local changes or unpublished commits, the parent's
 HEAD is detached, or the parent has commits its upstream lacks.
 
+## Stale worktrees
+
+`dev wt stale [--remove] [--root DIR] [--json]` judges every folder under the
+workspace's `_wt` folder (or `--root`). Per worktree it shows the branch, its
+ADO PR found by source branch (active, else the newest, with its state), local
+changes (tracked edits, untracked files, ignored files), and a verdict:
+
+- `keep` when the work lists (above any heading naming done work), an active
+  WIP, or the team state file names its folder or branch (it says which), its
+  PR is active, or an
+  app session works in it;
+- `remove` when only ignored files are left in it, its PR (if any) is completed
+  or abandoned, and its HEAD is published: a cached remote branch or the PR's
+  last source commit holds it, every commit on it is already upstream by content
+  (`git cherry`, as after a rebased publish), or the ADO server has the commit
+  (as for a review checkout of a PR's commit);
+- `ask` for everything else, including local changes, folders that aren't
+  linked worktrees, and anything a failed read left unknown.
+
+Nothing is fetched. `--remove` removes only the `remove` ones with `git worktree
+remove` (`--force` only when ignored files are all that's left), then deletes a
+branch only when its PR is completed and the branch tip is the PR's last source
+commit.
+
 ## Publish
 
 `dev repo publish [path] [--target main] [--check CMD]...` publishes committed
