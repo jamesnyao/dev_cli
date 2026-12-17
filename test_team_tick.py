@@ -116,7 +116,8 @@ class TestTick(unittest.TestCase):
     def test_a_description_that_no_longer_matches_the_toolings_last_write_is_james_edit(self):
         record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'record.json'
         team_tick.pr_descriptions.remember('o', 17936938, 'Replace the grants.', record)
-        team_tick.pr_descriptions.remember('o', 17935552, 'Make the mock a list.', record)
+        team_tick.pr_descriptions.remember('o', 17935552, 'An older write.', record)
+        team_tick.pr_descriptions.remember('o', 17935552, 'Make the mock a list.', record, pending=True)
         wips = [('trusted', {'Owner': 'Ada', 'State': 'active'}, 'a'), ('blink', {'Owner': 'Bea', 'State': 'review'}, 'b')]
         live = {17936938: 'Replace the grants with two group-scoped files.', 17935552: 'Make the mock a list.\r\n',
                 17000001: 'Never written by the tooling.'}

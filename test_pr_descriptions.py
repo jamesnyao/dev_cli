@@ -50,12 +50,17 @@ class TestProblems(unittest.TestCase):
 
 
 class TestRecord(unittest.TestCase):
-    def test_the_last_write_is_kept_per_pr_and_compared_by_normalized_fingerprint(self):
+    def test_the_last_write_and_one_in_flight_count_as_ours_by_normalized_fingerprint(self):
         record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'nested' / 'record.json'
-        self.assertIsNone(pr_descriptions.last_written('Org', 7, record))
+        first, second = pr_descriptions.fingerprint('Fix it.\nNow.'), pr_descriptions.fingerprint('Fix it now.')
+        pr_descriptions.remember('Org', 7, 'Fix it.', record, pending=True)
+        self.assertEqual(pr_descriptions.written('org', 7, record), set())
         pr_descriptions.remember('Org', 7, 'Fix it.  \r\nNow.\r\n', record)
-        self.assertEqual(pr_descriptions.last_written('org', 7, record), pr_descriptions.fingerprint('Fix it.\nNow.'))
-        self.assertNotEqual(pr_descriptions.fingerprint('Fix it.\nNow.'), pr_descriptions.fingerprint('Fix it now.'))
+        self.assertEqual(pr_descriptions.written('org', 7, record), {first})
+        pr_descriptions.remember('Org', 7, 'Fix it now.', record, pending=True)
+        self.assertEqual(pr_descriptions.written('org', 7, record), {first, second})
+        pr_descriptions.remember('Org', 7, 'Fix it now.', record)
+        self.assertEqual(pr_descriptions.written('org', 7, record), {second})
 
 
 if __name__ == '__main__':

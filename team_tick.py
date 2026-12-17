@@ -297,9 +297,10 @@ def policy_lines(lists, dev):
 
 
 def desc_lines(lists, dev):
-    """{"<pr>:<fingerprint>": line} for each open PR an active WIP lists whose live description no longer matches the
-    tooling's last write to it (`pr_descriptions.last_written`). The team writes under James's account, so such an
-    edit is his. A PR the tooling never wrote, or that can't be read, is skipped; `james_lines` reports unread PRs."""
+    """{"<pr>:<fingerprint>": line} for each open PR an active WIP lists whose live description matches neither the
+    tooling's last write to it nor one it is making (`pr_descriptions.written`). The team writes under James's
+    account, so such an edit is his. A PR the tooling never wrote, or that can't be read, is skipped; `james_lines`
+    reports unread PRs."""
     found, seen = {}, set()
     for entry, header, text in _work_wips(lists):
         try:
@@ -311,12 +312,12 @@ def desc_lines(lists, dev):
                 continue
             seen.add(link[3])
             try:
-                written = pr_descriptions.last_written(link[0], link[3])
-                read = team_downtime.read_threads(dev, *link) if written else None
+                ours = pr_descriptions.written(link[0], link[3])
+                read = team_downtime.read_threads(dev, *link) if ours else None
             except (OSError, ValueError, KeyError, TypeError):
                 continue
-            live = pr_descriptions.fingerprint(read[0].get('description')) if read else written
-            if live != written:
+            live = pr_descriptions.fingerprint(read[0].get('description')) if read else None
+            if live and live not in ours:
                 found[f'{link[3]}:{live[:12]}'] = (f"desc edited by James: !{link[3]} ({entry}, {header['Owner']}), "
                                                    'no longer the tooling\'s last write')
     return found

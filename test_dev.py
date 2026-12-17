@@ -2426,6 +2426,7 @@ class TestCmdPrDesc(unittest.TestCase):
 
     def setUp(self):
         self.remember = self.enterContext(patch('dev._remember_description'))
+        self.pending = self.enterContext(patch('dev._remember_pending'))
 
     def _make_args(self, **kwargs):
         defaults = dict(description=None, repo=None, branch=None, id=None)
@@ -2497,6 +2498,7 @@ class TestCmdPrDesc(unittest.TestCase):
             dev.cmd_pr_desc(self._make_args(
                 description=['Base: https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/41']))
         self.assertEqual(sent, ['Base: !41'])
+        self.pending.assert_called_once_with('contoso', 42, 'Base: !41')
         self.remember.assert_called_once_with('contoso', 'Platform', 'repo', 42, 'Base: !41')
 
     @patch('dev._resolve_pr_context', return_value=('contoso', 'Platform', 'repo', 'main', 42, 'az', None))
@@ -2523,7 +2525,7 @@ class TestRememberDescription(unittest.TestCase):
         with patch.object(pr_descriptions, 'RECORD', record), \
                 patch('dev._fetch_pr', return_value={'description': 'Fix it.\r\n'}):
             dev._remember_description('contoso', 'Platform', 'repo', 42, 'Fix it.')
-        self.assertEqual(pr_descriptions.last_written('contoso', 42, record), pr_descriptions.fingerprint('Fix it.'))
+        self.assertEqual(pr_descriptions.written('contoso', 42, record), {pr_descriptions.fingerprint('Fix it.')})
 
 
 class TestTeammateNameGuard(unittest.TestCase):
