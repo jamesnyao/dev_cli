@@ -86,6 +86,20 @@ def goals(work_path):
             + (f" ({', '.join(missing)})" if missing else '') + (f', {unread} WIPs unknown' if unread else ''))
 
 
+def waiting_on_james(work_path, now):
+    """Active WIPs waiting on James, and the one waiting longest."""
+    waits = []
+    for entry, header, _ in team_downtime.active_wips(work_path):
+        if header and header.get('State') == 'waiting' and header.get('Waiting on', '').startswith('James'):
+            waits.append((work_check._waiting_since(header['Waiting on']), entry))  # pylint: disable=protected-access
+    if not waits:
+        return 'waiting on James none'
+    since, entry = min(waits)
+    hours = int((now.astimezone().replace(tzinfo=None) - since).total_seconds() // 3600)
+    age = f'{hours // 24}d{hours % 24:02}h' if hours >= 24 else f'{hours}h'
+    return f'waiting on James {len(waits)}, oldest {entry} {age}'
+
+
 def shipped(work_path, today):
     """Done lines dated today and the day before, with each day's Impact evidence kinds."""
     found = {}
@@ -127,7 +141,8 @@ def collect(work_lists, logs, expand, fix_squad_reader=None, now=None):
     if logs is not None and (not isinstance(logs, dict) or set(logs) - set(LOGS)
                              or not all(isinstance(value, str) for value in logs.values())):
         raise ValueError(f"ai.teamLogs must map any of {', '.join(LOGS)} to a dated log's path.")
-    today = (now or datetime.now(timezone.utc)).astimezone().date()
+    now = now or datetime.now(timezone.utc)
+    today = now.astimezone().date()
     logs = {name: expand(path) for name, path in (logs or {}).items()}
     work = [path for path, kind in work_check.configured(work_lists, expand).items() if kind == 'work'] \
         if work_lists else []
@@ -136,7 +151,8 @@ def collect(work_lists, logs, expand, fix_squad_reader=None, now=None):
                ('manualAsks', lambda: manual_asks(logs['manualAsks']))]
     lines = [_safe(name, read) for name, read in metrics if name in logs]
     if work:
-        lines += [_safe('goals', lambda: goals(work[0])), _safe('shipped', lambda: shipped(work[0], today))]
+        lines += [_safe('goals', lambda: goals(work[0])), _safe('waiting', lambda: waiting_on_james(work[0], now)),
+                  _safe('shipped', lambda: shipped(work[0], today))]
         if fix_squad_reader:
             lines.append(_safe('fix-squad', lambda: fix_squad(fix_squad_reader, work[0])))
     return lines
