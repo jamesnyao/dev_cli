@@ -278,10 +278,6 @@ class TestWorkCheck(unittest.TestCase):
         self.track('ship-thing', title='Ship the thing', priority='P1', owner='Zeta', state='backlog')
         self.track('later-idea', title='Later idea, renamed', priority=None, owner=None, state='backlog')
         self.track('unassigned', title='Unassigned idea', priority=None, owner=None, state='backlog')
-        # Before migration, a Backlog row whose WIP header says active stays put; only backlog headers project here.
-        self.track('parked-active', title='Parked active', priority='P3', owner='Zeta', state='active')
-        self.write('work.txt', WORK.replace('  - Untracked idea with no id', '  - Untracked idea with no id\n'
-                                            '  - Parked, as written - id: parked-active'))
         self.assertEqual(rules(work_check.check({path: 'work'})), ['VIEW', 'VIEW', 'VIEW'])
         with redirect_stdout(io.StringIO()):
             self.assertEqual(work_check.sync({path: 'work'}), [])
@@ -293,7 +289,6 @@ class TestWorkCheck(unittest.TestCase):
 (2) Backlog
   - Later idea, renamed - id: later-idea
   - Untracked idea with no id
-  - Parked, as written - id: parked-active
   - Ship the thing - id: ship-thing
     - Milestone reached; waiting on review.
   - Unassigned idea - id: unassigned
@@ -303,6 +298,51 @@ class TestWorkCheck(unittest.TestCase):
 Shipped the old thing. Impact: unproven - id: old-thing
 ''')
         self.assertEqual(work_check.check({path: 'work'}), [])
+
+    def test_sync_moves_a_backlog_row_up_once_its_wip_turns_active(self):
+        path = self.root / 'work.txt'
+        for generated, body in ((False, '  - Scoped with Alfa\n'), (True, '  - active\n')):
+            with self.subTest(generated=generated):
+                self.write('work.txt', WORK.replace('  - Later idea - id: later-idea\n',
+                                                    '  - Later idea - id: later-idea\n    - Scoped with Alfa\n'))
+                self.track('later-idea', title='Later idea', priority='P1', owner='Zeta', state='active')
+                self.assertEqual(work_check.check({path: 'work'}, generated=generated), [
+                    f'{path}: VIEW later-idea is active in its WIP header but sits in Backlog; run dev work sync'])
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(rules(work_check.sync({path: 'work'}, generated=generated)), ['RETAINED'])
+                self.assertEqual(path.read_text(encoding='utf-8'), WORK.replace(
+                    '(2) Backlog\n  - Later idea - id: later-idea\n',
+                    f'(1) Later idea - id: later-idea - owner: Zeta\n{body}\n(2) Backlog\n'))
+                self.assertEqual(work_check.check({path: 'work'}, generated=generated), [])
+
+    def test_header_writes_a_valid_header_or_names_the_accepted_form(self):
+        path = self.root / 'work.txt'
+        self.track('ship-thing', title='Ship the thing', priority='P1', owner='Zeta', state='waiting')
+        wip = self.root / 'wip' / 'wip-ship-thing.md'
+        wip.write_text(wip.read_text(encoding='utf-8').replace(
+            '- Impact: unproven\n', '- Impact: unproven\n- James waits: 1 since 2026-12-01 09:00\n'
+            '- James waits: 2 since 2026-12-01 09:00\n'), encoding='utf-8')
+        self.assertIn('Work tracking has duplicate James waits; keep one `- James waits: <PR ID>[, <PR ID>] since '
+                      '<yyyy-mm-dd HH:MM>` line', '\n'.join(work_check.check({path: 'work'})))
+        notes = work_check.set_header(wip, ['State=active', 'Priority=P0', 'James waits=17941879'],
+                                      now=datetime(2026, 12, 2, 9, 30))
+        self.assertEqual(notes, ['James waits: added the time, 17941879 since 2026-12-02 09:30',
+                                 'Waiting on: dropped (James since 2026-12-01 09:00), since State is not waiting'])
+        text = wip.read_text(encoding='utf-8')
+        self.assertIn('## Work tracking\n\n- Priority: P0\n- Owner: Zeta\n- State: active\n- Impact: unproven\n'
+                      '- James waits: 17941879 since 2026-12-02 09:30\n\n## Design and goals', text)
+        for change, accepted in (('Priority=high', 'accepted: `- Priority: P0|P1|P2|P3`'),
+                                 ('State=waiting', 'with `- Waiting on: <who> since <yyyy-mm-dd HH:MM>`'),
+                                 ('Status=done', 'with Field one of Priority, Owner, State')):
+            with self.subTest(change=change), self.assertRaises(ValueError) as caught:
+                work_check.set_header(wip, [change])
+            self.assertIn(accepted, str(caught.exception))
+        self.assertEqual(wip.read_text(encoding='utf-8'), text)
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(work_check.main({str(path): 'work'}, ['header', 'ship-thing', '--set', 'State=review'],
+                                             Path), 1)
+        self.assertIn('Wrote: ', output.getvalue())
+        self.assertIn('VIEW ship-thing differs from its WIP header; run dev work sync', output.getvalue())
 
     def test_kind_is_optional_and_names_the_efforts_origin(self):
         path = self.root / 'work.txt'

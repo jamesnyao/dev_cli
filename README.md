@@ -1099,11 +1099,19 @@ its title line changes. Entries are ordered by priority within runs
 separated by non-entry blocks. A `backlog` WIP is projected as
 `  - <title> - id: <id>` under the Backlog group (adding `(4) Backlog` when
 missing), moving out of the In Progress entries with its milestone lines indented
-beneath it; other Backlog rows, and the
+beneath it. When its WIP turns in flight again (any State but `backlog` or
+`closed`), the row moves back up into the In Progress entries, its note lines one
+level shallower; other Backlog rows, and the
 ledger, are not rewritten. Unmatched and grouped rows are kept and reported.
 `dev work drop <id or title> --reason <why>` removes one Backlog row that has
 no WIP, such as a legacy row, and appends the time, the row and the reason to
 `work/dropped.txt` beside the list. A row with a WIP changes through its header.
+`dev work header <id or path> --set Field=value [--set ...]` sets tracking
+fields in place (an empty value removes one, and a field it sets loses any
+duplicate lines), adds ` since <now>` to a `Waiting on` or `James waits` value
+without a time, and drops `Waiting on` when State leaves `waiting`. It writes
+only a valid header, then runs `dev work check`; each header error names the
+accepted form, such as `` `- Priority: P0|P1|P2|P3` ``.
 Owners can migrate WIPs individually without deleting old text.
 `dev work check` validates headers and flags generated rows that are stale.
 

@@ -32,6 +32,13 @@ TRACKING_STATES = ('active', 'waiting', 'review', 'shipped', 'closed', 'backlog'
 # An effort's origin: fix-squad when the researcher's proactive discovery started it, team-found when another
 # teammate found it, requested otherwise.
 TRACKING_KINDS = ('fix-squad', 'team-found', 'requested')
+# Each tracking field's accepted form, printed with its errors.
+FORMS = {'Priority': 'P0|P1|P2|P3', 'Owner': '<first name>', 'State': '|'.join(TRACKING_STATES),
+         'Impact': '<what changed, with an observed number> or unproven ...', 'Area': '<area>',
+         'Waiting on': '<who> since <yyyy-mm-dd HH:MM>', 'Kind': '|'.join(TRACKING_KINDS),
+         'Merged': '<wip-id>[, <wip-id>]', 'James waits': '<PR ID>[, <PR ID>] since <yyyy-mm-dd HH:MM>'}
+# Fields whose value ends in ` since <time>`; `dev work header` adds the time when it's left out.
+SINCE_FIELDS = ('Waiting on', 'James waits')
 # A Bug that ADO resolves when its PR completes, while its effort still waits on the rollout.
 ROLLOUT_STATES = {'resolved', 'closed'}
 WAITING_ON = re.compile(r'^(\S.*?) since (\d{4}-\d{2}-\d{2} \d{2}:\d{2})$')
@@ -240,7 +247,7 @@ def _iso_date(value, field):
     return day
 
 
-def _waiting_since(value):
+def _waiting_since(value, field='Waiting on'):
     """The local time in a `<who> since <yyyy-mm-dd HH:MM>` value, which must not be in the future."""
     match = WAITING_ON.fullmatch(value)
     try:
@@ -248,22 +255,29 @@ def _waiting_since(value):
     except ValueError:
         since = None
     if since is None:
-        raise ValueError('Waiting on must be "<who> since <yyyy-mm-dd HH:MM>"')
+        raise ValueError(f'{field} must be "{FORMS.get(field, "<who> since <yyyy-mm-dd HH:MM>")}", not "{value}"')
     if since > datetime.now():
-        raise ValueError('Waiting on time must not be in the future')
+        raise ValueError(f'{field} time must not be in the future')
     return since
+
+
+def _form(field):
+    return f'`- {field}: {FORMS[field]}`'
 
 
 def _fields(section, name, required, optional=()):
     fields = {}
+    known = (*required, *optional)
     for line in section.splitlines()[1:]:
         if not line.strip():
             continue
         key, separator, value = line.removeprefix('- ').partition(': ')
-        if not line.startswith('- ') or not separator or key not in (*required, *optional) or not value.strip():
-            raise ValueError(f'{name} accepts only nonempty `- Field: value` lines')
+        if not line.startswith('- ') or not separator or key not in known or not value.strip():
+            raise ValueError(f'{name} accepts only nonempty `- Field: value` lines, with Field one of '
+                             f"{', '.join(known)}; not `{line.strip()}`")
         if key in fields:
-            raise ValueError(f'{name} has duplicate {key}')
+            raise ValueError(f'{name} has duplicate {key}; keep one'
+                             + (f' {_form(key)} line' if key in FORMS else ''))
         fields[key] = value.strip()
     missing = [key for key in required if key not in fields]
     if missing:
@@ -287,33 +301,34 @@ def _tracking_header(text):
     fields = _fields(sections[0], TRACKING_HEADING, ('State', 'Impact'),
                      ('Priority', 'Owner', 'Area', 'Waiting on', 'Kind', 'Merged', 'James waits'))
     if fields['State'] not in TRACKING_STATES:
-        raise ValueError(f"Work tracking State must be one of {', '.join(TRACKING_STATES)}")
+        raise ValueError(f"Work tracking State must be one of {', '.join(TRACKING_STATES)}; accepted: {_form('State')}")
     # A backlog idea may be unprioritized and unassigned. A closed record needs no Priority, and no Owner when its
     # Area says where it belongs; legacy closeouts recorded neither. Everything else names both.
     optional = {'backlog': {'Priority', 'Owner'},
                 'closed': {'Priority'} | ({'Owner'} if 'Area' in fields else set())}.get(fields['State'], set())
     missing = [key for key in TRACKING_FIELDS if key not in fields and key not in optional]
     if missing:
-        raise ValueError(f"Work tracking lacks {', '.join(missing)}")
+        raise ValueError(f"Work tracking lacks {', '.join(missing)}; add {', '.join(map(_form, missing))}")
     if 'Kind' in fields and fields['Kind'] not in TRACKING_KINDS:
-        raise ValueError(f"Work tracking Kind must be one of {', '.join(TRACKING_KINDS)}")
+        raise ValueError(f"Work tracking Kind must be one of {', '.join(TRACKING_KINDS)}; accepted: {_form('Kind')}")
     if 'Merged' in fields and not all(KEBAB.fullmatch(part.strip()) for part in fields['Merged'].split(',')):
-        raise ValueError('Work tracking Merged must list WIP IDs separated by commas')
+        raise ValueError(f"Work tracking Merged must list WIP IDs separated by commas; accepted: {_form('Merged')}")
     if 'Priority' in fields and fields['Priority'] not in ('P0', 'P1', 'P2', 'P3'):
-        raise ValueError('Work tracking Priority must be P0, P1, P2, or P3')
+        raise ValueError(f"Work tracking Priority must be P0, P1, P2, or P3; accepted: {_form('Priority')}")
     if (fields['State'] == 'waiting') != ('Waiting on' in fields):
-        raise ValueError('Work tracking needs Waiting on exactly when State is waiting')
+        raise ValueError('Work tracking needs Waiting on exactly when State is waiting; accepted: `- State: waiting` '
+                         f"with {_form('Waiting on')}, or another State without it")
     if 'Waiting on' in fields:
         _waiting_since(fields['Waiting on'])
     if 'James waits' in fields:
         if fields['State'] not in ('active', 'review'):
             raise ValueError('Work tracking James waits belongs to an active or review WIP; a waiting one uses '
-                             'Waiting on')
-        _waiting_since(fields['James waits'])
+                             f"{_form('Waiting on')}")
+        _waiting_since(fields['James waits'], 'James waits')
         if not all(pr_id.isdigit() for pr_id in james_waits(fields)):
-            raise ValueError('Work tracking James waits must be "<PR ID>[, <PR ID>] since <yyyy-mm-dd HH:MM>"')
+            raise ValueError(f"Work tracking James waits must be \"{FORMS['James waits']}\"")
     if not _has_impact(fields['Impact']):
-        raise ValueError('Work tracking Impact needs an observed number or unproven')
+        raise ValueError(f"Work tracking Impact needs an observed number or unproven; accepted: {_form('Impact')}")
     for value in (title, fields.get('Owner', '')):
         if URL.search(value) or LONG_NUMBER.search(value) or ' - id: ' in value or ' - owner: ' in value:
             raise ValueError('Work tracking title and owner must be plain text suitable for work.txt')
@@ -624,7 +639,7 @@ def _project_work(report, path, text, headers, *, syncing=False, milestones=None
         if merged_away(entry_id, row, 0):
             generated = True
             continue
-        # Only backlog headers are projected here; a Backlog row whose WIP says otherwise stays as written.
+        # A Backlog row's WIP is projected here while it says backlog; once it turns in-flight, the row moves up.
         if header and header['State'] == 'backlog':
             if counts[entry_id] == 1 and len(ENTRY_ID.findall(row)) == 1:
                 notes = row.partition('\n')[2]
@@ -636,6 +651,18 @@ def _project_work(report, path, text, headers, *, syncing=False, milestones=None
                 generated = True
                 continue
             report.add(path, 0, 'RETAINED', 'legacy, duplicate, grouped, or closed entry kept unchanged')
+        elif header and header['State'] != 'closed' and counts[entry_id] == 1 and len(ENTRY_ID.findall(row)) == 1:
+            if not syncing:
+                report.add(path, 0, 'VIEW', f"{entry_id} is {header['State']} in its WIP header but sits in Backlog; "
+                                            'run dev work sync')
+            # Its notes come along, one level shallower, as the entry's body.
+            notes = ''.join(line[2:] if line.startswith('  ') else line
+                            for line in row.splitlines(keepends=True)[1:] if line.strip())
+            body = notes + newline if _preserve_work_body(notes) else ''
+            rows.append((int(header['Priority'][1]), _render_work_entry(entry_id, header, newline, body,
+                                                                       bullets(entry_id))))
+            generated = True
+            continue
         backlog.append(row)
     for entry_id, header in sorted(headers.items()):
         if not counts[entry_id] and header['State'] != 'closed':
@@ -791,6 +818,71 @@ def _replace(path, original, revised, action):
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def _wip_path(lists, wip):
+    """The WIP file `wip` names: its path, or its ID under `wip\\` beside the configured work list."""
+    path = Path(wip)
+    if path.suffix == '.md' and path.is_file():
+        return path
+    works = [Path(work) for work, kind in lists.items() if kind == 'work']
+    if len(works) != 1:
+        raise ValueError('Name the WIP by its path, or configure exactly one work list to find it by its ID')
+    path = works[0].parent / 'wip' / f"wip-{wip.removeprefix('wip-').removesuffix('.md')}.md"
+    if not path.is_file():
+        raise ValueError(f'No WIP at {path}')
+    return path
+
+
+def set_header(path, changes, now=None):
+    """Set each `Field=value` of `changes` in the WIP's tracking header, in place (an empty value removes the field,
+    and a field set once loses any duplicate lines), check the result, and write it. A `Waiting on` or `James waits`
+    value without ` since <time>` gets the current time, and a State other than waiting drops Waiting on. Returns notes
+    on what it filled in or dropped; raises ValueError, writing nothing, when the result isn't a valid header."""
+    now = now or datetime.now()
+    wanted, notes = {}, []
+    for change in changes:
+        field, separator, value = change.partition('=')
+        field, value = field.strip(), ' '.join(value.split())
+        if not separator or field not in FORMS:
+            raise ValueError(f"--set takes Field=value, with Field one of {', '.join(FORMS)}; not {change!r}")
+        if field in SINCE_FIELDS and value and ' since ' not in value:
+            value = f'{value} since {now:%Y-%m-%d %H:%M}'
+            notes.append(f'{field}: added the time, {value}')
+        wanted[field] = value
+    original = path.read_bytes()
+    text = original.decode('utf-8-sig')
+    newline = '\r\n' if '\r\n' in text else '\n'
+    lines = text.split(newline)
+    start = next((i for i, line in enumerate(lines) if line.strip() == f'## {TRACKING_HEADING}'), None)
+    if start is None:
+        raise ValueError(f'{path.name} has no "## {TRACKING_HEADING}" section to set')
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith('## ')), len(lines))
+    current = {line[2:].partition(': ')[0]: line[2:].partition(': ')[2] for line in lines[start + 1:end]
+               if line.startswith('- ')}
+    leaving = wanted.get('State', current.get('State')) != 'waiting'
+    if leaving and 'Waiting on' in current and 'Waiting on' not in wanted:
+        wanted['Waiting on'] = ''
+        notes.append(f"Waiting on: dropped ({current['Waiting on']}), since State is not waiting")
+    body, placed = [], set()
+    for line in lines[start + 1:end]:
+        field = line[2:].partition(': ')[0] if line.startswith('- ') else None
+        if field in wanted:
+            if field not in placed and wanted[field]:
+                body.append(f'- {field}: {wanted[field]}')
+            placed.add(field)
+            continue
+        body.append(line)
+    last = max((i for i, line in enumerate(body) if line.startswith('- ')), default=0)
+    body[last + 1:last + 1] = [f'- {field}: {value}' for field, value in wanted.items()
+                               if field not in placed and value]
+    revised = newline.join([*lines[:start + 1], *body, *lines[end:]])
+    try:
+        _tracking_header(revised)
+    except ValueError as error:
+        raise ValueError(f'{path.name} not written: {error}') from error
+    _replace(path, original, revised, 'header')
+    return notes
 
 
 def drop(lists, row, reason):
@@ -1041,6 +1133,12 @@ def main(options, arguments, expand, *, fetch_pr=None, roster=None, board_check=
     dropping = actions.add_parser('drop', help='Remove a Backlog row that has no WIP, logging why')
     dropping.add_argument('row', help="The row's ID, or its exact title when it has none")
     dropping.add_argument('--reason', required=True, help='Why it goes; logged with the row in work/dropped.txt')
+    heading = actions.add_parser('header', help='Set fields in a WIP tracking header, write it only when valid, then '
+                                                'run the check')
+    heading.add_argument('wip', help="The WIP's ID (wip\\wip-<id>.md beside work.txt) or its path")
+    heading.add_argument('--set', action='append', required=True, metavar='FIELD=VALUE',
+                         help='A field to set; repeat for more. An empty value removes it. Waiting on and James waits '
+                              'get " since <now>" when they have no time')
     drafting = actions.add_parser('review', help='Write a review draft from current and snapshotted Done rows')
     drafting.add_argument('--since', required=True, metavar='YYYY-MM-DD',
                           help='Include closeouts on or after this date')
@@ -1057,6 +1155,12 @@ def main(options, arguments, expand, *, fetch_pr=None, roster=None, board_check=
         title, log = drop(lists, args.row, args.reason)
         print(f'Dropped: {title} (logged in {log})')
         return 0
+    elif args.action == 'header':
+        path = _wip_path(lists, args.wip)
+        for note in set_header(path, args.set):
+            print(note)
+        print(f'Wrote: {path}')
+        findings = check(lists, generated=view == 'generated')
     else:
         since = _iso_date(args.since, '--since')
         print(f'Wrote review draft: {review(lists, since, roster() if roster else {})}')
