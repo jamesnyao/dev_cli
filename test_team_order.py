@@ -42,11 +42,12 @@ class TestTeamOrder(unittest.TestCase):
         self.state = self.root / 'state.md'
         self.state.write_bytes(STATE.replace('\n', '\r\n').encode('utf-8'))
 
-    def run_order(self, *arguments, statuses=None):
+    def run_order(self, *arguments, statuses=None, merges=None):
         dev = type('Dev', (), {})()
 
         def resolve(lookup):
-            lookup.resolved_pr = {'status': (statuses or {}).get(lookup.id, 'active')}
+            status = (statuses or {}).get(lookup.id, 'active')
+            lookup.resolved_pr = status and {'status': status, 'mergeStatus': (merges or {}).get(lookup.id, 'succeeded')}
             return True
         dev._resolve_pr_context = resolve  # pylint: disable=protected-access
         with redirect_stdout(io.StringIO()) as out:
@@ -86,6 +87,7 @@ class TestTeamOrder(unittest.TestCase):
                       '3. [browser] Complete 17889772.\n4. [browser] Abandon 17892069 (recommend yes).\n\n', text)
         dev = type('Dev', (), {})()
         dev.pr_link = lambda pr_id: None if pr_id == 17889772 else f'[PR {pr_id} T](https://x/{pr_id})'
+        dev._resolve_pr_context = lambda lookup: None  # pylint: disable=protected-access
         with redirect_stdout(io.StringIO()) as out:
             status = team_order.main({'state': str(self.state)}, {}, str, ['todo'], dev)
         self.assertEqual(status, 0)
@@ -130,6 +132,22 @@ class TestTeamOrder(unittest.TestCase):
         self.assertTrue(self.run_order()[1].startswith('0. [browser] Publish 0b 17886617'))
         self.run_order('add', 'READY: step 1 of the package.', '--at', '0', '--where', 'pc')
         self.assertEqual(self.run_order()[1], before)
+
+    def test_an_item_whose_pr_cant_be_merged_is_flagged_by_check_and_todo(self):
+        merges = {17886617: 'conflicts', 17889772: 'rejectedByPolicy'}
+        out = self.run_order('check', merges=merges)[1].splitlines()
+        self.assertIn('order: item 1: PR 17886617 has merge conflicts', out)
+        self.assertIn('order: item 2: PR 17889772 has merge status rejectedByPolicy', out)
+        dev = type('Dev', (), {})()
+        dev.pr_link = lambda pr_id: f'[PR {pr_id} T](https://x/{pr_id})'
+
+        def resolve(lookup):
+            lookup.resolved_pr = {'status': 'active', 'mergeStatus': merges.get(lookup.id, 'succeeded')}
+        dev._resolve_pr_context = resolve  # pylint: disable=protected-access
+        with redirect_stdout(io.StringIO()), patch('sys.stderr', new_callable=io.StringIO) as err:
+            status = team_order.main({'state': str(self.state)}, {}, str, ['todo'], dev)
+        self.assertEqual(status, 1)
+        self.assertIn('item 1: PR 17886617 has merge conflicts', err.getvalue())
 
     def test_check_flags_a_missed_user_wait_and_an_item_whose_pr_closed(self):
         wips = [('missed', {'State': 'waiting', 'Waiting on': 'User since 2026-12-16 09:00'}, 'missed-text'),
