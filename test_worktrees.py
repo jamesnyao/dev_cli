@@ -104,6 +104,20 @@ class TestStaleWorktrees(unittest.TestCase):
         self.assertNotIn('done', branches)
         self.assertIn('kept', branches)  # its tip isn't the completed PR's last source commit
 
+    def test_remove_reads_the_worktree_again_and_leaves_anything_changed_since_the_survey(self):
+        edited, moved = self.add('edited'), self.add('moved')
+        (edited / 'out').mkdir()
+        (edited / 'out' / 'build.log').write_text('ignored', encoding='utf-8')
+        _, items = self.survey()
+        (edited / 'late.txt').write_text('new work', encoding='utf-8')
+        (moved / 'more.txt').write_text('x', encoding='utf-8')
+        self.git(moved, 'add', '--all')
+        self.git(moved, 'commit', '--quiet', '-m', 'more')
+        results = {item['name']: worktrees.remove(item) for item in items if item['verdict'] == 'remove'}
+        self.assertEqual(results, {'edited': 'not removed: it has local changes since the survey; ask',
+                                   'moved': 'not removed: its HEAD changed since the survey; ask'})
+        self.assertTrue((edited / 'late.txt').exists())
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2, buffer=True)
