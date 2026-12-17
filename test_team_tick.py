@@ -352,7 +352,9 @@ class TestMain(unittest.TestCase):
         self.enterContext(patch.object(team_tick, 'tick', return_value=['check: delta: drift']))
         self.enterContext(patch.object(team, 'roster', return_value=['delta']))
         self.enterContext(patch.object(team_tick.work_check, 'configured', return_value={}))
-        self.enterContext(patch.object(team, 'members', return_value={'delta': {'name': 'Delta'}}))
+        self.enterContext(patch.object(team, 'members', return_value={'delta': {'name': 'Delta', 'scheduled': True}}))
+        self.enterContext(patch.object(team, 'live_survey', return_value={'members': {'delta': {'row': {'id': 'run-1'}}}}))
+        self.enterContext(patch.dict(team_tick.os.environ, {team_tick.RUNNER_ENV: 'run-1'}))
         self.enterContext(patch.object(team_tick, 'hourly_line', return_value='hourly: downtime worst: a'))
         self.james = self.enterContext(patch.object(team_tick, 'james_lines', return_value=({}, set(), [])))
         self.enterContext(patch.object(team_tick, 'final_look_lines', return_value={}))
@@ -365,6 +367,24 @@ class TestMain(unittest.TestCase):
             status = team_tick.main({'delta': {}}, {'state': 's.md', 'presence': 'delta'}, [], {}, str,
                                     arguments)
         return status, out.getvalue()
+
+    def test_only_the_scheduled_members_live_session_consumes_the_scheduled_tick(self):
+        with patch.dict(team_tick.os.environ, {team_tick.RUNNER_ENV: 'old-host'}):
+            status, out = self.run_tick('--new')
+        self.assertEqual((status, out), (1, "tick: refused, nothing consumed: session old-host is not delta's live "
+                                            'session run-1\n'))
+        self.assertFalse((self.folder / 'tick.json').exists())
+        self.assertEqual(self.run_tick('--new'), (1, 'check: delta: drift\nhourly: downtime worst: a\n'))
+        with patch.dict(team_tick.os.environ, {team_tick.RUNNER_ENV: 'old-host'}):
+            self.assertEqual(self.run_tick('--new')[0], 1)
+        self.assertEqual(self.run_tick('--new'), (0, ''))
+        lines = team_tick.team_watchdog.refusals(_Clock.moment)
+        self.assertEqual(len(lines), 1)
+        self.assertIn('2 scheduled tick(s) refused in the last hour', lines[0])
+        self.assertIn('from session old-host', lines[0])
+        with patch.dict(team_tick.os.environ, {}, clear=True):
+            self.assertIn('(COPILOT_AGENT_SESSION_ID is unset)', self.run_tick('--new')[1])
+        self.assertEqual(self.run_tick(), (1, 'check: delta: drift\n'))
 
     def test_a_missing_handoff_flags_once_per_head_and_again_after_it_clears(self):
         self.handoffs.return_value = ({'5:abc': 'handoff: !5 ...'}, [])
