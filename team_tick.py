@@ -405,10 +405,11 @@ def _last_hourly(saved):
         return None
 
 
-def fresh(lines, now, path):
+def fresh(lines, now, path, sticky=()):
     """(the lines not printed within `REPEAT`, the hold record to save). A line is held by its text with durations
     masked, so "idle 31m" and "idle 36m" are the same item. A line that disappears is forgotten, so it prints at once
-    if it comes back; an unreadable record prints everything."""
+    if it comes back, unless its key is in `sticky`, which keeps it held for the rest of its hour; an unreadable record
+    prints everything."""
     try:
         seen = {key: datetime.fromisoformat(stamp)
                 for key, stamp in json.loads(path.read_text(encoding='utf-8')).items()}
@@ -417,7 +418,10 @@ def fresh(lines, now, path):
     keys = {line: DURATION.sub('#', line) for line in lines}
     shown = [line for line in lines
              if line.startswith(UNHELD) or keys[line] not in seen or now - seen[keys[line]] >= REPEAT]
-    return shown, {keys[line]: (now if line in shown else seen[keys[line]]).isoformat() for line in lines}
+    record = {keys[line]: (now if line in shown else seen[keys[line]]).isoformat() for line in lines}
+    record.update({key: stamp.isoformat() for key, stamp in seen.items()
+                   if key in sticky and key not in record and now - stamp < REPEAT})
+    return shown, record
 
 
 def remember(record, path):
@@ -470,7 +474,11 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, me
     if args.new:
         saved = _saved(path)
         last = _last_hourly(saved)
-        lines, record = fresh(lines, now, path)
+        owners, _ = work_check.active_owners(lists)
+        # A member with no job who takes a turn (a review, a reply) and goes idle again is no news within the hour.
+        jobless = {f'idle with no job: {member}' for member, spec in members.items()
+                   if not owners.get(spec['name'].casefold())}
+        lines, record = fresh(lines, now, path, jobless)
         new, flagged = _flag_new(found, unread, saved, now)
         lines += new
         record.update(flagged)
