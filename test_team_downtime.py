@@ -129,6 +129,32 @@ class TestWaitsOn(unittest.TestCase):
         self.assertEqual(self.waits(pr={**published, 'reviewers': [{'id': 'user', 'vote': 10}]}), 'reviewers')
 
 
+class TestPoliciesDone(unittest.TestCase):
+    ITERATIONS = [{'id': 1}, {'id': 2}]
+
+    @staticmethod
+    def status(state, iteration=2, number=1, name='Policy Service'):
+        return {'id': number, 'state': state, 'iterationId': iteration, 'context': {'name': name},
+                'creationDate': '2026-12-17T11:39:03Z'}
+
+    def test_an_aggregate_status_or_every_blocking_policy_must_pass_on_the_newest_push(self):
+        done = team_downtime.policies_done([], [self.status('pending', number=1), self.status('succeeded', number=2)],
+                                           self.ITERATIONS)
+        self.assertEqual(done, ('Policy Service', datetime(2026, 12, 17, 11, 39, 3, tzinfo=timezone.utc)))
+        for statuses in ([self.status('succeeded', number=1), self.status('pending', number=2)],
+                         [self.status('succeeded', iteration=1)], []):
+            self.assertIsNone(team_downtime.policies_done([], statuses, self.ITERATIONS))
+        passed = _policy('Build', 'approved', name='pr_checks', build=5)
+        passed['completedDate'] = '2026-12-17T10:14:00Z'
+        self.assertEqual(team_downtime.policies_done([passed, _policy('Build', 'running', blocking=False)], [],
+                                                     self.ITERATIONS),
+                         ('1 blocking policy', datetime(2026, 12, 17, 10, 14, tzinfo=timezone.utc)))
+        expired = _policy('Build', 'approved', name='pr_checks', build=5)
+        expired['context']['isExpired'] = True
+        for blocking in (expired, _policy('Status', 'queued')):
+            self.assertIsNone(team_downtime.policies_done([passed, blocking], [], self.ITERATIONS))
+
+
 class TestReviewStage(unittest.TestCase):
     PR = {'lastMergeSourceCommit': {'commitId': 'abc1234def'}}
     TABLE = '| Box | Check |\n| --- | --- |\n| Site | {} |\n'

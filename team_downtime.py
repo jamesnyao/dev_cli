@@ -207,6 +207,45 @@ def read_pr(dev, org, project, repo, pr_id):
     return pr, iterations['value'], threads, included
 
 
+def read_statuses(dev, org, project, repo, pr_id):
+    """The PR's statuses, such as an aggregate policy service's; raises when unreadable."""
+    parts = [urllib.parse.quote(urllib.parse.unquote(part), safe='') for part in (org, project, repo)]
+    url = (f'https://dev.azure.com/{parts[0]}/{parts[1]}/_apis/git/repositories/{parts[2]}/pullrequests/{pr_id}'
+           f'/statuses?api-version={dev.ADO_API_VERSION}')
+    statuses = dev._ado_get_json(url)  # pylint: disable=protected-access
+    if not isinstance(statuses, dict) or not isinstance(statuses.get('value'), list):
+        raise ValueError(f'could not read PR {pr_id} statuses')
+    return statuses['value']
+
+
+def policies_done(evaluations, statuses, iterations):
+    """(what passed, when the last of it finished) once a PR's checks have all passed on its newest push: every
+    blocking build or status-check policy approved and not expired, and each status context's latest status (such as
+    an aggregate policy service's) succeeded, or not applicable, on the newest iteration. None while any is pending,
+    failed, or stale, or when the PR has no such check."""
+    machine = [item for item in evaluations if (item.get('configuration') or {}).get('isBlocking')
+               and ((item.get('configuration') or {}).get('type') or {}).get('displayName') in MACHINE]
+    if any(item.get('status') != 'approved' or pr_policies.expired(item) for item in machine):
+        return None
+    latest = {}
+    for status in sorted(statuses, key=lambda status: status.get('id') or 0):
+        context = status.get('context') or {}
+        latest[(context.get('genre'), context.get('name'))] = status
+    newest = max((iteration.get('id') or 0 for iteration in iterations), default=0)
+    if any(status.get('state') not in ('succeeded', 'notApplicable')
+           or (status.get('iterationId') and status['iterationId'] != newest) for status in latest.values()):
+        return None
+    stamps = [item.get('completedDate') for item in machine]
+    stamps += [status.get('updatedDate') or status.get('creationDate') for status in latest.values()]
+    stamps = [_time(stamp) for stamp in stamps if stamp]
+    if not stamps:
+        return None
+    names = [name for _, name in latest if name]
+    if machine:
+        names.append(f"{len(machine)} blocking polic{'ies' if len(machine) != 1 else 'y'}")
+    return ' and '.join(names), max(stamps)
+
+
 def _task(text, header, dev, now):
     """(idle, waits on, reason) for one WIP. Idle is None when it waits on nobody (its PR section lists no open PR)
     or is unknown (`?`: no PR section, or a PR it could not read). A task moved when any of its PRs moved, so its idle

@@ -112,6 +112,42 @@ class TestTick(unittest.TestCase):
         self.assertIn('stalled: gamma idle 75m with trusted-pool', lines)
         self.assertIn('idle with no job: delta', lines)
 
+    def test_a_wip_waiting_on_policy_whose_checks_passed_wakes_its_owner(self):
+        text = '- PR: [PR 17936830](https://dev.azure.com/o/p/_git/r/pullrequest/17936830)'
+        wips = [('annotation', {'Owner': 'Ada', 'State': 'waiting', 'Waiting on': 'policy since 2026-12-17 02:36'},
+                 text),
+                ('reviewed', {'Owner': 'Bea', 'State': 'waiting', 'Waiting on': 'reviewers since 2026-12-17 02:36'},
+                 text)]
+        finished = datetime(2026, 12, 17, 3, 39).astimezone().isoformat()
+        statuses = [{'id': 1, 'state': 'succeeded', 'iterationId': 1, 'context': {'name': 'Policy Service'},
+                     'creationDate': finished}]
+        with patch.object(team_tick, '_work_wips', return_value=wips), \
+                patch.object(team_tick.work_check, '_linked_prs', return_value=[('o', 'p', 'r', 17936830)]), \
+                patch.object(team_tick.team_downtime, 'read_pr', return_value=({}, [{'id': 1}], [], [])), \
+                patch.object(team_tick.team_downtime, 'read_statuses', return_value=statuses) as read:
+            self.assertEqual(team_tick.policy_lines({}, None),
+                             (['policy done: annotation (Ada): !17936830 Policy Service succeeded at 03:39'], {}))
+            read.side_effect = ValueError('could not read PR 17936830 statuses')
+            self.assertEqual(team_tick.policy_lines({}, None),
+                             (['policy: unknown: annotation: could not read PR 17936830 statuses'], {}))
+
+    def test_a_reviewed_draft_whose_checks_passed_with_no_handoff_flags_once_for_its_head(self):
+        coverage = ('## Review coverage\n\n| Review | Verdict |\n| --- | --- |\n| Safety | Pass (Dee @ `c6c1a0442c`) |\n')
+        wips = [('blink', {'Owner': 'Ada', 'State': 'review'}, coverage),
+                ('handed', {'Owner': 'Bea', 'State': 'review'},
+                 coverage + '\nHanded to Lee for her final look (Bea, head `c6c1a0442c`).\n')]
+        pr = {'isDraft': True, 'lastMergeSourceCommit': {'commitId': 'c6c1a0442c50'}}
+        finished = datetime(2026, 12, 17, 0, 55).astimezone().isoformat()
+        statuses = [{'id': 1, 'state': 'pending', 'iterationId': 2, 'context': {'name': 'Policy Service'}},
+                    {'id': 2, 'state': 'succeeded', 'iterationId': 2, 'context': {'name': 'Policy Service'},
+                     'creationDate': finished}]
+        with patch.object(team_tick, '_work_wips', return_value=wips), \
+                patch.object(team_tick.work_check, '_linked_prs', return_value=[('o', 'p', 'r', 17935552)]), \
+                patch.object(team_tick.team_downtime, 'read_pr', return_value=(pr, [{'id': 1}, {'id': 2}], [], [])), \
+                patch.object(team_tick.team_downtime, 'read_statuses', return_value=statuses):
+            self.assertEqual(team_tick.policy_lines({}, None), ([], {'17935552:c6c1a0442c': (
+                'policy done: blink (Ada): !17935552 Policy Service succeeded at 00:55, no handoff since')}))
+
     def test_a_ledger_entry_waiting_on_a_trigger_is_not_stalled_work(self):
         self.owners.return_value = ({'gamma': ['read', 'later']}, [])
         self.write('6dbd86b4', [_event('assistant.turn_end', NOW - timedelta(minutes=75))])

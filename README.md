@@ -423,7 +423,12 @@ owner is idle), `presence:` (the member's mode no longer follows User), and
 named with the WIP's owner; `unknown` when a PR can't be read), and `final look:`
 (an active WIP whose Review coverage section's last "Handed to ... for ... final
 look" line is over 30 minutes old, or has no readable time, with no later
-`Ready for User:` line). With `--new`,
+`Ready for User:` line), and `policy done:` (a WIP waiting on `policy` whose
+open PRs' checks have all passed: every blocking build or status-check policy
+approved and not expired, and each PR status context's latest status, such as an
+aggregate policy service's, succeeded on the newest push; and a draft in a WIP
+in review that passed with no handoff or `Ready for User:` line for its head,
+which `--new` prints once per head). With `--new`,
 each User thread and each stalled handoff prints once while it stays open, and
 again if it is resolved and reopened or handed off anew, and it also prints one `hourly:` line on its first run in each clock hour,
 even when nothing changed, so its caller wakes at least hourly: the three tasks

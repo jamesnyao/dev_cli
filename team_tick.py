@@ -37,6 +37,7 @@ FINAL = 'final '  # tick.json key prefix for a stalled final-look handoff alread
 STALL_FINAL = timedelta(minutes=30)
 HANDOFF = 'handoff '  # tick.json key prefix for a ready draft already flagged as missing its handoff
 STALL_HANDOFF = timedelta(minutes=30)
+POLICY = 'policy '  # tick.json key prefix for a reviewed draft whose checks passed, already flagged
 HANDOFF_TIME = re.compile(r'(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})')
 DURATION = re.compile(r'\b\d+[mh]\b')
 OPEN_ASK = re.compile(r'- \[open\] (\w+): (.+)')
@@ -259,6 +260,40 @@ def user_lines(lists, dev, since=None):
     return found, failed, unknown, max(actions, default=None)
 
 
+def policy_lines(lists, dev):
+    """(lines, {"<pr>:<head>": line}) that wake an owner once her PR's checks have all passed
+    (`team_downtime.policies_done`): a `policy done:` line for each WIP waiting on `policy` whose open PRs all passed,
+    repeated while the WIP still says so; one, flagged once per head, for each open draft of a WIP in review that
+    passed with no handoff or Ready line for its head; and an unknown line for each WIP whose PRs it could not read."""
+    lines, once = [], {}
+    for entry, header, text in _work_wips(lists):
+        waiting = bool(header) and header['State'] == 'waiting' and header.get('Waiting on', '').startswith('policy')
+        reviewing = bool(header) and header['State'] == 'review' and not header.get('Waiting on')
+        if not (waiting or reviewing):
+            continue
+        try:
+            done = []
+            for link in work_check._linked_prs(text):  # pylint: disable=protected-access
+                read = team_downtime.read_pr(dev, *link)
+                if read:
+                    pr, iterations, _, evaluations = read
+                    done.append((link[3], pr, team_downtime.policies_done(
+                        evaluations, team_downtime.read_statuses(dev, *link), iterations)))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            lines.append(f'policy: unknown: {entry}: {error}')
+            continue
+        if waiting and done and all(passed for *_, passed in done):
+            finished = max(passed[1] for *_, passed in done).astimezone()
+            what = '; '.join(f'!{pr_id} {passed[0]}' for pr_id, _, passed in done)
+            lines.append(f"policy done: {entry} ({header['Owner']}): {what} succeeded at {finished:%H:%M}")
+        for pr_id, pr, passed in done if reviewing else ():
+            head = (pr.get('lastMergeSourceCommit') or {}).get('commitId', '')
+            if passed and head and pr.get('isDraft') and team_downtime.review_stage(text, pr_id, pr)[0] == 'review':
+                once[f'{pr_id}:{head[:10]}'] = (f"policy done: {entry} ({header['Owner']}): !{pr_id} {passed[0]} "
+                                                f"succeeded at {passed[1].astimezone():%H:%M}, no handoff since")
+    return lines, once
+
+
 def _flag_once(found, saved, now, prefix, held=()):
     """(the found lines not flagged before, the record entries to keep under `prefix`). A flagged key stays flagged
     while it is found again, or while it is in `held` (its source could not be read); once it is gone it is
@@ -474,7 +509,8 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, me
     lines = tick(members, {**options, 'state': expand(options['state'])}, agents, lists, github, now, found, acted)
     finals = final_look_lines(lists, now, dev)
     handoffs, missing = handoff_lines(lists, dev, now)
-    lines += unknown + missing
+    policies, passed = policy_lines(lists, dev)
+    lines += unknown + missing + policies
     record, path = None, team_watchdog.state_dir() / 'tick.json'
     if args.new:
         saved = _saved(path)
@@ -487,7 +523,8 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, me
         # A User thread stays flagged while its PR can't be read, so it doesn't flag again when the read recovers.
         unread_threads = {key[len(USER):] for key in saved
                           if key.startswith(USER) and int(key[len(USER):].split(':')[0]) in unread}
-        for items, prefix, held in ((threads, USER, unread_threads), (finals, FINAL, ()), (handoffs, HANDOFF, ())):
+        for items, prefix, held in ((threads, USER, unread_threads), (finals, FINAL, ()), (handoffs, HANDOFF, ()),
+                                    (passed, POLICY, ())):
             new, flagged = _flag_once(items, saved, now, prefix, held)
             lines += new
             record.update(flagged)
@@ -499,7 +536,7 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, me
             last = now
         record[HOURLY] = last.isoformat()
     else:
-        lines += [*threads.values(), *finals.values(), *handoffs.values()]
+        lines += [*threads.values(), *finals.values(), *handoffs.values(), *passed.values()]
     for line in lines:
         print(line)
     failed = record is not None and remember(record, path)
