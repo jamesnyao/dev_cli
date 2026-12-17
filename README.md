@@ -563,15 +563,24 @@ the scheduled tick adds these `order:` lines on its hourly pass.
 whose first line is `- [ ] James approves: <action>` (as `dev pr push-review`
 writes it) is armed with `arm <doc>`, run in the session that opens it: it copies
 the doc to that session's `files\pr-reviews\` (or `--to DIR`), where the editor
-canvas opens it, and records the copy's SHA-256 and the size of every session log
-under `~/.copilot/session-state`. The scheduled tick reports each box once it
-changes: `APPROVED by James` when the line reads `[x]`, the copy with the line
-set back to `[ ]` has the recorded SHA-256, and no log written since arming shows
-a tool call that could have changed it; `changed` or `touched` (naming the tool,
-session and time) when either fails, which voids the box; and `unknown` when a
-log is gone, shrank, or can't be read, never an approval. A touch is a canvas
-action on a canvas opened over the copy, or any call naming the copy's file other
-than a read, search or message. `verify <N> --pin <pin>` re-checks the box and
+canvas opens it, records the copy's SHA-256 and the size of every session log
+under `~/.copilot/session-state`, and starts a hidden watcher (`watch <N>
+--notify <session>`, logging to `~/.dev_temp/dev_cli/approval-box-<N>.log`)
+that messages the arming session, or `--notify`'s, within seconds of a save.
+It polls the copy's write time each second, records every write it sees, and on
+a write sends the box's verdict once, prefixed `Watchdog: `. It ends when it
+sends one, when another check settles the box, or after 24 hours. The
+scheduled tick reports each box too, once it changes: `APPROVED by James` when
+the line reads `[x]`, the copy with the line set back to `[ ]` has the recorded
+SHA-256, and no log written since arming shows a tool call that wrote it;
+`changed` or `touched` (naming the tool, session and time) when either fails,
+which voids the box; and `unknown` when a log is gone, shrank, or can't be read,
+never an approval. A write is an `edit` or `create` of the copy's path, a canvas
+action on a canvas opened over the copy, or any other call naming the copy's
+file, other than a read, search or message, that was running when the copy was
+written (its last write, or one the watcher saw). A call that only mentions the
+file at another time is not a write, and a shell write that never names it
+can't be seen. `verify <N> --pin <pin>` re-checks the box and
 spends it once on the push it names; `check` prints what every live box reads as
 now, and `list` the recorded states.
 

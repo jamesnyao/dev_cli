@@ -1,5 +1,6 @@
-"""ai team box: a ticked box is James's approval only on an unchanged doc that no tool touched since arming."""
+"""ai team box: a ticked box is James's approval only on an unchanged doc that no tool wrote since arming."""
 
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -26,15 +27,24 @@ class TestTeamBox(unittest.TestCase):
         self.source.write_text(DOC, encoding='utf-8', newline='\n')
         number, self.copy = team_box.arm(self.source, self.root / 'files', self.record, self.sessions)
         self.assertEqual(number, '1')
+        self.calls = 0
 
-    def call(self, tool, arguments, log=None):
-        event = {'type': 'tool.execution_start', 'timestamp': '2026-12-17T20:00:00Z',
-                 'data': {'toolName': tool, 'arguments': arguments}}
+    def call(self, tool, arguments, log=None, at='2026-12-17T20:00:00Z', done=None):
+        """Log a tool call starting `at`, and its completion at `done` if given."""
+        self.calls += 1
+        events = [{'type': 'tool.execution_start', 'timestamp': at,
+                   'data': {'toolCallId': f'c{self.calls}', 'toolName': tool, 'arguments': arguments}}]
+        if done:
+            events.append({'type': 'tool.execution_complete', 'timestamp': done,
+                           'data': {'toolCallId': f'c{self.calls}'}})
         with open(log or self.log, 'a', encoding='utf-8') as stream:
-            stream.write(json.dumps(event) + '\n')
+            stream.write(''.join(json.dumps(event) + '\n' for event in events))
 
-    def tick(self, extra=''):
-        self.copy.write_text(DOC.replace('- [ ]', '- [x]', 1) + extra, encoding='utf-8', newline='\n')
+    def tick(self, extra='', at=None, mark='x'):
+        self.copy.write_text(DOC.replace('- [ ]', f'- [{mark}]', 1) + extra, encoding='utf-8', newline='\n')
+        if at:
+            stamp = datetime.fromisoformat(at.replace('Z', '+00:00')).timestamp()
+            os.utime(self.copy, (stamp, stamp))
 
     def check(self):
         return team_box.check(self.record, self.sessions)
@@ -55,16 +65,42 @@ class TestTeamBox(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'is used'):
             team_box.verify(1, PIN, self.record, self.sessions)
 
-    def test_a_tool_naming_the_doc_or_acting_on_its_canvas_voids_the_box(self):
-        self.call('powershell', {'command': 'Get-Content .\\files\\7-push.md'})
-        self.tick()
-        self.assertIn('box 1 touched, not an approval', self.check()[0])
+    def test_only_a_write_of_the_copy_touches_it_not_a_mention(self):
+        self.call('powershell', {'command': 'Add-Content log.md "see docs\\7-push.md"'},
+                  at='2026-12-17T20:00:00Z', done='2026-12-17T20:00:01Z')
+        self.call('edit', {'path': str(self.root / 'log.md'), 'new_str': 'see 7-push.md'}, at='2026-12-17T20:00:02Z')
+        self.tick(at='2026-12-17T20:05:00Z')
+        self.call('powershell', {'command': 'Get-Content 7-push.md'}, at='2026-12-17T20:06:00Z',
+                  done='2026-12-17T20:06:01Z')
+        self.assertIn('box 1 APPROVED by James', self.check()[0])
+        number, _ = team_box.arm(self.source, self.root / 'files', self.record, self.sessions)
+        self.call('powershell', {'command': "(gc 7-push.md) -replace '- \\[ \\]', '- [x]' | sc 7-push.md"},
+                  at='2026-12-17T20:10:00Z', done='2026-12-17T20:10:01Z')
+        self.tick(at='2026-12-17T20:10:01Z')
+        self.assertIn(f'box {number} touched, not an approval', self.check()[0])
         number, _ = team_box.arm(self.source, self.root / 'files', self.record, self.sessions)
         self.call('open_canvas', {'instanceId': 'r7', 'input': {'path': 'pr-reviews/7-push.md'}})
         self.call('invoke_canvas_action', {'instanceId': 'r7', 'actionName': 'replace'})
         self.tick()
         self.assertIn(f'box {number} touched, not an approval: push to PR 7, pin aaaaaaaaaa..bbbbbbbbbb (touched by '
                       'invoke_canvas_action in session aaaaaaaa', self.check()[0])
+
+    def test_the_watcher_sends_a_save_s_verdict_once_and_remembers_every_write(self):
+        sent = []
+        steps = iter([lambda: None, lambda: self.tick(at='2026-12-17T20:05:00Z')])
+        line = team_box.watch('1', sent.append, self.record, self.sessions, sleep=lambda _: next(steps)())
+        self.assertIn('box 1 APPROVED by James: push to PR 7', line)
+        self.assertEqual(sent, [f'Watchdog: {line}'])
+        self.assertIsNone(team_box.watch('1', sent.append, self.record, self.sessions, sleep=lambda _: None))
+        # A tool's rewrite the watcher saw voids a later tick, though the last write time alone would pass.
+        number, _ = team_box.arm(self.source, self.root / 'files', self.record, self.sessions)
+        steps = iter([lambda: (self.call('powershell', {'command': 'Set-Content 7-push.md $text'},
+                                         at='2026-12-17T20:02:59Z', done='2026-12-17T20:03:01Z'),
+                               self.tick(at='2026-12-17T20:03:00Z', mark=' ')),
+                      lambda: self.tick(at='2026-12-17T20:05:00Z')])
+        line = team_box.watch(number, sent.append, self.record, self.sessions, sleep=lambda _: next(steps)())
+        self.assertIn(f'box {number} touched, not an approval', line)
+        self.assertEqual(len(json.loads(self.record.read_text())[number]['writes']), 2)
 
     def test_any_other_change_to_the_doc_is_not_an_approval(self):
         self.tick('\nAlso push this.\n')
