@@ -966,8 +966,9 @@ are generated in full: each matched entry's body becomes its top-level WIP's
 optional `## Milestones` bullets (plain `- ` lines, in authored order; a WIP
 without the section shows none), then one status line from State and Waiting on
 (`active`, `in review`, `shipped; closeout pending`, or `waiting on <who> since
-<time>`). Nested WIPs add no lines, Backlog rows stay one line, and other blocks
-are kept. Without the setting, sync keeps matched bodies as before.
+<time>`). Nested WIPs add no lines. A Backlog row has no status line: one that
+moves there, or already sits there, keeps its milestone and note lines and drops
+the status line the view gave it while in flight. Other blocks are kept. Without the setting, sync keeps matched bodies as before.
 `dev work sync --dry-run` prints the generated view as a diff against work.txt,
 whatever the setting, and writes nothing; it fails if projecting its own output
 again would change it.
