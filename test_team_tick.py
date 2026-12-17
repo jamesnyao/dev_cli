@@ -131,10 +131,12 @@ class TestProxyLine(unittest.TestCase):
         (self.root / 'lead').mkdir()
         self.state = self.root / 'state.md'
 
-    def sent(self, *minutes_ago, target='cloud-1', tool='send_session_message'):
+    def sent(self, *minutes_ago, target='cloud-1', tool='send_session_message', heard=2):
         events = [{'type': 'tool.execution_start', 'timestamp': (NOW - timedelta(minutes=ago)).isoformat(),
                    'data': {'toolName': tool, 'arguments': {'session_id': target, 'message': 'update'}}}
                   for ago in minutes_ago]
+        events += [{'type': 'user.message', 'timestamp': (NOW - timedelta(minutes=heard)).isoformat(),
+                    'data': {'source': 'agent-cloud-1', 'content': 'how is it going'}}] if heard is not None else []
         (self.root / 'lead' / 'events.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events),
                                                         encoding='utf-8')
 
@@ -153,6 +155,15 @@ class TestProxyLine(unittest.TestCase):
         self.sent(30)
         self.assertIsNone(self.line('Proxy: off\n'))
         self.assertIsNone(self.line('# no proxy line\n'))
+
+    def test_a_call_ends_after_ten_minutes_without_a_message_from_james_through_cloud(self):
+        self.sent(1, heard=11)
+        self.assertEqual(self.line(), 'proxy: James quiet 11m through Cloud, so the call has ended (every call ends '
+                                      'after 10 quiet minutes): set Proxy: off in state.md')
+        self.sent(1, heard=None)
+        self.assertIn('James quiet all session', self.line())
+        self.sent(1, heard=9)
+        self.assertIsNone(self.line())
 
     def test_a_proxy_line_prints_on_every_run_while_other_lines_are_held(self):
         path = self.root / 'tick.json'

@@ -27,6 +27,8 @@ HOURLY = 'hourly'
 RUNNER_ENV = 'COPILOT_AGENT_SESSION_ID'
 PROXY = re.compile(r'^Proxy: (on|off)\b', re.MULTILINE)
 PROXY_GAP = timedelta(minutes=5)
+# Every proxy call ends after this long with no message from James through Cloud (James, 12-16 17:10).
+PROXY_QUIET = timedelta(minutes=10)
 # Printed on every run, never held for the hour: while proxy mode is on, James is owed an update every 5 minutes.
 UNHELD = ('proxy:',)
 JAMES = 'james '  # tick.json key prefix for a James thread already flagged: "james <pr>:<thread>"
@@ -117,7 +119,19 @@ def last_send(path, targets):
     return last
 
 
-def proxy_line(state, member, row, channels, root, now):
+def last_relayed(path, channels):
+    """When a `channels` session (Cloud) last relayed James's words into this session: her messages not headed with
+    her name, or None."""
+    newest = None
+    for event in team_watchdog.session_events(path, 'user.message'):
+        data = event.get('data') or {}
+        name = channels.get(str(data.get('source') or '').removeprefix('agent-'))
+        if name and not str(data.get('content', '')).startswith(f'{name}:'):
+            newest = max(newest or team.event_time(event['timestamp']), team.event_time(event['timestamp']))
+    return newest
+
+
+def proxy_line(state, member, row, channels, root, now):  # pylint: disable=too-many-arguments
     """While the state file's `Proxy:` line says on, a line when `member` last wrote to a `channels` session (Cloud)
     5 or more minutes ago, or never in her current session."""
     try:
@@ -126,6 +140,11 @@ def proxy_line(state, member, row, channels, root, now):
         return f'proxy: unknown: could not read {state}: {error.strerror}'
     if not match or match[1] != 'on':
         return None
+    heard = last_relayed(root / row['id'] / 'events.jsonl', channels)
+    if heard is None or now - heard >= PROXY_QUIET:
+        quiet = f'{int((now - heard).total_seconds() // 60)}m' if heard else 'all session'
+        return (f'proxy: James quiet {quiet} through Cloud, so the call has ended (every call ends after 10 quiet '
+                'minutes): set Proxy: off in state.md')
     last = last_send(root / row['id'] / 'events.jsonl', list(channels))
     if last is None:
         return f'proxy: on, and {member} has sent James nothing through Cloud in this session; send him an update'
