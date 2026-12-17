@@ -437,7 +437,8 @@ A James-only action on a PR an active WIP lists counts as presence too:
 publishing it, setting or cancelling auto-complete, or completing it, from the
 PR's system threads, including PRs closed within the idle window. A completion
 while auto-complete is on is ADO's, under his name, so it doesn't count.
-The tick's job view leaves out entries whose WIP header says `State: waiting`:
+The tick's job view leaves out entries whose WIP header says `State: waiting`,
+and ledger In Progress entries with a `- Waiting on:` detail line:
 a member whose items all wait on someone else is idle with no job, not
 stalled, and a stall line names only her workable items.
 

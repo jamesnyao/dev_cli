@@ -100,6 +100,23 @@ class TestTick(unittest.TestCase):
         self.assertFalse([line for line in lines if line.startswith('stalled: gamma')])
         self.assertIn('stalled: delta idle 75m with live', lines)
 
+    def test_a_ledger_entry_waiting_on_a_trigger_is_not_stalled_work(self):
+        self.owners.return_value = ({'gamma': ['read', 'later']}, [])
+        self.write('6dbd86b4', [_event('assistant.turn_end', NOW - timedelta(minutes=75))])
+        ledger = self.root / 'ledger.txt'
+        options = {'state': str(self.state), 'presence': 'delta', 'via': ['lambda']}
+        entries = ('# In Progress\n\n- (P1) Read it - id: read - owner: Gamma\n  - Scope: a 72h read\n'
+                   '  - Waiting on: the 12-18 15:00 read since 2026-12-14 09:00\n'
+                   '- (P2) Later - id: later - owner: Gamma\n  - Scope: next\n\n# Backlog\n')
+        ledger.write_text(entries, encoding='utf-8')
+        lines = team_tick.tick(MEMBERS, options, [], {ledger: 'ledger'}, 'github', NOW)
+        self.assertIn('stalled: gamma idle 75m with later', lines)
+        ledger.write_text(entries.replace('  - Scope: next\n', '  - Waiting on: James since 2026-12-14 10:00\n'),
+                          encoding='utf-8')
+        lines = team_tick.tick(MEMBERS, options, [], {ledger: 'ledger'}, 'github', NOW)
+        self.assertIn('idle with no job: gamma', lines)
+        self.assertFalse([line for line in lines if line.startswith('stalled: gamma')])
+
     def test_a_member_without_a_session_and_a_settings_note_are_lines(self):
         self.survey.return_value = {**SURVEY, 'note': 'app settings unavailable',
                                     'members': {**SURVEY['members'], 'gamma': {'row': None, 'activity': None,

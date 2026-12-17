@@ -177,10 +177,12 @@ def runner_problem(members, found, caller):
 
 def workable(lists):
     """Each owner's active entries, as `work_check.active_owners` maps them, without those whose WIP header says
-    `State: waiting`: an item gated on someone else is not work she can be stalled on."""
+    `State: waiting` or whose ledger entry has a `- Waiting on:` line: an item gated on someone else is not work she
+    can be stalled on."""
     owners, _ = work_check.active_owners(lists)
     waiting = {entry for path, kind in lists.items() if kind == 'work'
                for entry, header, _ in team_downtime.active_wips(path) if header and header.get('State') == 'waiting'}
+    waiting |= {entry for path, kind in lists.items() if kind == 'ledger' for entry in work_check.ledger_waiting(path)}
     return {name: [entry for entry in entries if entry not in waiting] for name, entries in owners.items()}
 
 
