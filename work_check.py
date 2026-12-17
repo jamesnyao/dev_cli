@@ -32,6 +32,8 @@ TRACKING_STATES = ('active', 'waiting', 'review', 'shipped', 'closed', 'backlog'
 # An effort's origin: fix-squad when the researcher's proactive discovery started it, team-found when another
 # teammate found it, requested otherwise.
 TRACKING_KINDS = ('fix-squad', 'team-found', 'requested')
+# A Bug that ADO resolves when its PR completes, while its effort still waits on the rollout.
+ROLLOUT_STATES = {'resolved', 'closed'}
 WAITING_ON = re.compile(r'^(\S.*?) since (\d{4}-\d{2}-\d{2} \d{2}:\d{2})$')
 LEDGER_WAITING_ON = re.compile(r'^\s+- Waiting on: (.*)$')
 DONE_HEADING = re.compile(r'^# Work Done since[^\r\n]*', re.MULTILINE)
@@ -244,6 +246,12 @@ def _fields(section, name, required, optional=()):
     if missing:
         raise ValueError(f"{name} lacks {', '.join(missing)}")
     return fields
+
+
+def awaits_rollout(header):
+    """Whether a tracking header says the change waits on its rollout: State shipped, or waiting on `rollout (...)`."""
+    return bool(header) and (header.get('State') == 'shipped' or (
+        header.get('State') == 'waiting' and header.get('Waiting on', '').startswith('rollout')))
 
 
 def _tracking_header(text):

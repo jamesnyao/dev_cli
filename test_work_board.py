@@ -101,6 +101,16 @@ class TestWorkBoard(unittest.TestCase):
                 else:
                     self.assertEqual(findings, [])
 
+    def test_a_primary_bug_resolved_while_its_row_waits_on_the_rollout_is_not_a_finding(self):
+        (self.root / 'wip' / 'wip-stale.md').write_text(
+            '# Stale\n\n## Work tracking\n\n- Priority: P1\n- Owner: Casey\n- State: waiting\n- Waiting on: rollout (Staging) since 2026-12-15 09:00\n'
+            f'- Impact: unproven\n\n## Design and goals\n\n#### Work items and PRs\n\n- Work item: [Bug]({ITEM}702)\n',
+            encoding='utf-8')
+        for state, expected in (('Resolved', []), ('Closed', []), ('Removed', ['stale primary item 702 is Removed'])):
+            with self.subTest(state=state):
+                self.az.side_effect = [LOGIN, TREE, [_row(701)], [_row(702, **{'System.State': state})]]
+                self.assertEqual([line.split(': BOARD ', 1)[1] for line in self.check(self.path, WORK)], expected)
+
     def test_ambiguous_open_cycles_do_not_produce_a_query(self):
         self.az.side_effect = [LOGIN, dict(TREE, children=[_cycle('One'), _cycle('Two')])]
         with self.assertRaisesRegex(ValueError, 'Expected one dated iteration cycle'):

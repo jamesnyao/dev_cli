@@ -195,6 +195,16 @@ class TestWorkJoin(unittest.TestCase):
         self.write('live-effort', 'Stacked on old-sprint\n\n' + wip(200, prs=[('repo', 11), ('repo', 43)]))
         self.assertEqual(self.rules(self.run_join(Reads(self.items, prs)), 'STACK'), [])
 
+    def test_an_active_row_waiting_on_its_rollout_accepts_its_resolved_bug(self):
+        self.items[200] = item('Bug', 'Resolved', iteration='Platform\\26-C5\\S5')
+        self.assertIn('STATE live-effort is a active row but its Bug 200 is Resolved', self.run_join(Reads(self.items)))
+        for header in ("- State: waiting\n- Waiting on: rollout (Staging) since 2026-12-15 09:00", '- State: shipped'):
+            with self.subTest(header=header):
+                self.write('live-effort', wip(200).replace('- State: active', header))
+                lines = self.run_join(Reads(self.items))
+                self.assertFalse([line for line in lines if 'live-effort' in line and 'Bug 200' in line], lines)
+                self.assertFalse([line for line in lines if 'live-effort item 200' in line], lines)
+
     def test_excluded_prs_are_skipped_by_their_canonical_identity_only(self):
         excluded = work_join.excluded_prs(['https://dev.azure.com/contoso/Platform/_git/Repo/pullrequest/51'])
         lines = self.run_join(Reads(self.items, [pr(51, draft=True), pr(51, repo='other-repo')]), excluded)

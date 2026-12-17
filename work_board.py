@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import urllib.parse
 
+import work_check
 from work_check import ENTRY_ID, KEBAB, PRIORITY, WORK_HEADINGS
 
 
@@ -101,16 +102,22 @@ def _item_ids(text, org, project):
 
 def _tracked_items(path, text, org, project):
     all_ids, active_ids = _work_ids(text)
-    tracked, primaries = set(), {}
+    tracked, primaries, rollout = set(), {}, set()
     for entry_id in sorted(all_ids):
         wip = path.parent / 'wip' / f'wip-{entry_id}.md'
         document = wip if wip.exists() else path.parent / f'{entry_id}.md'
         if document.exists():
-            links, primary = _item_ids(document.read_text(encoding='utf-8-sig'), org, project)
+            text = document.read_text(encoding='utf-8-sig')
+            links, primary = _item_ids(text, org, project)
             tracked.update(links)
             if entry_id in active_ids and len(primary) == 1:
                 primaries[entry_id] = primary.pop()
-    return tracked, primaries
+            try:
+                if work_check.awaits_rollout(work_check._tracking_header(text)):  # pylint: disable=protected-access
+                    rollout.add(entry_id)
+            except ValueError:
+                pass  # The WIP checks report a malformed header.
+    return tracked, primaries, rollout
 
 
 def check(path, text, board, login):
@@ -135,7 +142,7 @@ def check(path, text, board, login):
         assigned = fields.get('System.AssignedTo')
         if not isinstance(assigned, dict) or str(assigned.get('uniqueName', '')).casefold() != login.casefold():
             raise ValueError('Azure DevOps board item did not match the configured identity')
-    tracked, primaries = _tracked_items(path, text, org, project)
+    tracked, primaries, rollout = _tracked_items(path, text, org, project)
     findings = [f'{path}: BOARD work item {item} has no tracked entry'
                 for item, fields in sorted(board_rows.items())
                 if item not in tracked and fields.get('System.Parent') not in tracked]
@@ -155,6 +162,8 @@ def check(path, text, board, login):
         assignee = assigned.get('uniqueName') if isinstance(assigned, dict) else None
         if not isinstance(state, str) or assigned is not None and not isinstance(assignee, str):
             raise ValueError(f'Could not verify state or assignee of primary item {item}')
+        if entry_id in rollout and state.casefold() in work_check.ROLLOUT_STATES:
+            continue
         if state.casefold() in _TERMINAL_STATES:
             findings.append(f'{path}: BOARD {entry_id} primary item {item} is {state}')
         elif assignee and assignee.casefold() != login.casefold():
