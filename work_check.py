@@ -36,6 +36,9 @@ TRACKING_KINDS = ('fix-squad', 'team-found', 'requested')
 ROLLOUT_STATES = {'resolved', 'closed'}
 WAITING_ON = re.compile(r'^(\S.*?) since (\d{4}-\d{2}-\d{2} \d{2}:\d{2})$')
 LEDGER_WAITING_ON = re.compile(r'^\s+- Waiting on: (.*)$')
+# A status line the generated view writes (`_status`), which only an in-flight entry has.
+VIEW_STATUS = re.compile(r'^\s+- (?:active|in review|shipped; closeout pending|'
+                         r'waiting on \S.* since \d{4}-\d{2}-\d{2} \d{2}:\d{2})\s*$')
 DONE_HEADING = re.compile(r'^# Work Done since[^\r\n]*', re.MULTILINE)
 # Every "Work items and PRs" section, including a prefixed one that a consolidated WIP keeps.
 PR_SECTION = re.compile(r'^#{3,5} (?:[^\n]* )?[Ww]ork items and PRs[ \t]*\n(.*?)(?=^#{1,6} |\Z)',
@@ -468,6 +471,11 @@ def _render_work_entry(entry_id, header, newline, body='', milestones=None):
             + (body or f'  - {state}{newline}{newline}'))
 
 
+def _without_view_status(rest):
+    """A Backlog row's indented lines without the in-flight status the generated view gave it."""
+    return ''.join(line for line in rest.splitlines(keepends=True) if not VIEW_STATUS.match(line.rstrip('\r\n')))
+
+
 def _render_backlog_row(entry_id, header, newline, rest=''):
     return f"  - {header['Title']} - id: {entry_id}{newline}{rest}"
 
@@ -526,6 +534,7 @@ def _project_work(report, path, text, headers, *, syncing=False, milestones=None
             body = block.partition('\n')[2]
             # Its milestones come along, indented under the Backlog row so later syncs keep them with it.
             kept = ''.join(f'  {line}' for line in body.splitlines(keepends=True) if line.strip())
+            kept = _without_view_status(kept) if milestones is not None else kept
             moved.append(_render_backlog_row(entry_id, header, newline, kept if _preserve_work_body(body) else ''))
             generated = True
         elif (header and priority and header['State'] != 'closed'
@@ -549,7 +558,9 @@ def _project_work(report, path, text, headers, *, syncing=False, milestones=None
         # Only backlog headers are projected here; a Backlog row whose WIP says otherwise stays as written.
         if header and header['State'] == 'backlog':
             if counts[entry_id] == 1 and len(ENTRY_ID.findall(row)) == 1:
-                rendered = _render_backlog_row(entry_id, header, newline, row.partition('\n')[2])
+                notes = row.partition('\n')[2]
+                rendered = _render_backlog_row(entry_id, header, newline,
+                                               _without_view_status(notes) if milestones is not None else notes)
                 if not syncing and rendered != row:
                     report.add(path, 0, 'VIEW', f'{entry_id} differs from its WIP header; run dev work sync')
                 backlog.append(rendered)

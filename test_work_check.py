@@ -370,6 +370,23 @@ Shipped the old thing. Impact: unproven - id: old-thing
                      'ship-thing\n    - Milestone reached; waiting on review.\n'))
         self.assertEqual(work_check.check({path: 'work'}, generated=True), [])
 
+    def test_generated_view_backlog_rows_drop_the_in_flight_status_they_carried(self):
+        path = self.root / 'work.txt'
+        self.write('work.txt', WORK.replace(
+            '(1) Ship the thing - id: ship-thing - owner: Zeta\n  - Milestone reached; waiting on review.\n',
+            '(1) Ship the thing - id: ship-thing - owner: Zeta\n  - Built it\n  - waiting on James since 2026-12-15 18:54\n')
+            .replace('  - Later idea - id: later-idea\n', '  - Later idea - id: later-idea\n    - Drafted\n'
+                     '    - waiting on James since 2026-12-15 17:10\n'))
+        self.track('ship-thing', title='Ship the thing', priority='P1', owner='Zeta', state='backlog')
+        self.track('later-idea', title='Later idea', priority=None, owner=None, state='backlog')
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(work_check.sync({path: 'work'}, generated=True), [])
+        text = path.read_text(encoding='utf-8')
+        self.assertIn('  - Later idea - id: later-idea\n    - Drafted\n  - Untracked idea', text)
+        self.assertIn('  - Ship the thing - id: ship-thing\n    - Built it\n\n# Work Done', text)
+        self.assertNotIn('waiting on James', text)
+        self.assertEqual(work_check.check({path: 'work'}, generated=True), [])
+
     def test_generated_view_refuses_unsuitable_milestones_and_an_unstable_projection(self):
         path = self.root / 'work.txt'
         self.track('ship-thing', title='Ship the thing', priority='P1', owner='Zeta')
