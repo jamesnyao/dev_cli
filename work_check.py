@@ -265,7 +265,7 @@ def _tracking_header(text):
     if not text.startswith('# ') or not title:
         raise ValueError('Work tracking needs a document title')
     fields = _fields(sections[0], TRACKING_HEADING, ('State', 'Impact'),
-                     ('Priority', 'Owner', 'Area', 'Waiting on', 'Kind'))
+                     ('Priority', 'Owner', 'Area', 'Waiting on', 'Kind', 'Merged'))
     if fields['State'] not in TRACKING_STATES:
         raise ValueError(f"Work tracking State must be one of {', '.join(TRACKING_STATES)}")
     # A backlog idea may be unprioritized and unassigned. A closed record needs no Priority, and no Owner when its
@@ -277,6 +277,8 @@ def _tracking_header(text):
         raise ValueError(f"Work tracking lacks {', '.join(missing)}")
     if 'Kind' in fields and fields['Kind'] not in TRACKING_KINDS:
         raise ValueError(f"Work tracking Kind must be one of {', '.join(TRACKING_KINDS)}")
+    if 'Merged' in fields and not all(KEBAB.fullmatch(part.strip()) for part in fields['Merged'].split(',')):
+        raise ValueError('Work tracking Merged must list WIP IDs separated by commas')
     if 'Priority' in fields and fields['Priority'] not in ('P1', 'P2', 'P3'):
         raise ValueError('Work tracking Priority must be P1, P2, or P3')
     if (fields['State'] == 'waiting') != ('Waiting on' in fields):
@@ -289,6 +291,11 @@ def _tracking_header(text):
         if URL.search(value) or LONG_NUMBER.search(value) or ' - id: ' in value or ' - owner: ' in value:
             raise ValueError('Work tracking title and owner must be plain text suitable for work.txt')
     return {'Title': title, **fields}
+
+
+def _merged(header):
+    """The IDs of the efforts a tracking header records as merged into its own."""
+    return [part.strip() for part in header.get('Merged', '').split(',')] if header and 'Merged' in header else []
 
 
 def _milestones(text):
@@ -519,15 +526,28 @@ def _project_work(report, path, text, headers, *, syncing=False, milestones=None
     backlog_heading, backlog_rows, rest = _backlog_parts(tail)
     newline = '\r\n' if prefix.endswith('\r\n') else '\n'
     counts = Counter(ENTRY_ID.findall(text))
+    merged_into = {merged: entry_id for entry_id, header in headers.items() for merged in _merged(header)}
     rows, backlog, moved = [], [], []
     generated = False
+
+    def merged_away(entry_id, block, number):
+        """Whether a row with no WIP of its own belongs to an effort another WIP records as merged into it."""
+        if (entry_id in headers or entry_id not in merged_into
+                or counts[entry_id] != 1 or len(ENTRY_ID.findall(block)) != 1):
+            return False
+        if not syncing:
+            report.add(path, number, 'VIEW', f'{entry_id} was merged into {merged_into[entry_id]}; run dev work sync')
+        return True
+
     for number, block in blocks:
         first = block.splitlines()[0]
         priority = PRIORITY.match(first)
         entry = ENTRY_ID.search(first)
         entry_id = entry.group(1) if entry else None
         header = headers.get(entry_id)
-        if (header and priority and header['State'] == 'backlog'
+        if merged_away(entry_id, block, number):
+            generated = True
+        elif (header and priority and header['State'] == 'backlog'
                 and counts[entry_id] == 1 and len(ENTRY_ID.findall(block)) == 1):
             if not syncing:
                 report.add(path, number, 'VIEW', f'{entry_id} is backlog in its WIP header; run dev work sync')
@@ -555,6 +575,9 @@ def _project_work(report, path, text, headers, *, syncing=False, milestones=None
         entry = ENTRY_ID.search(row.splitlines()[0])
         entry_id = entry.group(1) if entry else None
         header = headers.get(entry_id)
+        if merged_away(entry_id, row, 0):
+            generated = True
+            continue
         # Only backlog headers are projected here; a Backlog row whose WIP says otherwise stays as written.
         if header and header['State'] == 'backlog':
             if counts[entry_id] == 1 and len(ENTRY_ID.findall(row)) == 1:
@@ -704,6 +727,12 @@ def _sync_work(report, path, board_check=None, generated=False):
     revised = _revise(report, path, text, generated)
     if revised == text:
         return False
+    _replace(path, original, revised, 'sync')
+    return True
+
+
+def _replace(path, original, revised, action):
+    """Atomically write `revised` over `path`, unless it changed since it was read as `original`."""
     encoding = 'utf-8-sig' if original.startswith(b'\xef\xbb\xbf') else 'utf-8'
     temporary = None
     try:
@@ -711,12 +740,45 @@ def _sync_work(report, path, board_check=None, generated=False):
             temporary = Path(stream.name)
             stream.write(revised.encode(encoding))
         if path.read_bytes() != original:
-            raise ValueError(f'{path} changed during sync; not written')
+            raise ValueError(f'{path} changed during {action}; not written')
         temporary.replace(path)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-    return True
+
+
+def drop(lists, row, reason):
+    """Remove the one Backlog row named by its ID or exact title, when it has no WIP, and append the row and
+    `reason` to work/dropped.txt beside the list. Returns the row's title and the log's path."""
+    paths = [Path(path) for path, kind in lists.items() if kind == 'work']
+    if len(paths) != 1:
+        raise ValueError('Drop needs exactly one configured work list')
+    reason = ' '.join(reason.split())
+    if not reason:
+        raise ValueError('Drop needs a reason')
+    path = paths[0]
+    original = path.read_bytes()
+    prefix, blocks, tail = _work_parts(original.decode('utf-8-sig'))
+    heading, rows, rest = _backlog_parts(tail)
+
+    def names(candidate):
+        line = candidate.splitlines()[0]
+        entry = ENTRY_ID.search(line)
+        return line.strip().removeprefix('- ').partition(' - id: ')[0], entry.group(1) if entry else None
+
+    matches = [i for i, candidate in enumerate(rows) if row.strip() in names(candidate)]
+    if len(matches) != 1:
+        raise ValueError(f"{len(matches) or 'No'} Backlog rows match {row!r}; name one by its ID or exact title")
+    title, entry_id = names(rows[matches[0]])
+    if entry_id and (path.parent / 'wip' / f'wip-{entry_id}.md').exists():
+        raise ValueError(f'{entry_id} has a WIP: change its header, and dev work sync updates its row')
+    del rows[matches[0]]
+    _replace(path, original, prefix + ''.join(block for _, block in blocks) + heading + ''.join(rows) + rest, 'drop')
+    log = path.parent / 'work' / 'dropped.txt'
+    log.parent.mkdir(exist_ok=True)
+    with log.open('a', encoding='utf-8') as stream:
+        stream.write(f"{datetime.now():%Y-%m-%d %H:%M} {title}{f' - id: {entry_id}' if entry_id else ''}: {reason}\n")
+    return title, log
 
 
 def active_owners(lists):
@@ -775,9 +837,13 @@ def check(lists, orphans=False, *, fetch_pr=None, join=None, generated=False):
         ids = check_work(report, path)
         milestones = {} if generated else None
         headers, wips = _read_wip_headers(report, path, validate=True, fetch_pr=fetch_pr, milestones=milestones)
+        wip_ids = {entry_id for entry_id, _ in wips}
         for entry_id, wip in wips:
             if orphans and entry_id not in ids:
                 report.add(wip, 0, 'ORPHAN', f'no entry in {path.name}')
+            for merged in _merged(headers.get(entry_id)):
+                if merged in wip_ids:
+                    report.add(wip, 0, 'HEADER', f'Merged names {merged}, which still has a WIP; delete that WIP')
         text = path.read_bytes().decode('utf-8-sig')
         # The same closeout parsing and Done projection sync uses, so check never passes what sync rejects.
         _project_done(report, path, text, _read_closeouts(report, path, {entry_id for entry_id, _ in wips}),
@@ -926,6 +992,9 @@ def main(options, arguments, expand, *, fetch_pr=None, roster=None, board_check=
                                               'legacy rows')
     syncing.add_argument('--dry-run', action='store_true',
                          help='Print the generated view (Milestones and status) as a diff; write nothing')
+    dropping = actions.add_parser('drop', help='Remove a Backlog row that has no WIP, logging why')
+    dropping.add_argument('row', help="The row's ID, or its exact title when it has none")
+    dropping.add_argument('--reason', required=True, help='Why it goes; logged with the row in work/dropped.txt')
     drafting = actions.add_parser('review', help='Write a review draft from current and snapshotted Done rows')
     drafting.add_argument('--since', required=True, metavar='YYYY-MM-DD',
                           help='Include closeouts on or after this date')
@@ -938,6 +1007,10 @@ def main(options, arguments, expand, *, fetch_pr=None, roster=None, board_check=
                          join=join if args.live else None, generated=view == 'generated')
     elif args.action == 'sync':
         findings = sync(lists, board_check=board_check, generated=view == 'generated', dry_run=args.dry_run)
+    elif args.action == 'drop':
+        title, log = drop(lists, args.row, args.reason)
+        print(f'Dropped: {title} (logged in {log})')
+        return 0
     else:
         since = _iso_date(args.since, '--since')
         print(f'Wrote review draft: {review(lists, since, roster() if roster else {})}')
