@@ -69,8 +69,14 @@ def last_turn(path):
 
 
 def stalled(member, jobs, row, root, now):
-    """A line when a member who owns active jobs has been idle with no turn for `STALL`."""
-    last = last_turn(root / row['id'] / 'events.jsonl')
+    """A line when a member who owns active jobs, and whose live session is idle, has had no turn for `STALL`; an
+    unreadable session history is unknown, never a stall."""
+    path = root / row['id'] / 'events.jsonl'
+    try:
+        path.stat()
+    except OSError as error:
+        return f'stalled: {member} unknown: could not read her session history ({error.strerror or error})'
+    last = last_turn(path)
     if last and now - last < STALL:
         return None
     quiet = f'{int((now - last).total_seconds() // 60)}m' if last else 'all day'
