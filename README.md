@@ -448,7 +448,10 @@ While the state file has a `Proxy: on` line, the tick also prints a `proxy:`
 line on every run, never held for the hour, when the `presence` member last
 sent a `via` session a message 5 or more minutes ago (or never, in her current
 session): in proxy mode User is owed an update at least every 5 minutes.
-`Proxy: off`, or no such line, turns it off.
+`Proxy: off`, or no such line, turns it off. Every call ends after 10 minutes
+with no message from User through a `via` session (one not headed with its
+member's name), so once that passes the line says the call has ended and to set
+`Proxy: off`, instead of nudging.
 
 `ai team downtime` measures productivity as each task's downtime. A task is a WIP
 beside the `work` list in State active, waiting, or review; its progress is the
