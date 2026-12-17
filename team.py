@@ -25,14 +25,14 @@ PROBE_POLL = 10
 
 
 def _valid(spec):
-    allowed = {*MEMBER_FIELDS, *MEMBER_FLAGS, 'area', 'mode', 'location', 'session'}
+    allowed = {*MEMBER_FIELDS, *MEMBER_FLAGS, 'area', 'name', 'mode', 'location', 'session'}
     return (isinstance(spec, dict) and set(MEMBER_FIELDS) <= set(spec) <= allowed
             and spec.get('mode', MODES[0]) in MODES and spec.get('location', LOCATIONS[0]) in LOCATIONS
             and (spec.get('location') == 'cloud') == (isinstance(spec.get('session'), str)
                                                       and bool(spec.get('session')))
             and all(isinstance(spec[field], str) and spec[field] for field in MEMBER_FIELDS)
-            and ('area' not in spec or (isinstance(spec['area'], str) and bool(spec['area'].strip())
-                                        and len(spec['area'].splitlines()) == 1))
+            and all(field not in spec or (isinstance(spec[field], str) and bool(spec[field].strip())
+                                          and len(spec[field].splitlines()) == 1) for field in ('area', 'name'))
             and all(isinstance(spec.get(flag, False), bool) for flag in MEMBER_FLAGS))
 
 
@@ -48,7 +48,7 @@ def roster(options):
     """
     if not isinstance(options, dict) or not all(_valid(spec) for spec in options.values()):
         raise ValueError(f"ai.team must map agent IDs to objects with the text fields {', '.join(MEMBER_FIELDS)} "
-                         f"and optional area (text), mode ({', '.join(MODES)}), "
+                         f"and optional area and name (text), mode ({', '.join(MODES)}), "
                          f"location ({', '.join(LOCATIONS)}; cloud needs its session ID), "
                          f"and {' and '.join(MEMBER_FLAGS)} "
                          f"(true or false).")
@@ -77,8 +77,10 @@ def front_matter(agent, directories):
 
 
 def members(options, agents, selected):
-    """The selected members' full specs: her name, agent display name, model, and effort come from her agent file,
-    and her session name is James's label, "Title (initial)"."""
+    """The selected members' full specs: her agent display name, model, and effort come from her agent file, whose
+    name is her session name, James's label: "Title (initial)" or any other label he gives it. Her first name is
+    her agent ID capitalized, or the roster's `name`. An agent file still named "Title - Name" gives both, and her
+    session name is then "Title (initial)"."""
     team, specs = {}, roster(options)
     unknown = [member for member in selected if member not in specs]
     if unknown:
@@ -87,9 +89,13 @@ def members(options, agents, selected):
         fields = front_matter(member, agents)
         if not fields.get('name'):
             raise ValueError(f"Team member {member} needs an agent file {member}.agent.md with a name.")
-        title, _, name = fields['name'].rpartition(' - ')
-        team[member] = {'name': name, 'title': title or name, 'sessionName': f'{title or name} ({name[:1]})',
-                        'agent': fields['name'],
+        agent = fields['name']
+        title, _, name = agent.rpartition(' - ')
+        if title:
+            session = f'{title} ({name[:1]})'
+        else:
+            session, title, name = agent, re.sub(r' \(\w\)$', '', agent), member.capitalize()
+        team[member] = {'name': name, 'title': title, 'sessionName': session, 'agent': agent,
                         'model': fields.get('model'), 'reasoningEffort': fields.get('reasoning-effort'),
                         **specs[member]}
         if specs[member].get('location') != 'cloud':
@@ -253,15 +259,24 @@ def _agent_name(event):
     return data.get('agentDisplayName') or data.get('agentName')
 
 
-def _name_drift(spec, session):
-    """A drift line when the agent display name the session started with, from its events.jsonl, differs from her agent
-    file's name: a session keeps the agent file it started with, so only a new session shows a renamed one."""
-    name = None
+def _name_drift(member, spec, session):
+    """A drift line when the session's last custom agent selection, from its events.jsonl, bound another agent file.
+    The app resumes a session by that file's ID and reloads it, so a renamed display name needs no new session. A
+    host that logs no ID is checked by display name, where an earlier "Title - Name" naming her still counts."""
+    bound = name = None
     for event in team_watchdog.session_events(session_root() / session / 'events.jsonl', 'subagent.selected'):
-        name = _agent_name(event) or name
-    if name and name != spec['agent']:
+        if _agent_name(event):
+            bound, name = event.get('__copilotSelectedAgentDefinitionId'), _agent_name(event)
+    if bound:
+        return [] if bound == member else [f'runs agent {bound!r} (want {member!r}; recreate her session)']
+    if name and name != spec['agent'] and name.rpartition(' - ')[2] != spec['name']:
         return [f"agent name {name!r} (want {spec['agent']!r}; recreate her session)"]
     return []
+
+
+def _label_drift(spec, label):
+    """A drift line when her agent file's name differs from her session's name, which James sets."""
+    return [] if label == spec['agent'] else [f"agent file name {spec['agent']!r} (want her session name {label!r})"]
 
 
 def session_root():
@@ -433,7 +448,8 @@ def survey_vscode(team, host, agents=(), rows_by_file=None):
         row = {'id': session, 'title': listing[session]['title'],
                'status': {'activity': {'status': 'busy' if word == 'busy' else word},
                           'awaiting_user_input': word == 'input-needed'}}
-        drift = _profile_drift(member, agents) + _table_drift(member, spec, rows_by_file or {})
+        drift = (_label_drift(spec, row['title']) + _profile_drift(member, agents)
+                 + _table_drift(member, spec, rows_by_file or {}))
         try:
             meta = host.metadata(session)
             row['auto_approve'] = 1 if host.approval(meta) == 'autoApprove' else 0
@@ -486,7 +502,8 @@ def survey(team, rows, github, agents=(), rows_by_file=None):
             found[member] = {'row': None, 'activity': None, 'drift': []}
             continue
         row = mine[-1]
-        drift = (_drift(member, spec, row) + _name_drift(spec, row['id']) + _profile_drift(member, agents)
+        drift = (_drift(member, spec, row) + _name_drift(member, spec, row['id'])
+                 + _label_drift(spec, app_bridge.label(row)) + _profile_drift(member, agents)
                  + _table_drift(member, spec, rows_by_file or {}))
         found[member] = {'row': row, 'activity': _activity(row), 'drift': drift}
         extras += [{**entry, 'stale': member} for entry in mine[:-1]]

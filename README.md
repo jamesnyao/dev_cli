@@ -241,8 +241,8 @@ so use the ID in scripts.
 
 `ai.team` maps each team member's agent ID (her `.agent.md` file name) to the
 launch settings her agent file cannot hold: her context tier and first prompt.
-Her display name ("Title - Name"), model, and reasoning effort come from the
-agent file's front matter (`name`, `model`, `reasoning-effort`), found in
+Her display name, model, and reasoning effort come from the agent file's front
+matter (`name`, `model`, `reasoning-effort`), found in
 Copilot's order: `~/.copilot/agents`, the default profile, then the workspace.
 Both fields are required text. Optional `"scheduled": true` marks a member whose
 app session must keep an active automation, such as a recurring check, and
@@ -312,7 +312,11 @@ ai team downtime                   # each active task's time without progress an
 model or effort); its `--json` output suits creating app sessions, where
 `sessionName`, `agent`, `model`, `reasoningEffort`, `contextTier`, and `kickoff`
 fill a session's name, agent, model, reasoning effort, context tier, and first
-prompt. Her session name is "Title (initial)", such as "Tooling Engineer (A)".
+prompt. The agent file's `name` is her session name: "Title (initial)", such as
+"Tooling Engineer (A)", or any other label, such as "jamyao-relay". Her first
+name is her agent ID capitalized, or the roster's optional `name`, such as
+`"name": "relay"`. An agent file still named "Title - Name" gives both, and her
+session name is then "Title (initial)".
 Pass the effort
 explicitly there: the app does not apply an agent's `reasoning-effort`.
 
@@ -334,10 +338,13 @@ The `github` command does not print a session's agent, model, reasoning effort,
 context tier, auto-approval, remote control, or automations, so those come from a copy of the app's `~/.copilot/data.db`; the
 original is never opened, and an unreadable copy fails the command. A session
 belongs to a member only when it runs her agent; its name is James's label, so
-it never decides ownership or drifts. Her session is a busy or
+it never decides ownership, but her agent file's `name` must match it. Her session is a busy or
 waiting one, else the newest; it drifts when its agent, model, effort,
-context tier, or `mode` differs from her spec, the agent name it started with
-(from its `events.jsonl`) differs from her agent file's `name`, it runs locally or on a
+context tier, or `mode` differs from her spec, its last agent selection (from
+its `events.jsonl`) bound another agent ID (a resumed session reloads its agent
+file by ID, so a renamed `name` needs no new session; a host that logs no ID is
+compared by display name), her agent file's `name` differs from the session's
+name, it runs locally or on a
 cloud host against her `location`, its remote control (`/remote`, local members only) is
 on while her spec doesn't set `remoteControl: true` (or off while it does), its
 auto-approval is off, a `scheduled` member has no unpaused automation, or she

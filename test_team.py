@@ -68,6 +68,16 @@ class TestTeam(unittest.TestCase):
              'agentFile': files['beta'], 'kickoff': first['beta'] + BETA['kickoff']}]))
         self.assertEqual(self.main('specs')[1].splitlines()[1], 'beta  Researcher - Beta  -  -  default')
 
+    def test_an_agent_named_like_its_session_takes_her_first_name_from_its_id_or_the_roster(self):
+        (self.agents / 'alfa.agent.md').write_text('---\nname: Infra Engineer (A)\n---\n', encoding='utf-8')
+        (self.agents / 'beta.agent.md').write_text('---\nname: jamyao-relay\n---\n', encoding='utf-8')
+        specs = json.loads(self.main('specs', '--json', roster={'alfa': ALFA, 'beta': {**BETA, 'name': 'relay'}})[1])
+        self.assertEqual([(spec['name'], spec['title'], spec['sessionName'], spec['agent']) for spec in specs], [
+            ('Alfa', 'Infra Engineer', 'Infra Engineer (A)', 'Infra Engineer (A)'),
+            ('relay', 'jamyao-relay', 'jamyao-relay', 'jamyao-relay')])
+        with self.assertRaisesRegex(ValueError, 'ai.team must map'):
+            self.main('specs', roster={'alfa': {**ALFA, 'name': ''}})
+
     def test_only_stats_reads_work_lists_so_a_malformed_config_cannot_break_specs(self):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(team.main(ROSTER, ['specs'], '/work', [self.agents], ['work.txt'], str), 0)
@@ -77,11 +87,11 @@ class TestTeam(unittest.TestCase):
 
 class TestTeamCheck(unittest.TestCase):
     ROWS = [{'id': 'alfa-child', 'name': 'Alfa', 'created_at': '0', 'path': '/work', 'creator_session_id': 'p'},
-            {'id': 'alfa-old', 'name': 'Alfa', 'created_at': '1', 'path': '/work'},
+            {'id': 'alfa-old', 'name': 'Infra Engineer - Alfa', 'created_at': '1', 'path': '/work'},
             {'id': 'chat-1', 'title': 'James chat', 'created_at': '1'},
             {'id': 'beta-named', 'name': 'Researcher - Beta', 'created_at': '1'},
             {'id': 'alfa-run', 'name': 'Infra Engineer - Alfa', 'created_at': '2'},
-            {'id': 'alfa-new', 'name': 'Infra Engineer', 'created_at': '3'}]
+            {'id': 'alfa-new', 'name': 'Infra Engineer - Alfa', 'created_at': '3'}]
     ALFA = {'agent': 'alfa', 'model': 'claude-opus-5.5', 'reasoning_effort': 'high', 'context_tier': 'long_context',
             'auto_approve': 1, 'remote_control_enabled': 0, 'schedules': []}
     # The live session alfa-new reads is_running 0 in the database; only the app's activity says it is busy.
@@ -348,6 +358,18 @@ class TestTeamCheck(unittest.TestCase):
                               '"agentDisplayName": "Infra Engineer - Alfa"}}\n', encoding='utf-8')
             self.assertFalse(any('agent name' in line for line in self.check()[1]))
 
+    def test_a_session_resumes_by_agent_id_so_only_another_bound_file_drifts(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
+        events = root / 'alfa-new' / 'events.jsonl'
+        events.parent.mkdir()
+        selected = '{{"__copilotSelectedAgentBuiltin": false, "__copilotSelectedAgentDefinitionId": "{}", ' \
+                   '"type": "subagent.selected", "data": {{"agentName": "Old Title - Someone"}}}}\n'
+        events.write_text(selected.format('alfa'), encoding='utf-8')
+        with patch.object(team, 'session_root', return_value=root):
+            self.assertFalse(any('recreate' in line for line in self.check()[1]))
+            events.write_text(selected.format('beta'), encoding='utf-8')
+            self.assertIn("  runs agent 'beta' (want 'alfa'; recreate her session)", self.check()[1])
+
     def test_a_built_in_agent_a_task_tool_selects_is_not_her_profile(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
         events = root / 'alfa-new' / 'events.jsonl'
@@ -359,14 +381,15 @@ class TestTeamCheck(unittest.TestCase):
         with patch.object(team, 'session_root', return_value=root):
             self.assertFalse(any('agent name' in line for line in self.check()[1]))
 
-    def test_auto_approve_and_active_schedules_are_required_and_any_session_name_is_fine(self):
+    def test_auto_approve_active_schedules_and_an_agent_name_matching_the_session_name_are_required(self):
         beta = {'agent': 'beta', 'model': 'm', 'reasoning_effort': 'e', 'context_tier': 'default', 'auto_approve': 0,
                'remote_control_enabled': 0, 'is_running': 1, 'schedules': ['every 5m paused']}
         with patch.object(team.app_bridge, 'list_sessions', return_value=[{'id': 'beta-1', 'name': 'Beta'}]), \
                 patch.object(team.app_bridge, 'settings', return_value={'beta-1': beta}), \
                 patch.dict(self.STATUS, {'beta-1': 'busy'}):
             lines = self.check(roster={'beta': {**BETA, 'scheduled': True}})[1]
-        self.assertEqual(lines[1:], ['  auto-approve off (want on)', '  no active schedule (want one)'])
+        self.assertEqual(lines[1:], ['  auto-approve off (want on)', '  no active schedule (want one)',
+                                     "  agent file name 'Researcher - Beta' (want her session name 'Beta')"])
         with patch.object(team.app_bridge, 'list_sessions', return_value=[{'id': 'beta-1', 'name': 'Beta'}]), \
                 patch.object(team.app_bridge, 'settings', return_value={'beta-1': {**beta, 'mode': 'autopilot'}}), \
                 patch.dict(self.STATUS, {'beta-1': 'busy'}):
@@ -376,20 +399,20 @@ class TestTeamCheck(unittest.TestCase):
     def test_reports_drift_missing_members_and_extra_sessions(self):
         self.assertEqual(self.check(), (1, [
             'alfa  drift  alfa-new  busy  gpt  high  long_context  auto-approve on  remote on  schedule every 5m  '
-            'Infra Engineer',
+            'Infra Engineer - Alfa',
             '  model gpt (want claude-opus-5.5)',
             '  remote control on (want off)',
             'beta  missing',  # a session named for her is not hers unless it runs her agent
             'extra  chat-1  idle  James chat',
             'extra  beta-named  idle  Researcher - Beta',
             'stale  alfa-child  idle  Alfa',
-            'stale  alfa-old  idle  Alfa',
+            'stale  alfa-old  idle  Infra Engineer - Alfa',
             'stale  alfa-run  waiting  Infra Engineer - Alfa']))
         self.archive.assert_not_called()
 
     def test_archive_stale_archives_only_members_idle_uncreated_extra_sessions(self):
         lines = self.check('--archive-stale')[1]
-        self.assertIn('archived  alfa-old  idle  Alfa', lines)
+        self.assertIn('archived  alfa-old  idle  Infra Engineer - Alfa', lines)
         self.assertIn('stale  alfa-child  idle  Alfa', lines)
         self.assertIn('stale  alfa-run  waiting  Infra Engineer - Alfa', lines)
         self.archive.assert_called_once_with('github', 'alfa-old')
@@ -405,7 +428,7 @@ class TestTeamCheck(unittest.TestCase):
         scheduled = {**self.SETTINGS['alfa-old'], 'schedules': ['every 5m']}
         with patch.dict(self.SETTINGS, {'alfa-old': scheduled}):
             lines = self.check('--archive-stale')[1]
-        self.assertIn('stale  alfa-old  idle  Alfa', lines)
+        self.assertIn('stale  alfa-old  idle  Infra Engineer - Alfa', lines)
         self.archive.assert_not_called()
         # Unknown automations or activity never allow an archive.
         settings = {key: value for key, value in self.SETTINGS.items() if key != 'alfa-old'}
