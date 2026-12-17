@@ -17,6 +17,7 @@ import app_bridge
 import pr_descriptions
 import team
 import team_downtime
+import team_box
 import team_order
 import team_watchdog
 import work_check
@@ -565,6 +566,7 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, me
             lines += team_order.lines_for_tick(expand(options['state']), lists, dev)
             last = now
         record[HOURLY] = last.isoformat()
+        lines += team_box.tick_lines()
     else:
         lines += [*threads.values(), *finals.values(), *handoffs.values(), *passed.values(), *descs.values()]
     for line in lines:

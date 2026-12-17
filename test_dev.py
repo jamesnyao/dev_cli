@@ -5824,6 +5824,8 @@ class TestPushReview(unittest.TestCase):
         text = dev._push_review_markdown(7, '[PR 7 Fix](https://x)', {
             'sourceRefName': 'refs/heads/feat', 'targetRefName': 'refs/heads/main', 'isDraft': False}, 'repo', state)
         self.assertIn('| State | published |', text)
+        self.assertEqual(text.splitlines()[0], f"- [ ] James approves: push to PR 7, pin {state['base'][:10]}.."
+                                               f"{state['tree'][:10]}, commit after review (uncommitted changes)")
         self.assertIn('````diff\n', text)
         self.assertIn('+two', text)
         self.assertIn(f"dev pr push --id 7 --pin {state['base']}..{state['tree']}", text)
