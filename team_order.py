@@ -1,9 +1,10 @@
 """`ai team order`: the lead's ranked queue for User, the `## Review order` section of the team state file.
 
 Only the section's numbered `N. ` item lines and its `Done by User:` line are read and written; every other line
-stays as written. Items renumber from the first item's number after each change. `check` reports every active WIP
-waiting on User that the section never mentions (by PR ID or WIP ID), and every item naming a PR that is no longer
-active.
+stays as written. Items renumber from the first item's number after each change; `move` reorders item texts across
+the item lines, so the lines between them stay put. An item may start with the tag of where User acts on it, `[PC]`,
+`[browser]` or `[decide]`, which `todo` groups by. `check` reports every untagged item, every active WIP waiting on
+User that the section never mentions (by PR ID or WIP ID), and every item naming a PR that is no longer active.
 """
 
 import argparse
@@ -11,6 +12,7 @@ from contextlib import redirect_stderr
 from datetime import datetime
 import io
 import re
+import sys
 
 import team_downtime
 import work_check
@@ -19,6 +21,11 @@ HEADING = '## Review order'
 ITEM = re.compile(r'^(\d+)\. (.*)$')
 DONE = 'Done by User:'
 PR_ID = re.compile(r'(?<![\w.])1\d{7}(?![\w])')
+# Where User acts on an item: its tag, and its to-do heading.
+PLACES = {'pc': ('PC', "Act at the PC, in the lead's chat"), 'browser': ('browser', 'Act in the browser'),
+          'decide': ('decide', 'Decide')}
+TAG = re.compile(r'^\[(PC|browser|decide)\] ')
+URL = re.compile(r'\]\((\S+)\)$')
 
 
 def _split(text):
@@ -64,6 +71,73 @@ def add(section, text, at=None):
     return _renumber(section)
 
 
+def _item(section, number):
+    found = {num: (index, text) for index, num, text in items(section)}
+    if number not in found:
+        raise ValueError(f'no item {number} in the Review order')
+    return found[number]
+
+
+def place(text):
+    """Where an item says User acts on it (`pc`, `browser` or `decide`), else None."""
+    tag = TAG.match(text)
+    return next(key for key, (name, _) in PLACES.items() if name == tag[1]) if tag else None
+
+
+def where(section, number, spot):
+    """Tag item `number` with `spot`, replacing any tag it had."""
+    index, text = _item(section, number)
+    ending = '\r' if section[index].endswith('\r') else ''
+    section[index] = f'{number}. [{PLACES[spot][0]}] {TAG.sub("", text, count=1)}{ending}'
+    return section
+
+
+def move(section, number, to):
+    """Move item `number` to rank `to`, shifting the items between; each item line keeps its place in the section."""
+    found = items(section)
+    numbers = [num for _, num, _ in found]
+    _item(section, number)
+    if to not in numbers:
+        raise ValueError(f'no item {to} in the Review order')
+    texts = [text for _, _, text in found]
+    texts.insert(numbers.index(to), texts.pop(numbers.index(number)))
+    for (index, _, _), text in zip(found, texts):
+        ending = '\r' if section[index].endswith('\r') else ''
+        section[index] = f'{numbers[0]}. {text}{ending}'
+    return _renumber(section)
+
+
+def todo(section, link, top=3):
+    """User's to-do: the top `top` items by rank under one numbered heading per place, in the order of each place's
+    first item. Each item's PRs come first, one `link(pr_id)` line each, then the item's text with its PR IDs linked;
+    the last line counts the items not shown. Returns (lines, problems): an untagged item among the top, or a PR
+    `link` couldn't resolve, is a problem."""
+    found = items(section)
+    shown, problems, groups = found[:top], [], {}
+    for _, number, text in shown:
+        spot = place(text)
+        if spot is None:
+            problems.append(f'item {number} has no place; run ai team order where {number} pc|browser|decide')
+        groups.setdefault(spot, []).append((number, TAG.sub('', text, count=1)))
+    lines = []
+    for heading, (spot, rows) in enumerate(groups.items(), 1):
+        lines.append(f"{heading}. {PLACES[spot][1] if spot else 'Unplaced'}")
+        for number, text in rows:
+            links = {}
+            for pr_id in dict.fromkeys(PR_ID.findall(text)):
+                links[pr_id] = link(int(pr_id))
+                if links[pr_id] is None:
+                    problems.append(f'item {number}: PR {pr_id} could not be resolved')
+                else:
+                    lines.append(f'   - {links[pr_id]}')
+            why = PR_ID.sub(lambda match: f'[{match[0]}]({URL.search(links[match[0]])[1]})'
+                            if links.get(match[0]) else match[0], text)
+            lines.append(f'   - Item {number}: {why}')
+    rest = len(found) - len(shown)
+    lines.append(f"{rest} more item{'s' if rest != 1 else ''} in the order.")
+    return lines, problems
+
+
 def done(section, number, now):
     """Move item `number` to the `Done by User:` line with the time, adding that line after the items if missing."""
     found = {num: (index, text) for index, num, text in items(section)}
@@ -71,7 +145,7 @@ def done(section, number, now):
         raise ValueError(f'no item {number} in the Review order')
     index, text = found[number]
     del section[index]
-    entry = f'{now:%H:%M} {text}'
+    entry = f'{now:%H:%M} {TAG.sub("", text, count=1)}'
     line = next((i for i, value in enumerate(section) if value.startswith(DONE)), None)
     if line is None:
         last = max((i for i, _, _ in items(section)), default=0)
@@ -99,7 +173,9 @@ def check(section, work_path, read_status):
     abandoned (or couldn't read)."""
     text = '\n'.join(section)
     mentioned = set(PR_ID.findall(text))
-    found, owners = [], {}
+    found = [f'order: item {number} has no place; run ai team order where {number} pc|browser|decide'
+             for _, number, item in items(section) if place(item) is None]
+    owners = {}
     for entry, header, body in team_downtime.active_wips(work_path) if work_path else ():
         if not header:
             continue
@@ -162,13 +238,22 @@ def lines_for_tick(state, lists, dev):
 
 
 def main(options, work_lists, expand, arguments, dev):
-    """Run `ai team order list|add|done|check` on the `ai.teamTick` state file."""
+    """Run `ai team order list|add|where|move|done|todo|check` on the `ai.teamTick` state file."""
     parser = argparse.ArgumentParser(prog='ai team order', description="User's ranked Review order in the state file.")
     actions = parser.add_subparsers(dest='action')
     actions.add_parser('list', help='Print the numbered items')
     adding = actions.add_parser('add', help='Insert an item and renumber')
     adding.add_argument('text')
     adding.add_argument('--at', type=int, help='Its number (default: last)')
+    adding.add_argument('--where', choices=PLACES, help='Where User acts on it')
+    placing = actions.add_parser('where', help='Tag an item with where User acts on it')
+    placing.add_argument('number', type=int)
+    placing.add_argument('spot', choices=PLACES, metavar='pc|browser|decide')
+    moving = actions.add_parser('move', help='Move an item to another rank and renumber')
+    moving.add_argument('number', type=int)
+    moving.add_argument('--to', type=int, required=True, help='Its new number')
+    listing = actions.add_parser('todo', help="Print User's to-do: the top items grouped by where he acts")
+    listing.add_argument('--top', type=int, default=3, help='How many items (default 3)')
     finishing = actions.add_parser('done', help='Move an item to the "Done by User:" line with the time')
     finishing.add_argument('number', type=int)
     actions.add_parser('check', help='Flag WIPs waiting on User that the order misses, and items whose PR closed')
@@ -184,6 +269,13 @@ def main(options, work_lists, expand, arguments, dev):
         for _, number, item in items(section):
             print(f'{number}. {item}')
         return 0
+    if action == 'todo':
+        lines, problems = todo(section, dev.pr_link, args.top)
+        for line in lines:
+            print(line)
+        for problem in problems:
+            print(f'ai team order todo: {problem}', file=sys.stderr)
+        return 1 if problems else 0
     if action == 'check':
         lists = work_check.configured(work_lists, expand) if work_lists else {}
         work = [p for p, kind in lists.items() if kind == 'work']
@@ -192,7 +284,14 @@ def main(options, work_lists, expand, arguments, dev):
             print(line)
         print(f"{len(found)} finding{'s' if len(found) != 1 else ''}")
         return 1 if found else 0
-    section = add(section, args.text, args.at) if action == 'add' else done(section, args.number, datetime.now())
+    if action == 'add':
+        section = add(section, f'[{PLACES[args.where][0]}] {args.text}' if args.where else args.text, args.at)
+    elif action == 'where':
+        section = where(section, args.number, args.spot)
+    elif action == 'move':
+        section = move(section, args.number, args.to)
+    else:
+        section = done(section, args.number, datetime.now())
     with open(path, 'w', encoding='utf-8', newline='') as stream:
         stream.write('\n'.join([*head, *section, *tail]))
     for _, number, item in items(section):
