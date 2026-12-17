@@ -259,7 +259,10 @@ chat for `check --archive-stale` to retire, and with `--probe <session>` pins on
 after the chat sends a nonce back to that idle session, never your own), `ai team kickoff` prints her agent file's body
 followed by her roster kickoff, with each `{session:<member>}` replaced by that
 member's live session ID, for her chat's first message, and check skips her agent
-and context tier:
+and context tier. `ai team kickoff <member> --reload` prints her updated profile
+with a note to read it in full and confirm, for a profile changed since her
+kickoff; `--send` delivers it to whoever relays to her, since a cloud member
+takes messages only from people and no command sends to her chat by itself:
 
 ```jsonc
 "ai": {
@@ -298,7 +301,7 @@ ai team report [--since <date>]    # an EOD report draft from the dated team log
 ai team order [list|add|where|move|done|drop|todo|check] # the state file's Review order for James
 ai team box [arm <doc>|check|verify <N> --pin <pin>|list]  # James's approval box on a review doc
 ai team ack <member>               # record that she read and confirmed her current agent file
-ai team kickoff <member> [--send <chat>]  # a cloud member's first message: print and copy, or send it
+ai team kickoff <member> [--reload] [--send <chat>]  # a cloud member's first message or updated profile
 ai team set-session <member> <id> --config <worktree dev_config.json> [--probe <session>]  # pin her chat by ID
 ai team check --repair [--escalate <member>]   # also restart what is down (see below)
 ai team copilot-keepalive install|uninstall|status [--escalate <member>]
@@ -392,7 +395,8 @@ or a deliberate stop is never undone. When the app does not answer on two runs
 in a row, it starts `github` detached, minimized, and without focus, and stops
 there. A member whose session is offline gets `github session resume`; a member
 whose last turn was interrupted for a recorded reason other than a user's Stop,
-and who sits idle, gets a wake message. Each happens at most once
+and who sits idle, gets a wake message (a cloud member gets none and goes straight
+to the escalation). Each happens at most once
 per 30 minutes per member; after two wakes that did not take, `--escalate`'s
 member gets one message naming her. It also checks that `az` can mint an Azure
 DevOps token and that `gh` is signed in, logging a failing credential at most
@@ -425,7 +429,8 @@ and `--away` sets autopilot now, after he says he is away, holding it until he
 writes again. Each mode change is logged with the repairs.
 
 Optional `ai.teamGreeting` is `{"message": "...", "except": ["<member>"]}`.
-`ai team greet` sends that message to every idle roster member not in `except`,
+`ai team greet` sends that message to every idle roster member not in `except`
+or on a cloud host,
 at the newest session running her agent, and prints `asked`, `skipped` (busy, so
 not interrupted) or `missed` per member (exit 1 when any was missed). `ai team presence --switch` runs it once
 when it switches the member back to interactive.
