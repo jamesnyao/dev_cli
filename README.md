@@ -281,6 +281,7 @@ words, such as `["cloud"]`, and skips them.
 ai team specs [--json]             # each member's spec; JSON adds her "id", "title", and "sessionName"
 ai team check [--archive-stale]    # app sessions versus the roster
 ai team stats [--since 2h|<time>]  # busy and idle time per member, then the improvement metrics
+ai team report [--since <date>]    # an EOD report draft from the dated team logs
 ai team ack <member>               # record that she read and confirmed her current agent file
 ai team kickoff <member> [--send <chat>]  # a cloud member's first message: print and copy, or send it
 ai team set-session <member> <id> --config <worktree dev_config.json> [--probe <session>]  # pin her chat by ID
@@ -471,6 +472,17 @@ teammate's, not his. The header's
 `external`. Rows run worst first, then the tasks it couldn't measure (`?`: an
 unreadable WIP or PR, or no PR section), then the idle time summed by what it
 waits on; it exits 1 when any task is `?`.
+
+`ai team report [--since YYYY-MM-DD] [--out FILE]` writes an EOD report draft
+for the lead to edit, from `ai.teamReport`: `{"logs": "<folder>", "state":
+"<file>"}`. It reads every `<yyyy-mm-dd>-log.md` in the folder after the newest
+`<yyyy-mm-dd>.md` report (or from `--since`) and sorts each `- HH:MM` entry,
+verbatim and with its indented lines, by how it starts: `Shipped`; `Decision`,
+`Decided`, or `Team change`; `James`; `Health`; a roster member's first name;
+or Unsorted, so no entry is dropped. Health lines also give a one-line
+utilization trend, and the state file's `## Review order` and `## James's asks:
+done` sections are copied as they are. It writes `<folder>/<today>.md`, or
+`--out`, and never overwrites an existing file.
 
 `ai team cost [--since 2h]` reports each member's model use in the window (default
 today) from her sessions' `session.usage_record` events, most AI credits first:

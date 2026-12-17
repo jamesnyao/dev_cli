@@ -21,7 +21,7 @@ MODE_FLAGS = {'--mode', '--autopilot', '--plan'}
 PROMPT_FLAGS = {'-p', '--prompt'}
 MODEL_TIERS = {'auto': 'auto'}
 AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles', 'team', 'teamTables',
-              'teamGreeting', 'teamTick', 'teamLogs', 'publicNameExempt', 'teamHost'}
+              'teamGreeting', 'teamTick', 'teamLogs', 'teamReport', 'publicNameExempt', 'teamHost'}
 PROFILE_OPTIONS = {'command', 'addWorkspace', 'defaultModel', 'agent', 'env', 'flags'}
 DEFAULT_PROFILE = 'default'
 PROFILE_NAME = re.compile(r'^[A-Za-z0-9_-]+$')
@@ -567,6 +567,11 @@ def run_chat(config, arguments, workspace, dev):
         if arguments[:2] == ['team', 'downtime']:
             import team_downtime  # pylint: disable=import-outside-toplevel
             return team_downtime.main(config.get('workLists'), dev.expand_config_path, dev)
+        if arguments[:2] == ['team', 'report']:
+            import team_report  # pylint: disable=import-outside-toplevel
+            return team_report.main(config.get('ai', {}).get('team', {}), config.get('ai', {}).get('teamReport'),
+                                    _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
+                                    dev.expand_config_path, arguments[2:])
         if arguments[:2] == ['team', 'tick']:
             import team_tick  # pylint: disable=import-outside-toplevel
             return team_tick.main(config.get('ai', {}).get('team', {}), config.get('ai', {}).get('teamTick'),
