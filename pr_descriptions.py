@@ -1,0 +1,104 @@
+"""PR description rules a tool can apply exactly, and the record of what the team's tooling last wrote.
+
+`problems` returns (refusals, warnings) for a description: refusals break a rule outright (an em or en dash, bold, an
+emoji, a work-item link or ID, local validation, a `Test run:` that is the PR's own policy run, or more than one
+`Test run:` or `Motivating build:` line); warnings are judgment calls (length, a PR URL where `!id` belongs).
+`remember` and `last_written` keep a fingerprint of each description the tooling wrote, so a later change made
+outside the tooling shows as a mismatch.
+"""
+
+from collections import Counter
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+
+RECORD = Path.home() / '.dev_temp' / 'dev_cli' / 'pr-descriptions.json'
+MAX_WORDS = 250
+FENCED = re.compile(r'```.*?```', re.S)
+INLINE = re.compile(r'`[^`\n]*`')
+DASH = re.compile('[\u2013\u2014]')
+BOLD = re.compile(r'\*\*')
+EMOJI = re.compile('[\U0001F300-\U0001FAFF\u2600-\u27BF\u2B50]')
+WORK_ITEM = re.compile(r'_workitems/edit/\d+|\bAB#\d+|(?<![\w&])#\d{6,}\b', re.I)
+LOCAL = re.compile(r'\blocal validation\b|^\s*[-*]\s*tests?:|\b\d+\s+(?:tests?\s+)?passed\b'
+                   r'|\b(?:pylint|lint)\b[^\n]{0,30}?\d+(?:\.\d+)?/10\b', re.I | re.M)
+LINK_LINE = re.compile(r'^\s*(?:[-*]\s*)?([A-Za-z][A-Za-z ]{0,30}?):\s*(?:https?://\S+|!\d+)\s*(?:\(.*\))?\s*$')
+TEST_RUN = re.compile(r'^\s*(?:[-*]\s*)?test run:\s*(\S+)', re.I | re.M)
+BUILD_ID = re.compile(r'[?&]buildId=(\d+)')
+PR_URL = re.compile(r'https://\S+/pullrequest/(\d+)')
+COUNTED = ('test run', 'motivating build')
+
+
+def words(text):
+    """The description's words, outside fenced code and link lines such as `Motivating build: <url>`."""
+    prose = FENCED.sub(' ', text or '')
+    return sum(len(line.split()) for line in prose.splitlines() if not LINK_LINE.match(line))
+
+
+def problems(text, own_run=None):
+    """(refusals, warnings) for a description. `own_run(build_id)` says whether a build is one of the PR's own policy
+    runs: True, False, or None when it can't tell; without it, `Test run:` links aren't checked."""
+    prose = INLINE.sub(' ', FENCED.sub(' ', text or ''))
+    refusals, warnings = [], []
+    for pattern, what in ((DASH, 'an em or en dash'), (BOLD, 'bold'), (EMOJI, 'an emoji'),
+                          (WORK_ITEM, 'a work-item link or ID; the native link is enough'),
+                          (LOCAL, 'local validation (test counts, lint scores, a Tests: line)')):
+        if match := pattern.search(prose):
+            refusals.append(f'{what}: "{match[0].strip()}"')
+    kinds = Counter(match[1].strip().lower() for line in prose.splitlines() if (match := LINK_LINE.match(line)))
+    refusals += [f'{kinds[kind]} "{kind}" lines; keep one' for kind in COUNTED if kinds[kind] > 1]
+    for url in TEST_RUN.findall(prose):
+        build = BUILD_ID.search(url)
+        if own_run and build:
+            own = own_run(int(build[1]))
+            if own is None:
+                warnings.append(f'test run {build[1]}: could not tell whether it is one of the PR\'s own policy runs')
+            elif own:
+                refusals.append(f'test run {build[1]} is one of the PR\'s own policy runs; its policies already '
+                                'show it')
+    if (count := words(text)) > MAX_WORDS:
+        warnings.append(f'{count} words; keep it under about {MAX_WORDS}')
+    warnings += [f'a link to PR {pr_id}; write !{pr_id}' for pr_id in dict.fromkeys(PR_URL.findall(prose))]
+    return refusals, warnings
+
+
+def fingerprint(text):
+    """sha256 of a description as ADO stores it, with line endings and trailing spaces normalized."""
+    lines = [line.rstrip() for line in (text or '').replace('\r\n', '\n').split('\n')]
+    return hashlib.sha256('\n'.join(lines).strip().encode('utf-8')).hexdigest()
+
+
+def _key(org, pr_id):
+    return f'{org.lower()}/{pr_id}'
+
+
+def _read(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError(f'{path} is not a JSON object')
+    return data
+
+
+def remember(org, pr_id, text, path=None, now=None):
+    """Record the fingerprint of the description the tooling just wrote to PR `pr_id`."""
+    path = Path(path or RECORD)
+    data = _read(path)
+    data[_key(org, pr_id)] = {'sha256': fingerprint(text),
+                              'at': (now or datetime.now(timezone.utc)).isoformat(timespec='seconds')}
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=Path(path).parent, delete=False) as stream:
+        json.dump(data, stream, indent=1, sort_keys=True)
+    os.replace(stream.name, path)
+
+
+def last_written(org, pr_id, path=None):
+    """The fingerprint of the tooling's last write to PR `pr_id`, or None when it has written none."""
+    entry = _read(path or RECORD).get(_key(org, pr_id))
+    return entry.get('sha256') if isinstance(entry, dict) else None

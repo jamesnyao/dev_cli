@@ -113,6 +113,24 @@ class TestTick(unittest.TestCase):
         self.assertIn('stalled: gamma idle 75m with trusted-pool', lines)
         self.assertIn('idle with no job: delta', lines)
 
+    def test_a_description_that_no_longer_matches_the_toolings_last_write_is_james_edit(self):
+        record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'record.json'
+        team_tick.pr_descriptions.remember('o', 17936938, 'Replace the grants.', record)
+        team_tick.pr_descriptions.remember('o', 17935552, 'Make the mock a list.', record)
+        wips = [('trusted', {'Owner': 'Ada', 'State': 'active'}, 'a'), ('blink', {'Owner': 'Bea', 'State': 'review'}, 'b')]
+        live = {17936938: 'Replace the grants with two group-scoped files.', 17935552: 'Make the mock a list.\r\n',
+                17000001: 'Never written by the tooling.'}
+        links = {'a': [('o', 'p', 'r', 17936938)], 'b': [('o', 'p', 'r', 17935552), ('o', 'p', 'r', 17000001)]}
+        with patch.object(team_tick.pr_descriptions, 'RECORD', record), \
+                patch.object(team_tick, '_work_wips', return_value=wips), \
+                patch.object(team_tick.work_check, '_linked_prs', side_effect=lambda text: links[text]), \
+                patch.object(team_tick.team_downtime, 'read_threads',
+                             side_effect=lambda dev, *link: ({'description': live[link[3]]}, [])):
+            found = team_tick.desc_lines({}, None)
+        edited = team_tick.pr_descriptions.fingerprint(live[17936938])[:12]
+        self.assertEqual(found, {f'17936938:{edited}': "desc edited by James: !17936938 (trusted, Ada), no longer "
+                                                       "the tooling's last write"})
+
     def test_an_unreadable_pr_names_its_failure_class_after_one_retry(self):
         class Rejected(ValueError):
             code = 401

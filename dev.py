@@ -2607,7 +2607,7 @@ def cmd_test(args):
          'parallel_tests.py', 'app_bridge.py', 'team.py', 'team_dispatch.py', 'team_downtime.py', 'team_tick.py',
          'team_watchdog.py', 'vscode_host.py',
          'work_check.py', 'work_board.py', 'work_join.py',
-         'pipelines.py', 'builds.py', 'pr_policies.py'],
+         'pipelines.py', 'builds.py', 'pr_policies.py', 'pr_descriptions.py'],
         cwd=str(SCRIPT_DIR))
     names_status = _check_public_names(SCRIPT_DIR)
     return test_status or lint.returncode or names_status
@@ -4454,6 +4454,7 @@ def _create_stacked_pr(args, ctx, description):
     if not isinstance(verified, dict) or any(verified.get(key) != value for key, value in expected.items()):
         emit_error(f"Created {pr_url}, but native stack verification failed; inspect it before retrying")
         return 1
+    _remember_description(org, project, repo, created_id, description)
     print(f"Created {'draft' if is_draft else 'active'} native stacked PR: {pr_url} (base !{base_id})")
     return 0
 
@@ -4508,7 +4509,7 @@ def cmd_pr_create(args):
     description = _with_ado_pr_mentions(description, org, project)
     if not args.title:
         _, args.title = git('log', '-1', '--format=%s')
-    if _refuse_teammate_names(args.title, description, branch):
+    if _refuse_teammate_names(args.title, description, branch) or _description_refused(description):
         return 1
 
     if getattr(args, 'base_pr', None) is not None:
@@ -4543,7 +4544,12 @@ def cmd_pr_create(args):
     with _description_as_file_arg(description) as desc_arg:
         if desc_arg:
             cmd += desc_arg
-        return subprocess.run(cmd).returncode
+        returncode = subprocess.run(cmd).returncode
+    if returncode == 0:
+        created = _resolve_pr_context(args)
+        if created and created[4]:
+            _remember_description(org, project, repo, created[4], description)
+    return returncode
 
 
 def _print_pr_description(org, project, repo, pr_id):
@@ -4560,23 +4566,83 @@ def _print_pr_description(org, project, repo, pr_id):
     return 0
 
 
+def _own_policy_run(org, project, repo, pr_id, pr=None):
+    """`own_run(build_id)` for `pr_descriptions.problems`: whether a build is one of the PR's own policy runs, from
+    its policy evaluations or the build's pull-request trigger on the PR's merge ref; None when it can't be read. The
+    PR is read only when a `Test run:` line asks."""
+    builds = None
+
+    def own(build_id):
+        nonlocal builds, pr
+        try:
+            if builds is None:
+                pr = pr if isinstance(pr, dict) else _fetch_pr(org, project, repo, pr_id)
+                project_id = pr['repository']['project']['id']
+                builds = {(item.get('context') or {}).get('buildId')
+                          for item in _fetch_pr_policy_evaluations(org, project_id, pr_id)}
+            if build_id in builds:
+                return True
+            build = _ado_request('GET', f'https://dev.azure.com/{org}/{project}/_apis/build/builds/{build_id}'
+                                        f'?api-version={ADO_API_VERSION}')
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return (isinstance(build, dict) and build.get('reason') == 'pullRequest'
+                and build.get('sourceBranch') == f'refs/pull/{pr_id}/merge')
+    return own
+
+
+def _description_refused(description, own_run=None, names=False):
+    """Print the description's rule problems (`pr_descriptions.problems`, and with `names` the teammate-names guard)
+    and return True when one of them refuses it."""
+    import pr_descriptions  # pylint: disable=import-outside-toplevel
+    refusals, warnings = pr_descriptions.problems(description, own_run)
+    if names and (found := _named_teammates(description, _teammate_names())):
+        refusals.append(f"it names teammates ({', '.join(found)})")
+    for warning in warnings:
+        print(f"{Colors.YELLOW}[!]{Colors.NC} Description: {warning}")
+    for refusal in refusals:
+        emit_error(f"Description: {refusal}")
+    return bool(refusals)
+
+
+def _remember_description(org, project, repo, pr_id, written):
+    """Record what the tooling wrote to the PR's description, as ADO stored it when it can be read back, so the
+    team's check can tell a later edit made outside the tooling. Returns the PR read back, or None."""
+    import pr_descriptions  # pylint: disable=import-outside-toplevel
+    pr = _fetch_pr(org, project, repo, pr_id)
+    try:
+        pr_descriptions.remember(org, pr_id, (pr.get('description') or '') if isinstance(pr, dict) else written)
+    except (OSError, ValueError) as error:
+        print(f"{Colors.YELLOW}[!]{Colors.NC} Could not record the description written to !{pr_id}: {error}")
+    return pr if isinstance(pr, dict) else None
+
+
 def cmd_pr_desc(args):
-    """Show or update the description of an existing PR."""
+    """Show, check, or update the description of an existing PR."""
     target = _require_pr(args)
     if not target:
         return 1
     org, project, repo, pr_id = target
+    description = '\n'.join(args.description or [])
 
-    if not args.description:
-        return _print_pr_description(org, project, repo, pr_id)
-
-    description = '\n'.join(args.description)
+    if getattr(args, 'check', False):
+        pr = _fetch_pr(org, project, repo, pr_id)
+        if not isinstance(pr, dict):
+            emit_error(f"Failed to fetch PR !{pr_id}")
+            return 1
+        text = _ado_pr_mentions(description, org, project)[0] if description else pr.get('description') or ''
+        if _description_refused(text, _own_policy_run(org, project, repo, pr_id, pr), names=True):
+            return 1
+        print(f"{Colors.GREEN}[OK]{Colors.NC} Description of !{pr_id} follows the checked rules")
+        return 0
 
     if not description:
         return _print_pr_description(org, project, repo, pr_id)
 
     description = _with_ado_pr_mentions(description, org, project)
     if _refuse_teammate_names(description):
+        return 1
+    if _description_refused(description, _own_policy_run(org, project, repo, pr_id)):
         return 1
     az_cmd = shutil.which('az') or 'az'
     with _description_as_file_arg(description) as desc_arg:
@@ -4590,6 +4656,7 @@ def cmd_pr_desc(args):
     if result.returncode != 0:
         return result.returncode
 
+    _remember_description(org, project, repo, pr_id, description)
     return _print_pr_description(org, project, repo, pr_id)
 
 
@@ -5285,6 +5352,9 @@ def main():
     pr_desc_p.add_argument('--repo', '-r', help='Path to git repository (default: current directory)')
     pr_desc_p.add_argument('--branch', '-b', help='Source branch (default: current branch)')
     pr_desc_p.add_argument('--id', type=int, help='PR ID (alternative to --repo/--branch)')
+    pr_desc_p.add_argument('--check', action='store_true',
+                           help='Check the given text, or the live description, against the exact PR description '
+                                'rules without writing; exit 1 on a refusal')
 
     pr_diff_p = pr_sub.add_parser('diff', help='Show PR diff (merge-base diff against target)')
     pr_diff_p.add_argument('--repo', '-r', help='Path to git repository (default: current directory)')
