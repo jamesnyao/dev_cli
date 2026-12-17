@@ -75,12 +75,13 @@ def stalled(member, jobs, row, root, now):
     return f"stalled: {member} idle {quiet} with {', '.join(jobs)}"
 
 
-def presence(member, row, channels, root, now, idle):
-    """A line when the member's mode no longer follows User, by `team_watchdog.wanted_mode`."""
+def presence(member, row, channels, root, now, idle, acted=None):  # pylint: disable=too-many-arguments
+    """A line when the member's mode no longer follows User, by `team_watchdog.wanted_mode`. User is present when he
+    wrote, or took a User-only action on a team PR (`acted`), within `idle`."""
     times = [stamp for session in [row['id'], *channels]
              if (stamp := team_watchdog.last_user_message(root / session / 'events.jsonl',
                                                           team_watchdog.relay_headers(channels)))]
-    last = max(times, default=None)
+    last = max([*times, *([acted] if acted else [])], default=None)
     mode = row.get('mode')
     want = team_watchdog.wanted_mode(mode, last, team_watchdog.away_since(root / row['id'] / 'events.jsonl'), now,
                                      idle)
@@ -89,7 +90,8 @@ def presence(member, row, channels, root, now, idle):
     if want == 'autopilot':
         quiet = f'{int((now - last).total_seconds() // 60)}m' if last else 'all day'
         return f'presence: User idle {quiet}: set {member} to autopilot'
-    return f'presence: User back (wrote {last.astimezone():%H:%M}): set {member} interactive and greet him'
+    how = 'acted on a PR' if acted and last == acted else 'wrote'
+    return f'presence: User back ({how} {last.astimezone():%H:%M}): set {member} interactive and greet him'
 
 
 def last_send(path, targets):
@@ -148,7 +150,7 @@ def runner_problem(members, found, caller):
     return None
 
 
-def tick(members, options, agents, lists, github, now, found=None):  # pylint: disable=too-many-arguments
+def tick(members, options, agents, lists, github, now, found=None, acted=None):  # pylint: disable=too-many-arguments
     """Return the action lines: team check problems, work check findings, idle members with no job, idle owners whose
     jobs have stalled, open User asks whose owner is idle, and presence."""
     if found is None:
@@ -175,18 +177,19 @@ def tick(members, options, agents, lists, github, now, found=None):  # pylint: d
     if row:
         channels = {rows[name]['id']: members[name]['name'] for name in options.get('via', []) if rows.get(name)}
         lines.append(presence(options['presence'], row, channels, team.session_root(), now,
-                              timedelta(minutes=options.get('idleMinutes', 30))))
+                              timedelta(minutes=options.get('idleMinutes', 30)), acted))
         if channels:
             lines.append(proxy_line(options['state'], members[options['presence']]['name'], row, channels,
                                     team.session_root(), now))
     return [line for line in lines if line]
 
 
-def user_lines(lists, dev):
+def user_lines(lists, dev, since=None):
     """({"<pr>:<thread>": line} for each open thread User opened on an open PR that an active WIP lists, the PR IDs
-    it could not read, and a line for each read that failed). A PR two WIPs list is read once."""
+    it could not read, a line for each read that failed, and when User last took a User-only action on one of those
+    PRs, including PRs closed at or after `since`). A PR two WIPs list is read once."""
     paths = [path for path, kind in lists.items() if kind == 'work']
-    found, failed, unknown, reads = {}, set(), [], {}
+    found, failed, unknown, reads, acted = {}, set(), [], {}, None
     for entry, header, text in team_downtime.active_wips(paths[0]) if paths else ():
         if header is None:
             continue
@@ -199,16 +202,21 @@ def user_lines(lists, dev):
             pr_id = link[3]
             if pr_id not in reads:
                 try:
-                    reads[pr_id] = team_downtime.read_threads(dev, *link)
+                    reads[pr_id] = team_downtime.read_threads(dev, *link, closed_since=since)
+                    if reads[pr_id]:
+                        stamp = team_downtime.user_action(*reads[pr_id])
+                        acted = max(acted or stamp, stamp or acted) if stamp or acted else None
                 except (OSError, ValueError, KeyError, TypeError) as error:
                     reads[pr_id] = None
                     failed.add(pr_id)
                     unknown.append(f'user: unknown: !{pr_id}: {error}')
-            for thread in team_downtime.user_threads(*reads[pr_id]) if reads[pr_id] else ():
+            if not reads[pr_id] or reads[pr_id][0].get('status', 'active') != 'active':
+                continue
+            for thread in team_downtime.user_threads(*reads[pr_id]):
                 first = ' '.join((thread['comments'][0].get('content') or '').split())[:100]
                 found[f"{pr_id}:{thread['id']}"] = (f"user: new thread {thread['id']} on !{pr_id} for "
                                                     f"{header['Owner']} ({entry}): {first}")
-    return found, failed, unknown
+    return found, failed, unknown, acted
 
 
 def _flag_once(found, saved, now, prefix, held=()):
@@ -426,8 +434,10 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, me
             print(f'tick: refused, nothing consumed: {problem}')
             team_watchdog.log_refusal(now, caller, problem)
             return 1
-    lines = tick(members, {**options, 'state': expand(options['state'])}, agents, lists, github, now, found)
-    found, unread, unknown = user_lines(lists, dev)
+    idle = timedelta(minutes=options.get('idleMinutes', 30))
+    found_threads, unread, unknown, acted = user_lines(lists, dev, now - idle)
+    lines = tick(members, {**options, 'state': expand(options['state'])}, agents, lists, github, now, found, acted)
+    found = found_threads
     finals = final_look_lines(lists, now, dev)
     handoffs, missing = handoff_lines(lists, dev, now)
     lines += unknown + missing

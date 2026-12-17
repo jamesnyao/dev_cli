@@ -109,6 +109,21 @@ class TestTick(unittest.TestCase):
                          'presence: User idle 31m: set delta to autopilot')
         self.assertIsNone(team_tick.presence('delta', row, {'lambda': 'Lambda'}, self.root, NOW - timedelta(minutes=2), idle))
 
+        self.assertIsNone(team_tick.presence('delta', row, {'lambda': 'Lambda'}, self.root, NOW, idle,
+                                             NOW - timedelta(minutes=12)))
+
+    def test_a_user_only_pr_action_after_autopilot_is_a_return(self):
+        switched = NOW - timedelta(minutes=20)
+        self.write('delta', [_event('user.message', switched - timedelta(minutes=40), content='bye'),
+                             _event('session.mode_changed', switched, previousMode='interactive', newMode='autopilot')])
+        row = {**self.rows['delta'], 'mode': 'autopilot'}
+        acted = NOW - timedelta(minutes=6)
+        self.assertEqual(team_tick.presence('delta', row, {}, self.root, NOW, timedelta(minutes=30), acted),
+                         f'presence: User back (acted on a PR {acted.astimezone():%H:%M}): '
+                         'set delta interactive and greet him')
+        self.assertIsNone(team_tick.presence('delta', row, {}, self.root, NOW, timedelta(minutes=30),
+                                             NOW - timedelta(minutes=31)))
+
 
 class TestProxyLine(unittest.TestCase):
     def setUp(self):
@@ -216,7 +231,7 @@ class TestUserLines(unittest.TestCase):
                  2: OSError('timed out'), 3: None}
         wips = [('a', {'Owner': 'Ann'}, '1 2'), ('b', {'Owner': 'Bea'}, '1 3'), ('c', None, 'unreadable: x')]
 
-        def read(dev, org, project, repo, pr_id):
+        def read(dev, org, project, repo, pr_id, closed_since=None):
             if isinstance(reads[pr_id], Exception):
                 raise reads[pr_id]
             return reads[pr_id]
@@ -224,7 +239,7 @@ class TestUserLines(unittest.TestCase):
                 patch.object(team_tick.work_check, '_linked_prs',
                              side_effect=lambda text: [('o', 'p', 'r', int(pr_id)) for pr_id in text.split()]), \
                 patch.object(team_tick.team_downtime, 'read_threads', side_effect=read) as reader:
-            found, failed, unknown = team_tick.user_lines(self.LISTS, None)
+            found, failed, unknown, _ = team_tick.user_lines(self.LISTS, None)
         self.assertEqual(found, {'1:7': 'user: new thread 7 on !1 for Bea (b): Should this be inside network.bicep?'})
         self.assertEqual((failed, unknown), ({2}, ['user: unknown: !2: timed out']))
         self.assertEqual(reader.call_count, 3)
@@ -356,7 +371,7 @@ class TestMain(unittest.TestCase):
         self.enterContext(patch.object(team, 'live_survey', return_value={'members': {'delta': {'row': {'id': 'run-1'}}}}))
         self.enterContext(patch.dict(team_tick.os.environ, {team_tick.RUNNER_ENV: 'run-1'}))
         self.enterContext(patch.object(team_tick, 'hourly_line', return_value='hourly: downtime worst: a'))
-        self.user = self.enterContext(patch.object(team_tick, 'user_lines', return_value=({}, set(), [])))
+        self.user = self.enterContext(patch.object(team_tick, 'user_lines', return_value=({}, set(), [], None)))
         self.enterContext(patch.object(team_tick, 'final_look_lines', return_value={}))
         self.handoffs = self.enterContext(patch.object(team_tick, 'handoff_lines', return_value=({}, [])))
         self.enterContext(patch.object(team_tick, 'datetime', _Clock))
@@ -425,21 +440,21 @@ class TestMain(unittest.TestCase):
     def test_a_user_thread_flags_once_while_open_and_again_after_it_reopens(self):
         thread = {'1:7': 'user: new thread 7 on !1 for Ann (x): Why here?'}
         _Clock.moment = NOW.astimezone().replace(minute=10)
-        self.user.return_value = (thread, set(), [])
+        self.user.return_value = (thread, set(), [], None)
         self.assertIn('user: new thread 7', self.run_tick()[1])
         self.assertIn('user: new thread 7', self.run_tick('--new')[1])
         _Clock.moment += timedelta(minutes=5)
         self.assertEqual(self.run_tick('--new'), (0, ''))
-        self.user.return_value = ({}, {1}, ['user: unknown: !1: could not read PR 1'])
+        self.user.return_value = ({}, {1}, ['user: unknown: !1: could not read PR 1'], None)
         _Clock.moment += timedelta(minutes=5)
         self.assertEqual(self.run_tick('--new')[1], 'user: unknown: !1: could not read PR 1\n')
-        self.user.return_value = (thread, set(), [])
+        self.user.return_value = (thread, set(), [], None)
         _Clock.moment += timedelta(minutes=5)
         self.assertEqual(self.run_tick('--new'), (0, ''))
-        self.user.return_value = ({}, set(), [])
+        self.user.return_value = ({}, set(), [], None)
         _Clock.moment += timedelta(minutes=1)
         self.run_tick('--new')
-        self.user.return_value = (thread, set(), [])
+        self.user.return_value = (thread, set(), [], None)
         _Clock.moment += timedelta(minutes=1)
         self.assertEqual(self.run_tick('--new'), (1, 'user: new thread 7 on !1 for Ann (x): Why here?\n'))
 
