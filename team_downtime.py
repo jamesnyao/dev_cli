@@ -16,6 +16,7 @@ section, is unknown (`?`), never idle or all clear.
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
+import time
 import urllib.parse
 
 import pr_policies
@@ -149,10 +150,12 @@ def user_action(pr, threads):
 
 
 class ReadOnce:  # pylint: disable=too-few-public-methods
-    """`dev` for one run whose ADO reads each happen once, since a tick's readers read many of the same PRs. A read
-    that fails or returns None isn't kept, so the next reader tries it again."""
+    """`dev` for one run whose ADO reads (GETs) each happen once, since a tick's readers read many of the same PRs. A
+    read that fails or returns nothing is tried once more after RETRY_DELAY, since a single read fails now and then
+    and reads fine minutes later; its outcome, failure included, is kept for the run, so other readers don't wait on
+    it again."""
 
-    KEPT = ('_fetch_pr', '_fetch_pr_threads', '_ado_get_json', '_fetch_pr_policy_evaluations')
+    KEPT = ('_ado_request', '_fetch_pr_policy_evaluations')
 
     def __init__(self, dev):
         self._dev, self._reads = dev, {}
@@ -163,29 +166,77 @@ class ReadOnce:  # pylint: disable=too-few-public-methods
             return target
 
         def read(*args):
+            if name == '_ado_request' and args[:1] != ('GET',):
+                return target(*args)
             if (name, args) not in self._reads:
-                result = target(*args)
-                if result is None:
-                    return None
-                self._reads[name, args] = result
-            return self._reads[name, args]
+                self._reads[name, args] = _attempt(target, args)
+            result, error = self._reads[name, args]
+            if error:
+                raise error
+            return result
         return read
+
+
+RETRY_DELAY = 3  # seconds before the one retry of a failed ADO read
+TF_CODE = re.compile(r'\b(?:TF|VS)\d{5,6}\b')
+
+
+def _attempt(target, args):
+    """(result, None) from the first of two tries that returns something, else (None, the last error or None)."""
+    outcome = (None, None)
+    for attempt in range(2):
+        if attempt:
+            time.sleep(RETRY_DELAY)
+        try:
+            result = target(*args)
+        except (OSError, ValueError) as error:
+            outcome = (None, error)
+            continue
+        if result is not None:
+            return result, None
+        outcome = (None, None)
+    return outcome
+
+
+def failure(error):
+    """A failed ADO read's class: the HTTP status and ADO's TF code when ADO answered, else the error itself."""
+    if getattr(error, 'code', None):
+        code = TF_CODE.search(str(error))
+        return f"HTTP {error.code}{f' {code[0]}' if code else ''}"
+    return f'{type(error).__name__}: {error}'[:120]
+
+
+def _get(dev, url, what):
+    """An ADO JSON body; raises ValueError naming `what` and the failure's class when it can't be read."""
+    try:
+        body = dev._ado_request('GET', url)  # pylint: disable=protected-access
+    except (OSError, ValueError) as error:
+        raise ValueError(f'could not read {what} ({failure(error)})') from error
+    if body is None:
+        raise ValueError(f'could not read {what} (empty response)')
+    return body
+
+
+def _pr_url(dev, org, project, repo, pr_id, tail=''):
+    parts = [urllib.parse.quote(urllib.parse.unquote(part), safe='') for part in (org, project, repo)]
+    return (f'https://dev.azure.com/{parts[0]}/{parts[1]}/_apis/git/repositories/{parts[2]}/pullrequests/{pr_id}'
+            f'{tail}?api-version={dev.ADO_API_VERSION}')
 
 
 def read_threads(dev, org, project, repo, pr_id, closed_since=None):
     """(pr, threads) for an active PR, or for one closed at or after `closed_since`; None for another closed one;
     raises when unreadable."""
-    parts = [urllib.parse.quote(urllib.parse.unquote(part), safe='') for part in (org, project, repo)]
-    pr = dev._fetch_pr(*parts, pr_id)  # pylint: disable=protected-access
+    pr = _get(dev, _pr_url(dev, org, project, repo, pr_id), f'PR {pr_id}')
     if not isinstance(pr, dict) or pr.get('pullRequestId') != pr_id:
         raise ValueError(f'could not read PR {pr_id}')
     if pr.get('status') != 'active' and not (
             closed_since and isinstance(pr.get('closedDate'), str) and _time(pr['closedDate']) >= closed_since):
         return None
-    threads = dev._fetch_pr_threads(*parts, pr_id)  # pylint: disable=protected-access
-    if threads is None:
+    threads = _get(dev, _pr_url(dev, org, project, repo, pr_id, '/threads'), f'PR {pr_id} threads')
+    if not isinstance(threads, dict) or not isinstance(threads.get('value'), list) or not all(
+            isinstance(thread, dict) for thread in threads['value']):
         raise ValueError(f'could not read PR {pr_id} threads')
-    return pr, threads
+    return pr, threads['value']
 
 
 def read_pr(dev, org, project, repo, pr_id):
@@ -194,14 +245,15 @@ def read_pr(dev, org, project, repo, pr_id):
     if read is None:
         return None
     pr, threads = read
-    parts = [urllib.parse.quote(urllib.parse.unquote(part), safe='') for part in (org, project, repo)]
-    url = (f'https://dev.azure.com/{parts[0]}/{parts[1]}/_apis/git/repositories/{parts[2]}/pullrequests/{pr_id}'
-           f'/iterations?api-version={dev.ADO_API_VERSION}')
-    iterations = dev._ado_get_json(url)  # pylint: disable=protected-access
+    iterations = _get(dev, _pr_url(dev, org, project, repo, pr_id, '/iterations'), f'PR {pr_id} iterations')
     if not isinstance(iterations, dict) or not isinstance(iterations.get('value'), list):
         raise ValueError(f'could not read PR {pr_id} iterations')
     project_id = pr['repository']['project']['id']
-    evaluations = dev._fetch_pr_policy_evaluations(parts[0], project_id, pr_id)  # pylint: disable=protected-access
+    organization = urllib.parse.quote(urllib.parse.unquote(org), safe='')
+    try:
+        evaluations = dev._fetch_pr_policy_evaluations(organization, project_id, pr_id)  # pylint: disable=protected-access
+    except (OSError, ValueError) as error:
+        raise ValueError(f'could not read PR {pr_id} policies ({failure(error)})') from error
     exclude = dev._pr_policy_exclusions()  # pylint: disable=protected-access
     included = [item for item in evaluations if dev._pr_policy_included(item, exclude)]  # pylint: disable=protected-access
     return pr, iterations['value'], threads, included
@@ -209,10 +261,7 @@ def read_pr(dev, org, project, repo, pr_id):
 
 def read_statuses(dev, org, project, repo, pr_id):
     """The PR's statuses, such as an aggregate policy service's; raises when unreadable."""
-    parts = [urllib.parse.quote(urllib.parse.unquote(part), safe='') for part in (org, project, repo)]
-    url = (f'https://dev.azure.com/{parts[0]}/{parts[1]}/_apis/git/repositories/{parts[2]}/pullrequests/{pr_id}'
-           f'/statuses?api-version={dev.ADO_API_VERSION}')
-    statuses = dev._ado_get_json(url)  # pylint: disable=protected-access
+    statuses = _get(dev, _pr_url(dev, org, project, repo, pr_id, '/statuses'), f'PR {pr_id} statuses')
     if not isinstance(statuses, dict) or not isinstance(statuses.get('value'), list):
         raise ValueError(f'could not read PR {pr_id} statuses')
     return statuses['value']
