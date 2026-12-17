@@ -64,7 +64,7 @@ class TestTeamMetrics(unittest.TestCase):
             f'corrections {day} 3, {before} 5  not halved',
             'handbacks today Ada 3, Bea 1  at 3+: Ada',
             'repeat manual asks 17892846 x2 (3 asks)',
-            'goals P1-P2 3: 1 confirmed, 1 unconfirmed, 1 missing (goal-missing)',
+            'goals P0-P2 3: 1 confirmed, 1 unconfirmed, 1 missing (goal-missing)',
             f'waiting on James 1, oldest on-james {self.waited}',
             f'shipped {day} 3 (observed 1, unproven 1, none 1), {before} 0',
             'fix-squad open 4, unknown origin 1, cap 5  HOLD',

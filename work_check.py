@@ -15,7 +15,7 @@ WORK_HEADINGS = ('Work In Progress', 'Work Done since')
 LEDGER_HEADINGS = ('In Progress', 'Published, closeout pending', 'Backlog', 'Done')
 OWNED_SECTIONS = ('In Progress', 'Published, closeout pending')
 RANKED_SECTIONS = ('In Progress', 'Backlog')
-LEDGER_PRIORITY = re.compile(r'^\(P[123]\) ')
+LEDGER_PRIORITY = re.compile(r'^\(P[0-3]\) ')
 KEBAB = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*$')
 ENTRY_ID = re.compile(r' - id: (\S+)')
 URL = re.compile(r'https?://')
@@ -150,7 +150,7 @@ def check_ledger(report, path):
         if section in OWNED_SECTIONS and not entry.group(3):
             report.add(path, number, 'OWNER', f'{section} entries need "- owner: <name>"')
         if section in RANKED_SECTIONS and not LEDGER_PRIORITY.match(entry.group(1)):
-            report.add(path, number, 'PRIORITY', f'{section} entries need "- (P1|P2|P3) <title>"')
+            report.add(path, number, 'PRIORITY', f'{section} entries need "- (P0|P1|P2|P3) <title>"')
         entries.append((number, entry.group(2)))
     _check_headings(report, path, headings, LEDGER_HEADINGS, title_allowed=True)
     _check_ids(report, path, entries, None)
@@ -299,8 +299,8 @@ def _tracking_header(text):
         raise ValueError(f"Work tracking Kind must be one of {', '.join(TRACKING_KINDS)}")
     if 'Merged' in fields and not all(KEBAB.fullmatch(part.strip()) for part in fields['Merged'].split(',')):
         raise ValueError('Work tracking Merged must list WIP IDs separated by commas')
-    if 'Priority' in fields and fields['Priority'] not in ('P1', 'P2', 'P3'):
-        raise ValueError('Work tracking Priority must be P1, P2, or P3')
+    if 'Priority' in fields and fields['Priority'] not in ('P0', 'P1', 'P2', 'P3'):
+        raise ValueError('Work tracking Priority must be P0, P1, P2, or P3')
     if (fields['State'] == 'waiting') != ('Waiting on' in fields):
         raise ValueError('Work tracking needs Waiting on exactly when State is waiting')
     if 'Waiting on' in fields:
