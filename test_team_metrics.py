@@ -36,6 +36,8 @@ class TestTeamMetrics(unittest.TestCase):
         self.write('wip/wip-goal-draft.md', wip('P2', 'unconfirmed - keep releases on time'))
         self.write('wip/wip-goal-missing.md', wip('P1'))
         self.write('wip/wip-low.md', wip('P3'))
+        self.write('wip/wip-on-user.md', wip('P3').replace('- State: active', '- State: waiting\n- Waiting on: User since '
+                                                           f'{TODAY.fromordinal(TODAY.toordinal() - 2)} 09:00'))
         yesterday = TODAY.fromordinal(TODAY.toordinal() - 1)
         self.write('corrections.md', f'# Log\n\n## {TODAY}\n\n- 09:00 one\n- 09:10 (self-caught) mine\n- 09:20 two\n'
                                      f'- 09:30 three\n\n## {yesterday}\n\n- 10:00 a\n- 10:01 b\n- 10:02 c\n'
@@ -44,6 +46,9 @@ class TestTeamMetrics(unittest.TestCase):
                                    f'\n## {yesterday}\n\n- Bea 09:00: e\n')
         self.write('asks.md', f'## {yesterday}\n\n- 13:19 17892846: first step\n\n## {TODAY}\n\n'
                               '- 09:00 17892846: second step\n- 09:05 other-change: only one\n')
+        local = NOW.astimezone().replace(tzinfo=None)
+        hours = int((local - datetime.combine(TODAY.fromordinal(TODAY.toordinal() - 2), datetime.min.time().replace(hour=9))).total_seconds() // 3600)
+        self.waited = f'{hours // 24}d{hours % 24:02}h'
         self.logs = {'corrections': 'corrections.md', 'handbacks': 'handbacks.md', 'manualAsks': 'asks.md'}
 
     def write(self, name, text):
@@ -60,6 +65,7 @@ class TestTeamMetrics(unittest.TestCase):
             'handbacks today Ada 3, Bea 1  at 3+: Ada',
             'repeat manual asks 17892846 x2 (3 asks)',
             'goals P1-P2 3: 1 confirmed, 1 unconfirmed, 1 missing (goal-missing)',
+            f'waiting on User 1, oldest on-user {self.waited}',
             f'shipped {day} 3 (observed 1, unproven 1, none 1), {before} 0',
             'fix-squad open 4, unknown origin 1, cap 5  HOLD',
         ])
@@ -68,10 +74,10 @@ class TestTeamMetrics(unittest.TestCase):
         def failing(path):
             raise OSError('ADO unreachable')
         lines = self.collect({'corrections': 'missing.md'}, failing)
-        self.assertEqual(len(lines), 4)
+        self.assertEqual(len(lines), 5)
         self.assertTrue(lines[0].startswith('corrections unknown: '))
         self.assertEqual(lines[-1], 'fix-squad unknown: ADO unreachable')
-        self.assertEqual(len(self.collect({})), 2)
+        self.assertEqual(len(self.collect({})), 3)
         with self.assertRaisesRegex(ValueError, 'ai.teamLogs'):
             self.collect({'steering': 'corrections.md'})
 

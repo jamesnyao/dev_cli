@@ -509,8 +509,12 @@ the downtime line. Optional `ai.teamLogs` maps `corrections`, `handbacks`, and
 - Fix-squad: with `workBoard`, the open fix-squad and unknown-origin PRs that
   `dev work check --live` counts, and its verdict.
 
+- Waiting on User: active WIPs whose header waits on User, and the oldest.
+
 A source that can't be read shows `unknown`, never zero; one that isn't
-configured is left out.
+configured is left out. `ai team stats --health` prints all of it as one
+paste-ready line instead of the table: `Health (HH:MM stats): utilization N%
+(each member, highest first); idle with no job ...;` then the metrics.
 
 ### AI profiles
 

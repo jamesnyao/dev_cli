@@ -630,7 +630,7 @@ def _first_event(path):
         return None
 
 
-def stats(team, root, since=None, now=None, owners=None, unread=()):
+def stats(team, root, since=None, now=None, owners=None, unread=(), health=None):  # pylint: disable=too-many-arguments
     """Print each member's busy and idle time in the window, from turn events; the default window is today,
     from the team's first turn. A member whose first session began later counts from then, so time before she
     existed isn't idle. Idle includes waiting on async shells or background agents between turns.
@@ -655,9 +655,10 @@ def stats(team, root, since=None, now=None, owners=None, unread=()):
     starts = [first for found in spans.values() for first, _ in found]
     start = since or max(min(starts, default=now), floor)
     window = now - start
-    print(f"Team stats {start.astimezone():%m-%d %H:%M}-{now.astimezone():%H:%M} ({_minutes(window)}),"
-          ' from Copilot session turn events')
-    total_busy, capacity, idle_without_job = timedelta(), timedelta(), []
+    if health is None:
+        print(f"Team stats {start.astimezone():%m-%d %H:%M}-{now.astimezone():%H:%M} ({_minutes(window)}),"
+              ' from Copilot session turn events')
+    total_busy, capacity, idle_without_job, shares, idle_for = timedelta(), timedelta(), [], [], []
     for member, found in spans.items():
         begin = min(max(start, born.get(member, start)), now)
         own = now - begin
@@ -673,13 +674,26 @@ def stats(team, root, since=None, now=None, owners=None, unread=()):
             '?' if unread else 'no')
         if job == 'no' and idle_now != '-' and not any(team[member].get(flag) for flag in MEMBER_FLAGS):
             idle_without_job.append(member)
+            idle_for.append(f'{member} {idle_now}')
+        if team[member].get('location') != 'cloud':
+            shares.append((busy / own * 100 if own else 0, member))
+        if health is not None:
+            continue
         print(f"{member:<8} busy {_minutes(busy):>6}  idle {_minutes(own - busy):>6}  "
               f"{busy / own * 100 if own else 0:3.0f}%  longest idle {_minutes(max(gaps)):>6}  "
               f"idle >10m {sum(gap > IDLE_GAP for gap in gaps)}  idle now {idle_now}"
               + ('' if job is None else f'  job {job}')
               + (f'  from {begin.astimezone():%H:%M}' if begin > start else ''))
+    utilization = total_busy / capacity * 100 if capacity else 0
+    if health is not None:
+        ranked = ', '.join(f'{name} {share:.0f}%' for share, name in sorted(shares, reverse=True))
+        parts = [f'utilization {utilization:.0f}% ({ranked})',
+                 f"idle with no job {', '.join(idle_for) or 'none'}" + (' (job ? for some)' if unread else ''),
+                 *health]
+        print(f"Health ({now.astimezone():%H:%M} stats): " + '; '.join(parts) + '.')
+        return 0
     print(f"{'team':<8} busy {_minutes(total_busy):>6}  idle {_minutes(capacity - total_busy):>6}  "
-          f"{total_busy / capacity * 100 if capacity else 0:3.0f}%")
+          f"{utilization:3.0f}%")
     if unread:
         print(f"job ? : could not read {', '.join(str(path) for path in unread)}")
     if idle_without_job:
@@ -756,6 +770,8 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
     measuring = actions.add_parser('stats', help="Each member's busy and idle time, from her sessions' turn events")
     measuring.add_argument('--since', help='Window start: a duration such as 2h or 1d, or an ISO time '
                                             "(default: today, from the team's first turn)")
+    measuring.add_argument('--health', action='store_true',
+                           help="Print one paste-ready health line: utilization, idle with no job, and the metrics")
     costing = actions.add_parser('cost', help="Each member's model calls, premium units, and AI credits, from her "
                                               "sessions' usage records")
     costing.add_argument('--since', help='Window start: a duration such as 2h or 1d, or an ISO time (default: today)')
@@ -836,8 +852,10 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
         import work_check  # pylint: disable=import-outside-toplevel
         owners, unread = work_check.active_owners(work_check.configured(work_lists, expand)) if work_lists else (
             None, [])
-        status = stats(team, root, _since(args.since, now) if args.since else None, now, owners, unread)
-        for line in metrics(now) if metrics else ():
+        lines = metrics(now) if metrics else []
+        status = stats(team, root, _since(args.since, now) if args.since else None, now, owners, unread,
+                       lines if args.health else None)
+        for line in [] if args.health else lines:
             print(f'metrics  {line}')
         return status
     if args.action == 'cost':
