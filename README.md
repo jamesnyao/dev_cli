@@ -488,9 +488,10 @@ file: `list` prints its numbered items; `add "<text>" [--at N]` inserts one;
 `done N` moves one to the `Done by James:` line with the time; both renumber from
 the first item's number and leave every other line as written. `check` flags
 each active WIP waiting on James that the section never names (by WIP ID or a
-listed PR), each item naming a PR whose active WIP doesn't wait on James (so
-the tick won't nudge an owner whose item sits with James), and each item naming
-a PR that is completed, abandoned, or unreadable;
+listed PR) or a PR its `James waits:` line names, each item naming a PR whose
+active WIP neither waits on James nor names it in `James waits:` (so the tick
+won't nudge an owner whose item sits with James), and each item naming a PR
+that is completed, abandoned, or unreadable;
 the scheduled tick adds these `order:` lines on its hourly pass.
 
 `ai team report [--since YYYY-MM-DD] [--out FILE]` writes an EOD report draft
@@ -952,7 +953,9 @@ other states must not have it. An optional `- Kind:` names the effort's origin:
 `team-found` for one another teammate found, or `requested`. An optional
 `- Merged: <id>, <id>` names efforts merged into this one: once a merged
 effort's WIP is deleted, `dev work sync` drops its row, and `dev work check`
-reports a merged ID whose WIP still exists.
+reports a merged ID whose WIP still exists. An `active` or `review` WIP whose
+other work goes on while some of its PRs sit with James adds
+`- James waits: <PR ID>, <PR ID> since <yyyy-mm-dd HH:MM>`.
 A ledger entry under In Progress can carry the
 same text as an indented `- Waiting on:` detail line, checked when present.
 `dev work sync` projects
