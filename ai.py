@@ -572,6 +572,9 @@ def run_chat(config, arguments, workspace, dev):
             return team_report.main(config.get('ai', {}).get('team', {}), config.get('ai', {}).get('teamReport'),
                                     _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
                                     dev.expand_config_path, arguments[2:])
+        if arguments[:2] == ['team', 'box']:
+            import team_box  # pylint: disable=import-outside-toplevel
+            return team_box.main(arguments[2:])
         if arguments[:2] == ['team', 'order']:
             import team_order  # pylint: disable=import-outside-toplevel
             return team_order.main(config.get('ai', {}).get('teamTick'), config.get('workLists'),

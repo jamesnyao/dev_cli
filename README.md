@@ -296,6 +296,7 @@ ai team check [--archive-stale]    # app sessions versus the roster
 ai team stats [--since 2h|<time>]  # busy and idle time per member, then the improvement metrics
 ai team report [--since <date>]    # an EOD report draft from the dated team logs
 ai team order [list|add|where|move|done|drop|todo|check] # the state file's Review order for User
+ai team box [arm <doc>|check|verify <N> --pin <pin>|list]  # User's approval box on a review doc
 ai team ack <member>               # record that she read and confirmed her current agent file
 ai team kickoff <member> [--send <chat>]  # a cloud member's first message: print and copy, or send it
 ai team set-session <member> <id> --config <worktree dev_config.json> [--probe <session>]  # pin her chat by ID
@@ -532,6 +533,22 @@ whose merge status isn't `succeeded` (such as merge conflicts; `todo` reports it
 too, so a PR User can't merge never reaches his to-do), and each item naming a
 PR that is completed, abandoned, or unreadable;
 the scheduled tick adds these `order:` lines on its hourly pass.
+
+`ai team box` turns a ticked checkbox into a recorded approval. A review doc
+whose first line is `- [ ] User approves: <action>` (as `dev pr push-review`
+writes it) is armed with `arm <doc>`, run in the session that opens it: it copies
+the doc to that session's `files\pr-reviews\` (or `--to DIR`), where the editor
+canvas opens it, and records the copy's SHA-256 and the size of every session log
+under `~/.copilot/session-state`. The scheduled tick reports each box once it
+changes: `APPROVED by User` when the line reads `[x]`, the copy with the line
+set back to `[ ]` has the recorded SHA-256, and no log written since arming shows
+a tool call that could have changed it; `changed` or `touched` (naming the tool,
+session and time) when either fails, which voids the box; and `unknown` when a
+log is gone, shrank, or can't be read, never an approval. A touch is a canvas
+action on a canvas opened over the copy, or any call naming the copy's file other
+than a read, search or message. `verify <N> --pin <pin>` re-checks the box and
+spends it once on the push it names; `check` prints what every live box reads as
+now, and `list` the recorded states.
 
 `ai team report [--since YYYY-MM-DD] [--out FILE]` writes an EOD report draft
 for the lead to edit, from `ai.teamReport`: `{"logs": "<folder>", "state":
@@ -840,7 +857,8 @@ output that fails `dev md lint`, writes nothing and returns nonzero.
 PR's worktree (or `--repo`), to `--out` or `<pr.reviewDir>/<id>-push.md`: the PR
 link and state, the published tip it fast-forwards, the outgoing commits, the
 inventory (`git diff --stat`), the full diff, and a pin, `<published
-tip>..<reviewed tree>`. The tree is what the worktree would commit with every
+tip>..<reviewed tree>`. Its first line is an unticked approval box naming the
+PR, the pin and the commit (see `ai team box`). The tree is what the worktree would commit with every
 change added, untracked files included, so a reviewer sees uncommitted work
 too. It refuses when the worktree isn't on the PR's source branch of the PR's
 repository, or when the push would need a rewrite. `push --id <PR_ID> --pin

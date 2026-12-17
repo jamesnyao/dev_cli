@@ -4195,7 +4195,10 @@ def _push_review_markdown(pr_id, link, pr, name, state):
     branches = ' → '.join(f"`{ref.removeprefix('refs/heads/')}`" for ref in (pr['sourceRefName'], pr['targetRefName']))
     pending = (f"{len(state['commits'])} commit(s)" + (', plus uncommitted changes' if state['dirty'] else '')
                if state['commits'] else 'uncommitted changes only')
-    lines = [f'# Push review: PR {pr_id}', '', link, '', '| | |', '| --- | --- |',
+    commit = (f"commit {state['head'][:10]}" if state['commits'] and not state['dirty']
+              else 'commit after review (uncommitted changes)')
+    lines = [f"- [ ] User approves: push to PR {pr_id}, pin {state['base'][:10]}..{state['tree'][:10]}, {commit}",
+             '', f'# Push review: PR {pr_id}', '', link, '', '| | |', '| --- | --- |',
              f'| Repository | {name}, {branches} |', f"| State | {'draft' if pr.get('isDraft') else 'published'} |",
              f"| Published tip | `{state['base'][:10]}`, fast-forwards |", f'| Pushes | {pending} |',
              f"| Reviewed tree | `{state['tree'][:10]}` |", '', '## Outgoing commits', '']

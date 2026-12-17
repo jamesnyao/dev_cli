@@ -521,6 +521,7 @@ class TestMain(unittest.TestCase):
         self.enterContext(patch.dict(team_tick.os.environ, {team_tick.RUNNER_ENV: 'run-1'}))
         self.enterContext(patch.object(team_tick, 'hourly_line', return_value='hourly: downtime worst: a'))
         self.order = self.enterContext(patch.object(team_tick.team_order, 'lines_for_tick', return_value=[]))
+        self.enterContext(patch.object(team_tick.team_box, 'tick_lines', return_value=[]))
         self.user = self.enterContext(patch.object(team_tick, 'user_lines', return_value=({}, set(), [], None)))
         self.enterContext(patch.object(team_tick, 'final_look_lines', return_value={}))
         self.handoffs = self.enterContext(patch.object(team_tick, 'handoff_lines', return_value=({}, [])))
