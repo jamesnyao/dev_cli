@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import team_downtime
 
@@ -225,6 +225,25 @@ class TestReport(unittest.TestCase):
             '  0h30m  User     a (Gamma): !1 published',
             '      -  ?         b (Theta): unknown: could not read PR 2',
             'waiting: policy 1d02h, User 1h15m'])
+
+
+class TestReadOnce(unittest.TestCase):
+    def test_readers_share_one_fetch_and_a_failed_or_empty_read_is_tried_again(self):
+        pr = {'pullRequestId': 5, 'status': 'active', 'repository': {'project': {'id': 'pid'}}}
+        dev = MagicMock(ADO_API_VERSION='7.1')
+        dev._fetch_pr.side_effect = [OSError('timed out'), pr]  # pylint: disable=protected-access
+        dev._fetch_pr_threads.side_effect = [None, []]  # pylint: disable=protected-access
+        dev._ado_get_json.return_value = {'value': []}  # pylint: disable=protected-access
+        dev._fetch_pr_policy_evaluations.return_value = []  # pylint: disable=protected-access
+        reads = team_downtime.ReadOnce(dev)
+        with self.assertRaises(OSError):
+            team_downtime.read_threads(reads, 'o', 'p', 'r', 5)
+        with self.assertRaisesRegex(ValueError, 'threads'):
+            team_downtime.read_threads(reads, 'o', 'p', 'r', 5)
+        self.assertEqual(team_downtime.read_threads(reads, 'o', 'p', 'r', 5), (pr, []))
+        self.assertEqual(team_downtime.read_pr(reads, 'o', 'p', 'r', 5), (pr, [], [], []))
+        self.assertEqual((dev._fetch_pr.call_count, dev._fetch_pr_threads.call_count),  # pylint: disable=protected-access
+                         (2, 2))
 
 
 if __name__ == '__main__':

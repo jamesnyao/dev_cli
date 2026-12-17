@@ -192,10 +192,8 @@ def check(report, work_path, org, project, reads, today=None, excluded=frozenset
     _check_fix_squad(report, work_path, efforts, owners, authored, org, project)
     _check_stacks(report, work_path, efforts, owners, authored, org, project)
     _check_shared_items(report, work_path, authored, items)
-    linked = {effort.primary for effort in efforts.values()} | set(cohort) | {
-        item for pr in authored for item in pr['workItems']}
-    linked |= {items[item].get('parent') for item in linked if item in items and _kind(items[item])[0] == 'task'}
-    _check_descriptions(report, work_path, items, linked)
+    parents = {items[item].get('parent') for item in wanted if item in items and _kind(items[item])[0] == 'task'}
+    _check_descriptions(report, work_path, items, wanted | parents)
 
 
 # A description this short says what, not why: the symptom, evidence and cause belong in the item.

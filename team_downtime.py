@@ -146,6 +146,30 @@ def user_action(pr, threads):
     return newest
 
 
+class ReadOnce:  # pylint: disable=too-few-public-methods
+    """`dev` for one run whose ADO reads each happen once, since a tick's readers read many of the same PRs. A read
+    that fails or returns None isn't kept, so the next reader tries it again."""
+
+    KEPT = ('_fetch_pr', '_fetch_pr_threads', '_ado_get_json', '_fetch_pr_policy_evaluations')
+
+    def __init__(self, dev):
+        self._dev, self._reads = dev, {}
+
+    def __getattr__(self, name):
+        target = getattr(self._dev, name)
+        if name not in self.KEPT:
+            return target
+
+        def read(*args):
+            if (name, args) not in self._reads:
+                result = target(*args)
+                if result is None:
+                    return None
+                self._reads[name, args] = result
+            return self._reads[name, args]
+        return read
+
+
 def read_threads(dev, org, project, repo, pr_id, closed_since=None):
     """(pr, threads) for an active PR, or for one closed at or after `closed_since`; None for another closed one;
     raises when unreadable."""
