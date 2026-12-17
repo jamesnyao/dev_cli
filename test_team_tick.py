@@ -51,7 +51,7 @@ class TestTick(unittest.TestCase):
 
     def tick(self, now=NOW):
         options = {'state': str(self.state), 'presence': 'delta', 'via': ['lambda']}
-        return team_tick.tick(MEMBERS, options, [], [], 'github', now)
+        return team_tick.tick(MEMBERS, options, [], {}, 'github', now)
 
     def test_each_actionable_item_is_one_line_and_the_rest_is_silent(self):
         self.assertEqual(self.tick(), [
@@ -85,6 +85,20 @@ class TestTick(unittest.TestCase):
         self.assertIn('stalled: gamma idle 64m with y', self.tick())
         (self.root / '6dbd86b4' / 'events.jsonl').unlink()
         self.assertTrue([line for line in self.tick() if line.startswith('stalled: gamma unknown: could not read')])
+
+    def test_a_member_whose_items_all_wait_on_others_is_idle_with_no_job_not_stalled(self):
+        self.owners.return_value = ({'gamma': ['gated', 'review'], 'delta': ['gated', 'live']}, [])
+        self.write('6dbd86b4', [_event('assistant.turn_end', NOW - timedelta(minutes=75))])
+        self.write('delta', [_event('assistant.turn_end', NOW - timedelta(minutes=75))])
+        wips = [('gated', {'State': 'waiting', 'Waiting on': 'User since 2026-12-14 09:00'}, ''),
+                ('review', {'State': 'waiting', 'Waiting on': 'reviewers since 2026-12-14 09:00'}, ''),
+                ('live', {'State': 'active'}, '')]
+        with patch.object(team_tick.team_downtime, 'active_wips', return_value=wips):
+            options = {'state': str(self.state), 'presence': 'delta', 'via': ['lambda']}
+            lines = team_tick.tick(MEMBERS, options, [], {Path('work.txt'): 'work'}, 'github', NOW)
+        self.assertIn('idle with no job: gamma', lines)
+        self.assertFalse([line for line in lines if line.startswith('stalled: gamma')])
+        self.assertIn('stalled: delta idle 75m with live', lines)
 
     def test_a_member_without_a_session_and_a_settings_note_are_lines(self):
         self.survey.return_value = {**SURVEY, 'note': 'app settings unavailable',
