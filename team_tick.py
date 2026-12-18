@@ -18,6 +18,7 @@ import pr_descriptions
 import team
 import team_downtime
 import team_box
+import team_hourly  # imported here, not when the hourly is due, so a tick that spans an install never mixes versions
 import team_order
 import team_watchdog
 import work_check
@@ -468,7 +469,6 @@ def hourly_line(lists, dev, now):
 def hourly_lines(hourly, now):
     """The tick's fallback for User's hourly update: send it itself when none was recorded in the last 65 minutes
     and the team isn't at EOD. `hourly()` returns the `team_hourly.Hourly` that drafts and sends it."""
-    import team_hourly  # pylint: disable=import-outside-toplevel
     try:
         updater = hourly()
         if not team_hourly.due(now) or updater.at_eod():
