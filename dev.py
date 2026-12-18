@@ -5735,6 +5735,7 @@ def main():
             '  dev pr policy --id 12345       Print pending or failed policy run links\n'
             '  dev pr tag --id 12345          List PR tags\n'
             '  dev build show 12345          Read build status and failed timeline records\n'
+            '  dev build progress 12345      Show how much longer a running build needs, and its step\n'
             '  dev ado token                 Print a cached Azure DevOps access token\n'
             '  dev ado file REPO PATH        Read an Azure Repos file without a checkout\n'
             '\n'
@@ -5974,7 +5975,7 @@ def main():
                                  help='show|run|cancel ... (see dev pipeline -h)')
 
     build_parser = subparsers.add_parser('build', help='Read Azure DevOps build state and logs')
-    build_parser.add_argument('build_args', nargs=argparse.REMAINDER, help='show|log ... (see dev build -h)')
+    build_parser.add_argument('build_args', nargs=argparse.REMAINDER, help='show|log|progress ... (see dev build -h)')
 
     # Config subcommand
     config_parser = subparsers.add_parser('config', help='Read values from the dev_config.json file')

@@ -2,11 +2,14 @@
 
 import json
 import unittest
+import urllib.parse
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
 from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
+import build_progress
 import builds
 import dev
 
@@ -117,3 +120,139 @@ class TestBuildCommands(unittest.TestCase):
                 patch('builds.main', return_value=7) as dispatch:
             self.assertEqual(dev.main(), 7)
         dispatch.assert_called_once_with(['log', '701', '--step', 'Tests'], dev)
+
+
+def stamp(hour, minute, second=0):
+    return datetime(2026, 12, 18, hour, minute, second, tzinfo=timezone.utc)
+
+
+def iso(moment):
+    return moment.strftime('%Y-%m-%dT%H:%M:%S.0000000Z')
+
+
+def clock(moment):
+    return moment.astimezone().strftime('%H:%M')
+
+
+def record(ident, kind, name=None, parent=None, start=None, finish=None, **fields):
+    return dict({'id': ident, 'type': kind, 'name': name, 'parentId': parent, 'startTime': start and iso(start),
+                 'finishTime': finish and iso(finish)}, **fields)
+
+
+def job(name, start, finish=None, step_start=None, step_finish=None, log=7):
+    state = 'completed' if finish else 'inProgress'
+    return [record('s', 'Stage', 'Build', None, start, finish), record('p', 'Phase', name, 's'),
+            record('j', 'Job', name, 'p', start, finish, state=state),
+            record('t0', 'Task', 'Checkout', 'j', start, start, state='completed', result='succeeded', order=1),
+            record('t1', 'Task', 'Execute autoninja', 'j', step_start, step_finish, state=state, order=2,
+                   log={'id': log}),
+            record('t2', 'Task', 'Run tests', 'j', step_finish and step_finish, finish and step_finish
+                   and step_finish.replace(minute=30), state='completed' if finish else 'pending', order=3)]
+
+
+class FakeAdo:
+    """Builds, timelines, log line ranges and filtered build lists, as ADO's REST API serves them."""
+
+    def __init__(self, builds_by_id, timelines, logs, lists):
+        self.builds, self.timelines, self.logs, self.lists, self.reads = builds_by_id, timelines, logs, lists, []
+
+    def __call__(self, method, url, text=False):
+        parts = urllib.parse.urlsplit(url)
+        query = dict(urllib.parse.parse_qsl(parts.query))
+        path = parts.path.split('/_apis/build/')[1].split('/')
+        self.reads.append('/'.join(path[1:]) or f"list {query.get('tagFilters')}")
+        if path == ['builds']:
+            return {'value': self.lists.get(query.get('tagFilters'), [])}
+        build = int(path[1])
+        if len(path) == 2:
+            if build not in self.builds:
+                raise OSError('HTTP 404')
+            return self.builds[build]
+        if path[2] == 'timeline':
+            return {'records': self.timelines[build]}
+        if len(path) == 3:
+            return {'value': [{'id': log, 'lineCount': len(lines)} for log, lines in self.logs[build].items()]}
+        lines = self.logs[build][int(path[3])]
+        return '\r\n'.join(lines[int(query['startLine']) - 1:int(query['endLine'])])
+
+
+NOW = stamp(23, 0)
+DEFINITION = {'id': 9, 'name': 'pr-build'}
+RUNNING = {'id': 701, 'status': 'inProgress', 'startTime': iso(stamp(22, 0)), 'definition': DEFINITION,
+           'tags': ['Config-ios'], 'templateParameters': {'flavor': 'ios'}}
+# One ninja line every 3 seconds from the step's start at 22:20, 50 targets apart: 39,000 by 22:59, uploaded
+# a minute behind.
+COMPILE_LOG = [f'{iso(stamp(22, 20) + timedelta(seconds=3 * line))} [{line * 50}/100000] 1m S CXX obj/{line}.o'
+               for line in range(781)]
+REFERENCE = {'id': 703, 'status': 'completed', 'result': 'succeeded', 'startTime': iso(stamp(20, 0)),
+             'finishTime': iso(stamp(21, 50)), 'definition': DEFINITION, 'templateParameters': {'flavor': 'ios'}}
+
+
+class TestBuildProgress(unittest.TestCase):
+
+    def setUp(self):
+        self.ado = FakeAdo(
+            {701: RUNNING, 703: REFERENCE},
+            {701: job('iOS', stamp(22, 0), step_start=stamp(22, 20)),
+             703: job('iOS', stamp(20, 0), stamp(21, 20), stamp(20, 10), stamp(21, 0))},
+            {701: {7: COMPILE_LOG}, 703: {}},
+            {'Config-ios': [dict(REFERENCE, id=702, result='canceled')],
+             None: [dict(REFERENCE, id=704, finishTime=iso(stamp(22, 40)), templateParameters={'flavor': 'android'}),
+                    REFERENCE]})
+        self.cli = SimpleNamespace(_ado_request=self.ado, emit_error=Mock())
+
+    def lines(self, build, reference=None, until=None):
+        return build_progress.lines(self.cli, ROOT, build, reference, until, now=NOW)
+
+    def test_the_headline_is_how_long_until_the_awaited_step_ends_by_the_latest_same_flavor_run(self):
+        # The reference finished the compile 50 minutes after starting it, its tests 30 minutes later and the run
+        # 20 after that; this compile started at 22:20, so by the reference it ends 23:10, its tests 23:40.
+        detail = f'ninja 39,000/100,000 (39%) as of {clock(stamp(22, 59))}; run 60 of about 110 min (ref 703)'
+        expected = [f'iOS 701: run ends in about 60 min (ETA {clock(stamp(23, 0) + timedelta(hours=1))}); '
+                    f'now Execute autoninja 40 of about 50 min; {detail}']
+        self.assertEqual(self.lines(701), expected)
+        self.assertEqual(self.lines(701, until='autoninja'), [
+            f'iOS 701: Execute autoninja running, ends in about 10 min (ETA {clock(stamp(23, 10))}); {detail}'])
+        self.assertEqual(self.lines(701, until='tests'), [
+            f'iOS 701: Run tests not reached, ends in about 40 min (ETA {clock(stamp(23, 40))}); '
+            f'now Execute autoninja 40 of about 50 min; {detail}'])
+        self.assertEqual(self.lines(701, until='checkout'), [
+            f'iOS 701: Checkout succeeded at {clock(stamp(22, 0))}; now Execute autoninja; run 60 min'])
+        # The tagged runs came first; the canceled one and the newer run of another flavor were never read.
+        self.assertEqual([read for read in self.ado.reads if read.startswith(('list', '70'))][:4],
+                         ['701', '701/timeline', 'list Config-ios', 'list None'])
+        self.assertNotIn('704/timeline', self.ado.reads)
+        self.ado.reads.clear()
+        self.assertEqual(self.lines(701, 703), expected)
+        self.assertFalse([read for read in self.ado.reads if read.startswith('list')])
+        self.assertTrue(self.lines(701, 701)[0].startswith(
+            "iOS 701: run: can't time it; ref 701 didn't finish Execute autoninja; now Execute autoninja 40 min"))
+
+    def test_a_step_is_named_by_whole_words_and_a_skipped_step_never_answers(self):
+        steps = [record(name, 'Task', name, start=stamp(21, minute), result=result) for minute, (name, result) in
+                 enumerate([('Signal whether tests were scheduled', 'succeeded'), ('Execute run_mb_gen', 'succeeded'),
+                            ('Upload Autoninja summary', 'skipped'), ('Execute autoninja', None)])]
+        self.assertEqual([(build_progress._named(steps, query) or {}).get('name')  # pylint: disable=protected-access
+                          for query in ('gn', 'run_mb_gen', 'mb gen', 'AUTONINJA')],
+                         [None, 'Execute run_mb_gen', 'Execute run_mb_gen', 'Execute autoninja'])
+
+    def test_a_compile_without_a_ninja_line_or_a_reference_says_so_instead_of_guessing(self):
+        self.ado.builds[705] = dict(RUNNING, id=705, startTime=iso(stamp(22, 50)), tags=[], templateParameters=None)
+        self.ado.timelines[705] = job('Linux', stamp(22, 50), step_start=stamp(22, 50), log=3)
+        self.ado.logs[705] = {3: [f'{iso(stamp(22, 51))} gn gen out/Release']}
+        self.ado.lists[None] = []
+        self.assertEqual(self.lines(705), [
+            "Linux 705: run: can't time it; no recent same-flavor run finished Execute autoninja; pass 705:<ref>; "
+            'now Execute autoninja 10 min; no ninja [n/m] line in its uploaded log yet; run 10 min'])
+
+    def test_queued_and_finished_builds_get_one_line_and_a_failed_read_does_not_stop_the_rest(self):
+        self.ado.builds[801] = dict(RUNNING, id=801, status='notStarted', queueTime=iso(stamp(22, 50)))
+        self.assertEqual(self.lines(801), ['pr-build 801: queued 10 min'])
+        output = StringIO()
+        with redirect_stdout(output):
+            status = builds.main(['progress', '703', '803', '--project', PROJECT], self.cli)
+        self.assertEqual((status, output.getvalue()), (1, 'pr-build 703: succeeded, 110 min\n'))
+        self.assertIn('Build 803 progress incomplete: HTTP 404', self.cli.emit_error.call_args.args[0])
+        with patch('sys.stderr', new_callable=StringIO) as errors, self.assertRaises(SystemExit):
+            builds.main(['progress', '701:x', '--project', PROJECT], self.cli)
+        self.assertIn('is not BUILD_ID or BUILD_ID:REF_ID', errors.getvalue())
