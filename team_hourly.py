@@ -118,7 +118,8 @@ def receipts(done, merged, new_entries, link):
 
 
 def work_items(text, link):
-    """One line per P0-P2 item in a work list's In Progress section: its priority, title, owner and latest status."""
+    """The phone-sized goals view of a work list's In Progress section: one line per P0 and P1 item (its title, owner,
+    and the first sentence of its latest status), then how many P2 items there are."""
     items, section, open_item = [], '', False
     for line in text.splitlines():
         if line.startswith('# '):
@@ -134,10 +135,13 @@ def work_items(text, link):
             open_item = False
     found = []
     for priority, title, owner, bullets in items:
+        if priority == '2':
+            continue
         bullets = bullets or ['no status']
         status = bullets[-1] if bullets[-1] != 'active' or len(bullets) == 1 else f'active; {bullets[-2]}'
-        found.append(f'- P{priority} {title} ({owner}): {_link_prs(status, link)}')
-    return found
+        found.append(f'- P{priority} {title} ({owner}): {_link_prs(_first_sentence(status), link)}')
+    p2 = sum(1 for item in items if item[0] == '2')
+    return found + ([f"- P2: {p2} item{'s' if p2 != 1 else ''} in progress"] if p2 else [])
 
 
 class Hourly:
@@ -184,20 +188,22 @@ class Hourly:
         todo, _ = team_order.todo(section, self.dev.pr_link, 3, read_pr,
                                   team_order.publish_hold(self.work, self.dev),
                                   team_order.presence_reader(self.dev, read_pr))
+        todo = [_first_sentence(line) if line.lstrip().startswith('- Item') else line for line in todo]
         return done, todo, work_items(self._read(self.work), self.dev.pr_link), since
 
     def draft(self, now):
         done, todo, work, since = self.parts(now)
         return '\n'.join([f'{OPENING} {now.astimezone():%H:%M}.', '', f'Merged and done since {since:%H:%M}:',
-                          *(done or ['- nothing new']), '', 'Your to-do:', *todo, '', 'P0-P2 work:',
+                          *(done or ['- nothing new']), '', 'Your to-do:', *todo, '', 'P0 and P1 work:',
                           *(work or ['- none'])]) + '\n'
 
     def summary(self, now):
         done, todo, work, since = self.parts(now)
         waiting = sum(1 for line in todo if line.lstrip().startswith('- Item'))
         landed = sum(1 for line in done if line.startswith(('- Done', '- Merged:')))
+        goals = sum(1 for line in work if line.startswith(('- P0', '- P1')))
         return (f'{OPENING} {now.astimezone():%H:%M}: {landed} merged or done since {since:%H:%M}, {waiting} items '
-                f'on your to-do, {len(work)} P0-P2 items in progress. The lead has the details.\n')
+                f'on your to-do, {goals} P0 and P1 items in progress. The lead has the details.\n')
 
     def check(self, text, run=subprocess.run):
         """The brief lint's findings for `text`, empty when it passes; raises ValueError when it can't run."""
