@@ -44,12 +44,26 @@ class HourlyTests(unittest.TestCase):
             return result(codes[len(sent) - 1])
         return self.hourly.send(NOW, text, send=send, sleep=lambda seconds: None), sent
 
-    def test_the_draft_keeps_the_first_sentence_of_each_entry_since_the_last_update_and_the_p0_to_p2_status(self):
-        log = ('- 17:45 Shipped (A): logged at 14:45 by a clock running ahead.\n- 15:03 Ada: clock fixed.\n'
-               '- 16:59 Shipped (A): too early.\n- 17:00 Shipped (A; x, y): PR 17809434 is live. Long detail.\n'
-               '- 17:30 Ada: x\n')
-        since = datetime(2026, 12, 17, 17, 0)
-        self.assertEqual(team_hourly.shipped(log, since, link), [f'- Shipped (A; x, y): PR [17809434]({URL}) is live.'])
+    def test_landed_work_is_each_done_entry_and_merge_once_with_a_pointer_to_newer_log_entries(self):
+        since = datetime(2026, 12, 17, 17, 58).astimezone()
+        ledger = ('# Done\n- (P1) Passkeys - id: passkey - owner: Alfa\n'
+                  '  - Done 12-17 17:55 (Alfa): before the last update.\n'
+                  '- (P2) Hourly - id: hourly - owner: Alfa\n'
+                  '  - Done 12-17 18:2x (Alfa): live with PR 17809434. Long detail.\n')
+        done = team_hourly.ledger_done(ledger, since)
+        self.assertEqual(done, [('hourly', 'live with PR 17809434.')])
+        lines = team_hourly.receipts(done, ['17809434', '17945502'], 0, link)
+        self.assertEqual(lines, [f'- Done (hourly): live with PR [17809434]({URL}).', '- Merged: 17945502'])
+        self.assertNotIn('shipped', ' '.join(lines).lower())
+        # A sparse hour: nothing in the log since, yet the merge and the Done entry still show, once each.
+        log = '- 17:45 Ada: logged at 14:45 by a clock running ahead.\n- 15:03 Ada: clock fixed.\n- 17:50 Ada: x\n'
+        self.assertEqual(team_hourly.new_log_entries(log, since), 0)
+        self.assertEqual(team_hourly.new_log_entries(log + '- 18:05 James: y\n', since), 1)
+        self.assertEqual(team_hourly.receipts(done, ['17809434'], 1, link),
+                         [f'- Done (hourly): live with PR [17809434]({URL}).',
+                          "- More in today's team log: 1 new entry."])
+
+    def test_the_work_list_gives_each_p0_to_p2_item_its_latest_status(self):
         work = ('# Work In Progress\n\n(0) Fix Mac - id: mac - owner: Alfa\n  - Found it.\n  - active\n\n'
                 '(1) Lock Batch - id: batch - owner: Bravo\n  - waiting on James since 2026-12-17 15:03\n\n'
                 '(3) Later - id: later - owner: Alfa\n  - active\n\n# Backlog\n(1) Not yet - id: no - owner: Alfa\n')
