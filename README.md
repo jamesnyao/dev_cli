@@ -870,10 +870,12 @@ HEAD is detached, or the parent has commits its upstream lacks.
 
 ## Stale worktrees
 
-`dev wt stale [--remove] [--root DIR] [--json]` judges every folder under the
-workspace's `_wt` folder (or `--root`). Per worktree it shows the branch, its
-ADO PR found by source branch (active, else the newest, with its state), local
-changes (tracked edits, untracked files, ignored files), and a verdict:
+`dev wt stale [--remove] [--archive] [--root DIR] [--temp DIR] [--json]`
+judges every folder under the workspace's `_wt` folder (or `--root`) and every
+entry in its `temp` folder (or `--temp`); without `--remove` or `--archive` it
+is a dry run. Per worktree it shows the branch, its ADO PR found by source
+branch (active, else the newest, with its state), local changes (tracked edits,
+untracked files, ignored files), and a verdict:
 
 - `keep` when it changed in the last 24 hours (its HEAD commit, HEAD or reflog,
   or a changed file), when the work lists (above any heading naming done work),
@@ -884,15 +886,31 @@ changes (tracked edits, untracked files, ignored files), and a verdict:
   or abandoned, and its HEAD is published: a cached remote branch or the PR's
   last source commit holds it, every commit on it is already upstream by content
   (`git cherry`, as after a rebased publish), or the ADO server has the commit
-  (as for a review checkout of a PR's commit);
-- `ask` for everything else, including local changes, folders that aren't
-  linked worktrees, and anything a failed read left unknown.
+  (as for a review checkout of a PR's commit); an empty folder Git doesn't know
+  is `remove` too;
+- `archive` when it is stale but not provably safe to remove: local changes, a
+  HEAD published nowhere we can see, or a loose folder with something in it (a
+  plain one, or an orphan worktree whose Git admin folder is gone);
+- `ask` for anything a failed read left unknown, a main checkout, and any other
+  folder Git can't read.
 
-Nothing is fetched. `--remove` removes only the `remove` ones. It reads each
+A temp entry is `keep` when tracked work names it or anything in it changed in
+the last 7 days, `delete` once nothing names it and it is 30 days unchanged,
+`archive` in between, and `ask` when tracked work or its write times can't be
+read. Links and junctions are not followed.
+
+Nothing is fetched. `--remove` removes only the `remove` worktrees. It reads each
 one's HEAD and status again first and leaves it, as `ask`, if anything changed
 since the survey; it uses `git worktree remove`, with `--force` only when that
 fresh read finds nothing but ignored files, then deletes a branch only when its
 PR is completed and the branch tip, read then, is the PR's last source commit.
+It also deletes the `delete` temp entries, each only if a fresh read still finds
+it 30 days unchanged. `--archive` moves the `archive` worktrees (with `git
+worktree move`, after reading HEAD again; a loose folder as plain files) and
+temp entries (under `temp\`) into `<workspace>\_archive\<YYYY-MM-DD>`, keeping
+everything, and adds each to that folder's `README.md`, which gives the claim-by
+date 30 days on. Git refuses to move a worktree with initialized submodules;
+that one stays, reported. `--json` prints `{"worktrees": [...], "temp": [...]}`.
 
 ## Publish
 

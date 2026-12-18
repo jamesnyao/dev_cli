@@ -1,7 +1,10 @@
 """dev wt stale: each worktree is kept, removed, or left for a person under the cleanup rules."""
 
 from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
+import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -68,14 +71,18 @@ class TestStaleWorktrees(unittest.TestCase):
         local = self.add('local', push=False)
         self.add('used')
         (self.wt / 'scratch').mkdir()
+        (self.wt / 'notes').mkdir()
+        (self.wt / 'notes' / 'plan.txt').write_text('x', encoding='utf-8')
         verdicts, _ = self.survey(tracking=[('wip-x', 'continue in named today')], sessions=[self.wt / 'used'])
         self.assertEqual(verdicts['pushed'], ('remove', 'no PR; clean, and HEAD is published'))
-        self.assertEqual(verdicts['dirty'], ('ask', 'local changes: 0 tracked, 1 untracked'))
+        self.assertEqual(verdicts['dirty'], ('archive', 'local changes: 0 tracked, 1 untracked'))
         self.assertEqual(verdicts['named'], ('keep', 'tracked work names it (wip-x)'))
         self.assertEqual(verdicts['active'], ('keep', 'its PR is active'))
-        self.assertEqual(verdicts['local'], ('ask', 'no PR, and HEAD is not published anywhere we can see'))
+        self.assertEqual(verdicts['local'], ('archive', 'no PR, and HEAD is not published anywhere we can see'))
         self.assertEqual(verdicts['used'], ('keep', 'an app session uses it'))
-        self.assertEqual(verdicts['scratch'], ('ask', 'not a Git worktree'))
+        self.assertEqual(verdicts['scratch'], ('remove', 'an empty folder'))
+        self.assertEqual(verdicts['notes'], ('archive', 'a plain folder, not Git'))
+        self.assertEqual(self.survey(now=None)[0]['notes'], ('keep', 'it changed in the last 24 hours'))
         self.commits[self.git(local, 'rev-parse', 'HEAD')] = True  # the server has it, as for a PR's commit
         self.assertEqual(self.survey()[0]['local'][0], 'remove')
         self.commits[self.git(local, 'rev-parse', 'HEAD')] = OSError('timed out')
@@ -116,10 +123,12 @@ class TestStaleWorktrees(unittest.TestCase):
         self.add('pushed')
         dirty = self.add('dirty')
         (dirty / 'new.txt').write_text('x', encoding='utf-8')
+        (self.wt / 'leftover').mkdir()
         _, items = self.survey()
         results = {item['name']: worktrees.remove(item) for item in items if item['verdict'] == 'remove'}
-        self.assertEqual(results, {'done': 'removed; branch done deleted', 'kept': 'removed', 'pushed': 'removed'})
-        self.assertFalse(done.exists())
+        self.assertEqual(results, {'done': 'removed; branch done deleted', 'kept': 'removed', 'pushed': 'removed',
+                                   'leftover': 'removed'})
+        self.assertFalse(done.exists() or (self.wt / 'leftover').exists())
         self.assertTrue(dirty.exists())
         branches = self.git(self.main, 'branch', '--format=%(refname:short)').split()
         self.assertNotIn('done', branches)
@@ -138,6 +147,68 @@ class TestStaleWorktrees(unittest.TestCase):
         self.assertEqual(results, {'edited': 'not removed: it has local changes since the survey; ask',
                                    'moved': 'not removed: its HEAD changed since the survey; ask'})
         self.assertTrue((edited / 'late.txt').exists())
+
+    def test_archive_moves_what_it_keeps_and_records_it_with_a_claim_by_date(self):
+        dirty = self.add('dirty', push=False)
+        (dirty / 'new.txt').write_text('keep me', encoding='utf-8')
+        moved = self.add('moved', push=False)
+        orphan = self.add('orphan', push=False)
+        shutil.rmtree(self.main / '.git' / 'worktrees' / 'orphan')
+        _, items = self.survey()
+        self.assertEqual({item['name']: item['verdict'] for item in items},
+                         {'dirty': 'archive', 'moved': 'archive', 'orphan': 'archive'})
+        (moved / 'late.txt').write_text('x', encoding='utf-8')
+        self.git(moved, 'add', '--all')
+        self.git(moved, 'commit', '--quiet', '-m', 'late')
+        folder = self.root / '_archive' / '2026-12-17'
+        results = {item['name']: worktrees.archive(item, folder) for item in items}
+        self.assertEqual(results, {'dirty': 'archived', 'orphan': 'archived',
+                                   'moved': 'not archived: its HEAD changed since the survey; ask'})
+        self.assertEqual((folder / 'dirty' / 'new.txt').read_text(encoding='utf-8'), 'keep me')
+        self.assertEqual(self.git(folder / 'dirty', 'status', '--porcelain'), '?? new.txt')
+        self.assertTrue((folder / 'orphan' / 'orphan.txt').exists())
+        self.assertFalse(dirty.exists() or orphan.exists())
+        self.assertTrue(moved.exists())
+        now = datetime(2026, 12, 17, 12, tzinfo=timezone.utc)
+        dirty_row = ('dirty', 'dirty', 'local changes: 0 tracked, 1 untracked', 'git worktree move')
+        worktrees.record(folder, [dirty_row], now)
+        worktrees.record(folder, [('temp/x', 'none', 'unchanged for 9 days, and nothing names it', 'plain move')], now)
+        text = (folder / 'README.md').read_text(encoding='utf-8')
+        self.assertIn('Claim an item by 2027-01-16', text)
+        self.assertEqual(text.count(worktrees.ROW), 1)
+        self.assertTrue(text.endswith(
+            '| `dirty` | dirty | local changes: 0 tracked, 1 untracked | git worktree move |\n'
+            '| `temp/x` | none | unchanged for 9 days, and nothing names it | plain move |\n'))
+
+    def test_temp_entries_are_judged_by_reference_and_age_and_deleted_only_when_still_old(self):
+        temp, now = self.root / 'temp', datetime.now(timezone.utc)
+        for name, days in (('fresh.log', 1), ('old-handover', 40), ('review-old', 10), ('validation', 40),
+                           ('changed.txt', 40)):
+            path = temp / name
+            if '.' in name:
+                path.parent.mkdir(exist_ok=True)
+                path.write_text('x', encoding='utf-8')
+            else:
+                (path / 'deep').mkdir(parents=True)
+                (path / 'deep' / 'locked.txt').write_text('x', encoding='utf-8')
+                os.chmod(path / 'deep' / 'locked.txt', stat.S_IREAD)
+            stamp = (now - timedelta(days=days)).timestamp()
+            for inner in [path, *path.rglob('*')]:
+                os.utime(inner, (stamp, stamp))
+        tracking = [('ledger.txt', r'moved to D:\work\temp\old-handover until it retires')]
+        judged = {item['name']: (item['verdict'], item['why']) for item in worktrees.temp_survey(temp, tracking, now)}
+        self.assertEqual(judged, {'fresh.log': ('keep', 'it changed in the last 7 days'),
+                                  'old-handover': ('keep', 'tracked work names it (ledger.txt)'),
+                                  'review-old': ('archive', 'unchanged for 10 days, and nothing names it'),
+                                  'validation': ('delete', 'unchanged for 40 days, and nothing names it'),
+                                  'changed.txt': ('delete', 'unchanged for 40 days, and nothing names it')})
+        self.assertEqual(worktrees.temp_survey(temp, None, now)[0]['why'], "couldn't read tracked work")
+        (temp / 'changed.txt').write_text('new', encoding='utf-8')
+        entries = {item['name']: item for item in worktrees.temp_survey(temp, tracking, now)}
+        self.assertEqual(worktrees.delete_temp(entries['validation'], now), 'deleted')
+        self.assertFalse((temp / 'validation').exists())
+        self.assertTrue(worktrees.delete_temp({'path': str(temp / 'changed.txt')}, now).startswith('not deleted'))
+        self.assertTrue((temp / 'changed.txt').exists())
 
 
 if __name__ == '__main__':

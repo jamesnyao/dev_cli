@@ -1,11 +1,18 @@
-"""`dev wt stale`: every Git worktree under a folder, what it holds, and whether it can go.
+"""`dev wt stale`: every Git worktree under a folder and every entry in the workspace temp folder, what it holds, and
+whether it can go.
 
 A worktree is kept when it changed in the last day, tracked work names it (its folder, branch, or PR appears in an
 open WIP, an open ledger or work-list section, or the state file), its PR is active, or an app session works in it.
 It can be removed when nothing but ignored files is left in it, its PR (if any) is completed or abandoned, and its
 HEAD is published: a cached remote branch or the PR's last source commit contains it, every commit on it is already
 upstream by content (as after a rebased publish), or the server has its commit (as for a review checkout of a PR's
-commit). Everything else, and anything a failed read leaves unknown, is for a person to decide. Nothing is fetched.
+commit). An empty folder Git doesn't know can be removed too. One that is stale but not provably safe to remove (local
+changes, an unpublished HEAD, or a loose folder with something in it: a plain one or an orphan worktree whose Git admin
+folder is gone) is for the archive, which keeps everything. Anything a failed read leaves unknown is for a person to
+decide. Nothing is fetched.
+
+A temp entry is kept when tracked work names it or it changed in the last 7 days, deleted once nothing names it and it
+is 30 days unchanged, and archived in between.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -13,10 +20,16 @@ from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import re
+import shutil
+import stat
 import subprocess
+import sys
 
 CLOSED = ('completed', 'abandoned')
 RECENT = timedelta(hours=24)
+TEMP_RECENT, TEMP_OLD = timedelta(days=7), timedelta(days=30)
+CLAIM = timedelta(days=30)  # how long an archived item waits for its owner to claim it
+ROW = '| Item | Branch | Reason | How it moved |\n| --- | --- | --- | --- |\n'
 
 
 def _git(path, *arguments, timeout=600):
@@ -33,6 +46,48 @@ def _same(one, other):
         return Path(one).resolve() == Path(other).resolve()
     except (OSError, ValueError):
         return False
+
+
+def _link(path):
+    path = Path(path)
+    return path.is_symlink() or (hasattr(path, 'is_junction') and path.is_junction())
+
+
+def _newest(path, floor):
+    """The newest write time of `path` and everything under it, following no link or junction, as a UTC datetime; it
+    stops early at one on or after `floor`. None when any of it can't be read, so an unreadable part never counts as
+    old."""
+    try:
+        newest = os.lstat(path).st_mtime
+    except OSError:
+        return None
+    folders = [path] if Path(path).is_dir() and not _link(path) else []
+    while folders and newest < floor.timestamp():
+        try:
+            with os.scandir(folders.pop()) as entries:
+                for entry in entries:
+                    newest = max(newest, entry.stat(follow_symlinks=False).st_mtime)
+                    if entry.is_dir(follow_symlinks=False) and not _link(entry.path):
+                        folders.append(entry.path)
+        except OSError:
+            return None
+    return datetime.fromtimestamp(newest, timezone.utc)
+
+
+def _loose(path):
+    """Why a folder Git can't read moves safely as plain files: it has no `.git`, or its `.git` file names an admin
+    folder that is gone. None otherwise, as for a checkout Git refuses for some other reason."""
+    marker = Path(path) / '.git'
+    if not marker.exists():
+        return 'a plain folder, not Git'
+    if marker.is_file():
+        try:
+            admin = Path(marker.read_text(encoding='utf-8').strip().removeprefix('gitdir:').strip())
+        except (OSError, UnicodeDecodeError):
+            return None
+        if not (admin if admin.is_absolute() else Path(path) / admin).exists():
+            return 'an orphan worktree: its Git admin folder is gone'
+    return None
 
 
 def _named(item, tracking):
@@ -98,7 +153,15 @@ def inspect(path, find_pr, tracking, sessions, find_commit=lambda url, sha: Fals
     item = {'path': str(path), 'name': path.name}
     ok, top = _git(path, 'rev-parse', '--show-toplevel')
     if not ok or not _same(top, path):
-        item['error'] = 'not a Git worktree'
+        loose = _loose(path)
+        item['error'] = loose or 'not a Git worktree'
+        if loose:
+            now = now or datetime.now(timezone.utc)
+            changed = _newest(path, now - RECENT)
+            item.update(loose=True, changed=changed.isoformat(timespec='minutes') if changed else None,
+                        recent=None if changed is None else now - changed < RECENT, named=_named(item, tracking),
+                        session=None if sessions is None else any(_same(folder, path) for folder in sessions),
+                        empty=not any(path.iterdir()))
         return item
     ok, listing = _git(path, 'worktree', 'list', '--porcelain')
     main = listing.split('\n', 1)[0].removeprefix('worktree ').strip() if ok else ''
@@ -141,37 +204,49 @@ def inspect(path, find_pr, tracking, sessions, find_commit=lambda url, sha: Fals
 
 
 def verdict(item):
-    """(keep|remove|ask, why) under User's cleanup rules (12-17 11:54-11:55)."""
-    if item.get('error'):
+    """(keep|remove|archive|ask, why) under User's cleanup rules (12-17 11:54-11:55): `archive` is stale but not
+    provably safe to remove, and `ask` is anything a read left unknown."""
+    if item.get('error') and not item.get('loose'):
         return 'ask', item['error']
-    pr = item['pr']
+    pr = item.get('pr')
     kept = [why for why, holds in (('it changed in the last 24 hours', item['recent']),
                                    (f"tracked work names it ({item['named']})", item['named']),
                                    ('its PR is active', isinstance(pr, dict) and pr['status'] == 'active'),
                                    ('an app session uses it', item['session'])) if holds]
     if kept:
         return 'keep', '; '.join(kept)
-    unknown = [what for what, value in (('tracked work', item['named']), ('app sessions', item['session']),
-                                        ('whether HEAD is published', item['published'])) if value is None]
+    reads = [('tracked work', item['named']), ('app sessions', item['session'])]
+    reads += [('when it changed', item['recent'])] if item.get('loose') else [
+        ('whether HEAD is published', item['published'])]
+    unknown = [what for what, value in reads if value is None]
     if pr == 'unknown':
         unknown.append(f"its PR ({item.get('pr_error', 'unreadable')})")
     if unknown:
         return 'ask', f"couldn't read {', '.join(unknown)}"
+    if item.get('loose'):
+        return ('remove', 'an empty folder') if item['empty'] else ('archive', item['error'])
     if item['tracked'] or item['untracked']:
-        return 'ask', f"local changes: {item['tracked']} tracked, {item['untracked']} untracked"
+        return 'archive', f"local changes: {item['tracked']} tracked, {item['untracked']} untracked"
     if isinstance(pr, dict) and pr['status'] not in CLOSED:
         return 'ask', f"PR !{pr['id']} is {pr['status']}"
     owner = f"PR !{pr['id']} {pr['status']}" if isinstance(pr, dict) else 'no PR'
     if item['published']:
         return 'remove', f'{owner}; clean, and HEAD is published'
-    return 'ask', f'{owner}, and HEAD is not published anywhere we can see'
+    return 'archive', f'{owner}, and HEAD is not published anywhere we can see'
 
 
 def remove(item):
-    """Remove one worktree judged `remove`, then its branch when its PR is completed and the branch tip is the PR's
+    """Remove one worktree judged `remove` (an empty loose folder with rmdir, which refuses one no longer empty), then
+    its branch when its PR is completed and the branch tip is the PR's
     last source commit. Its HEAD and status are read again first: anything that changed since the survey leaves it
     for a person, and --force is used only when that fresh read finds nothing but ignored files. Returns what
     happened; a refusal starts with "not removed"."""
+    if item.get('loose'):
+        try:
+            Path(item['path']).rmdir()
+        except OSError:
+            return 'not removed: it is no longer an empty folder; ask'
+        return 'removed'
     ok, head = _git(item['path'], 'rev-parse', 'HEAD')
     if not ok or head != item['head']:
         return 'not removed: its HEAD changed since the survey; ask'
@@ -193,6 +268,93 @@ def remove(item):
     return 'removed'
 
 
+def archive(item, folder):
+    """Move one item judged `archive` into `folder`, keeping everything in it: a linked worktree with `git worktree
+    move` once its HEAD reads as it did in the survey, a loose folder or a temp entry as plain files. Returns what
+    happened; a refusal starts with "not archived"."""
+    target = Path(folder) / item['name']
+    if target.exists() or target.is_symlink():
+        return f'not archived: {target} already exists; ask'
+    if item.get('main'):
+        ok, head = _git(item['path'], 'rev-parse', 'HEAD')
+        if not ok or head != item['head']:
+            return 'not archived: its HEAD changed since the survey; ask'
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not item.get('main'):
+            shutil.move(item['path'], target)
+            return 'archived'
+    except OSError as error:
+        return f'not archived: {error}; ask'
+    ok, output = _git(item['main'], 'worktree', 'move', item['path'], str(target))
+    return 'archived' if ok else f'not archived: {output}; ask'
+
+
+def record(folder, rows, now=None):
+    """Add `rows` of (item, branch, why, how it moved) to the dated archive `folder`'s README, which states the claim-by
+    date: the folder's date plus 30 days. The rows join the README's last table, or start one."""
+    readme = Path(folder) / 'README.md'
+    day = (now or datetime.now()).astimezone().date()
+    text = readme.read_text(encoding='utf-8') if readme.exists() else (
+        f'# Archived stale files, {day:%Y-%m-%d}\n\n`dev wt stale --archive` moved these here, and nothing was '
+        f'deleted. Claim an item by {day + CLAIM:%Y-%m-%d} by moving it back; after that this folder can be deleted.\n')
+    if not text.rstrip().splitlines()[-1].startswith('|'):
+        text = text.rstrip('\n') + '\n\n' + ROW
+
+    def cell(value):
+        return str(value).replace('|', '\\|')
+    text += ''.join(f'| `{cell(name)}` | {cell(branch)} | {cell(why)} | {cell(how)} |\n'
+                    for name, branch, why, how in rows)
+    readme.write_text(text, encoding='utf-8', newline='\n')
+
+
+def temp_survey(root, tracking, now=None):
+    """Every entry in the temp folder `root`, judged keep, archive, delete, or ask (see the module docstring), sorted
+    by verdict then name."""
+    now, items = now or datetime.now(timezone.utc), []
+    for path in sorted(Path(root).iterdir()):
+        changed = _newest(path, now - TEMP_RECENT)
+        item = {'path': str(path), 'name': path.name, 'changed': changed.isoformat(timespec='minutes') if changed
+                else None}
+        item['named'] = named = _named(item, tracking)
+        age = now - changed if changed else None
+        if named:
+            item['verdict'], item['why'] = 'keep', f'tracked work names it ({named})'
+        elif age is not None and age < TEMP_RECENT:
+            item['verdict'], item['why'] = 'keep', 'it changed in the last 7 days'
+        elif age is None or named is None:
+            item['verdict'] = 'ask'
+            item['why'] = f"couldn't read {'when it changed' if age is None else 'tracked work'}"
+        else:
+            item['verdict'] = 'delete' if age >= TEMP_OLD else 'archive'
+            item['why'] = f'unchanged for {age.days} days, and nothing names it'
+        items.append(item)
+    order = {'delete': 0, 'archive': 1, 'ask': 2, 'keep': 3}
+    return sorted(items, key=lambda item: (order[item['verdict']], item['name']))
+
+
+def _writable(function, path, _):
+    os.chmod(path, stat.S_IWRITE)
+    function(path)
+
+
+def delete_temp(item, now=None):
+    """Delete one temp entry judged `delete`, once a fresh read finds it still 30 days unchanged. Returns what
+    happened; a refusal starts with "not deleted"."""
+    path, now = Path(item['path']), now or datetime.now(timezone.utc)
+    changed = _newest(path, now - TEMP_OLD)
+    if changed is None or now - changed < TEMP_OLD:
+        return 'not deleted: it changed since the survey, or can no longer be read; ask'
+    try:
+        if path.is_dir() and not _link(path):
+            shutil.rmtree(path, **{'onexc' if sys.version_info >= (3, 12) else 'onerror': _writable})
+        else:
+            path.unlink()
+    except OSError as error:
+        return f'not deleted: {error}; ask'
+    return 'deleted'
+
+
 def survey(root, find_pr, tracking, sessions, find_commit=lambda url, sha: False, now=None):  # pylint: disable=R0913
     """Every folder under `root`, inspected in parallel and judged, sorted by verdict then name."""
     folders = sorted(path for path in Path(root).iterdir() if path.is_dir())
@@ -200,7 +362,7 @@ def survey(root, find_pr, tracking, sessions, find_commit=lambda url, sha: False
         items = list(pool.map(lambda path: inspect(path, find_pr, tracking, sessions, find_commit, now), folders))
     for item in items:
         item['verdict'], item['why'] = verdict(item)
-    order = {'remove': 0, 'ask': 1, 'keep': 2}
+    order = {'remove': 0, 'archive': 1, 'ask': 2, 'keep': 3}
     return sorted(items, key=lambda item: (order[item['verdict']], item['name']))
 
 
@@ -211,5 +373,5 @@ def describe(item):
                else 'no PR')
     changes = ('?' if 'tracked' not in item else
                f"{item['tracked']} tracked, {item['untracked']} untracked" + (', ignored' if item['ignored'] else ''))
-    return (f"{item['verdict']:<6}  {item['name']}  {item.get('branch') or '-'}  {pr_text}  [{changes}]  "
+    return (f"{item['verdict']:<7}  {item['name']}  {item.get('branch') or '-'}  {pr_text}  [{changes}]  "
             f"{item['why']}")
