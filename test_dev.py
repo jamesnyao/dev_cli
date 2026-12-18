@@ -727,6 +727,10 @@ class TestCmdRepoPublish(unittest.TestCase):
         self.git(self.work, 'add', 'dev_config.json')
         self.git(self.work, 'commit', '-q', '-m', 'config ahead of its tool')
         self.assertEqual(dev._publish_checks(self.work, ['make'])[1], dev._check_pinned_config)
+        (self.work / 'checks.py').write_text('import sys\nsys.exit(3 if sys.argv[1:] == ["abc123"] else 4)\n')
+        self.assertEqual(dev._publish_checks(self.work, ['make'])[1:3], [dev._check_pinned_config, dev._check_private])
+        self.assertEqual(dev._check_private(self.work, 'abc123'), 3)
+        (self.work / 'checks.py').unlink()
         with patch('dev.SCRIPT_DIR', tool):
             self.assertEqual(self.publish(self.command('-c', 'pass')), 1)
             self.assertIn(f'fails with the dev_cli it pins ({pin[:12]}): ValueError: unknown ai key',
