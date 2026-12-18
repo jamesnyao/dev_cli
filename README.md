@@ -413,7 +413,9 @@ cell disagrees with her agent file's name, title, or session name.
 It repairs only while the team ledger's `State:` line says `running`, so an EOD
 or a deliberate stop is never undone. When the app does not answer on two runs
 in a row, it starts `github` detached, minimized, and without focus, and stops
-there. A member whose session is offline gets `github session resume`; a member
+there. A member whose session is offline gets `github session resume`, and so
+does a cloud member whose host connection isn't `available`, such as a remote
+host stopped while idle; she gets no message. A member
 whose last turn was interrupted for a recorded reason other than a user's Stop,
 and who sits idle, gets a wake message naming her active entries from the work
 lists' owner fields, such as after an app restart (a cloud member gets none and goes straight
