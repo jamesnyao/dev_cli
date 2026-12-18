@@ -577,8 +577,7 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
         # The VS Code host has no command line to resume or wake a session, so only the app's are repaired.
         if HOST != 'vscode':
             held = {member for member, spec in team.items() if spec.get('location') == 'cloud'}
-            problems += team_watchdog.repair(github, primaries, escalate, now, held, jobs, ping=held,
-                                             runner=_runner(team))
+            problems += team_watchdog.repair(github, primaries, escalate, now, held, jobs, runner=_runner(team))
         problems += team_watchdog.credentials(now)
     for line in team_watchdog.recent(now):
         print(line)
@@ -590,7 +589,7 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
 
 def wake(team, agents, escalate, jobs):
     """`ai team wake`: run the watchdog's repair now and print only what it logged (resumes, wakes naming each
-    member's work, a stale tick's nudge, failed pings), or that nothing needed it. Returns 1 when a member still
+    member's work, a stale tick's nudge), or that nothing needed it. Returns 1 when a member still
     needs attention."""
     if HOST == 'vscode':
         print('wake: the VS Code host has no command line to resume or message a session')
@@ -601,7 +600,7 @@ def wake(team, agents, escalate, jobs):
     held = {member for member, spec in team.items() if spec.get('location') == 'cloud'}
     log = team_watchdog.state_dir() / 'repairs.log'
     before = log.stat().st_size if log.exists() else 0
-    attention = team_watchdog.repair(github, primaries, escalate, now, held, jobs, ping=held, runner=_runner(team))
+    attention = team_watchdog.repair(github, primaries, escalate, now, held, jobs, runner=_runner(team))
     if (log.stat().st_size if log.exists() else 0) == before:
         print('wake: nothing to wake' + (f'; {attention} still need attention' if attention else ''))
     return 1 if attention else 0
