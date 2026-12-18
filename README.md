@@ -661,7 +661,12 @@ verbatim and with its indented lines, by how it starts: `Shipped`; `Decision`,
 `Decided`, or `Team change`; `James`; `Health`; a roster member's first name;
 or Unsorted, so no entry is dropped. Health lines also give a one-line
 utilization trend, and the state file's `## Review order` and `## James's asks:
-done` sections are copied as they are. It writes `<folder>/<today>.md`, or
+done` sections are copied as they are. From the first log's day it also adds,
+verbatim: each ledger `Done MM-DD HH:MM (owner): ...` line, after its item's ID,
+and each dated line under a work list's Done heading (from `workLists`); with
+`"repos": ["<path>", ...]` in `ai.teamReport`, each commit on their
+`origin/main`, oldest first and linked when the origin is on GitHub; and the
+team's metrics as they stand now. It writes `<folder>/<today>.md`, or
 `--out`, and never overwrites an existing file.
 
 `ai team cost [--since 2h]` reports each member's model use in the window (default
