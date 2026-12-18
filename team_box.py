@@ -293,6 +293,16 @@ def main(arguments):
     verifying.add_argument('number', type=int)
     verifying.add_argument('--pin', help='The pin the push uses, for a push box')
     actions.add_parser('list', help='Print every box and its recorded state')
+    keys = actions.add_parser('key', help="Register, list, or revoke the phone passkeys that approve boxes")
+    key_actions = keys.add_subparsers(dest='key_action', required=True)
+    adding = key_actions.add_parser('add', help="Store a phone's key once the fingerprint typed at the PC matches")
+    adding.add_argument('label', help='A name for the phone, such as iphone')
+    adding.add_argument('--code', required=True, help='The key code the approval page shows')
+    adding.add_argument('--fingerprint', required=True, help='The fingerprint as typed at the PC')
+    adding.add_argument('--page', required=True, help="The approval page's URL; its host is the passkey's RP ID")
+    key_actions.add_parser('list', help='Print every key, its fingerprint, host, and whether it is revoked')
+    revoking = key_actions.add_parser('revoke', help='Stop a key from approving anything')
+    revoking.add_argument('label')
     args = parser.parse_args(list(arguments))
     try:
         if args.action == 'arm':
@@ -320,6 +330,16 @@ def main(arguments):
         elif args.action == 'verify':
             box = verify(args.number, args.pin)
             print(f"box {args.number} verified and spent: {box['action']}")
+        elif args.action == 'key':
+            import team_passkey  # pylint: disable=import-outside-toplevel
+            if args.key_action == 'add':
+                printed = team_passkey.add_key(args.label, args.code, args.fingerprint, args.page)
+                print(f'key {args.label} stored ({printed}, {args.page}) in {team_passkey.keys_path()}')
+            elif args.key_action == 'revoke':
+                team_passkey.revoke_key(args.label)
+                print(f'key {args.label} revoked; it approves nothing now')
+            else:
+                print('\n'.join(team_passkey.key_lines()))
         elif args.action == 'check':
             for line in check(record=False) or ['no live boxes']:
                 print(line)
