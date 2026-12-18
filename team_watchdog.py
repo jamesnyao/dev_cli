@@ -29,10 +29,6 @@ TASK = 'dev_cli Copilot app keepalive'
 LEGACY_TASK = 'dev_cli team watchdog'  # the task's name before 12-15; install and uninstall remove it
 WAKE = 'Watchdog: your last turn was interrupted and you are idle; resume your queue where you left off.'
 RESUMED = 'Watchdog: your session was offline and is back; resume your queue where you left off.'
-# A kept-alive member is pinged this often: her remote host shuts down after about an hour idle, and each ping is
-# also her cue to check in with the lead.
-PING_EVERY = timedelta(minutes=15)
-KEEPALIVE = 'Watchdog: keepalive, nothing to relay.'
 # The tick's scheduled runner is nudged when its last run is this old: its automation runs it every 5 minutes.
 TICK_STALE = timedelta(minutes=15)
 TICK_NUDGE = ('Watchdog: `ai team tick --new` last ran at {}; run your scheduled check now, and tell the lead if '
@@ -180,13 +176,11 @@ def _due(entry, key, now):
         return True
 
 
-def repair(github, primaries, escalate, now, held=(), jobs=None, ping=(), runner=None):  # pylint: disable=too-many-arguments,too-many-locals,too-many-branches,too-many-statements
+def repair(github, primaries, escalate, now, held=(), jobs=None, runner=None):  # pylint: disable=too-many-arguments,too-many-locals,too-many-branches,too-many-statements
     """Resume each member's offline session, and wake an interrupted idle one whose recorded interruption reason is
     not a user's Stop (a missing reason is never woken), each at most once per GAP; the wake names her active work
-    from `jobs` (member to entry IDs), when it lists any, and a resumed member with work gets one too. A `ping`
-    member gets KEEPALIVE once PING_EVERY has passed since her last one that went through, and at once when she is
-    resumed, since a resumed chat acts only on a message; only a failed one is logged, since a routine ping isn't a
-    repair. The tick's scheduled `runner` is nudged when its last run is TICK_STALE old.
+    from `jobs` (member to entry IDs), when it lists any, and a resumed member with work gets one too. The tick's
+    scheduled `runner` is nudged when its last run is TICK_STALE old.
     After WAKE_LIMIT wakes that did not take, message the `escalate` member's session once. A `held` member takes
     messages only from people, so she is never woken and goes straight to the escalation. Returns how many members
     still need attention. `primaries` maps each member to her session's row, with its `status`."""
@@ -204,28 +198,16 @@ def repair(github, primaries, escalate, now, held=(), jobs=None, ping=(), runner
                 # Only a resume that took waits out GAP; a failed one (its host still down) is tried again next run.
                 if done:
                     entry['resumeAt'] = now.isoformat()
-                if done and member in ping and app_bridge.send_message(github, row['id'], KEEPALIVE).returncode == 0:
-                    entry['pingAt'] = now.isoformat()
                 work = (jobs or {}).get(member)
                 if done and work and member not in held:
                     sent = app_bridge.send_message(github, row['id'], f"{RESUMED} Your active work: {', '.join(work)}.")
                     _log(now, member, 'wake', row['id'], 'ok' if sent.returncode == 0 else 'failed')
             state[member] = entry
             continue
-        pinged = entry.get('pingAt')
-        if member in ping and (not pinged or now - datetime.fromisoformat(pinged) >= PING_EVERY):
-            if app_bridge.send_message(github, row['id'], KEEPALIVE).returncode == 0:
-                entry['pingAt'] = now.isoformat()
-                state[member] = entry
-            else:
-                _log(now, member, 'keepalive', row['id'], 'failed')
         reason = str(row.get('interruption_reason') or '').casefold()
         if not (status.get('was_interrupted') and activity == 'idle' and reason
                 and not any(word in reason for word in USER_STOP)):
-            if entry.get('pingAt'):
-                state[member] = {'session': row['id'], 'pingAt': entry['pingAt']}
-            else:
-                state.pop(member, None)
+            state.pop(member, None)
             continue
         attention += 1
         wakes = entry.get('wakes', 0) if isinstance(entry.get('wakes'), int) else 0
