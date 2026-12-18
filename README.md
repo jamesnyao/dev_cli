@@ -316,7 +316,7 @@ ai team check [--archive-stale]    # app sessions versus the roster
 ai team stats [--since 2h|<time>]  # busy and idle time per member, then the improvement metrics
 ai team report [--since <date>]    # an EOD report draft from the dated team logs
 ai team order [list|add|where|move|done|drop|todo|check] # the state file's Review order for James
-ai team box [arm <doc>|check|verify <N> --pin <pin>|list|key add|list|revoke]  # James's approval box
+ai team box [arm <doc>|check|verify <N> --pin <pin>|--assertion <code>|list|key ...]  # approval box
 ai team ack <member>               # record that she read and confirmed her current agent file
 ai team kickoff <member> [--reload] [--send <chat>]  # a cloud member's first message or updated profile
 ai team set-session <member> <id> --config <worktree dev_config.json> [--probe <session>]  # pin her chat by ID
@@ -613,17 +613,38 @@ now, and `list` the recorded states.
 `ai team box key` registers the phone passkeys that will approve a box away from
 the PC. A static approval page creates an ES256 platform passkey on the phone,
 with user verification required, and shows a key code and a short fingerprint.
-`key add <label> --code <code> --fingerprint <typed> --page <page URL>` stores
+`key add <label> --code <code> --fingerprint <typed> [--page <page URL>]` stores
 the key only when the fingerprint typed at the PC matches the code's, and only
 after checking the registration: its client data names `webauthn.create` and
 exactly `https://<page host>`, without framing (`crossOrigin` or `topOrigin`); its
 authenticator data carries the host's RP ID hash, user presence and
 verification, and the same credential and key; and the key is P-256. A label
-and a passkey register once. `key list` prints each key with its fingerprint,
+and a passkey register once. Set `ai.approvalPage` in `dev_config.json` to the
+page's URL to allow that page only: `--page` then defaults to it, and only its
+keys approve. `key list` prints each key with its fingerprint,
 host and state, and `key revoke <label>` stops it approving anything. Keys are
 kept in `approval-keys.json` beside the config `DEVCONFIG` names, so every
 change shows in its history. These commands need the `cryptography` package
 (`python -m pip install cryptography`); nothing else in `dev` does.
+
+With `ai.approvalPage` set and a key registered for it, `arm` also prints a
+passkey approval link: the page with the box's canonical text in its fragment,
+which never reaches a server. The text is facts only, one printable-ASCII line
+each: `dev-box-approval/v1`, the box number, its action and pin, a fresh 128-bit
+nonce, and an expiry 60 minutes after arming.
+The page shows that text exactly and signs SHA-256 of it with the phone's
+passkey, and the approval code it shows goes to `verify <N> --assertion <code>`.
+That checks, in order: the code's fields; a registered, unrevoked credential; the
+ES256 signature over the authenticator data and the hash of the raw client data,
+before parsing it; the client data as strict JSON, `webauthn.get`, the exact
+origin, and no framing; its challenge against the box's text, recomputed from the
+box's record; and the authenticator data's RP ID hash, user presence and
+verification, and exact length. The box must be open and unexpired, and only a
+push box from `dev pr push-review` whose short pin matches its full pin is
+approved this way; every other box, Prod, PME and security among them, stays at
+the PC. A box is approved once, keyed on its number and nonce, and every attempt
+is recorded on it. The push then spends
+it with `verify <N> --pin <pin>` as usual.
 
 `ai team report [--since YYYY-MM-DD] [--out FILE]` writes an EOD report draft
 for the lead to edit, from `ai.teamReport`: `{"logs": "<folder>", "state":
