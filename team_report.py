@@ -2,13 +2,16 @@
 
 It reads every `<yyyy-mm-dd>-log.md` after the newest `<yyyy-mm-dd>.md` report (or from `--since`) and sorts each
 `- HH:MM ...` entry, verbatim, by how it starts: Shipped; Decision, Decided, or Team change; User's own lines; Health;
-a teammate's first name; or unsorted. Nothing is reworded or inferred, and no entry is dropped.
+a teammate's first name; or unsorted. Nothing is reworded or inferred, and no entry is dropped. It adds, from the same
+first day: each `Done` line in the configured work lists, each commit on `origin/main` of the configured repositories,
+and the team's metrics as they stand now.
 """
 
 import argparse
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 import re
+import subprocess
 
 import team
 import work_check
@@ -18,6 +21,10 @@ REPORT = re.compile(r'^(\d{4}-\d{2}-\d{2})\.md$')
 ENTRY = re.compile(r'^- (\d{1,2}:\d{2}) (.*)$')
 UTILIZATION = re.compile(r'\b(?:team|utilization) (\d+)%')
 DECISIONS = ('Decision', 'Decided', 'Team change')
+ITEM = re.compile(r'^- .* - id: ([\w-]+)')
+LEDGER_DONE = re.compile(r'^\s+- Done (\d{2}-\d{2}) (\S+) \(([^)]+)\): (.*)$')
+WORK_DONE = re.compile(r'^(\d{4}-\d{2}-\d{2}) ')
+GITHUB = re.compile(r'github\.com[^:/]*[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$')
 
 
 def logs_since(folder, since=None):
@@ -46,6 +53,51 @@ def entries(paths):
     return found
 
 
+def done_since(lists, start):
+    """Lines, verbatim, for work done on or after `start` (yyyy-mm-dd) in the work lists ({path: kind}): a ledger's
+    `Done MM-DD HH:MM (owner): ...` lines, each after its item's ID, and a work list's dated lines under its Done
+    heading."""
+    found = []
+    for path, kind in lists.items():
+        try:
+            text = Path(path).read_text(encoding='utf-8-sig')
+        except OSError as error:
+            found.append(f'- {path} cannot be read: {error}')
+            continue
+        item, done = None, False
+        for line in text.splitlines():
+            if kind == 'ledger':
+                if match := ITEM.match(line):
+                    item = match[1]
+                elif (match := LEDGER_DONE.match(line)) and f'{start[:4]}-{match[1]}' >= start:
+                    found.append(f'- {item or "?"}: Done {match[1]} {match[2]} ({match[3]}): {match[4]}')
+            elif line.startswith('# '):
+                done = 'Done' in line
+            elif done and (match := WORK_DONE.match(line)) and match[1] >= start:
+                found.append(f'- {line}')
+    return found
+
+
+def commits(repos, start, run=subprocess.run):
+    """One line per commit on each repository's `origin/main` since `start` (yyyy-mm-dd), oldest first, linked on
+    GitHub when its origin is there."""
+    found = []
+    for repo in repos:
+        log = run(['git', '-C', repo, 'log', 'origin/main', f'--since={start} 00:00', '--reverse', '--format=%H %s'],
+                  capture_output=True, text=True, check=False)
+        if log.returncode:
+            found.append(f'- {repo}: git log failed: {(log.stderr or "").strip()[:200]}')
+            continue
+        origin = run(['git', '-C', repo, 'remote', 'get-url', 'origin'], capture_output=True, text=True, check=False)
+        github = GITHUB.search(origin.stdout.strip()) if origin.returncode == 0 else None
+        name = github[1].split('/')[1] if github else Path(repo).name
+        for row in log.stdout.splitlines():
+            sha, _, subject = row.partition(' ')
+            found.append(f'- {name} [{sha[:7]}](https://github.com/{github[1]}/commit/{sha}) {subject}' if github
+                         else f'- {name} {sha[:7]} {subject}')
+    return found
+
+
 def _section(text, heading):
     """A `## heading` section's body from a Markdown file's text, verbatim, or None."""
     match = re.search(rf'^## {re.escape(heading)}[ \t]*\n(.*?)(?=^## |\Z)', text, re.MULTILINE | re.DOTALL)
@@ -57,8 +109,9 @@ def _owner(text, names):
     return next((name for name in names if first and first[0].casefold() == name.casefold()), None)
 
 
-def draft(paths, state_text, names):
-    """The draft's Markdown."""
+def draft(paths, state_text, names, done=None, shipped=None, metrics=None):  # pylint: disable=too-many-arguments
+    """The draft's Markdown; `done`, `shipped` and `metrics` are lines for the work lists' Done lines, the commits, and
+    the metrics now, each left out when None."""
     sections = {key: [] for key in ('shipped', 'decisions', 'user', 'health', 'unsorted')}
     teammates = {name: [] for name in names}
     multi = len({LOG.match(path.name)[1] for path in paths}) > 1
@@ -79,8 +132,12 @@ def draft(paths, state_text, names):
     days = [LOG.match(path.name)[1] for path in paths]
     out = [f'# Team EOD report: {days[0]}' + (f' to {days[-1]}' if days[-1] != days[0] else ''), '',
            f"Draft from {', '.join(path.name for path in paths)}. Entries are verbatim and sorted by how they start; "
-           'edit before sending.', '', '## Shipped', '', *(sections['shipped'] or ['None logged.']), '',
-           '## Each teammate', '']
+           'edit before sending.', '', '## Shipped', '', *(sections['shipped'] or ['None logged.']), '']
+    if done is not None:
+        out += ['### Done in the work lists', '', *(done or ['None.']), '']
+    if shipped is not None:
+        out += ['### Commits', '', *(shipped or ['None.']), '']
+    out += ['## Each teammate', '']
     for name in names:
         out += [f'### {name}', '', *(teammates[name] or ['No entries.']), '']
     out += ['## Decisions and team changes (User)', '', *(sections['decisions'] or ['None logged.']), '',
@@ -91,21 +148,27 @@ def draft(paths, state_text, names):
     trend = [f"{line.split(' Health', 1)[0][2:]} {match[1]}%" for line in sections['health']
              if (match := UTILIZATION.search(line))]
     out += ([f"Utilization: {', '.join(trend)}.", ''] if trend else []) + (sections['health'] or ['None logged.'])
+    if metrics is not None:
+        out += ['', '### Metrics now', '', *(f'- {line}' for line in metrics or ['None configured.'])]
     out += ['', '## Unsorted', '', *(sections['unsorted'] or ['None.'])]
     return '\n'.join(out) + '\n'
 
 
-def main(roster, options, agents, expand, arguments=()):
-    """Run `ai team report` from the `ai.team` roster and `ai.teamReport` (`{"logs": folder, "state": file}`)."""
+def main(roster, options, agents, expand, arguments=(), work_lists=None, metrics=None):  # pylint: disable=too-many-arguments,too-many-locals
+    """Run `ai team report` from the `ai.team` roster and `ai.teamReport` (`{"logs": folder, "state": file}`, with an
+    optional `"repos": [paths]`), the `workLists`, and `metrics(now)`, the team's metric lines."""
     parser = argparse.ArgumentParser(prog='ai team report',
                                      description='Write an EOD report draft from the dated team logs.')
     parser.add_argument('--since', metavar='YYYY-MM-DD',
                         help='First log day to include (default: the day after the newest report)')
     parser.add_argument('--out', metavar='FILE', help='Output file (default: <logs>/<today>.md)')
     args = parser.parse_args(list(arguments))
-    if not (isinstance(options, dict) and set(options) == {'logs', 'state'}
-            and all(isinstance(value, str) for value in options.values())):
-        raise ValueError('ai.teamReport must be {"logs": "<reports folder>", "state": "<state file>"}.')
+    repos = options.get('repos', []) if isinstance(options, dict) else None
+    if not (isinstance(options, dict) and {'logs', 'state'} <= set(options) <= {'logs', 'state', 'repos'}
+            and isinstance(options['logs'], str) and isinstance(options['state'], str)
+            and isinstance(repos, list) and all(isinstance(repo, str) and repo for repo in repos)):
+        raise ValueError('ai.teamReport must be {"logs": "<reports folder>", "state": "<state file>"}, with an '
+                         'optional "repos": ["<repository>", ...].')
     folder, state = Path(expand(options['logs'])), Path(expand(options['state']))
     since = work_check._iso_date(args.since, '--since') if args.since else None  # pylint: disable=protected-access
     paths = logs_since(folder, since)
@@ -118,6 +181,14 @@ def main(roster, options, agents, expand, arguments=()):
         return 1
     members = team.members(roster, agents, list(team.roster(roster)))
     names = [spec['name'] for spec in members.values()]
-    out.write_text(draft(paths, state.read_text(encoding='utf-8-sig'), names), encoding='utf-8', newline='\n')
+    start = LOG.match(paths[0].name)[1]
+    lists = work_check.configured(work_lists, expand) if work_lists else {}
+    try:
+        now_metrics = metrics(datetime.now(timezone.utc)) if metrics else None
+    except (OSError, ValueError) as error:
+        now_metrics = [f'unknown: {error}']
+    text = draft(paths, state.read_text(encoding='utf-8-sig'), names, done_since(lists, start) if lists else None,
+                 commits([expand(repo) for repo in repos], start) if repos else None, now_metrics)
+    out.write_text(text, encoding='utf-8', newline='\n')
     print(f'Wrote {out} from {len(paths)} log(s)')
     return 0

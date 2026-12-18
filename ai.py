@@ -575,7 +575,8 @@ def run_chat(config, arguments, workspace, dev):
             import team_report  # pylint: disable=import-outside-toplevel
             return team_report.main(config.get('ai', {}).get('team', {}), config.get('ai', {}).get('teamReport'),
                                     _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
-                                    dev.expand_config_path, arguments[2:])
+                                    dev.expand_config_path, arguments[2:], config.get('workLists'),
+                                    _team_metrics(config, dev))
         if arguments[:2] == ['team', 'box']:
             import team_box  # pylint: disable=import-outside-toplevel
             return team_box.main(arguments[2:], config.get('ai', {}).get('approvalPage'))

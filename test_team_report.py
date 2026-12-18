@@ -4,6 +4,7 @@ from datetime import date
 import io
 from contextlib import redirect_stdout
 from pathlib import Path
+from subprocess import CompletedProcess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -36,6 +37,21 @@ STATE = """# Team state
 ## User's asks: done
 
 - [done 15:50] Ada: review order.
+"""
+LEDGER = """# Team ledger
+
+# Done
+- (P2) Lean rules - id: rule-diet - owner: Ada
+  - Status: cut.
+  - Done 12-16 14:00 (Ada): first cut shipped.
+- (P1) Keep awake - id: machine-awake - owner: Ada
+  - Done 12-15 13:50 (Ada): before the first day.
+"""
+WORK = """# Work In Progress
+2026-12-16 not done yet - id: open
+# Work Done since > Last Connect 11-30
+2026-12-16 Tests run on the new runner. Impact: 205/205 - id: runner
+2026-12-14 Older work. - id: old
 """
 
 
@@ -76,6 +92,26 @@ class TestTeamReport(unittest.TestCase):
         self.assertIn('# Team EOD report: 2026-12-15 to 2026-12-16', two_days)
         self.assertIn('- 12-15 22:00 Ada: late note.', two_days)
 
+    def test_the_draft_adds_done_lines_commits_and_metrics_from_its_first_day(self):
+        (self.root / 'ledger.txt').write_text(LEDGER, encoding='utf-8')
+        (self.root / 'work.txt').write_text(WORK, encoding='utf-8')
+        done = team_report.done_since({str(self.root / 'ledger.txt'): 'ledger', str(self.root / 'work.txt'): 'work'},
+                                      '2026-12-16')
+        self.assertEqual(done, ['- rule-diet: Done 12-16 14:00 (Ada): first cut shipped.',
+                                '- 2026-12-16 Tests run on the new runner. Impact: 205/205 - id: runner'])
+
+        def run(command, **_):
+            if 'log' in command:
+                return CompletedProcess(command, 0, stdout='a' * 40 + ' Add a thing\n', stderr='')
+            return CompletedProcess(command, 0, stdout='git@github.com-exampleuser:owner/tool.git\n', stderr='')
+        shipped = team_report.commits(['repo'], '2026-12-16', run)
+        self.assertEqual(shipped, [f"- tool [aaaaaaa](https://github.com/owner/tool/commit/{'a' * 40}) Add a thing"])
+        text = team_report.draft(team_report.logs_since(self.root), STATE, ['Ada'], done, shipped, ['corrections 3'])
+        for section, line in (('### Done in the work lists', done[1]), ('### Commits', shipped[0]),
+                              ('### Metrics now', '- corrections 3')):
+            with self.subTest(section=section):
+                self.assertIn(line, text.split(f'{section}\n\n', 1)[1].split('\n\n#', 1)[0])
+
     def test_an_existing_draft_is_never_overwritten(self):
         options = {'logs': str(self.root), 'state': str(self.root / 'state.md')}
         (self.root / 'state.md').write_text(STATE, encoding='utf-8')
@@ -88,6 +124,8 @@ class TestTeamReport(unittest.TestCase):
         self.assertEqual(out.read_text(encoding='utf-8'), before)
         with self.assertRaisesRegex(ValueError, 'ai.teamReport'):
             team_report.main({}, {'logs': str(self.root)}, [], str, [])
+        with self.assertRaisesRegex(ValueError, 'ai.teamReport'):
+            team_report.main({}, {**options, 'repos': 'one'}, [], str, [])
 
 
 if __name__ == '__main__':
