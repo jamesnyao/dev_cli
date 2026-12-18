@@ -4,6 +4,7 @@ import argparse
 import json
 import urllib.parse
 
+import build_progress
 from pipelines import API, project
 
 
@@ -100,6 +101,26 @@ def _log(args, dev, endpoint):
             print()
 
 
+def _spec(value):
+    """BUILD_ID or BUILD_ID:REF_ID as positive integers."""
+    parts = value.split(':')
+    if len(parts) > 2 or not all(part.isdigit() and int(part) > 0 for part in parts):
+        raise argparse.ArgumentTypeError(f'{value!r} is not BUILD_ID or BUILD_ID:REF_ID')
+    return int(parts[0]), int(parts[1]) if len(parts) == 2 else None
+
+
+def _progress(args, dev, project_url):
+    failed = False
+    for build, reference in args.builds:
+        try:
+            for line in build_progress.lines(dev, project_url, build, reference, args.until):
+                print(line)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            dev.emit_error(f'Build {build} progress incomplete: {error}')
+            failed = True
+    return 1 if failed else 0
+
+
 def main(arguments, dev):
     """Dispatch read-only build inspection using the standard ADO project and transport."""
     parser = argparse.ArgumentParser(prog='dev build', description='Read Azure DevOps builds and logs.')
@@ -110,11 +131,26 @@ def main(arguments, dev):
     selector = log.add_mutually_exclusive_group()
     selector.add_argument('--step', help='Print only the log for this unique timeline record name')
     selector.add_argument('--log-id', type=int, metavar='ID', help='Print only the log with this ID')
-    for action in (show, log):
-        action.add_argument('build', type=int, metavar='BUILD_ID', help='Build (run) ID')
+    progress = actions.add_parser('progress', help='How much longer each running job needs, with its current step')
+    progress.add_argument('builds', nargs='+', type=_spec, metavar='BUILD_ID[:REF_ID]',
+                          help='Build (run) ID, optionally with the completed run to time it against')
+    progress.add_argument('--until', metavar='STEP',
+                          help='The step being waited on, by the words of its name (autoninja, run_mb_gen); '
+                               'default: the run\'s end')
+    for action in (show, log, progress):
+        if action is not progress:
+            action.add_argument('build', type=int, metavar='BUILD_ID', help='Build (run) ID')
         action.add_argument('--project', metavar='ORG/PROJECT',
                             help="ADO project (default: this repository's origin, else the only configured one)")
     args = parser.parse_args(arguments)
+    if args.action == 'progress':
+        try:
+            org, name = project(args, dev)
+        except (OSError, ValueError) as error:
+            dev.emit_error(f'Build progress incomplete: {error}')
+            return 1
+        return _progress(args, dev, f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}/'
+                                    f'{urllib.parse.quote(name, safe="")}')
     try:
         if args.build < 1:
             raise ValueError('BUILD_ID must be a positive integer')

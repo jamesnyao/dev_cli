@@ -1424,6 +1424,7 @@ error, such as a state that needs a reason, is reported with ADO's message.
 ```text
 dev build show <build-id> [--json] [--project ORG/PROJECT]
 dev build log <build-id> [--step "Step name" | --log-id ID] [--project ORG/PROJECT]
+dev build progress <build-id>[:<ref-id>] ... [--until STEP] [--project ORG/PROJECT]
 ```
 
 `show` reads status, result, source revision, and failed timeline records.
@@ -1433,7 +1434,23 @@ case-insensitive timeline name or known log ID. Missing or ambiguous steps
 and failed reads return nonzero. If a log read fails midway through a build,
 previously printed logs remain on stdout and stderr identifies the failure.
 
-Both commands are read-only. Project selection follows `dev pipeline`:
+`progress` prints one line per running job. It leads with how much longer
+until the step being waited on ends: `--until autoninja` for a compile,
+`--until run_mb_gen` for gn, or a test step, named by whole words of its step
+name; without `--until`, the run's end. The step is not reached, running, or
+done, and the time left comes from a reference run's timings from the current
+step on, so later steps don't count. Then come the current step against the
+reference, the latest ninja or siso `[n/m]` line of the running step with that
+line's own time (ADO uploads a running log in pages, so it can be minutes old),
+and the run time. The reference is the latest completed, not canceled, run of
+the same definition whose job of the same name finished the current step and
+the awaited one; runs with the build's own tags and template parameters come
+first, since one definition can run jobs whose durations differ tenfold. Name
+another with `<build-id>:<ref-id>`. Without a reference or a ninja line, the
+line says so rather than estimating. A queued or finished build gets one line,
+and a failed read reports that build and continues with the rest.
+
+All three commands are read-only. Project selection follows `dev pipeline`:
 explicit `--project`, the current ADO remote, or the only configured project.
 
 ## Pipelines
