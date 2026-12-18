@@ -228,6 +228,25 @@ class TestBuildProgress(unittest.TestCase):
         self.assertTrue(self.lines(701, 701)[0].startswith(
             "iOS 701: run: can't time it; ref 701 didn't finish Execute autoninja; now Execute autoninja 40 min"))
 
+    def test_a_step_run_twice_in_a_job_is_timed_against_the_same_occurrence(self):
+        # The reference's Windows job compiled for 51 minutes, then 2; ADO lists the short one first.
+        compile_steps = [('Execute autoninja', 83, stamp(9, 42), stamp(9, 44)),
+                         ('Execute autoninja', 61, stamp(8, 50), stamp(9, 41))]
+        self.ado.builds[706] = dict(REFERENCE, id=706, startTime=iso(stamp(8, 40)), finishTime=iso(stamp(9, 50)))
+        self.ado.timelines[706] = [record('p', 'Phase', 'Windows x64'), record('j', 'Job', 'Windows x64', 'p')] + [
+            record(f't{order}', 'Task', name, 'j', start, finish, order=order, result='succeeded')
+            for name, order, start, finish in compile_steps]
+        self.ado.builds[707] = dict(RUNNING, id=707, startTime=iso(stamp(22, 40)))
+        self.ado.timelines[707] = [
+            record('p', 'Phase', 'Windows x64'),
+            record('j', 'Job', 'Windows x64', 'p', stamp(22, 40), state='inProgress'),
+            record('t83', 'Task', 'Execute autoninja', 'j', order=83, state='pending'),
+            record('t61', 'Task', 'Execute autoninja', 'j', stamp(22, 52), order=61, state='inProgress', log={'id': 7})]
+        self.ado.logs[707] = {}
+        self.assertEqual(self.lines(707, 706, until='autoninja'), [
+            f'Windows x64 707: Execute autoninja running, ends in about 43 min (ETA {clock(stamp(23, 43))}); '
+            'no ninja [n/m] line in its uploaded log yet; run 20 of about 70 min (ref 706)'])
+
     def test_a_step_is_named_by_whole_words_and_a_skipped_step_never_answers(self):
         steps = [record(name, 'Task', name, start=stamp(21, minute), result=result) for minute, (name, result) in
                  enumerate([('Signal whether tests were scheduled', 'succeeded'), ('Execute run_mb_gen', 'succeeded'),

@@ -68,10 +68,27 @@ def _named(records, query, job_name=None):
     return min(steps, key=lambda record: (record.get('startTime') or '~', record.get('order') or 0), default=None)
 
 
-def _finished(records, job_name, step_name):
-    """The finished step of this name in the job of this name, or None."""
-    return next((record for record in records if record.get('type') == 'Task' and record.get('name') == step_name
-                 and _time(record.get('finishTime')) and _job_of(records, record).get('name') == job_name), None)
+def _same_named(records, job, name):
+    return sorted((record for record in records if record.get('type') == 'Task' and record.get('name') == name
+                   and record.get('parentId') == job.get('id')), key=lambda record: record.get('order') or 0)
+
+
+def _key(records, step):
+    """A step's identity across runs: its job's name, its name, and which of that job's steps by the name it is, in
+    step order, since a job can run a step twice (a 51-minute compile, then a 2-minute one)."""
+    job = _job_of(records, step)
+    same = [record.get('id') for record in _same_named(records, job, step.get('name'))]
+    return job.get('name'), step.get('name'), same.index(step.get('id'))
+
+
+def _finished(records, key):
+    """The finished, not skipped, step with this key, or None."""
+    job_name, name, nth = key
+    for job in (record for record in records if record.get('type') == 'Job' and record.get('name') == job_name):
+        same = _same_named(records, job, name)
+        if nth < len(same) and _time(same[nth].get('finishTime')) and same[nth].get('result') != 'skipped':
+            return same[nth]
+    return None
 
 
 def _reference(dev, project_url, build, fits):
@@ -154,20 +171,26 @@ def _job_line(dev, context, job, records):
         return (f"{head}: {target.get('name')} {target.get('result') or 'done'} at "
                 f"{_clock(_time(target['finishTime']))}; now {step.get('name')}; run {run} min")
 
+    step_key, target_key = _key(records, step), _key(records, target) if target else None
+
+    def awaited(candidate):
+        """The reference's step for `--until`: the same occurrence when this run has the step yet, else the first."""
+        if target_key:
+            return _finished(candidate, target_key)
+        found = _target(candidate, until, job_name)
+        return found if found and _time(found.get('finishTime')) else None
+
     def fits(candidate):
         """A reference finished the running step and, with `--until`, the awaited one."""
-        if not _finished(candidate, job_name, step.get('name')):
-            return False
-        answer = _target(candidate, until, job_name) if until else None
-        return not until or bool(answer and _time(answer.get('finishTime')))
+        return bool(_finished(candidate, step_key)) and (not until or bool(awaited(candidate)))
     if override:
         ref = _get(dev, f'{project_url}/_apis/build/builds/{override}')
         ref_records = _timeline(dev, f'{project_url}/_apis/build/builds/{override}')
         ref = ref if fits(ref_records) else None
     else:
         ref, ref_records = _reference(dev, project_url, build, fits)
-    ref_step = _finished(ref_records, job_name, step.get('name')) if ref else None
-    ref_target = _target(ref_records, until, job_name) if ref and until else None
+    ref_step = _finished(ref_records, step_key) if ref else None
+    ref_target = awaited(ref_records) if ref and until else None
     name = (target or ref_target or {}).get('name') or until or 'run'
     if ref:
         parts = [_headline(name, target is not None and target.get('id') == step.get('id'), step, ref, ref_step,
