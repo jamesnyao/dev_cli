@@ -316,7 +316,7 @@ ai team check [--archive-stale]    # app sessions versus the roster
 ai team stats [--since 2h|<time>]  # busy and idle time per member, then the improvement metrics
 ai team report [--since <date>]    # an EOD report draft from the dated team logs
 ai team order [list|add|where|move|done|drop|todo|check] # the state file's Review order for James
-ai team box [arm <doc>|check|verify <N> --pin <pin>|list]  # James's approval box on a review doc
+ai team box [arm <doc>|check|verify <N> --pin <pin>|list|key add|list|revoke]  # James's approval box
 ai team ack <member>               # record that she read and confirmed her current agent file
 ai team kickoff <member> [--reload] [--send <chat>]  # a cloud member's first message or updated profile
 ai team set-session <member> <id> --config <worktree dev_config.json> [--probe <session>]  # pin her chat by ID
@@ -609,6 +609,21 @@ file at another time is not a write, and a shell write that never names it
 can't be seen. `verify <N> --pin <pin>` re-checks the box and
 spends it once on the push it names; `check` prints what every live box reads as
 now, and `list` the recorded states.
+
+`ai team box key` registers the phone passkeys that will approve a box away from
+the PC. A static approval page creates an ES256 platform passkey on the phone,
+with user verification required, and shows a key code and a short fingerprint.
+`key add <label> --code <code> --fingerprint <typed> --page <page URL>` stores
+the key only when the fingerprint typed at the PC matches the code's, and only
+after checking the registration: its client data names `webauthn.create` and
+exactly `https://<page host>`, without framing (`crossOrigin` or `topOrigin`); its
+authenticator data carries the host's RP ID hash, user presence and
+verification, and the same credential and key; and the key is P-256. A label
+and a passkey register once. `key list` prints each key with its fingerprint,
+host and state, and `key revoke <label>` stops it approving anything. Keys are
+kept in `approval-keys.json` beside the config `DEVCONFIG` names, so every
+change shows in its history. These commands need the `cryptography` package
+(`python -m pip install cryptography`); nothing else in `dev` does.
 
 `ai team report [--since YYYY-MM-DD] [--out FILE]` writes an EOD report draft
 for the lead to edit, from `ai.teamReport`: `{"logs": "<folder>", "state":
