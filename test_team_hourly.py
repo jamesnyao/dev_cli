@@ -45,10 +45,11 @@ class HourlyTests(unittest.TestCase):
         return self.hourly.send(NOW, text, send=send, sleep=lambda seconds: None), sent
 
     def test_the_draft_keeps_the_first_sentence_of_each_entry_since_the_last_update_and_the_p0_to_p2_status(self):
-        log = ('- 16:59 Shipped (A): too early.\n- 17:00 Shipped (A): PR 17809434 is live. Long detail.\n'
+        log = ('- 17:45 Shipped (A): logged at 14:45 by a clock running ahead.\n- 15:03 Ada: clock fixed.\n'
+               '- 16:59 Shipped (A): too early.\n- 17:00 Shipped (A; x, y): PR 17809434 is live. Long detail.\n'
                '- 17:30 Ada: x\n')
         since = datetime(2026, 12, 17, 17, 0)
-        self.assertEqual(team_hourly.shipped(log, since, link), [f'- Shipped (A): PR [17809434]({URL}) is live.'])
+        self.assertEqual(team_hourly.shipped(log, since, link), [f'- Shipped (A; x, y): PR [17809434]({URL}) is live.'])
         work = ('# Work In Progress\n\n(0) Fix Mac - id: mac - owner: Alfa\n  - Found it.\n  - active\n\n'
                 '(1) Lock Batch - id: batch - owner: Bravo\n  - waiting on James since 2026-12-17 15:03\n\n'
                 '(3) Later - id: later - owner: Alfa\n  - active\n\n# Backlog\n(1) Not yet - id: no - owner: Alfa\n')
