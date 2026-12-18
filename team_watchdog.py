@@ -33,6 +33,10 @@ RESUMED = 'Watchdog: your session was offline and is back; resume your queue whe
 # also her cue to check in with the lead.
 PING_EVERY = timedelta(minutes=15)
 KEEPALIVE = 'Watchdog: keepalive, nothing to relay.'
+# The tick's scheduled runner is nudged when its last run is this old: its automation runs it every 5 minutes.
+TICK_STALE = timedelta(minutes=15)
+TICK_NUDGE = ('Watchdog: `ai team tick --new` last ran at {}; run your scheduled check now, and tell the lead if '
+              'your automation stopped firing.')
 SW_SHOWMINNOACTIVE = 7
 WINDOWS = os.name == 'nt'
 HIDDEN = 'DEV_CLI_HIDDEN_CONSOLE'  # set on the scheduled run's hidden-console rerun
@@ -176,12 +180,13 @@ def _due(entry, key, now):
         return True
 
 
-def repair(github, primaries, escalate, now, held=(), jobs=None, ping=()):  # pylint: disable=too-many-arguments,too-many-locals,too-many-branches,too-many-statements
+def repair(github, primaries, escalate, now, held=(), jobs=None, ping=(), runner=None):  # pylint: disable=too-many-arguments,too-many-locals,too-many-branches,too-many-statements
     """Resume each member's offline session, and wake an interrupted idle one whose recorded interruption reason is
     not a user's Stop (a missing reason is never woken), each at most once per GAP; the wake names her active work
     from `jobs` (member to entry IDs), when it lists any, and a resumed member with work gets one too. A `ping`
-    member gets KEEPALIVE once PING_EVERY has passed since her last one that went through; only a failed one is
-    logged, since a routine ping isn't a repair.
+    member gets KEEPALIVE once PING_EVERY has passed since her last one that went through, and at once when she is
+    resumed, since a resumed chat acts only on a message; only a failed one is logged, since a routine ping isn't a
+    repair. The tick's scheduled `runner` is nudged when its last run is TICK_STALE old.
     After WAKE_LIMIT wakes that did not take, message the `escalate` member's session once. A `held` member takes
     messages only from people, so she is never woken and goes straight to the escalation. Returns how many members
     still need attention. `primaries` maps each member to her session's row, with its `status`."""
@@ -199,6 +204,8 @@ def repair(github, primaries, escalate, now, held=(), jobs=None, ping=()):  # py
                 # Only a resume that took waits out GAP; a failed one (its host still down) is tried again next run.
                 if done:
                     entry['resumeAt'] = now.isoformat()
+                if done and member in ping and app_bridge.send_message(github, row['id'], KEEPALIVE).returncode == 0:
+                    entry['pingAt'] = now.isoformat()
                 work = (jobs or {}).get(member)
                 if done and work and member not in held:
                     sent = app_bridge.send_message(github, row['id'], f"{RESUMED} Your active work: {', '.join(work)}.")
@@ -235,8 +242,30 @@ def repair(github, primaries, escalate, now, held=(), jobs=None, ping=()):  # py
             _log(now, member, 'escalate', row['id'], f"{escalate or 'nobody'} {'ok' if sent else 'failed'}")
             entry['escalated'] = True
         state[member] = entry
+    if primaries.get(runner):
+        attention += _nudge_tick(github, runner, primaries[runner]['id'], state, now)
     _save(state)
     return attention
+
+
+def _nudge_tick(github, runner, session, state, now):
+    """Message the tick's runner when its last scheduled run (tick.json's write time) is TICK_STALE old, at most once
+    per TICK_STALE, so an automation that stops firing is noticed; 1 while the tick is stale. No tick.json, as before
+    any scheduled run, is not stale."""
+    try:
+        ran = datetime.fromtimestamp((state_dir() / 'tick.json').stat().st_mtime, timezone.utc)
+    except OSError:
+        return 0
+    if now - ran < TICK_STALE:
+        state.pop('tick', None)
+        return 0
+    nudged = (state.get('tick') or {}).get('nudgeAt') if isinstance(state.get('tick'), dict) else None
+    if not nudged or now - datetime.fromisoformat(nudged) >= TICK_STALE:
+        sent = app_bridge.send_message(github, session, TICK_NUDGE.format(f'{ran.astimezone():%H:%M}')).returncode == 0
+        _log(now, runner, 'tick-nudge', session, 'ok' if sent else 'failed')
+        if sent:
+            state['tick'] = {'nudgeAt': now.isoformat()}
+    return 1
 
 
 def _credential_failures():
