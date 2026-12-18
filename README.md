@@ -571,9 +571,9 @@ every blocking build and status check passed with the pass still accepted (not
 running, needing a run, expired, or failed). A PR no active WIP links, or one it
 can't read, is held as unknown. Each held item is named on stderr with why. Under
 each shown item, a `Proof of presence needed` line names any of its PRs whose
-blocking Proof of Presence policy hasn't passed or can't be read, once per PR,
-since only User can attest it; `pr.policyExclude` hides that policy from `dev pr
-policy`, so `todo` reads it directly. It exits 1, naming the item on stderr, when
+blocking Proof of Presence policy hasn't passed for its head or can't be read, once
+per PR, since only User can attest it; it reads it as `dev pr policy` does. It
+exits 1, naming the item on stderr, when
 an item is held, a shown item has no tag, or a PR can't be resolved. `check` flags each untagged item,
 each active WIP waiting on User that the section never names (by WIP ID or a
 listed PR) or a PR its `User waits:` line names, each item naming a PR whose
@@ -1079,7 +1079,14 @@ Set `pr.policyExclude` in your private `dev_config.json` to omit checks by name.
 Patterns match case-insensitively against names in the evaluation: its display
 name, status-check name (with or without its genre), or policy type name.
 Exact names match only that name; `*` and `?` explicitly enable wildcards.
-The default is an empty list.
+The default is an empty list. An exclusion never hides a blocking Proof Of
+Presence policy from `dev pr policy`, since only the PR's author can clear it (a
+fresh MFA from the PR's Overview): `--json` lists it, and the plain listing adds
+`Proof of presence needed (<why>): <PR URL>` until it passed for the PR's current
+head. ADO judges it per push and records the commit it judged, so a pass for an
+older push, or an unreadable one, still reads as needed. `dev pr push` reads it
+for the new head once the push reads back and prints the same line as a warning;
+the push itself still succeeds.
 
 Draft PR build validations may require manual queueing. After confirming the
 pipeline, PR revision, and parameters, run `dev pr policy --queue [SELECTOR ...]`.

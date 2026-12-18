@@ -35,9 +35,6 @@ URL = re.compile(r'\]\((\S+)\)$')
 PUBLISH = re.compile(r'^Publish\b|\(gate: publish\)')
 PUSH = '(gate: push-to-published)'
 READY_LINE = re.compile(r'Ready for User:([^\n]*)', re.IGNORECASE)
-# Proof of Presence: a blocking policy only User can satisfy, by attesting he is present; `pr.policyExclude` hides it
-# from `dev pr policy`, so `presence_reader` reads the raw evaluations.
-PRESENCE = 'Proof Of Presence'
 ORG = re.compile(r'https://dev\.azure\.com/([^/]+)/')
 # Why an item needs User: an item comes to him only through one of these gates.
 GATES = {'publish': 'publish (activate) a PR', 'complete': 'complete a PR',
@@ -217,25 +214,17 @@ def publish_hold(work_path, dev):
 
 
 def presence_reader(dev, read_pr):
-    """missing(pr_id): why a PR's blocking Proof of Presence policy still needs User (its status, or that the PR or
-    its policies couldn't be read), or None when it passed or the PR has none, as a draft doesn't yet."""
+    """missing(pr_id): why a PR still needs User's Proof of Presence for its head (`dev._pr_presence`: its status,
+    a pass for an older push, or that the PR or its policies couldn't be read), or None when it passed or the PR has
+    none, as a draft doesn't yet."""
     def missing(pr_id):
-        pr = read_pr(pr_id)
-        org = ORG.match((pr or {}).get('url') or '')
-        if not org:
+        pr = read_pr(pr_id) or {}
+        org = ORG.match(pr.get('url') or '')
+        project_id = ((pr.get('repository') or {}).get('project') or {}).get('id')
+        if not org or not project_id:
             return "couldn't read the PR"
-        try:
-            evaluations = dev._fetch_pr_policy_evaluations(  # pylint: disable=protected-access
-                org[1], pr['repository']['project']['id'], pr_id)
-        except (OSError, ValueError, KeyError, TypeError):
-            evaluations = None
-        if evaluations is None:
-            return "couldn't read its policies"
-        pending = [item.get('status') for item in evaluations
-                   if ((item.get('configuration') or {}).get('type') or {}).get('displayName') == PRESENCE
-                   and (item.get('configuration') or {}).get('isBlocking')
-                   and item.get('status') not in ('approved', 'notApplicable')]
-        return f'policy {pending[0]}' if pending else None
+        head = (pr.get('lastMergeSourceCommit') or {}).get('commitId')
+        return dev._pr_presence(org[1], project_id, pr_id, head)  # pylint: disable=protected-access
     return missing
 
 
