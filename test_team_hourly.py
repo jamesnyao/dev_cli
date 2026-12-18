@@ -66,10 +66,13 @@ class HourlyTests(unittest.TestCase):
     def test_the_work_list_gives_each_p0_to_p2_item_its_latest_status(self):
         work = ('# Work In Progress\n\n(0) Fix Mac - id: mac - owner: Alfa\n  - Found it.\n  - active\n\n'
                 '(1) Lock Batch - id: batch - owner: Bravo\n  - waiting on James since 2026-12-17 15:03\n\n'
+                '(2) Shared hosting - id: host - owner: Bravo\n  - Draft passed review. Builds next.\n\n'
+                '(2) Timeouts - id: time - owner: Bravo\n  - active\n\n'
                 '(3) Later - id: later - owner: Alfa\n  - active\n\n# Backlog\n(1) Not yet - id: no - owner: Alfa\n')
         self.assertEqual(team_hourly.work_items(work, link),
                          ['- P0 Fix Mac (Alfa): active; Found it.',
-                          '- P1 Lock Batch (Bravo): waiting on James since 2026-12-17 15:03'])
+                          '- P1 Lock Batch (Bravo): waiting on James since 2026-12-17 15:03',
+                          '- P2: 2 items in progress'])
 
     def test_a_send_is_recorded_and_retried_once(self):
         self.assertEqual(self.send([0])[0], (True, 'sent to proxy at ' + f'{NOW.astimezone():%H:%M}'))
