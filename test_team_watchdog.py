@@ -74,6 +74,14 @@ class TestRepair(unittest.TestCase):
         self.assertEqual([(call.args[1], call.args[2]) for call in self.send.call_args_list],
                          [('p1', team_watchdog.KEEPALIVE)] * 2)
 
+    def test_a_failed_resume_is_tried_again_on_the_next_run(self):
+        self.resume.return_value = subprocess.CompletedProcess([], 1, '', 'recovery failed')
+        self.repair({'proxy': row('p1', 'offline')}, 0, {'proxy'})
+        self.resume.return_value = OK
+        for minutes in (10, 20):
+            self.repair({'proxy': row('p1', 'offline')}, minutes, {'proxy'})
+        self.assertEqual(self.resume.call_count, 2)
+
     def test_a_resumed_member_with_work_is_told_to_resume_it(self):
         with redirect_stdout(io.StringIO()):
             team_watchdog.repair('github', {'gamma': row('z1', 'offline'), 'theta': row('r1', 'offline')}, 'delta',

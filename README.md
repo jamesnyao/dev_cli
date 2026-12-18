@@ -423,7 +423,8 @@ hour idle, gets `Watchdog: keepalive, nothing to relay.` once its last activity
 (`updated_at`) is 45 minutes old, at most once per 45 minutes. `ai team wake`
 runs the same repair at once and prints only what it did, or `nothing to wake`.
 Each resume or wake happens at most once
-per 30 minutes per member; after two wakes that did not take, `--escalate`'s
+per 30 minutes per member, except that a resume that failed (its host still
+down) is tried again on the next run; after two wakes that did not take, `--escalate`'s
 member gets one message naming her. It also checks that `az` can mint an Azure
 DevOps token and that `gh` is signed in, logging a failing credential at most
 once per 30 minutes. A failed turn is not visible from the app's
