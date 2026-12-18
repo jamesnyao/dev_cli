@@ -4126,12 +4126,15 @@ def _tracking_text(config):
 
 
 def cmd_wt_stale(args):
-    """List every worktree under the workspace's `_wt` folder (or --root) with a keep, remove, or ask verdict, and
-    with --remove, remove the `remove` ones."""
+    """List every worktree under the workspace's `_wt` folder (or --root) and every entry in its temp folder (or
+    --temp) with a verdict. --remove removes the `remove` worktrees and deletes the `delete` temp entries; --archive
+    moves the `archive` ones into a dated `_archive` folder whose README lists them and the claim-by date."""
     import app_bridge  # pylint: disable=import-outside-toplevel
     import worktrees  # pylint: disable=import-outside-toplevel
     config = load_config()
-    root = Path(args.root) if args.root else Path(get_base_path(config)) / '_wt'
+    base = Path(get_base_path(config))
+    root = Path(args.root) if args.root else base / '_wt'
+    temp = Path(args.temp) if args.temp else base / 'temp'
     if not root.is_dir():
         emit_error(f'No worktree folder at {root}')
         return 1
@@ -4147,20 +4150,44 @@ def cmd_wt_stale(args):
         sessions = None
     get_ado_token()
     items = worktrees.survey(root, _worktree_pr, tracking, sessions, _worktree_commit)
+    entries = worktrees.temp_survey(temp, tracking) if temp.is_dir() else []
     if args.json:
-        print(json.dumps(items, indent=1))
+        print(json.dumps({'worktrees': items, 'temp': entries}, indent=1))
     else:
         for item in items:
             print(worktrees.describe(item))
-    counts = {verdict: sum(item['verdict'] == verdict for item in items) for verdict in ('remove', 'ask', 'keep')}
-    print(f"{len(items)} folders under {root}: {counts['remove']} remove, {counts['ask']} ask, {counts['keep']} keep")
-    if not args.remove:
-        return 0
+        for item in entries:
+            print(f"{item['verdict']:<7}  temp/{item['name']}  {item['why']}")
+    def tally(found, verdicts):
+        return ', '.join(f"{sum(item['verdict'] == verdict for item in found)} {verdict}" for verdict in verdicts)
+    print(f"{len(items)} folders under {root}: {tally(items, ('remove', 'archive', 'ask', 'keep'))}")
+    if temp.is_dir():
+        print(f"{len(entries)} entries in {temp}: {tally(entries, ('delete', 'archive', 'ask', 'keep'))}")
     failed = 0
-    for item in (item for item in items if item['verdict'] == 'remove'):
-        result = worktrees.remove(item)
-        print(f"{item['name']}: {result}")
-        failed += result.startswith('not removed')
+    if args.remove:
+        for item in (item for item in items if item['verdict'] == 'remove'):
+            result = worktrees.remove(item)
+            print(f"{item['name']}: {result}")
+            failed += result.startswith('not removed')
+        for item in (item for item in entries if item['verdict'] == 'delete'):
+            result = worktrees.delete_temp(item)
+            print(f"temp/{item['name']}: {result}")
+            failed += result.startswith('not deleted')
+    if args.archive:
+        folder, rows = base / '_archive' / f'{datetime.now():%Y-%m-%d}', []
+        for item, into, name in ([(item, folder, item['name']) for item in items] +
+                                 [(item, folder / 'temp', f"temp/{item['name']}") for item in entries]):
+            if item['verdict'] != 'archive':
+                continue
+            result = worktrees.archive(item, into)
+            print(f'{name}: {result}')
+            failed += result.startswith('not archived')
+            if result == 'archived':
+                rows.append((name, item.get('branch') or 'none', item['why'],
+                             'git worktree move' if item.get('main') else 'plain move'))
+        if rows:
+            worktrees.record(folder, rows)
+            print(f"Recorded {len(rows)} in {folder / 'README.md'}")
     return 1 if failed else 0
 
 
@@ -5921,11 +5948,17 @@ def main():
 
     wt_parser = subparsers.add_parser('wt', help='Worktrees under the workspace\'s _wt folder')
     wt_sub = wt_parser.add_subparsers(dest='wt_command', required=True)
-    stale_p = wt_sub.add_parser('stale', help='Judge every worktree keep, remove, or ask; --remove removes the '
-                                              'remove ones')
-    stale_p.add_argument('--remove', action='store_true', help='Remove the worktrees judged remove')
+    stale_p = wt_sub.add_parser('stale', help='Judge every worktree keep, remove, archive, or ask, and every temp '
+                                              'entry keep, archive, delete, or ask; a dry run without --remove or '
+                                              '--archive')
+    stale_p.add_argument('--remove', action='store_true',
+                         help='Remove the worktrees judged remove and delete the temp entries judged delete')
+    stale_p.add_argument('--archive', action='store_true',
+                         help='Move the worktrees and temp entries judged archive into <workspace>/_archive/<date>')
     stale_p.add_argument('--root', help='Folder of worktrees (default: <workspace>/_wt)')
-    stale_p.add_argument('--json', action='store_true', help='Print every worktree\'s details as JSON')
+    stale_p.add_argument('--temp', help='Temp folder (default: <workspace>/temp)')
+    stale_p.add_argument('--json', action='store_true',
+                         help='Print every worktree\'s and temp entry\'s details as JSON')
 
     work_parser = subparsers.add_parser('work', help='Check work lists and sync the active work view')
     work_parser.add_argument('work_args', nargs=argparse.REMAINDER,
