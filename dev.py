@@ -3739,12 +3739,33 @@ def _wait_pr_policies(org, project, project_id, pr_id, records, exclude, timeout
     return 0
 
 
+def _pr_presence(org, project_id, pr_id, head, records=None):
+    """Why the PR still needs its author's Proof of Presence for `head` (`pr_policies.presence_needed`), or None. It
+    reads the policy evaluations unfiltered, since `pr.policyExclude` may hide this human gate from readiness views;
+    an unreadable read is needed, not passed."""
+    import pr_policies  # pylint: disable=import-outside-toplevel
+    if records is None:
+        try:
+            records = _fetch_pr_policy_evaluations(org, project_id, pr_id)
+        except (OSError, ValueError) as error:
+            return f"couldn't read its policies: {error}"
+    if not isinstance(records, list):
+        return "couldn't read its policies"
+    return pr_policies.presence_needed(records, head)
+
+
+def _pr_page(org, project, repo, pr_id):
+    return (f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_git/'
+            f'{urllib.parse.quote(repo, safe="")}/pullrequest/{pr_id}')
+
+
 def cmd_pr_policy(args):
     """Print links to pending or failed PR policy runs, or with --json every included evaluation.
 
     ``--queue [SELECTOR ...]`` queues included build policies that need a run, selected by build definition ID or
     name glob; ``pr.policyQueueHold`` entries run only when a selector names them exactly. ``--wait`` blocks until the
-    blocking build policies finish, then prints the --json entries.
+    blocking build policies finish, then prints the --json entries. A blocking Proof of Presence policy shows even when
+    ``pr.policyExclude`` names it: only the author can clear it, and a line says so when it hasn't passed for the head.
     """
     wait = getattr(args, 'wait', False)
     if getattr(args, 'queue', None) is not None and (args.json or wait):
@@ -3763,6 +3784,7 @@ def cmd_pr_policy(args):
         emit_error(f"Failed to fetch project details for PR !{pr_id}")
         return 1
     try:
+        import pr_policies  # pylint: disable=import-outside-toplevel
         exclude = _pr_policy_exclusions()
         records = _fetch_pr_policy_evaluations(org, project_id, pr_id)
         if getattr(args, 'queue', None) is not None:
@@ -3771,10 +3793,14 @@ def cmd_pr_policy(args):
             return _wait_pr_policies(org, project, project_id, pr_id, records, exclude, args.timeout or 120)
         if args.json:
             output = json.dumps([_pr_policy_entry(org, project, record) for record in records
-                                 if _pr_policy_included(record, exclude)], indent=2)
+                                 if _pr_policy_included(record, exclude) or pr_policies.is_presence(record)], indent=2)
         else:
-            output = '\n'.join(dict.fromkeys(filter(None, (
+            lines = list(dict.fromkeys(filter(None, (
                 _pr_policy_run_url(org, project, record, exclude) for record in records))))
+            head = ((pr or {}).get('lastMergeSourceCommit') or {}).get('commitId')
+            if missing := _pr_presence(org, project_id, pr_id, head, records):
+                lines.append(f'Proof of presence needed ({missing}): {_pr_page(org, project, repo, pr_id)}')
+            output = '\n'.join(lines)
     except (OSError, ValueError) as error:
         emit_error(f"Cannot read PR policies: {error}")
         return 1
@@ -4592,6 +4618,10 @@ def cmd_pr_push(args):
         seen = ((pr or {}).get('lastMergeSourceCommit') or {}).get('commitId')
         if seen == head:
             emit_ok(f'Pushed {head[:10]} to {branch}; PR {args.id} reads it back as its head')
+            project_id = (((pr or {}).get('repository') or {}).get('project') or {}).get('id')
+            if missing := _pr_presence(org, project_id, args.id, head) if project_id else "couldn't read the PR":
+                page = _pr_page(org, project, name, args.id)
+                emit_warn(f'Pushed; Proof of presence still needed ({missing}): {page}')
             return 0
         time.sleep(5)
     emit_warn(f"Pushed {head[:10]} to {branch}, but PR {args.id} still reads head {(seen or 'unknown')[:10]}")

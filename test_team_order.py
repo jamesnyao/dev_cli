@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import dev as dev_cli
 import team_order
 
 STATE = """# Team state
@@ -246,8 +247,12 @@ def _read(head, merge='succeeded', draft=True, checks=None):
     return pr, [], [], [_build('pr_analytics')] if checks is None else checks
 
 
-def _presence(status):
-    return {'status': status, 'configuration': {'isBlocking': True, 'type': {'displayName': 'Proof Of Presence'}}}
+HEAD = 'd1a039de69518be8de9721bec97584b411ddab1d'
+
+
+def _presence(status, commit=HEAD):
+    return {'status': status, 'context': {'evaluatedSourceCommit': commit},
+            'configuration': {'isBlocking': True, 'type': {'displayName': 'Proof Of Presence'}}}
 
 
 class TestPublishGate(unittest.TestCase):
@@ -268,6 +273,7 @@ class TestPublishGate(unittest.TestCase):
 
         def resolve(lookup):
             lookup.resolved_pr = {'status': 'active', 'mergeStatus': 'succeeded', 'repository': {'project': {'id': 'p'}},
+                                  'lastMergeSourceCommit': {'commitId': HEAD},
                                   'url': f'https://dev.azure.com/o/p/_apis/git/repositories/r/pullRequests/{lookup.id}'}
         dev._resolve_pr_context = resolve  # pylint: disable=protected-access
 
@@ -276,7 +282,8 @@ class TestPublishGate(unittest.TestCase):
             if isinstance(policies.get(pr_id), Exception):
                 raise policies[pr_id]
             return policies.get(pr_id, [])
-        dev._fetch_pr_policy_evaluations = evaluations  # pylint: disable=protected-access
+        dev._pr_presence = dev_cli._pr_presence  # pylint: disable=protected-access
+        self.enterContext(patch.object(dev_cli, '_fetch_pr_policy_evaluations', side_effect=evaluations))
 
         def read(_dev, *link):
             if isinstance(reads[link[3]], Exception):
@@ -351,21 +358,27 @@ class TestPublishGate(unittest.TestCase):
                          'is unknown: no work list is configured to find its WIP')
 
     def test_proof_of_presence_still_needed_is_shown_once_as_james_action_not_held(self):
-        order = ['[browser] Complete 17941879.', '[browser] Complete 17886617.', '[browser] Complete 17889772.',
-                 '[browser] Ask reviewers for 17941879.']
-        policies = {17941879: [_build('pr_analytics'), _presence('rejected')],
-                    17886617: OSError('connection reset'), 17889772: [_presence('approved')]}
-        status, out, err = self.todo(order, 4, policies=policies)
+        # 17809434 rejected at its head d1a039de69 (R's evidence); a pass for an older push isn't proof for the head.
+        order = ['[browser] Complete 17809434.', '[browser] Complete 17886617.', '[browser] Complete 17907725.',
+                 '[browser] Complete 17941879.', '[browser] Ask reviewers for 17809434.']
+        policies = {17809434: [_build('pr_analytics'), _presence('rejected')],
+                    17886617: OSError('connection reset'), 17907725: [_presence('approved')],
+                    17941879: [_presence('approved', '53f604a5afd1eff0044dc681577bb968102a5228')]}
+        status, out, err = self.todo(order, 5, policies=policies)
         self.assertEqual((status, err), (0, []))
         self.assertEqual(out, [
-            '1. Act in the browser', '   - [PR 17941879 T](https://x/17941879)',
-            '   - Item 0: Complete [17941879](https://x/17941879).',
-            '   - Proof of presence needed on [17941879](https://x/17941879) (policy rejected)',
+            '1. Act in the browser', '   - [PR 17809434 T](https://x/17809434)',
+            '   - Item 0: Complete [17809434](https://x/17809434).',
+            '   - Proof of presence needed on [17809434](https://x/17809434) (policy rejected)',
             '   - [PR 17886617 T](https://x/17886617)', '   - Item 1: Complete [17886617](https://x/17886617).',
-            "   - Proof of presence needed on [17886617](https://x/17886617) (couldn't read its policies)",
-            '   - [PR 17889772 T](https://x/17889772)', '   - Item 2: Complete [17889772](https://x/17889772).',
-            '   - [PR 17941879 T](https://x/17941879)',
-            '   - Item 3: Ask reviewers for [17941879](https://x/17941879).',
+            "   - Proof of presence needed on [17886617](https://x/17886617) (couldn't read its policies: "
+            'connection reset)',
+            '   - [PR 17907725 T](https://x/17907725)', '   - Item 2: Complete [17907725](https://x/17907725).',
+            '   - [PR 17941879 T](https://x/17941879)', '   - Item 3: Complete [17941879](https://x/17941879).',
+            '   - Proof of presence needed on [17941879](https://x/17941879) (it passed for 53f604a5af, not head '
+            'd1a039de69)',
+            '   - [PR 17809434 T](https://x/17809434)',
+            '   - Item 4: Ask reviewers for [17809434](https://x/17809434).',
             '0 more items in the order.'])
 
 

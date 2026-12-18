@@ -4409,6 +4409,36 @@ class TestCmdPrPolicy(unittest.TestCase):
         return argparse.Namespace(id=42, repo=None, branch=None, resolved_pr=self.pr, json=False, wait=True,
                                   timeout=timeout, queue=queue)
 
+    @staticmethod
+    def _presence(status, commit):
+        return {'evaluationId': 'presence', 'status': status, 'context': {'evaluatedSourceCommit': commit},
+                'configuration': {'id': 6017423, 'isEnabled': True, 'isBlocking': True, 'settings': {},
+                                  'type': {'displayName': 'Proof Of Presence'}}}
+
+    def test_proof_of_presence_shows_even_when_excluded_until_it_passes_for_the_head(self):
+        # 17809434 was rejected at its head d1a039de69 and 17907725 approved at 0318d4b01d (R's 12-17 reads); the
+        # private config excludes the policy by name, which keeps it out of readiness views but not out of here.
+        self.config.return_value = {'pr': {'policyExclude': ['POP', 'Proof Of Presence']}}
+        rejected, passed = 'd1a039de69518be8de9721bec97584b411ddab1d', '0318d4b01d495f73315449751894d2d56d3d2426'
+        page = 'https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/42'
+        cases = [(rejected, self._presence('rejected', rejected), f'Proof of presence needed (policy rejected): {page}\n'),
+                 (passed, self._presence('approved', passed), ''),
+                 (rejected, self._presence('approved', passed),
+                  f'Proof of presence needed (it passed for 0318d4b01d, not head d1a039de69): {page}\n')]
+        for head, presence, printed in cases:
+            with self.subTest(status=presence['status'], head=head[:10]):
+                self.pr['lastMergeSourceCommit'] = {'commitId': head}
+                self.fetch.return_value = [presence]
+                self.output.truncate(0)
+                self.output.seek(0)
+                self.assertEqual(dev.cmd_pr_policy(self._args()), 0)
+                self.assertEqual(self.output.getvalue(), printed)
+        self.output.truncate(0)
+        self.output.seek(0)
+        self.assertEqual(dev.cmd_pr_policy(self._args(json_output=True)), 0)
+        self.assertEqual([(entry['name'], entry['status']) for entry in json.loads(self.output.getvalue())],
+                         [('Proof Of Presence', 'approved')])
+
     def _build(self, number, status, **context):
         policy = self._policy(number, status, buildDefinitionId=number + 70, displayName=f'Build {number}')
         policy['context'].update(context)
@@ -5807,6 +5837,36 @@ class TestColorsAndEmit(unittest.TestCase):
 
     def test_version_is_semver(self):
         self.assertRegex(dev.__version__, r'^\d+\.\d+\.\d+$')
+
+
+class TestPushPresence(unittest.TestCase):
+    """After a push reads back, dev pr push says when the new head still needs the author's Proof of Presence."""
+
+    def push(self, head, presence):
+        args = argparse.Namespace(id=17809434, pin='a..b')
+        pr = {'lastMergeSourceCommit': {'commitId': head}, 'repository': {'project': {'id': 'pid'}}}
+        with patch('dev._push_target', return_value=('microsoft', 'Edge', 'edgeinternal.es', {}, Path('.'), 'feat')), \
+                patch('dev._push_problem', return_value=None), patch('dev._git_out', return_value=head), \
+                patch('dev._push_command', return_value=['push']), \
+                patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, '', '')), \
+                patch('dev._fetch_pr', return_value=pr), \
+                patch('dev._fetch_pr_policy_evaluations', side_effect=[presence] if not isinstance(presence, Exception)
+                      else presence), \
+                patch('sys.stdout', new_callable=StringIO), patch('sys.stderr', new_callable=StringIO) as err:
+            return dev.cmd_pr_push(args), err.getvalue()
+
+    def test_a_push_succeeds_and_names_proof_of_presence_still_needed_with_the_pr_link(self):
+        # 17809434's PoP was rejected half a second after each push, at the pushed commit (R's 12-17 reads).
+        head = 'd1a039de69518be8de9721bec97584b411ddab1d'
+        page = 'https://dev.azure.com/microsoft/Edge/_git/edgeinternal.es/pullrequest/17809434'
+        rejected = TestCmdPrPolicy._presence('rejected', head)  # pylint: disable=protected-access
+        older = TestCmdPrPolicy._presence('approved', '53f604a5afd1eff0044dc681577bb968102a5228')  # pylint: disable=protected-access
+        current = TestCmdPrPolicy._presence('approved', head)  # pylint: disable=protected-access
+        self.assertEqual(self.push(head, [rejected]),
+                         (0, f'[WARN] Pushed; Proof of presence still needed (policy rejected): {page}\n'))
+        self.assertIn('(it passed for 53f604a5af, not head d1a039de69)', self.push(head, [older])[1])
+        self.assertIn("(couldn't read its policies: reset)", self.push(head, OSError('reset'))[1])
+        self.assertEqual(self.push(head, [current]), (0, ''))
 
 
 class TestPushReview(unittest.TestCase):
