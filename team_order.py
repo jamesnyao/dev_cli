@@ -3,9 +3,11 @@
 Only the section's numbered `N. ` item lines and its `Done by User:` line are read and written; every other line
 stays as written. Items are numbered from 0 (FIRST) after each change, whichever item left; `move` reorders item
 texts across the item lines, so the lines between them stay put. An item may start with the tag of where User acts
-on it, `[PC]`, `[browser]` or `[decide]`, which `todo` groups by. `check` reports every untagged item, every active
-WIP waiting on User that the section never mentions (by PR ID or WIP ID), and every item naming a PR that is no
-longer active.
+on it, `[PC]`, `[browser]` or `[decide]`, which `todo` groups by. `todo` holds back an item asking User to publish a
+PR until the PR's live head is one a `Ready for User:` line in its WIP names, its merge status is succeeded, and every
+blocking build and status check passed and is still accepted; anything it can't read is held too. `check` reports
+every untagged item, every active WIP waiting on User that the section never mentions (by PR ID or WIP ID), and every
+item naming a PR that is no longer active.
 """
 
 import argparse
@@ -29,6 +31,14 @@ PLACES = {'pc': ('PC', "Act at the PC, in the lead's chat"), 'browser': ('browse
           'decide': ('decide', 'Decide')}
 TAG = re.compile(r'^\[(PC|browser|decide)\] ')
 URL = re.compile(r'\]\((\S+)\)$')
+# An item asking User to publish a PR: its gate, or, for items added before gates, its first word.
+PUBLISH = re.compile(r'^Publish\b|\(gate: publish\)')
+PUSH = '(gate: push-to-published)'
+READY_LINE = re.compile(r'Ready for User:([^\n]*)', re.IGNORECASE)
+# Proof of Presence: a blocking policy only User can satisfy, by attesting he is present; `pr.policyExclude` hides it
+# from `dev pr policy`, so `presence_reader` reads the raw evaluations.
+PRESENCE = 'Proof Of Presence'
+ORG = re.compile(r'https://dev\.azure\.com/([^/]+)/')
 # Why an item needs User: an item comes to him only through one of these gates.
 GATES = {'publish': 'publish (activate) a PR', 'complete': 'complete a PR',
          'push-to-published': 'a push to a published PR', 'prod-or-security': 'a Prod or security approval',
@@ -143,19 +153,118 @@ def _merge_problem(pr):
     return 'has merge conflicts' if merge == 'conflicts' else f'has merge status {merge}'
 
 
-def todo(section, link, top=3, read_pr=None):
+def publishes(text):
+    """Whether an item asks User to publish a PR."""
+    return bool(PUBLISH.search(TAG.sub('', text, count=1)))
+
+
+def ready_heads(text):
+    """The heads a WIP's `Ready for User:` lines name, oldest first; one line may name several PRs' heads."""
+    return [head.lower() for line in READY_LINE.findall(text) for head in team_downtime.HEAD.findall(line)]
+
+
+def readiness(pr, evaluations, receipts):
+    """Why an active PR isn't ready for User to publish; empty when it is a draft whose live head starts with one of
+    `receipts` (the heads its WIP's `Ready for User:` lines name), whose merge status is succeeded, and whose
+    blocking builds and status checks all passed with ADO still accepting each pass."""
+    reasons = [] if pr.get('isDraft') else ['is already published']
+    head = ((pr.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower()
+    if not receipts:
+        reasons.append('has no Ready for User line in its WIP')
+    elif not head or not any(head.startswith(sha) for sha in receipts):
+        reasons.append(f"is at head {head[:10] or 'unknown'}, not {receipts[-1]} from its last Ready for User line")
+    merge = pr.get('mergeStatus')
+    if merge != 'succeeded':
+        reasons.append('has merge conflicts' if merge == 'conflicts' else f"has merge status {merge or 'unknown'}")
+    policies = team_downtime._policies  # pylint: disable=protected-access
+    running = policies(evaluations, team_downtime.RUNNING, started=True)
+    checks = {'running': running,
+              'needing a run': [name for name in policies(evaluations, team_downtime.RUNNING, started=False)
+                                if name not in running],
+              'whose pass expired': policies(evaluations, ('approved',), stale=True),
+              'that failed': policies(evaluations, team_downtime.FAILED)}
+    reasons += [f"has checks {state}: {', '.join(names)}" for state, names in checks.items() if names]
+    return reasons
+
+
+def publish_hold(work_path, dev):
+    """hold(pr_id): why a PR an item asks User to publish isn't ready (`readiness`), or None when it is. A PR it
+    can't judge is held: one no active WIP beside `work_path` links, or one it can't read."""
+    linked = {}
+    for _, header, text in team_downtime.active_wips(work_path) if work_path else ():
+        try:
+            links = work_check._linked_prs(text) if header else []  # pylint: disable=protected-access
+        except ValueError:
+            links = []
+        for link in links:
+            linked.setdefault(link[3], []).append((link, text))
+
+    def hold(pr_id):
+        if not work_path:
+            return 'is unknown: no work list is configured to find its WIP'
+        if pr_id not in linked:
+            return 'is unknown: no active WIP links it'
+        try:
+            read = team_downtime.read_pr(dev, *linked[pr_id][0][0])
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            return f'is unknown: {error}'
+        if read is None:
+            return 'is no longer active'
+        pr, _, _, evaluations = read
+        receipts = [head for _, text in linked[pr_id] for head in ready_heads(text)]
+        return '; '.join(readiness(pr, evaluations, receipts)) or None
+    return hold
+
+
+def presence_reader(dev, read_pr):
+    """missing(pr_id): why a PR's blocking Proof of Presence policy still needs User (its status, or that the PR or
+    its policies couldn't be read), or None when it passed or the PR has none, as a draft doesn't yet."""
+    def missing(pr_id):
+        pr = read_pr(pr_id)
+        org = ORG.match((pr or {}).get('url') or '')
+        if not org:
+            return "couldn't read the PR"
+        try:
+            evaluations = dev._fetch_pr_policy_evaluations(  # pylint: disable=protected-access
+                org[1], pr['repository']['project']['id'], pr_id)
+        except (OSError, ValueError, KeyError, TypeError):
+            evaluations = None
+        if evaluations is None:
+            return "couldn't read its policies"
+        pending = [item.get('status') for item in evaluations
+                   if ((item.get('configuration') or {}).get('type') or {}).get('displayName') == PRESENCE
+                   and (item.get('configuration') or {}).get('isBlocking')
+                   and item.get('status') not in ('approved', 'notApplicable')]
+        return f'policy {pending[0]}' if pending else None
+    return missing
+
+
+def todo(section, link, top=3, read_pr=None, hold=None, presence=None):
     """User's to-do: the top `top` items by rank under one numbered heading per place, in the order of each place's
-    first item. Each item's PRs come first, one `link(pr_id)` line each, then the item's text with its PR IDs linked;
-    the last line counts the items not shown. Returns (lines, problems): an untagged item among the top, a PR `link`
-    couldn't resolve, or one `read_pr` says can't be merged as it stands, is a problem."""
+    first item. Each item's PRs come first, one `link(pr_id)` line each, then the item's text with its PR IDs linked,
+    then a `Proof of presence needed` line for each of its PRs `presence(pr_id)` says still needs it, since only User
+    can attest it; the last line counts the items not shown. With `hold`, an item asking User to publish is skipped,
+    and the next item takes its place, unless `hold(pr_id)` is None for every PR it names. Returns (lines, problems): a
+    skipped item with why, an untagged item among the top, a PR `link` couldn't resolve, or one `read_pr` says can't
+    be merged as it stands (except for a push, which is how a conflict gets fixed), is a problem."""
     found = items(section)
-    shown, problems, groups = found[:top], [], {}
-    for _, number, text in shown:
+    shown, problems, groups = [], [], {}
+    for _, number, text in found:
+        if len(shown) == top:
+            break
+        if hold and publishes(text):
+            named = list(dict.fromkeys(PR_ID.findall(text)))
+            reasons = [f'PR {pr_id} {why}' for pr_id in named if (why := hold(int(pr_id)))]
+            if reasons or not named:
+                problems.append(f"item {number} held: {'; '.join(reasons) or 'it names no PR to check'}")
+                continue
+        shown.append((number, text))
+    for number, text in shown:
         spot = place(text)
         if spot is None:
             problems.append(f'item {number} has no place; run ai team order where {number} pc|browser|decide')
         groups.setdefault(spot, []).append((number, TAG.sub('', text, count=1)))
-    lines = []
+    lines, noted = [], set()
     for heading, (spot, rows) in enumerate(groups.items(), 1):
         lines.append(f"{heading}. {PLACES[spot][1] if spot else 'Unplaced'}")
         for number, text in rows:
@@ -166,11 +275,16 @@ def todo(section, link, top=3, read_pr=None):
                     problems.append(f'item {number}: PR {pr_id} could not be resolved')
                 else:
                     lines.append(f'   - {links[pr_id]}')
-                if read_pr and (problem := _merge_problem(read_pr(int(pr_id)))):
+                if read_pr and PUSH not in text and (problem := _merge_problem(read_pr(int(pr_id)))):
                     problems.append(f'item {number}: PR {pr_id} {problem}')
             why = PR_ID.sub(lambda match, links=links: f'[{match[0]}]({URL.search(links[match[0]])[1]})'
                             if links.get(match[0]) else match[0], text)
             lines.append(f'   - Item {number}: {why}')
+            for pr_id, found_link in links.items():
+                if presence and pr_id not in noted and (missing := presence(int(pr_id))):
+                    noted.add(pr_id)
+                    named = f'[{pr_id}]({URL.search(found_link)[1]})' if found_link else pr_id
+                    lines.append(f'   - Proof of presence needed on {named} ({missing})')
     rest = len(found) - len(shown)
     lines.append(f"{rest} more item{'s' if rest != 1 else ''} in the order.")
     return lines, problems
@@ -283,6 +397,13 @@ def _pr_reader(dev):
     return read
 
 
+def _work_path(work_lists, expand):
+    """The configured `work` list's path, whose folder holds the WIPs, or None."""
+    lists = work_check.configured(work_lists, expand) if work_lists else {}
+    work = [path for path, kind in lists.items() if kind == 'work']
+    return work[0] if work else None
+
+
 def lines_for_tick(state, lists, dev):
     """`check`'s lines for the tick's hourly pass; one unknown line when the state file can't be read."""
     try:
@@ -313,7 +434,8 @@ def main(options, work_lists, expand, arguments, dev):
     moving = actions.add_parser('move', help='Move an item to another rank and renumber')
     moving.add_argument('number', type=int)
     moving.add_argument('--to', type=int, required=True, help='Its new number')
-    listing = actions.add_parser('todo', help="Print User's to-do: the top items grouped by where he acts")
+    listing = actions.add_parser('todo', help="Print User's to-do: the top items grouped by where he acts, holding "
+                                              'back a publish item until its PR is ready')
     listing.add_argument('--top', type=int, default=3, help='How many items (default 3)')
     finishing = actions.add_parser('done', help='Move an item to the "Done by User:" line with the time')
     finishing.add_argument('number', type=int)
@@ -335,16 +457,16 @@ def main(options, work_lists, expand, arguments, dev):
             print(f'{number}. {item}')
         return 0
     if action == 'todo':
-        lines, problems = todo(section, dev.pr_link, args.top, _pr_reader(dev))
+        hold = publish_hold(_work_path(work_lists, expand), dev)
+        read_pr = _pr_reader(dev)
+        lines, problems = todo(section, dev.pr_link, args.top, read_pr, hold, presence_reader(dev, read_pr))
         for line in lines:
             print(line)
         for problem in problems:
             print(f'ai team order todo: {problem}', file=sys.stderr)
         return 1 if problems else 0
     if action == 'check':
-        lists = work_check.configured(work_lists, expand) if work_lists else {}
-        work = [p for p, kind in lists.items() if kind == 'work']
-        found = check(section, work[0] if work else None, _pr_reader(dev))
+        found = check(section, _work_path(work_lists, expand), _pr_reader(dev))
         for line in found:
             print(line)
         print(f"{len(found)} finding{'s' if len(found) != 1 else ''}")
