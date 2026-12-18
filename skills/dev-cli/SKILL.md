@@ -203,8 +203,8 @@ explicit Area and keeps unverified history separate.
 timeline records. `dev build log <build-id>` prints logs; narrow it with a
 unique `--step "Step name"` or known `--log-id ID`. `dev build progress
 <build-id>[:<ref-id>] ... [--until STEP]` leads each running job's line with
-how much longer until that step (default: the run) ends, timed by a
-same-flavor reference run, then the current step and latest ninja `[n/m]`.
+how much longer until that step (default: the run) ends, timed by the median
+of recent same-flavor runs, then the current step and latest ninja `[n/m]`.
 All accept `--project ORG/PROJECT`; incomplete reads return nonzero.
 
 `dev pipeline show <id>` prints a pipeline's repository, variables, and raw

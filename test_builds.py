@@ -194,7 +194,8 @@ class TestBuildProgress(unittest.TestCase):
         self.ado = FakeAdo(
             {701: RUNNING, 703: REFERENCE},
             {701: job('iOS', stamp(22, 0), step_start=stamp(22, 20)),
-             703: job('iOS', stamp(20, 0), stamp(21, 20), stamp(20, 10), stamp(21, 0))},
+             703: job('iOS', stamp(20, 0), stamp(21, 20), stamp(20, 10), stamp(21, 0)),
+             704: job('Android', stamp(21, 0), stamp(22, 20), stamp(21, 10), stamp(22, 0))},
             {701: {7: COMPILE_LOG}, 703: {}},
             {'Config-ios': [dict(REFERENCE, id=702, result='canceled')],
              None: [dict(REFERENCE, id=704, finishTime=iso(stamp(22, 40)), templateParameters={'flavor': 'android'}),
@@ -218,15 +219,32 @@ class TestBuildProgress(unittest.TestCase):
             f'now Execute autoninja 40 of about 50 min; {detail}'])
         self.assertEqual(self.lines(701, until='checkout'), [
             f'iOS 701: Checkout succeeded at {clock(stamp(22, 0))}; now Execute autoninja; run 60 min'])
-        # The tagged runs came first; the canceled one and the newer run of another flavor were never read.
-        self.assertEqual([read for read in self.ado.reads if read.startswith(('list', '70'))][:4],
-                         ['701', '701/timeline', 'list Config-ios', 'list None'])
-        self.assertNotIn('704/timeline', self.ado.reads)
+        # The tagged runs came first, the canceled one was never read, and the same flavor came before the newer
+        # run of another, which has no iOS job to time.
+        self.assertEqual([read for read in self.ado.reads if read.startswith(('list', '70'))][:6],
+                         ['701', '701/timeline', 'list Config-ios', 'list None', '703/timeline', '704/timeline'])
+        self.assertNotIn('702/timeline', self.ado.reads)
         self.ado.reads.clear()
         self.assertEqual(self.lines(701, 703), expected)
         self.assertFalse([read for read in self.ado.reads if read.startswith('list')])
         self.assertTrue(self.lines(701, 701)[0].startswith(
             "iOS 701: run: can't time it; ref 701 didn't finish Execute autoninja; now Execute autoninja 40 min"))
+
+    def test_timings_are_the_median_of_the_recent_same_flavor_runs_so_the_answer_holds_steady(self):
+        # Three runs compiled for 50, 30 and 40 minutes, took 110, 90 and 100 minutes in all, and each ended 50
+        # minutes after its compile: the median compile is 40, and the run ends 90 minutes after its compile starts.
+        for build, hour, compile_minutes, run_minutes in ((708, 10, 30, 90), (709, 12, 40, 100)):
+            start = stamp(hour, 0)
+            self.ado.builds[build] = dict(REFERENCE, id=build, startTime=iso(start),
+                                          finishTime=iso(start + timedelta(minutes=run_minutes)))
+            self.ado.timelines[build] = job('iOS', start, start + timedelta(minutes=80), start + timedelta(minutes=10),
+                                            start + timedelta(minutes=10 + compile_minutes))
+            self.ado.lists[None].append(self.ado.builds[build])
+        detail = f'ninja 39,000/100,000 (39%) as of {clock(stamp(22, 59))}'
+        expected = [f'iOS 701: run ends in about 50 min (ETA {clock(stamp(23, 50))}); now Execute autoninja 40 of '
+                    f'about 40 min; {detail}; run 60 of about 100 min (median of 3 runs)']
+        self.assertEqual(self.lines(701), expected)
+        self.assertEqual(self.lines(701), expected)
 
     def test_a_step_run_twice_in_a_job_is_timed_against_the_same_occurrence(self):
         # The reference's Windows job compiled for 51 minutes, then 2; ADO lists the short one first.
