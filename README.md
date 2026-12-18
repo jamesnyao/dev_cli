@@ -928,6 +928,14 @@ configuration checkout (a `dev_config.json` beside a `dev_cli` submodule)
 always loads its `dev_config.json` with the dev_cli commit that HEAD pins, so
 configuration never goes live ahead of the code that accepts it.
 
+Every publish also lints the Markdown files its commits change, with the same
+markdownlint and `markdown.lintConfig` as `dev md lint` (else the repository's
+own `.markdownlint.*`). A file may keep findings it already had at
+`origin/<target>`, so older errors never block, but one with more findings than
+its origin copy, or a new file with any, publishes nothing and prints its
+findings. When Markdown changed and markdownlint can't run, nothing is
+published.
+
 ```text
 dev repo publish
 dev repo publish ../config --check "python -m json.tool dev_config.json"
