@@ -420,8 +420,11 @@ lists' owner fields, such as after an app restart (a cloud member gets none and 
 to the escalation). A resumed member with active entries gets a message naming
 them too. A cloud member's chat gets `Watchdog: keepalive, nothing to relay.`
 whenever 15 minutes have passed since its last one (a failed one is tried again
-next run), which keeps its remote host from shutting down after about an hour
-idle and gives the chat a regular cue. `ai team wake`
+next run), and gets one at once when it is resumed, since it acts only on a
+message; this keeps its remote host from shutting down after about an hour idle
+and gives the chat a regular cue. When the scheduled `ai team tick --new` hasn't
+run for 15 minutes, the roster's `scheduled` member is messaged to run it, at
+most once per 15 minutes, so an automation that stops firing is noticed. `ai team wake`
 runs the same repair at once and prints only what it did, or `nothing to wake`.
 Each resume or wake happens at most once
 per 30 minutes per member, except that a resume that failed (its host still

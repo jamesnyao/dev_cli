@@ -75,6 +75,29 @@ class TestRepair(unittest.TestCase):
         self.assertEqual([line.split('  ')[2:] for line in team_watchdog.recent(NOW + timedelta(minutes=40))],
                          [['proxy', 'keepalive', 'p1', 'failed']])
 
+    def test_a_resumed_kept_alive_chat_is_pinged_at_once_and_not_again_within_15_minutes(self):
+        with redirect_stdout(io.StringIO()):
+            for minutes, activity in ((0, 'offline'), (5, 'unknown'), (15, 'unknown')):
+                team_watchdog.repair('github', {'proxy': row('p1', activity)}, 'delta',
+                                     NOW + timedelta(minutes=minutes), {'proxy'}, ping={'proxy'})
+        self.assertEqual([call.args[1:] for call in self.send.call_args_list],
+                         [('p1', team_watchdog.KEEPALIVE)] * 2)
+
+    def test_the_tick_runner_is_nudged_once_per_15_minutes_while_her_tick_is_stale(self):
+        tick = self.folder / 'tick.json'
+        tick.write_text('{}', encoding='utf-8')
+        ran = (NOW - timedelta(minutes=16)).timestamp()
+        os.utime(tick, (ran, ran))
+        primaries = {'vic': row('v1', 'idle'), 'alfa': row('a1', 'busy')}
+        with redirect_stdout(io.StringIO()):
+            stale = [team_watchdog.repair('github', primaries, 'delta', NOW + timedelta(minutes=minutes), runner='vic')
+                     for minutes in (0, 5, 15)]
+            os.utime(tick, ((NOW + timedelta(minutes=16)).timestamp(),) * 2)
+            stale.append(team_watchdog.repair('github', primaries, 'delta', NOW + timedelta(minutes=20), runner='vic'))
+        self.assertEqual(stale, [1, 1, 1, 0])
+        self.assertEqual([call.args[1] for call in self.send.call_args_list], ['v1', 'v1'])
+        self.assertIn(f'last ran at {datetime.fromtimestamp(ran).strftime("%H:%M")}', self.send.call_args_list[0].args[2])
+
     def test_a_failed_resume_is_tried_again_on_the_next_run(self):
         self.resume.return_value = subprocess.CompletedProcess([], 1, '', 'recovery failed')
         self.repair({'proxy': row('p1', 'offline')}, 0, {'proxy'})
