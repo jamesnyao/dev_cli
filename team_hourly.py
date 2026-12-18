@@ -33,6 +33,8 @@ LEDGER_ITEM = re.compile(r'^- .* - id: ([\w-]+)')
 LEDGER_DONE = re.compile(r'^\s+- Done (\d{2}-\d{2}) (\d{1,2}:\d[\dx]) \(([^)]+)\): (.*)$')
 CLOSED = re.compile(r'^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})')
 AT_EOD = re.compile(r'^State: EOD\b', re.MULTILINE)
+# An item line's owner marker, after its dash, which counting and trimming skip.
+MARKED = re.compile(r'^(\s*- )\S+ (?=Item |Done |Merged:|P\d)')
 # Every hourly opens with this: a message sent through the app's command line carries no sender, so the chat that
 # relays to the user tells the update from the user's own words by it.
 OPENING = "Here's where the team stands at"
@@ -76,8 +78,12 @@ def new_log_entries(log_text, since):
     return len(entries) - max((index + 1 for index, minute in enumerate(entries) if minute < floor), default=0)
 
 
+def _unmarked(line):
+    return MARKED.sub(r'\1', line)
+
+
 def ledger_done(text, since):
-    """(item ID, first sentence) for each ledger `Done MM-DD HH:MM (owner): ...` entry stamped after `since`."""
+    """(item ID, first sentence, owner) for each ledger `Done MM-DD HH:MM (owner): ...` entry stamped after `since`."""
     found, item = [], None
     for line in text.splitlines():
         if match := LEDGER_ITEM.match(line):
@@ -85,7 +91,7 @@ def ledger_done(text, since):
         elif match := LEDGER_DONE.match(line):
             stamp = datetime.strptime(f'{since.year}-{match[1]} {match[2].replace("x", "0")}', '%Y-%m-%d %H:%M')
             if stamp.replace(tzinfo=since.tzinfo) > since:
-                found.append((item or '?', _first_sentence(match[4])))
+                found.append((item or '?', _first_sentence(match[4]), match[3]))
     return found
 
 
@@ -106,20 +112,21 @@ def merged_prs(dev, since):
     return found
 
 
-def receipts(done, merged, new_entries, link):
-    """The update's landed lines: each ledger Done entry, then each merged PR no Done entry names (so neither is
-    counted twice), then a pointer to newer log entries."""
-    named = {pr_id for _, text in done for pr_id in team_order.PR_ID.findall(text)}
-    lines = [f'- Done ({item}): {_link_prs(text, link)}' for item, text in done]
+def receipts(done, merged, new_entries, link, marks=None):
+    """The update's landed lines: each ledger Done entry, after its owner's marker, then each merged PR no Done entry
+    names (so neither is counted twice), then a pointer to newer log entries."""
+    named = {pr_id for _, text, _ in done for pr_id in team_order.PR_ID.findall(text)}
+    lines = [f'- {team_order.owner_marker(owner, marks)}Done ({item}): {_link_prs(text, link)}'
+             for item, text, owner in done]
     lines += [f"- Merged: {link(pr_id) or pr_id}" for pr_id in merged if pr_id not in named]
     if new_entries:
         lines.append(f"- More in today's team log: {new_entries} new entr{'y' if new_entries == 1 else 'ies'}.")
     return lines
 
 
-def work_items(text, link):
-    """The phone-sized goals view of a work list's In Progress section: one line per P0 and P1 item (its title, owner,
-    and the first sentence of its latest status), then how many P2 items there are."""
+def work_items(text, link, marks=None):
+    """The phone-sized goals view of a work list's In Progress section: one line per P0 and P1 item (its owner's
+    marker, title, owner, and the first sentence of its latest status), then how many P2 items there are."""
     items, section, open_item = [], '', False
     for line in text.splitlines():
         if line.startswith('# '):
@@ -139,12 +146,13 @@ def work_items(text, link):
             continue
         bullets = bullets or ['no status']
         status = bullets[-1] if bullets[-1] != 'active' or len(bullets) == 1 else f'active; {bullets[-2]}'
-        found.append(f'- P{priority} {title} ({owner}): {_link_prs(_first_sentence(status), link)}')
+        found.append(f'- {team_order.owner_marker(owner, marks)}P{priority} {title} ({owner}): '
+                     f'{_link_prs(_first_sentence(status), link)}')
     p2 = sum(1 for item in items if item[0] == '2')
     return found + ([f"- P2: {p2} item{'s' if p2 != 1 else ''} in progress"] if p2 else [])
 
 
-class Hourly:
+class Hourly:  # pylint: disable=too-many-instance-attributes
     """The hourly update from the configured team log folder, state file, work list, brief lint and proxy's chat."""
 
     def __init__(self, config, dev):
@@ -157,6 +165,7 @@ class Hourly:
         lists = work_check.configured(config.get('workLists') or {}, expand)
         self.work = next((path for path, kind in lists.items() if kind == 'work'), None)
         self.ledger = next((path for path, kind in lists.items() if kind == 'ledger'), None)
+        self.marks = team_order.markers(ai.get('team'))
 
     def at_eod(self):
         try:
@@ -182,14 +191,15 @@ class Hourly:
             unknown = []
         new = new_log_entries(self._read(self.logs / f'{local:%Y-%m-%d}-log.md'),
                               since if since.date() == local.date() else None)
-        done = receipts(ledger_done(self._read(self.ledger), since), merged, new, self.dev.pr_link) + unknown
+        landed = ledger_done(self._read(self.ledger), since)
+        done = receipts(landed, merged, new, self.dev.pr_link, self.marks) + unknown
         _, section, _ = team_order._split(self._read(self.state))  # pylint: disable=protected-access
         read_pr = team_order._pr_reader(self.dev)  # pylint: disable=protected-access
         todo, _ = team_order.todo(section, self.dev.pr_link, 3, read_pr,
                                   team_order.publish_hold(self.work, self.dev),
-                                  team_order.presence_reader(self.dev, read_pr))
-        todo = [_first_sentence(line) if line.lstrip().startswith('- Item') else line for line in todo]
-        return done, todo, work_items(self._read(self.work), self.dev.pr_link), since
+                                  team_order.presence_reader(self.dev, read_pr), self.marks)
+        todo = [_first_sentence(line) if _unmarked(line).lstrip().startswith('- Item') else line for line in todo]
+        return done, todo, work_items(self._read(self.work), self.dev.pr_link, self.marks), since
 
     def draft(self, now):
         done, todo, work, since = self.parts(now)
@@ -199,9 +209,9 @@ class Hourly:
 
     def summary(self, now):
         done, todo, work, since = self.parts(now)
-        waiting = sum(1 for line in todo if line.lstrip().startswith('- Item'))
-        landed = sum(1 for line in done if line.startswith(('- Done', '- Merged:')))
-        goals = sum(1 for line in work if line.startswith(('- P0', '- P1')))
+        waiting = sum(1 for line in todo if _unmarked(line).lstrip().startswith('- Item'))
+        landed = sum(1 for line in done if _unmarked(line).startswith(('- Done', '- Merged:')))
+        goals = sum(1 for line in work if _unmarked(line).startswith(('- P0', '- P1')))
         return (f'{OPENING} {now.astimezone():%H:%M}: {landed} merged or done since {since:%H:%M}, {waiting} items '
                 f'on your to-do, {goals} P0 and P1 items in progress. The lead has the details.\n')
 

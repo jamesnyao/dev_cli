@@ -249,7 +249,10 @@ app session must keep an active automation, such as a recurring check, and
 optional `"onCall": true` a member who waits for someone between messages, such
 as a remote relay. A local member's session keeps remote control off unless
 optional `"remoteControl": true` turns it on. Optional `mode` (`interactive`, `plan`, or `autopilot`) is the
-session mode her app session must keep, and optional `"location": "cloud"` (default
+session mode her app session must keep. Optional `color`, one emoji such as a
+color square, is her identity marker: `ai team check`, `stats`, `cost`, and
+`presence` show it before her ID, and a team table with a Color column must
+match it. Optional `"location": "cloud"` (default
 `local`) means her app chat runs on a cloud host, reachable while this computer is
 off, so it needs no remote control. A cloud host can't load the agent files on this
 computer, so a cloud member's chat runs no custom agent: `"session"` names it by ID

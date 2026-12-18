@@ -51,7 +51,7 @@ class HourlyTests(unittest.TestCase):
                   '- (P2) Hourly - id: hourly - owner: Alfa\n'
                   '  - Done 12-17 18:2x (Alfa): live with PR 17809434. Long detail.\n')
         done = team_hourly.ledger_done(ledger, since)
-        self.assertEqual(done, [('hourly', 'live with PR 17809434.')])
+        self.assertEqual(done, [('hourly', 'live with PR 17809434.', 'Alfa')])
         lines = team_hourly.receipts(done, ['17809434', '17945502'], 0, link)
         self.assertEqual(lines, [f'- Done (hourly): live with PR [17809434]({URL}).', '- Merged: 17945502'])
         self.assertNotIn('shipped', ' '.join(lines).lower())
@@ -62,6 +62,12 @@ class HourlyTests(unittest.TestCase):
         self.assertEqual(team_hourly.receipts(done, ['17809434'], 1, link),
                          [f'- Done (hourly): live with PR [17809434]({URL}).',
                           "- More in today's team log: 1 new entry."])
+        # Each item for James starts with its owner's marker, and the summary's counts still see it.
+        marks = {'Alfa': '\U0001F7E5'}
+        self.assertEqual(team_hourly.receipts(done, [], 0, link, marks)[0],
+                         f'- \U0001F7E5 Done (hourly): live with PR [17809434]({URL}).')
+        self.assertEqual(team_hourly._unmarked('- \U0001F7E5 Done (hourly): x'),  # pylint: disable=protected-access
+                         '- Done (hourly): x')
 
     def test_the_work_list_gives_each_p0_to_p2_item_its_latest_status(self):
         work = ('# Work In Progress\n\n(0) Fix Mac - id: mac - owner: Alfa\n  - Found it.\n  - active\n\n'
@@ -69,6 +75,8 @@ class HourlyTests(unittest.TestCase):
                 '(2) Shared hosting - id: host - owner: Bravo\n  - Draft passed review. Builds next.\n\n'
                 '(2) Timeouts - id: time - owner: Bravo\n  - active\n\n'
                 '(3) Later - id: later - owner: Alfa\n  - active\n\n# Backlog\n(1) Not yet - id: no - owner: Alfa\n')
+        self.assertEqual(team_hourly.work_items(work, link, {'Bravo': '\U0001F7E6'})[1],
+                         '- \U0001F7E6 P1 Lock Batch (Bravo): waiting on James since 2026-12-17 15:03')
         self.assertEqual(team_hourly.work_items(work, link),
                          ['- P0 Fix Mac (Alfa): active; Found it.',
                           '- P1 Lock Batch (Bravo): waiting on James since 2026-12-17 15:03',

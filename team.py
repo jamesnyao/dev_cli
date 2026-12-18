@@ -29,7 +29,7 @@ RELOAD = ('That is the full text of your updated profile, which replaces the one
 
 
 def _valid(spec):
-    allowed = {*MEMBER_FIELDS, *MEMBER_FLAGS, 'area', 'name', 'mode', 'location', 'session'}
+    allowed = {*MEMBER_FIELDS, *MEMBER_FLAGS, 'area', 'name', 'mode', 'location', 'session', 'color'}
     return (isinstance(spec, dict) and set(MEMBER_FIELDS) <= set(spec) <= allowed
             and spec.get('mode', MODES[0]) in MODES and spec.get('location', LOCATIONS[0]) in LOCATIONS
             and (spec.get('location') == 'cloud') == (isinstance(spec.get('session'), str)
@@ -37,7 +37,9 @@ def _valid(spec):
             and all(isinstance(spec[field], str) and spec[field] for field in MEMBER_FIELDS)
             and all(field not in spec or (isinstance(spec[field], str) and bool(spec[field].strip())
                                           and len(spec[field].splitlines()) == 1) for field in ('area', 'name'))
-            and all(isinstance(spec.get(flag, False), bool) for flag in MEMBER_FLAGS))
+            and all(isinstance(spec.get(flag, False), bool) for flag in MEMBER_FLAGS)
+            and ('color' not in spec or (isinstance(spec['color'], str) and 1 <= len(spec['color']) <= 2
+                                         and not spec['color'].isspace())))
 
 
 def roster(options):
@@ -48,12 +50,13 @@ def roster(options):
     either kind idle without a job. A local member's app session keeps remote control off unless `remoteControl:
     true` turns it on. `mode` is the session mode her app session must keep. `location: cloud` means
     her app chat runs on a cloud host, reachable while this computer is off, so it needs no remote control; a cloud
-    host can't load our agent files, so her chat runs no custom agent and `session` names it by ID.
+    host can't load our agent files, so her chat runs no custom agent and `session` names it by ID. `color` is her
+    identity marker, one emoji such as a color square, shown before her ID in terminal output.
     """
     if not isinstance(options, dict) or not all(_valid(spec) for spec in options.values()):
         raise ValueError(f"ai.team must map agent IDs to objects with the text fields {', '.join(MEMBER_FIELDS)} "
                          f"and optional area and name (text), mode ({', '.join(MODES)}), "
-                         f"location ({', '.join(LOCATIONS)}; cloud needs its session ID), "
+                         f"location ({', '.join(LOCATIONS)}; cloud needs its session ID), color (one emoji), "
                          f"and {' and '.join(MEMBER_FLAGS)} "
                          f"(true or false).")
     return options
@@ -192,6 +195,19 @@ def tables(paths, expand):
     return found
 
 
+def tagged(team, member):
+    """Her ID after her roster `color`, her identity marker in terminal output; just the ID without one."""
+    color = (team.get(member) or {}).get('color')
+    return f'{color} {member}' if color else member
+
+
+def _column(team, member):
+    """Her ID padded for a column, after her `color`, or after two spaces (an emoji's width) when anyone else on the
+    roster has one, so the rows line up."""
+    color = (team.get(member) or {}).get('color') or ('  ' if any(spec.get('color') for spec in team.values()) else '')
+    return f'{color} {member:<8}' if color else f'{member:<8}'
+
+
 def _first_name(cell):
     words = re.findall(r'\w+', cell)
     return words[0].casefold() if words else ''
@@ -209,7 +225,7 @@ def _table_drift(member, spec, rows_by_file):
             continue
         if _first_name(row['Name']) != spec['name'].casefold():
             found.append(f"{name}: name {row['Name']!r} (want {spec['name']!r})")
-        wanted = {'Title': spec['title'], 'Session': spec['sessionName']}
+        wanted = {'Title': spec['title'], 'Session': spec['sessionName'], 'Color': spec.get('color') or ''}
         found += [f'{name}: {column.lower()} {row[column]!r} (want {value!r})' for column, value in wanted.items()
                   if column in row and row[column].strip('`') != value]
     return found
@@ -553,10 +569,10 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
     for member, entry in found['members'].items():
         row, drift = entry['row'], entry['drift']
         if not row:
-            print(f'{member}  missing')
+            print(f'{tagged(team, member)}  missing')
             problems += 1
             continue
-        print('  '.join([member, 'drift' if drift else 'ok', row['id'], _activity(row),
+        print('  '.join([tagged(team, member), 'drift' if drift else 'ok', row['id'], _activity(row),
                          row.get('model') or '?', row.get('reasoning_effort') or '?', row.get('context_tier') or '?',
                          'auto-approve ' + {1: 'on', 0: 'off'}.get(row.get('auto_approve'), '?'),
                          'remote ' + {1: 'on', 0: 'off'}.get(row.get('remote_control_enabled'), '?'),
@@ -744,7 +760,7 @@ def stats(team, root, since=None, now=None, owners=None, unread=(), health=None)
             shares.append((busy / own * 100 if own else 0, member))
         if health is not None:
             continue
-        print(f"{member:<8} busy {_minutes(busy):>6}  idle {_minutes(own - busy):>6}  "
+        print(f"{_column(team, member)} busy {_minutes(busy):>6}  idle {_minutes(own - busy):>6}  "
               f"{busy / own * 100 if own else 0:3.0f}%  longest idle {_minutes(max(gaps)):>6}  "
               f"idle >10m {sum(gap > IDLE_GAP for gap in gaps)}  idle now {idle_now}"
               + ('' if job is None else f'  job {job}')
@@ -757,7 +773,7 @@ def stats(team, root, since=None, now=None, owners=None, unread=(), health=None)
                  *health]
         print(f"Health ({now.astimezone():%H:%M} stats): " + '; '.join(parts) + '.')
         return 0
-    print(f"{'team':<8} busy {_minutes(total_busy):>6}  idle {_minutes(capacity - total_busy):>6}  "
+    print(f"{_column(team, 'team')} busy {_minutes(total_busy):>6}  idle {_minutes(capacity - total_busy):>6}  "
           f"{utilization:3.0f}%")
     if unread:
         print(f"job ? : could not read {', '.join(str(path) for path in unread)}")
@@ -801,13 +817,15 @@ def cost(team, root, since=None, now=None):
           'records, most AI credits first')
     for member, row in sorted(totals.items(), key=lambda item: item[1]['credits'], reverse=True):
         if not row['calls']:
-            print(f"{member:<8} no usage records on this host{' (on call)' if team[member].get('onCall') else ''}")
+            print(f"{_column(team, member)} no usage records on this host"
+                  + (' (on call)' if team[member].get('onCall') else ''))
             continue
-        print(f"{member:<8} calls {row['calls']:>5}  units {row['units']:>8.0f}  credits {row['credits']:>9.1f}  "
+        print(f"{_column(team, member)} calls {row['calls']:>5}  units {row['units']:>8.0f}  "
+              f"credits {row['credits']:>9.1f}  "
               f"avg prompt {row['prompt'] // row['calls']:>7,}  {', '.join(sorted(row['models']))}"
               + (f"  unpriced {row['unpriced']}" if row['unpriced'] else ''))
     calls = sum(row['calls'] for row in totals.values())
-    print(f"{'team':<8} calls {calls:>5}  units {sum(row['units'] for row in totals.values()):>8.0f}  "
+    print(f"{_column(team, 'team')} calls {calls:>5}  units {sum(row['units'] for row in totals.values()):>8.0f}  "
           f"credits {sum(row['credits'] for row in totals.values()):>9.1f}")
     return 0
 
@@ -919,7 +937,8 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
         action = 'away' if args.away else 'switch' if args.switch else None
         on_back = (lambda: greet(team, greeting, github)) if greeting else None
         return team_watchdog.presence(github, args.member, sessions[args.member], channels, session_root(),
-                                      datetime.now(timezone.utc), timedelta(minutes=args.idle), action, on_back)
+                                      datetime.now(timezone.utc), timedelta(minutes=args.idle), action, on_back,
+                                      tagged(team, args.member))
     if args.action in ('kickoff', 'set-session') and args.member not in team:
         raise ValueError(f"Unknown team member {args.member}; choose from {', '.join(team)}.")
     if args.action == 'kickoff':

@@ -593,7 +593,7 @@ def run_chat(config, arguments, workspace, dev):
         if arguments[:2] == ['team', 'order']:
             import team_order  # pylint: disable=import-outside-toplevel
             return team_order.main(config.get('ai', {}).get('teamTick'), config.get('workLists'),
-                                   dev.expand_config_path, arguments[2:], dev)
+                                   dev.expand_config_path, arguments[2:], dev, config.get('ai', {}).get('team'))
         if arguments[:2] == ['team', 'tick']:
             import team_tick  # pylint: disable=import-outside-toplevel
             return team_tick.main(config.get('ai', {}).get('team', {}), config.get('ai', {}).get('teamTick'),
