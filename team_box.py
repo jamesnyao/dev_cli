@@ -33,7 +33,7 @@ import time
 RECORD = Path.home() / '.dev_temp' / 'dev_cli' / 'approval-boxes.json'
 SESSIONS = Path.home() / '.copilot' / 'session-state'
 BOX = re.compile(r'- \[([ xX])\] User approves: (.+)')
-PIN = re.compile(r'^Pin: `([0-9a-f]{40}\.\.(?:[0-9a-f]{40}:)?[0-9a-f]{40})`$', re.MULTILINE)
+PIN = re.compile(r'^Pin: `([0-9a-f]{40}\.\.(?:[0-9a-f]{40}:)?[0-9a-f]{40})`\r?$', re.MULTILINE)
 # Tools that only read or message, never a touch.
 READS = frozenset({'view', 'open_canvas', 'grep', 'rg', 'glob', 'send_session_message', 'write_agent', 'ask_user'})
 # Tools whose `path` names the one file they write.

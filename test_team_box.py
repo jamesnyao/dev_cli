@@ -133,6 +133,11 @@ class TestTeamBox(unittest.TestCase):
             team_box.verify(number, PIN, self.record, self.sessions)
         team_box.verify(number, rewrite, self.record, self.sessions)
 
+    def test_a_doc_with_windows_line_endings_keeps_its_pin(self):
+        self.source.write_bytes(DOC.replace('\n', '\r\n').encode('utf-8'))
+        number, _ = team_box.arm(self.source, self.root / 'files', self.record, self.sessions)
+        self.assertEqual(team_box._read(self.record)[number]['pin'], PIN)  # pylint: disable=protected-access
+
     def test_arm_needs_an_unticked_box_and_supersedes_the_last_copy(self):
         self.source.write_text('# Push review\n', encoding='utf-8')
         with self.assertRaisesRegex(ValueError, 'does not start with an unticked'):
