@@ -1438,15 +1438,17 @@ previously printed logs remain on stdout and stderr identifies the failure.
 until the step being waited on ends: `--until autoninja` for a compile,
 `--until run_mb_gen` for gn, or a test step, named by whole words of its step
 name; without `--until`, the run's end. The step is not reached, running, or
-done, and the time left comes from a reference run's timings from the current
-step on, so later steps don't count. Then come the current step against the
-reference, the latest ninja or siso `[n/m]` line of the running step with that
+done, and the time left comes from the median timings of up to five recent
+reference runs from the current step on, so later steps don't count and the
+answer holds steady between calls. Then come the current step against its
+median, the latest ninja or siso `[n/m]` line of the running step with that
 line's own time (ADO uploads a running log in pages, so it can be minutes old),
-and the run time. The reference is the latest completed, not canceled, run of
-the same definition whose job of the same name finished the current step and
-the awaited one; runs with the build's own tags and template parameters come
-first, since one definition can run jobs whose durations differ tenfold. Name
-another with `<build-id>:<ref-id>`. Without a reference or a ninja line, the
+and the run time. The reference runs are the latest completed, not canceled,
+runs of the same definition whose job of the same name finished the current
+step and the awaited one, matched by occurrence when a job runs a step twice;
+runs with the build's own tags and template parameters come first, since one
+definition can run jobs whose durations differ tenfold. Time against one run
+of your choice with `<build-id>:<ref-id>`. Without a reference or a ninja line, the
 line says so rather than estimating. A queued or finished build gets one line,
 and a failed read reports that build and continues with the rest.
 

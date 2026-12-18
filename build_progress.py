@@ -4,13 +4,15 @@ The headline answers the question being waited on: when the named step (`--until
 """
 
 import re
+import statistics
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from pipelines import API
 
 HISTORY = 100  # recent completed runs of the definition searched for a reference
 LOOKUPS = 25  # reference timelines read at most
+SAMPLES = 5  # same-flavor runs whose median timings answer, so the answer holds steady between calls
 TAIL = 200  # log lines read for the latest ninja line
 NINJA = re.compile(r'^(\d{4}-\d\d-\d\dT\S+Z) \[(\d+)/(\d+)\]', re.MULTILINE)
 COMPILE = re.compile(r'ninja|siso|compile', re.IGNORECASE)
@@ -20,6 +22,18 @@ def _get(dev, url, text=False, **query):
     query['api-version'] = API
     return dev._ado_request('GET', f'{url}?{urllib.parse.urlencode(query, safe="$")}',  # pylint: disable=protected-access
                             text=text)
+
+
+class _Reads:
+    """Each request once per call, so a build's parallel jobs share the reference runs' lists and timelines."""
+
+    def __init__(self, dev):
+        self.dev, self.done = dev, {}
+
+    def _ado_request(self, method, url, text=False):
+        if (url, text) not in self.done:
+            self.done[url, text] = self.dev._ado_request(method, url, text=text)  # pylint: disable=protected-access
+        return self.done[url, text]
 
 
 def _time(value):
@@ -91,8 +105,8 @@ def _finished(records, key):
     return None
 
 
-def _reference(dev, project_url, build, fits):
-    """The latest completed run of the definition that `fits`, same flavor first.
+def _references(dev, project_url, build, fits):
+    """Up to SAMPLES latest completed runs of the definition that `fits`, as (run, timeline), same flavor first.
 
     A test waiter, an incremental producer and a full compile can share a definition and differ tenfold, and a busy
     definition's last runs may hold none of this flavor. So runs with the build's own tags come first, then runs
@@ -100,19 +114,21 @@ def _reference(dev, project_url, build, fits):
     query = {'definitions': build['definition']['id'], 'statusFilter': 'completed',
              'queryOrder': 'finishTimeDescending', '$top': HISTORY}
     tags = [tag for tag in build.get('tags') or [] if isinstance(tag, str)]
-    seen, lookups = {build['id']}, LOOKUPS
+    found, seen, lookups = [], {build['id']}, LOOKUPS
     for search in ([dict(query, tagFilters=','.join(tags))] if tags else []) + [query]:
         response = _get(dev, f'{project_url}/_apis/build/builds', **search)
         runs = [run for run in (response.get('value') or []) if isinstance(run, dict) and run.get('id') not in seen
                 and run.get('result') != 'canceled' and _time(run.get('finishTime'))]
         runs.sort(key=lambda run: run.get('templateParameters') != build.get('templateParameters'))
-        for run in runs[:max(lookups, 0)]:
+        for run in runs:
+            if len(found) == SAMPLES or not lookups:
+                return found
             seen.add(run['id'])
             lookups -= 1
             records = _timeline(dev, f'{project_url}/_apis/build/builds/{run["id"]}')
             if fits(records):
-                return run, records
-    return None, None
+                found.append((run, records))
+    return found
 
 
 def _ninja(dev, endpoint, step):
@@ -141,20 +157,20 @@ def _target(records, until, job_name):
     return _named(records, until, job_name) or _named(records, until)
 
 
-def _headline(name, running, step, ref, ref_step, ref_target, now):
-    """How much longer until the target ends, by the reference's timings from the running step on.
+def _headline(name, running, awaited, step, typical, now):
+    """How much longer until the target ends, by the references' median timings from the running step on.
 
     Steps after the target don't count; without `--until` the target is the run's end."""
-    step_start, (ref_start, ref_finish) = _time(step.get('startTime')) or now, _span(ref_step)
+    step_time, to_end, after, _ = typical
+    step_start = _time(step.get('startTime')) or now
     if running:
-        ends = max(step_start + (ref_finish - ref_start), now)
-        late = '' if ends > now else f', past its usual {_minutes(ref_finish - ref_start)} min'
+        ends = max(step_start + step_time, now)
+        late = '' if ends > now else f', past its usual {_minutes(step_time)} min'
         return f'{name} running, ends in about {_minutes(ends - now)} min (ETA {_clock(ends)}){late}'
-    end = _span(ref_target)[1] if ref_target else _time(ref['finishTime'])
-    if end < ref_finish:
-        return f"{name} not reached; it ran before {step.get('name')} in ref {ref['id']}, so it can't be timed"
-    ends = max(step_start + (end - ref_start), now + (end - ref_finish))
-    reached = 'not reached, ' if ref_target else ''
+    if after < timedelta(0):
+        return f"{name} not reached; it runs before {step.get('name')} in the reference runs, so it can't be timed"
+    ends = max(step_start + to_end, now + after)
+    reached = 'not reached, ' if awaited else ''
     return f'{name} {reached}ends in about {_minutes(ends - now)} min (ETA {_clock(ends)})'
 
 
@@ -184,32 +200,37 @@ def _job_line(dev, context, job, records):
         """A reference finished the running step and, with `--until`, the awaited one."""
         return bool(_finished(candidate, step_key)) and (not until or bool(awaited(candidate)))
     if override:
-        ref = _get(dev, f'{project_url}/_apis/build/builds/{override}')
-        ref_records = _timeline(dev, f'{project_url}/_apis/build/builds/{override}')
-        ref = ref if fits(ref_records) else None
+        records_of = _timeline(dev, f'{project_url}/_apis/build/builds/{override}')
+        refs = [(_get(dev, f'{project_url}/_apis/build/builds/{override}'), records_of)] if fits(records_of) else []
     else:
-        ref, ref_records = _reference(dev, project_url, build, fits)
-    ref_step = _finished(ref_records, step_key) if ref else None
-    ref_target = awaited(ref_records) if ref and until else None
-    name = (target or ref_target or {}).get('name') or until or 'run'
-    if ref:
-        parts = [_headline(name, target is not None and target.get('id') == step.get('id'), step, ref, ref_step,
-                           ref_target, now)]
+        refs = _references(dev, project_url, build, fits)
+    timings = []
+    for ref, ref_records in refs:
+        start, finish = _span(_finished(ref_records, step_key))
+        answer = awaited(ref_records) if until else None
+        end = _span(answer)[1] if answer else _time(ref['finishTime'])
+        timings.append((finish - start, end - start, end - finish, _time(ref['finishTime']) - _time(ref['startTime'])))
+    typical = [statistics.median(column) for column in zip(*timings)]
+    name = (target or (awaited(refs[0][1]) if refs and until else None) or {}).get('name') or until or 'run'
+    if typical:
+        parts = [_headline(name, target is not None and target.get('id') == step.get('id'), bool(until), step,
+                           typical, now)]
     else:
         wanted = f"{step.get('name')}" + (f" and a step matching {until}" if until else '')
         parts = [f"{name}: can't time it; ref {override} didn't finish {wanted}" if override else
                  f"{name}: can't time it; no recent same-flavor run finished {wanted}; pass {build['id']}:<ref>"]
     if not target or target.get('id') != step.get('id'):
-        typical = _minutes(_span(ref_step)[1] - _span(ref_step)[0]) if ref_step else None
-        parts.append(f"now {step.get('name')} {_of(_minutes(now - (_time(step.get('startTime')) or now)), typical)}")
+        usual = _minutes(typical[0]) if typical else None
+        parts.append(f"now {step.get('name')} {_of(_minutes(now - (_time(step.get('startTime')) or now)), usual)}")
     latest = _ninja(dev, endpoint, step)
     if latest:
         parts.append(f'ninja {latest[1]:,}/{latest[2]:,} ({latest[1] * 100 // max(latest[2], 1)}%) '
                      f'as of {_clock(latest[0])}')
     elif COMPILE.search(step.get('name') or ''):
         parts.append('no ninja [n/m] line in its uploaded log yet')
-    if ref:
-        parts.append(f"run {_of(run, _minutes(_time(ref['finishTime']) - _time(ref['startTime'])))} (ref {ref['id']})")
+    if typical:
+        source = f"ref {refs[0][0]['id']}" if len(refs) == 1 else f'median of {len(refs)} runs'
+        parts.append(f'run {_of(run, _minutes(typical[3]))} ({source})')
     else:
         parts.append(f'run {run} min')
     return f"{head}: {'; '.join(parts)}"
@@ -217,7 +238,7 @@ def _job_line(dev, context, job, records):
 
 def lines(dev, project_url, build_id, override=None, until=None, now=None):
     """One line per running job of the build, or one line for a queued or finished build."""
-    now = now or datetime.now(timezone.utc)
+    now, dev = now or datetime.now(timezone.utc), _Reads(dev)
     endpoint = f'{project_url}/_apis/build/builds/{build_id}'
     build = _get(dev, endpoint)
     if not isinstance(build, dict) or build.get('id') != build_id or not isinstance(build.get('definition'), dict):
