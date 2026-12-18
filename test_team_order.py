@@ -115,6 +115,22 @@ class TestTeamOrder(unittest.TestCase):
         self.assertIn('order: item 5 has no place; run ai team order where 5 pc|browser|decide',
                       self.run_order('check')[1].splitlines())
 
+    def test_an_item_naming_one_teammate_starts_with_her_marker_and_others_with_none(self):
+        roster = {'alfa': {'color': '\U0001F7E5'}, 'bravo': {'name': 'Bee', 'color': '\U0001F7E6'}, 'charlie': {}}
+        marks = team_order.markers(roster)
+        self.assertEqual(marks, {'Alfa': '\U0001F7E5', 'Bee': '\U0001F7E6'})
+        self.assertEqual([team_order.owner_marker(text, marks) for text in
+                          ('Publish 17913646 (P2, Alfa).', 'Alfa and Bee both.', 'Alfalfa only.', 'No owner.')],
+                         ['\U0001F7E5 ', '', '', ''])
+        self.run_order('add', 'Publish 17913646 (P2, Bee).', '--where', 'browser', '--gate', 'publish')
+        with redirect_stdout(io.StringIO()) as out:
+            team_order.main({'state': str(self.state)}, {}, str, ['list'], None, roster)
+        self.assertIn('4. \U0001F7E6 [browser] Publish 17913646 (P2, Bee). (gate: publish)',
+                      out.getvalue().splitlines())
+        section = team_order._split(self.state.read_text(encoding='utf-8'))[1]  # pylint: disable=protected-access
+        lines, _ = team_order.todo(section, lambda pr_id: None, top=5, marks=marks)
+        self.assertIn('   - \U0001F7E6 Item 4: Publish 17913646 (P2, Bee). (gate: publish)', lines)
+
     def test_add_refuses_an_item_without_a_gate_and_lists_them(self):
         before = self.state.read_bytes()
         with redirect_stderr(io.StringIO()) as err:

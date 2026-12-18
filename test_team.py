@@ -46,11 +46,23 @@ class TestTeam(unittest.TestCase):
     def test_roster_needs_exactly_the_text_member_fields(self):
         for spec in ({'contextTier': 'default'}, {**ALFA, 'model': 'x'}, {**ALFA, 'kickoff': ''},
                      {**ALFA, 'kickoff': 5}, {**ALFA, 'scheduled': 'yes'}, {**ALFA, 'onCall': 1},
-                     {**ALFA, 'mode': 'fleet'}):
+                     {**ALFA, 'mode': 'fleet'}, {**ALFA, 'color': ''}, {**ALFA, 'color': 'red square'},
+                     {**ALFA, 'color': 5}):
             with self.subTest(spec=spec), self.assertRaisesRegex(ValueError, 'ai.team must map'):
                 ai.provider_name({'ai': {'team': {'alfa': spec}}})
         self.assertEqual(ai.provider_name({'ai': {'team': {'alfa': {**ALFA, 'onCall': True}, 'beta': {**BETA, 'scheduled': True}}}}),
                          'ghcopilot')
+        colored = team.roster({'alfa': {**ALFA, 'color': '\U0001F7E5'}, 'beta': {**BETA, 'color': '\u2601\ufe0f'}})
+        self.assertEqual(colored['beta']['color'], '\u2601\ufe0f')
+
+    def test_a_roster_color_marks_her_in_terminal_output_and_lines_up_its_columns(self):
+        colored = {'alfa': {'color': '\U0001F7E5'}, 'beta': {}}
+        self.assertEqual(team.tagged(colored, 'alfa'), '\U0001F7E5 alfa')
+        self.assertEqual(team.tagged(colored, 'beta'), 'beta')
+        column = team._column  # pylint: disable=protected-access
+        self.assertEqual([column(colored, member) for member in ('alfa', 'beta', 'team')],
+                         ['\U0001F7E5 alfa    ', '   beta    ', '   team    '])
+        self.assertEqual(column({'beta': {}}, 'beta'), 'beta    ')
 
     def test_every_member_needs_an_agent_file(self):
         with self.assertRaisesRegex(ValueError, 'Team member zed needs an agent file'):
@@ -349,6 +361,12 @@ class TestTeamCheck(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as out:
             team.main(ROSTER, ['check'], '/work', [self.agents], None, str, [str(card)])
         self.assertIn("card.md: session 'Infra (A)' (want 'Infra Engineer (A)')", out.getvalue())
+        card.write_text('| Name | Title | Session | Color |\n|---|---|---|---|\n'
+                        '| Alfa | Infra Engineer | Infra Engineer (A) | \U0001F7E6 |\n', encoding='utf-8')
+        with redirect_stdout(io.StringIO()) as out:
+            team.main({**ROSTER, 'alfa': {**ALFA, 'color': '\U0001F7E5'}}, ['check'], '/work', [self.agents], None, str,
+                      [str(card)])
+        self.assertIn("card.md: color '\U0001F7E6' (want '\U0001F7E5')", out.getvalue())
         with self.assertRaisesRegex(ValueError, 'ai.teamTables file .*missing.md does not exist'):
             team.main(ROSTER, ['check'], '/work', [self.agents], None, str, [str(self.acks / 'missing.md')])
         with self.assertRaisesRegex(ValueError, 'ai.teamTables must be a list'):
@@ -424,6 +442,10 @@ class TestTeamCheck(unittest.TestCase):
             'stale  alfa-old  idle  Infra Engineer - Alfa',
             'stale  alfa-run  waiting  Infra Engineer - Alfa']))
         self.archive.assert_not_called()
+
+    def test_her_roster_color_leads_her_check_line(self):
+        status, lines = self.check(roster={**ROSTER, 'alfa': {**ALFA, 'color': '\U0001F7E5'}})
+        self.assertEqual((status, lines[0][:13]), (1, '\U0001F7E5 alfa  drift'))
 
     def test_archive_stale_archives_only_members_idle_uncreated_extra_sessions(self):
         lines = self.check('--archive-stale')[1]

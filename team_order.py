@@ -228,14 +228,28 @@ def presence_reader(dev, read_pr):
     return missing
 
 
-def todo(section, link, top=3, read_pr=None, hold=None, presence=None):
+def markers(roster):
+    """Each teammate's first name to her roster `color`, her identity marker; empty without a roster."""
+    return {str(spec.get('name') or member.capitalize()): spec['color']
+            for member, spec in (roster or {}).items() if isinstance(spec, dict) and spec.get('color')}
+
+
+def owner_marker(text, marks):
+    """The marker of the one teammate the text names by first name, and a space; '' when it names none or several,
+    since an item with no single owner carries no marker."""
+    named = {name for name in marks or {} if re.search(rf'\b{re.escape(name)}\b', text)}
+    return f'{marks[named.pop()]} ' if len(named) == 1 else ''
+
+
+def todo(section, link, top=3, read_pr=None, hold=None, presence=None, marks=None):  # pylint: disable=too-many-arguments
     """User's to-do: the top `top` items by rank under one numbered heading per place, in the order of each place's
     first item. Each item's PRs come first, one `link(pr_id)` line each, then the item's text with its PR IDs linked,
     then a `Proof of presence needed` line for each of its PRs `presence(pr_id)` says still needs it, since only User
     can attest it; the last line counts the items not shown. With `hold`, an item asking User to publish is skipped,
     and the next item takes its place, unless `hold(pr_id)` is None for every PR it names. Returns (lines, problems): a
     skipped item with why, an untagged item among the top, a PR `link` couldn't resolve, or one `read_pr` says can't
-    be merged as it stands (except for a push, which is how a conflict gets fixed), is a problem."""
+    be merged as it stands (except for a push, which is how a conflict gets fixed), is a problem. With `marks`, each
+    item starts with its owner's marker (`owner_marker`)."""
     found = items(section)
     shown, problems, groups = [], [], {}
     for _, number, text in found:
@@ -268,7 +282,7 @@ def todo(section, link, top=3, read_pr=None, hold=None, presence=None):
                     problems.append(f'item {number}: PR {pr_id} {problem}')
             why = PR_ID.sub(lambda match, links=links: f'[{match[0]}]({URL.search(links[match[0]])[1]})'
                             if links.get(match[0]) else match[0], text)
-            lines.append(f'   - Item {number}: {why}')
+            lines.append(f'   - {owner_marker(text, marks)}Item {number}: {why}')
             for pr_id, found_link in links.items():
                 if presence and pr_id not in noted and (missing := presence(int(pr_id))):
                     noted.add(pr_id)
@@ -404,8 +418,9 @@ def lines_for_tick(state, lists, dev):
     return check(section, work[0] if work else None, _pr_reader(dev))
 
 
-def main(options, work_lists, expand, arguments, dev):
-    """Run `ai team order list|add|where|move|done|drop|todo|check` on the `ai.teamTick` state file."""
+def main(options, work_lists, expand, arguments, dev, roster=None):  # pylint: disable=too-many-arguments
+    """Run `ai team order list|add|where|move|done|drop|todo|check` on the `ai.teamTick` state file. Items print
+    after their owner's marker from the `ai.team` roster."""
     parser = argparse.ArgumentParser(prog='ai team order', description="User's ranked Review order in the state file.")
     actions = parser.add_subparsers(dest='action')
     actions.add_parser('list', help='Print the numbered items')
@@ -440,15 +455,15 @@ def main(options, work_lists, expand, arguments, dev):
     with open(path, encoding='utf-8-sig', newline='') as stream:
         text = stream.read()
     head, section, tail = _split(text)
-    action = args.action or 'list'
+    action, marks = args.action or 'list', markers(roster)
     if action == 'list':
         for _, number, item in items(section):
-            print(f'{number}. {item}')
+            print(f'{number}. {owner_marker(item, marks)}{item}')
         return 0
     if action == 'todo':
         hold = publish_hold(_work_path(work_lists, expand), dev)
         read_pr = _pr_reader(dev)
-        lines, problems = todo(section, dev.pr_link, args.top, read_pr, hold, presence_reader(dev, read_pr))
+        lines, problems = todo(section, dev.pr_link, args.top, read_pr, hold, presence_reader(dev, read_pr), marks)
         for line in lines:
             print(line)
         for problem in problems:
@@ -478,5 +493,5 @@ def main(options, work_lists, expand, arguments, dev):
     with open(path, 'w', encoding='utf-8', newline='') as stream:
         stream.write('\n'.join([*head, *section, *tail]))
     for _, number, item in items(section):
-        print(f'{number}. {item[:100]}')
+        print(f'{number}. {owner_marker(item, marks)}{item[:100]}')
     return 0

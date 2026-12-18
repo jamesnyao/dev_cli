@@ -343,18 +343,18 @@ def wanted_mode(mode, last, away, now, idle):
     return mode
 
 
-def presence(github, member, row, channels, root, now, idle, action, on_back=None):  # pylint: disable=too-many-arguments
+def presence(github, member, row, channels, root, now, idle, action, on_back=None, label=None):  # pylint: disable=too-many-arguments
     """Report whether User is present, from his newest message in the member's session and her channel sessions
     (`channels` maps each one's session ID to its member's name, and that member's relays count, by `relay_headers`),
     and with `action` keep her mode with it: `switch` sets autopilot once he has been idle `idle` and interactive once
     he writes after she went to autopilot; `away` sets autopilot now, after his explicit "I'm away". `on_back` runs
-    once when it switches her to interactive."""
+    once when it switches her to interactive. `label` is how the report names her, her ID by default."""
     last = user_last(row, channels, root)
     mode = row.get('mode') or '?'
     want = 'autopilot' if action == 'away' else wanted_mode(mode, last, away_since(root / row['id'] / 'events.jsonl'),
                                                             now, idle)
     minutes = f'{int((now - last).total_seconds() // 60)}m ago' if last else 'never'
-    print(f"User last wrote {minutes}: {'present' if want == 'interactive' else 'away'}; {member} is {mode}")
+    print(f"User last wrote {minutes}: {'present' if want == 'interactive' else 'away'}; {label or member} is {mode}")
     if action and want != mode:
         done = set_mode_logged(github, member, row['id'], want, now)
         if done and want == 'interactive' and on_back:
