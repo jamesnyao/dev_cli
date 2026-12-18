@@ -58,7 +58,7 @@ class TestTeamOrder(unittest.TestCase):
         self.assertEqual(self.run_order()[1].splitlines()[1], '1. [browser] Publish 0b 17886617 and solicit reviews.')
         self.run_order('add', 'Publish 17913646.', '--at', '2', '--where', 'browser', '--gate', 'publish')
         self.run_order('add', 'Retire pipeline 137595.', '--where', 'decide', '--gate', 'james-decision', '--why',
-                       'its owner left')
+                       'its owner left', '--authority', 'preferences: retiring a pipeline is his call')
         with patch.object(team_order, 'datetime') as clock:
             clock.now.return_value = datetime(2026, 12, 16, 20, 5)
             self.run_order('done', '1')
@@ -69,7 +69,8 @@ class TestTeamOrder(unittest.TestCase):
             '0. [PC] READY: step 1 of the package.', '1. [browser] Publish 17913646. (gate: publish)',
             '2. [browser] Complete 17889772.',
             '3. [decide] Abandon 17892069 (recommend yes).',
-            '4. [decide] Retire pipeline 137595. (gate: james-decision: its owner left)'])
+            '4. [decide] Retire pipeline 137595. (gate: james-decision: its owner left; authority: preferences: '
+            'retiring a pipeline is his call)'])
         self.assertIn('Done by James: 17929381 published 15:45; 20:05 Publish 0b 17886617 and solicit reviews.\n',
                       text)
         for kept in ("James's ranked queue: the top 1 to 3 at a time.", 'With James (sent 16:56):',
@@ -117,9 +118,16 @@ class TestTeamOrder(unittest.TestCase):
             self.assertEqual(self.run_order('add', 'Background James knew.', '--where', 'decide')[0], 2)
             self.assertEqual(self.run_order('add', 'Pick a tool.', '--gate', 'james-decision')[0], 2)
             self.assertEqual(self.run_order('add', 'Fix it.', '--gate', 'technical')[0], 2)
+            self.assertEqual(self.run_order('add', 'Pick a tool.', '--gate', 'james-decision', '--why', 'it is big')[0],
+                             2)
+            self.assertEqual(self.run_order('add', 'Pick a tool.', '--gate', 'james-decision', '--why', 'it is big',
+                                            '--authority', 'he would want to')[0], 2)
         self.assertEqual(self.state.read_bytes(), before)
-        self.assertIn('  james-decision: a decision only James can make (--why)', err.getvalue())
+        self.assertIn('  james-decision: a decision only James can make (--why and --authority)', err.getvalue())
         self.assertIn('--gate james-decision needs --why', err.getvalue())
+        self.assertIn('--gate james-decision needs --authority', err.getvalue())
+        self.assertEqual(self.run_order('add', 'Pick a tool.', '--gate', 'james-decision', '--why', 'it is big',
+                                        '--authority', 'James, 15:04: "you pick the tool"')[0], 0)
 
     def test_drop_withdraws_an_item_to_its_own_line_and_check_no_longer_counts_it(self):
         with patch.object(team_order, 'datetime') as clock:

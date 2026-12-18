@@ -543,7 +543,10 @@ file: `list` prints its numbered items; `add "<text>" --gate GATE [--why
 through a gate, which `add` records at its end as `(gate: GATE)`: `publish`,
 `complete`, `push-to-published`, `prod-or-security`, `new-deliverable`,
 `pipeline-outside-grant`, `importance`, or `james-decision`, which also needs
-`--why`, the line saying why only he can decide it. Without a known gate, `add`
+`--why`, the line saying why only he can decide it, and `--authority`: James's
+own request, quoted, or the rule that makes it his call (a named rule,
+`AGENTS.md`, the preferences, a skill, or a `PA-` decision). The lead judges the
+authority; the command only checks that one is named. Without a known gate, `add`
 changes nothing, prints the list, and exits 2. `move N --to M` gives item N rank M, shifting the items between
 across the same item lines; `done N` moves one to the `Done by James:` line with
 the time, and `drop N --reason "<why>"` withdraws one he didn't do to the
