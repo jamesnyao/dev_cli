@@ -26,7 +26,7 @@ DUE = timedelta(minutes=65)
 RETRY_AFTER = 30
 ITEM = re.compile(r'^\(([0-2])\) (.+?) - id: [\w-]+ - owner: (\S+)')
 ANY_ITEM = re.compile(r'^\(\d+\) ')
-SHIPPED = re.compile(r'^- (\d{1,2}):(\d{2}) (Shipped.*)$')
+ENTRY = re.compile(r'^- (\d{1,2}):(\d{2}) (.*)$')
 AT_EOD = re.compile(r'^State: EOD\b', re.MULTILINE)
 # Every hourly opens with this: a message sent through the app's command line carries no sender, so the chat that
 # relays to the user tells the update from the user's own words by it.
@@ -58,15 +58,20 @@ def _link_prs(text, link):
 
 
 def _first_sentence(text):
-    return re.split(r'(?<=[.;])\s', text, maxsplit=1)[0]
+    return re.split(r'(?<=\.)\s', text, maxsplit=1)[0]
 
 
 def shipped(log_text, since, link):
-    """Today's `Shipped` log entries at or after `since` (local time; None for all), each its first sentence, PR IDs
-    linked."""
-    floor = since.hour * 60 + since.minute if since else -1
-    return [f'- {_link_prs(_first_sentence(match[3]), link)}' for line in log_text.splitlines()
-            if (match := SHIPPED.match(line)) and int(match[1]) * 60 + int(match[2]) >= floor]
+    """Today's `Shipped` log entries after `since` (local time; None for all), each its first sentence, PR IDs
+    linked. "After" is by place in the log: the entries after the last one stamped before `since`, so an earlier
+    entry whose stamp ran ahead of the clock never counts as new."""
+    entries = [(int(match[1]) * 60 + int(match[2]), match[3]) for line in log_text.splitlines()
+               if (match := ENTRY.match(line))]
+    start = 0
+    if since:
+        floor = since.hour * 60 + since.minute
+        start = max((index + 1 for index, (minute, _) in enumerate(entries) if minute < floor), default=0)
+    return [f'- {_link_prs(_first_sentence(text), link)}' for _, text in entries[start:] if text.startswith('Shipped')]
 
 
 def work_items(text, link):
