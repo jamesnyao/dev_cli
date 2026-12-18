@@ -270,6 +270,14 @@ def _team_metrics(config, dev):
     return collect
 
 
+def _hourly(config, dev):
+    """`() -> team_hourly.Hourly`, which drafts User's hourly update and sends it to proxy's chat."""
+    def build():
+        import team_hourly  # pylint: disable=import-outside-toplevel
+        return team_hourly.Hourly(config, dev)
+    return build
+
+
 def _profiles(options):
     """Validate and return ai.profiles."""
     profiles = options.get('profiles', {})
@@ -576,7 +584,7 @@ def run_chat(config, arguments, workspace, dev):
             return team_report.main(config.get('ai', {}).get('team', {}), config.get('ai', {}).get('teamReport'),
                                     _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
                                     dev.expand_config_path, arguments[2:], config.get('workLists'),
-                                    _team_metrics(config, dev))
+                                    _team_metrics(config, dev), _hourly(config, dev))
         if arguments[:2] == ['team', 'box']:
             import team_box  # pylint: disable=import-outside-toplevel
             return team_box.main(arguments[2:], config.get('ai', {}).get('approvalPage'))
@@ -591,7 +599,7 @@ def run_chat(config, arguments, workspace, dev):
             return team_tick.main(config.get('ai', {}).get('team', {}), config.get('ai', {}).get('teamTick'),
                                   _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
                                   config.get('workLists'), dev.expand_config_path, arguments[2:], dev,
-                                  metrics=_team_metrics(config, dev))
+                                  metrics=_team_metrics(config, dev), hourly=_hourly(config, dev))
         if arguments[:1] == ['team']:
             return team.main(config.get('ai', {}).get('team', {}), list(arguments[1:]), workspace,
                              _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),

@@ -465,6 +465,20 @@ def hourly_line(lists, dev, now):
     return 'hourly: downtime worst: ' + '; '.join((worst or ['no idle task']) + tail)
 
 
+def hourly_lines(hourly, now):
+    """The tick's fallback for User's hourly update: send it itself when none was recorded in the last 65 minutes
+    and the team isn't at EOD. `hourly()` returns the `team_hourly.Hourly` that drafts and sends it."""
+    import team_hourly  # pylint: disable=import-outside-toplevel
+    try:
+        updater = hourly()
+        if not team_hourly.due(now) or updater.at_eod():
+            return []
+        sent, detail = updater.send(now)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return [f'hourly update: NOT sent: {error}']
+    return [f"hourly update: {'sent by the tick' if sent else 'NOT sent'}: {detail}"]
+
+
 def _hour(moment):
     return moment.astimezone().replace(minute=0, second=0, microsecond=0)
 
@@ -515,7 +529,7 @@ def remember(record, path):
     return None
 
 
-def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, metrics=None):  # pylint: disable=too-many-arguments
+def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, metrics=None, hourly=None):  # pylint: disable=too-many-arguments,too-many-locals
     """Run `ai team tick` from the `ai.team` roster and `ai.teamTick` options; exit 1 when it printed anything. `dev`
     reads the PRs behind the User thread lines and the scheduled run's hourly downtime line."""
     parser = argparse.ArgumentParser(prog='ai team tick', description='One line per team item that needs action.')
@@ -578,6 +592,8 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, me
             last = now
         record[HOURLY] = last.isoformat()
         lines += team_box.tick_lines()
+        if hourly:
+            lines += hourly_lines(hourly, now)
     else:
         lines += [*threads.values(), *finals.values(), *handoffs.values(), *passed.values(), *descs.values()]
     for line in lines:
