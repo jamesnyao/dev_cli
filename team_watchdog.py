@@ -202,7 +202,9 @@ def repair(github, primaries, escalate, now, held=(), jobs=None, ping=()):  # py
             if _due(entry, 'resumeAt', now):
                 done = app_bridge.resume(github, row['id']).returncode == 0
                 _log(now, member, 'resume', row['id'], 'ok' if done else 'failed')
-                entry['resumeAt'] = now.isoformat()
+                # Only a resume that took waits out GAP; a failed one (its host still down) is tried again next run.
+                if done:
+                    entry['resumeAt'] = now.isoformat()
                 work = (jobs or {}).get(member)
                 if done and work and member not in held:
                     sent = app_bridge.send_message(github, row['id'], f"{RESUMED} Your active work: {', '.join(work)}.")
