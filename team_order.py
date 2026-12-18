@@ -33,19 +33,27 @@ URL = re.compile(r'\]\((\S+)\)$')
 GATES = {'publish': 'publish (activate) a PR', 'complete': 'complete a PR',
          'push-to-published': 'a push to a published PR', 'prod-or-security': 'a Prod or security approval',
          'new-deliverable': 'a new Deliverable', 'pipeline-outside-grant': 'a pipeline run outside a standing grant',
-         'importance': 'importance guidance on new work', 'user-decision': 'a decision only User can make (--why)'}
+         'importance': 'importance guidance on new work',
+         'user-decision': 'a decision only User can make (--why and --authority)'}
+# What makes a user-decision his call: his own request, quoted, or the rule that gives it to him.
+AUTHORITY = re.compile(r'"[^"]{3,}"|\u201c[^\u201d]{3,}\u201d|\b(?:rule|AGENTS\.md|preferences|skill|PA-\d+)\b',
+                       re.IGNORECASE)
 
 
-def gated(text, gate, why=None):
-    """`text` with its gate recorded, as ` (gate: <gate>)`; raises ValueError naming every gate when it has none."""
-    why = ' '.join((why or '').split())
+def gated(text, gate, why=None, authority=None):
+    """`text` with its gate recorded, as ` (gate: <gate>)`; raises ValueError naming every gate when it has none. A
+    user-decision also records its why and its authority, which the lead judges; this only checks one is named."""
+    why, authority = ' '.join((why or '').split()), ' '.join((authority or '').split())
     if gate not in GATES:
         listed = '\n'.join(f'  {name}: {meaning}' for name, meaning in GATES.items())
         raise ValueError(f"an item needs User only through a gate; give --gate with one of:\n{listed}\n"
                          'Anything else is decided by the team, not brought to User.')
     if gate == 'user-decision' and not why:
         raise ValueError('--gate user-decision needs --why: the one line saying why only User can decide it')
-    return f"{text} (gate: {gate}{f': {why}' if why else ''})"
+    if gate == 'user-decision' and not AUTHORITY.search(authority):
+        raise ValueError('--gate user-decision needs --authority: User\'s own request, quoted ("..."), or the rule '
+                         'that makes it his call (a named rule, AGENTS.md, the preferences, a skill, or a PA decision)')
+    return f"{text} (gate: {gate}{f': {why}' if why else ''}{f'; authority: {authority}' if authority else ''})"
 
 
 def _split(text):
@@ -297,6 +305,8 @@ def main(options, work_lists, expand, arguments, dev):
     adding.add_argument('--where', choices=PLACES, help='Where User acts on it')
     adding.add_argument('--gate', metavar='GATE', help=f"Why it needs User: {', '.join(GATES)}")
     adding.add_argument('--why', help='For --gate user-decision: why only User can decide it')
+    adding.add_argument('--authority', help="For --gate user-decision: User's request, quoted, or the rule that "
+                                            'makes it his call')
     placing = actions.add_parser('where', help='Tag an item with where User acts on it')
     placing.add_argument('number', type=int)
     placing.add_argument('spot', choices=PLACES, metavar='pc|browser|decide')
@@ -341,7 +351,7 @@ def main(options, work_lists, expand, arguments, dev):
         return 1 if found else 0
     if action == 'add':
         try:
-            text = gated(args.text, args.gate, args.why)
+            text = gated(args.text, args.gate, args.why, args.authority)
         except ValueError as error:
             print(f'ai team order add: {error}', file=sys.stderr)
             return 2
