@@ -1,10 +1,12 @@
 """User's hourly update, delivered every hour without depending on one session being up.
 
-`Hourly.draft` builds it from today's team log (what shipped since the last update), User's to-do (`ai team order
-todo`), and the P0-P2 items in the work list. `Hourly.send` lints it with the brief lint (`ai.briefLint`), sends it to
-proxy's chat through the app, tries once more after 30 seconds, and records the send. When the full draft fails the
-lint it sends a short summary instead, so an update always goes out. The scheduled tick calls `Hourly.send` itself on
-any run where `due` finds no update recorded in the last 65 minutes, unless the state file says the team is at EOD.
+`Hourly.draft` builds it from what landed since the last update (the team's PRs merged since then, and the team
+ledger's `Done` entries; a merge is reported as merged, never as rolled out), a pointer to any newer entries in today's
+team log, User's to-do (`ai team order todo`), and the P0-P2 items in the work list. `Hourly.send` lints it with the
+brief lint (`ai.briefLint`), sends it to proxy's chat through the app, tries once more after 30 seconds, and records
+the send. When the full draft fails the lint it sends a short summary instead, so an update always goes out. The
+scheduled tick calls `Hourly.send` itself on any run where `due` finds no update recorded in the last 65 minutes,
+unless the state file says the team is at EOD.
 """
 
 from datetime import datetime, timedelta
@@ -27,6 +29,9 @@ RETRY_AFTER = 30
 ITEM = re.compile(r'^\(([0-2])\) (.+?) - id: [\w-]+ - owner: (\S+)')
 ANY_ITEM = re.compile(r'^\(\d+\) ')
 ENTRY = re.compile(r'^- (\d{1,2}):(\d{2}) (.*)$')
+LEDGER_ITEM = re.compile(r'^- .* - id: ([\w-]+)')
+LEDGER_DONE = re.compile(r'^\s+- Done (\d{2}-\d{2}) (\d{1,2}:\d[\dx]) \(([^)]+)\): (.*)$')
+CLOSED = re.compile(r'^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})')
 AT_EOD = re.compile(r'^State: EOD\b', re.MULTILINE)
 # Every hourly opens with this: a message sent through the app's command line carries no sender, so the chat that
 # relays to the user tells the update from the user's own words by it.
@@ -61,17 +66,55 @@ def _first_sentence(text):
     return re.split(r'(?<=\.)\s', text, maxsplit=1)[0]
 
 
-def shipped(log_text, since, link):
-    """Today's `Shipped` log entries after `since` (local time; None for all), each its first sentence, PR IDs
-    linked. "After" is by place in the log: the entries after the last one stamped before `since`, so an earlier
-    entry whose stamp ran ahead of the clock never counts as new."""
-    entries = [(int(match[1]) * 60 + int(match[2]), match[3]) for line in log_text.splitlines()
-               if (match := ENTRY.match(line))]
-    start = 0
-    if since:
-        floor = since.hour * 60 + since.minute
-        start = max((index + 1 for index, (minute, _) in enumerate(entries) if minute < floor), default=0)
-    return [f'- {_link_prs(_first_sentence(text), link)}' for _, text in entries[start:] if text.startswith('Shipped')]
+def new_log_entries(log_text, since):
+    """How many of today's log entries come after `since` (local time; None for all), by place in the log: after the
+    last one stamped before `since`, so an earlier entry whose stamp ran ahead of the clock never counts as new."""
+    entries = [int(match[1]) * 60 + int(match[2]) for line in log_text.splitlines() if (match := ENTRY.match(line))]
+    if not since:
+        return len(entries)
+    floor = since.hour * 60 + since.minute
+    return len(entries) - max((index + 1 for index, minute in enumerate(entries) if minute < floor), default=0)
+
+
+def ledger_done(text, since):
+    """(item ID, first sentence) for each ledger `Done MM-DD HH:MM (owner): ...` entry stamped after `since`."""
+    found, item = [], None
+    for line in text.splitlines():
+        if match := LEDGER_ITEM.match(line):
+            item = match[1]
+        elif match := LEDGER_DONE.match(line):
+            stamp = datetime.strptime(f'{since.year}-{match[1]} {match[2].replace("x", "0")}', '%Y-%m-%d %H:%M')
+            if stamp.replace(tzinfo=since.tzinfo) > since:
+                found.append((item or '?', _first_sentence(match[4])))
+    return found
+
+
+def merged_prs(dev, since):
+    """The IDs of the team's PRs (the signed-in user's) completed after `since`, in each configured ADO project."""
+    found = []
+    for org, project in sorted({parsed[:2] for parsed in (dev._parse_ado_remote(entry.get('remoteUrl', ''))  # pylint: disable=protected-access
+                                                          for entry in dev.load_config().get('repos', [])) if parsed}):
+        org_url = f'https://dev.azure.com/{org}'
+        records = dev._ado_list_pages(f'{org_url}/{project}/_apis/git/pullrequests', {  # pylint: disable=protected-access
+            'searchCriteria.creatorId': dev._authenticated_ado_user(org_url),  # pylint: disable=protected-access
+            'searchCriteria.status': 'completed', 'searchCriteria.queryTimeRangeType': 'closed',
+            'searchCriteria.minTime': since.isoformat(), 'api-version': dev.ADO_API_VERSION}, 'pullRequestId')
+        for record in records:
+            closed = CLOSED.match(str(record.get('closedDate') or ''))
+            if closed and datetime.fromisoformat(closed[1] + '+00:00') > since:
+                found.append(str(record['pullRequestId']))
+    return found
+
+
+def receipts(done, merged, new_entries, link):
+    """The update's landed lines: each ledger Done entry, then each merged PR no Done entry names (so neither is
+    counted twice), then a pointer to newer log entries."""
+    named = {pr_id for _, text in done for pr_id in team_order.PR_ID.findall(text)}
+    lines = [f'- Done ({item}): {_link_prs(text, link)}' for item, text in done]
+    lines += [f"- Merged: {link(pr_id) or pr_id}" for pr_id in merged if pr_id not in named]
+    if new_entries:
+        lines.append(f"- More in today's team log: {new_entries} new entr{'y' if new_entries == 1 else 'ies'}.")
+    return lines
 
 
 def work_items(text, link):
@@ -109,6 +152,7 @@ class Hourly:
         self.session = ((ai.get('team') or {}).get('cloud') or {}).get('session')
         lists = work_check.configured(config.get('workLists') or {}, expand)
         self.work = next((path for path, kind in lists.items() if kind == 'work'), None)
+        self.ledger = next((path for path, kind in lists.items() if kind == 'ledger'), None)
 
     def at_eod(self):
         try:
@@ -123,11 +167,18 @@ class Hourly:
             return ''
 
     def parts(self, now):
-        """(shipped lines, to-do lines, work lines) as of `now`."""
-        local, sent = now.astimezone(), last_sent()
-        start = (sent or now - timedelta(hours=1)).astimezone()
-        since = start if start.date() == local.date() else None
-        done = shipped(self._read(self.logs / f'{local:%Y-%m-%d}-log.md'), since, self.dev.pr_link)
+        """(landed lines, to-do lines, work lines, since) as of `now`."""
+        local, since = now.astimezone(), (last_sent() or now - timedelta(hours=1)).astimezone()
+        try:
+            merged = merged_prs(self.dev, since)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            merged = []
+            unknown = [f'- Merged PRs unknown: {error}']
+        else:
+            unknown = []
+        new = new_log_entries(self._read(self.logs / f'{local:%Y-%m-%d}-log.md'),
+                              since if since.date() == local.date() else None)
+        done = receipts(ledger_done(self._read(self.ledger), since), merged, new, self.dev.pr_link) + unknown
         _, section, _ = team_order._split(self._read(self.state))  # pylint: disable=protected-access
         read_pr = team_order._pr_reader(self.dev)  # pylint: disable=protected-access
         todo, _ = team_order.todo(section, self.dev.pr_link, 3, read_pr,
@@ -137,17 +188,16 @@ class Hourly:
 
     def draft(self, now):
         done, todo, work, since = self.parts(now)
-        start = f'since {since:%H:%M}' if since else 'today'
-        return '\n'.join([f'{OPENING} {now.astimezone():%H:%M}.', '', f'Shipped {start}:',
+        return '\n'.join([f'{OPENING} {now.astimezone():%H:%M}.', '', f'Merged and done since {since:%H:%M}:',
                           *(done or ['- nothing new']), '', 'Your to-do:', *todo, '', 'P0-P2 work:',
                           *(work or ['- none'])]) + '\n'
 
     def summary(self, now):
         done, todo, work, since = self.parts(now)
-        start = f'since {since:%H:%M}' if since else 'today'
         waiting = sum(1 for line in todo if line.lstrip().startswith('- Item'))
-        return (f'{OPENING} {now.astimezone():%H:%M}: {len(done)} shipped {start}, {waiting} items on your to-do, '
-                f'{len(work)} P0-P2 items in progress. The lead has the details.\n')
+        landed = sum(1 for line in done if line.startswith(('- Done', '- Merged:')))
+        return (f'{OPENING} {now.astimezone():%H:%M}: {landed} merged or done since {since:%H:%M}, {waiting} items '
+                f'on your to-do, {len(work)} P0-P2 items in progress. The lead has the details.\n')
 
     def check(self, text, run=subprocess.run):
         """The brief lint's findings for `text`, empty when it passes; raises ValueError when it can't run."""

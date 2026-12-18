@@ -679,13 +679,17 @@ and each dated line under a work list's Done heading (from `workLists`); with
 team's metrics as they stand now. It writes `<folder>/<today>.md`, or
 `--out`, and never overwrites an existing file.
 
-`ai team report --hourly` prints the hourly update for the user instead: the
-first sentence of each `Shipped` entry in today's log since the last recorded
-update (or the last hour), the user's to-do from `ai team order todo`, and each
-P0-P2 item in the work list's In Progress section with its owner and latest
-status, PR IDs linked. `--send` lints it with `ai.briefLint`, sends it to the
-chat `ai.team.cloud.session` names, tries once more after 30 seconds if that
-fails, and records the send; a draft the lint flags goes out as a one-line
+`ai team report --hourly` prints the hourly update for the user instead: what
+landed since the last recorded update (or the last hour), as each team ledger
+`Done MM-DD HH:MM (owner)` entry stamped since then and each of the signed-in
+user's PRs completed since then that no Done entry names, reported as merged,
+never as rolled out; a pointer to any newer entries in today's team log (by
+place in the log, so a stamp that ran ahead never counts as new); the user's
+to-do from `ai team order todo`; and each P0-P2 item in the work list's In
+Progress section with its owner and latest status, PR IDs linked. `--send`
+lints it with `ai.briefLint`, sends it to the chat `ai.team.cloud.session`
+names, tries once more after 30 seconds if that fails, and records the send; a
+draft the lint flags goes out as a one-line
 summary of the counts instead, and `--file` sends that text, refused if the lint
 flags it or it doesn't open like the draft (`Here's where the team stands at
 HH:MM`): a message sent through the app's command line carries no sender, so the
