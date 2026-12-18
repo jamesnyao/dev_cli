@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import subprocess
 import time
 
@@ -785,6 +786,33 @@ def cost(team, root, since=None, now=None):
     print(f"{'team':<8} calls {calls:>5}  units {sum(row['units'] for row in totals.values()):>8.0f}  "
           f"credits {sum(row['credits'] for row in totals.values()):>9.1f}")
     return 0
+
+
+def brief(lint, arguments, dev):
+    """`ai team brief --check [file]`: run the brief lint `ai.briefLint` names, a node script, on a brief for User
+    (the file, or stdin). The script prints each finding and exits 1 when there is any. A lint that can't run exits
+    2 and says why, never a pass."""
+    parser = argparse.ArgumentParser(prog='ai team brief', description='Check a brief for User against his rules.')
+    parser.add_argument('--check', action='store_true', help='Lint the brief (the only action)')
+    parser.add_argument('file', nargs='?', help='The brief as UTF-8 text; stdin without it')
+    args = parser.parse_args(arguments)
+    if not args.check:
+        parser.error('the only action is --check')
+    script, node = Path(dev.expand_config_path(lint)) if lint else None, shutil.which('node')
+    problem = None
+    if not script:
+        problem = 'ai.briefLint is not set in dev_config.json'
+    elif not script.is_file():
+        problem = f'{script} does not exist'
+    elif not node:
+        problem = 'node is not on PATH'
+    if problem:
+        dev.emit_error(f"can't run the brief lint: {problem}")
+        return 2
+    status = subprocess.run([node, str(script), *([args.file] if args.file else [])], check=False).returncode
+    if status == 0:
+        dev.emit_ok('The brief follows the rules the lint checks')
+    return status
 
 
 def main(options, arguments, workspace, agents, work_lists=None, expand=None, team_tables=None,  # pylint: disable=too-many-arguments

@@ -21,7 +21,8 @@ MODE_FLAGS = {'--mode', '--autopilot', '--plan'}
 PROMPT_FLAGS = {'-p', '--prompt'}
 MODEL_TIERS = {'auto': 'auto'}
 AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles', 'team', 'teamTables',
-              'teamGreeting', 'teamTick', 'teamLogs', 'teamReport', 'publicNameExempt', 'teamHost', 'approvalPage'}
+              'teamGreeting', 'teamTick', 'teamLogs', 'teamReport', 'publicNameExempt', 'teamHost', 'approvalPage',
+              'briefLint'}
 PROFILE_OPTIONS = {'command', 'addWorkspace', 'defaultModel', 'agent', 'env', 'flags'}
 DEFAULT_PROFILE = 'default'
 PROFILE_NAME = re.compile(r'^[A-Za-z0-9_-]+$')
@@ -360,6 +361,9 @@ def provider_name(config):
     exempt = options.get('publicNameExempt', [])
     if not isinstance(exempt, list) or not all(isinstance(name, str) and name for name in exempt):
         raise ValueError('ai.publicNameExempt must be a list of roster IDs.')
+    lint = options.get('briefLint')
+    if lint is not None and (not isinstance(lint, str) or not lint):
+        raise ValueError('ai.briefLint must be the path of the brief lint script.')
     _skills_enabled(options)
     _model_tiers(options)
     _profiles(options)
@@ -575,6 +579,8 @@ def run_chat(config, arguments, workspace, dev):
         if arguments[:2] == ['team', 'box']:
             import team_box  # pylint: disable=import-outside-toplevel
             return team_box.main(arguments[2:], config.get('ai', {}).get('approvalPage'))
+        if arguments[:2] == ['team', 'brief']:
+            return team.brief(config.get('ai', {}).get('briefLint'), arguments[2:], dev)
         if arguments[:2] == ['team', 'order']:
             import team_order  # pylint: disable=import-outside-toplevel
             return team_order.main(config.get('ai', {}).get('teamTick'), config.get('workLists'),

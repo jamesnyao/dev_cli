@@ -908,6 +908,12 @@ class TestChatCommand(unittest.TestCase):
             with self.subTest(exempt=exempt), self.assertRaisesRegex(ValueError, 'publicNameExempt'):
                 ai.provider_name({'ai': {'publicNameExempt': exempt}})
 
+    def test_the_brief_lint_is_a_path(self):
+        self.assertEqual(ai.provider_name({'ai': {'briefLint': '$DEV/guard.mjs'}}), 'ghcopilot')
+        for lint in ('', 3, ['guard.mjs']):
+            with self.subTest(lint=lint), self.assertRaisesRegex(ValueError, 'briefLint'):
+                ai.provider_name({'ai': {'briefLint': lint}})
+
     def test_the_team_host_is_the_app_or_vscode(self):
         self.addCleanup(setattr, ai.team, 'HOST', ai.team.HOST)
         ai.provider_name({'ai': {'teamHost': 'vscode'}})
