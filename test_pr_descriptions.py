@@ -83,6 +83,16 @@ class TestRecord(unittest.TestCase):
         pr_descriptions.remember('Org', 7, 'Fix it now.', record, title='[A] Old')
         self.assertEqual(pr_descriptions.titles('org', 7, record), {pr_descriptions.fingerprint('[A] Old')})
 
+    def test_a_reviewed_title_or_description_replaces_only_its_own_fingerprint(self):
+        record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'record.json'
+        pr_descriptions.remember('Org', 7, 'Ours.', record, title='[A] Ours')
+        pr_descriptions.reviewed('Org', 7, title='[A] His', path=record)
+        self.assertEqual(pr_descriptions.written('org', 7, record), {pr_descriptions.fingerprint('Ours.')})
+        self.assertEqual(pr_descriptions.titles('org', 7, record), {pr_descriptions.fingerprint('[A] His')})
+        pr_descriptions.reviewed('Org', 7, description='His.', path=record)
+        self.assertEqual(pr_descriptions.written('org', 7, record), {pr_descriptions.fingerprint('His.')})
+        self.assertEqual(pr_descriptions.titles('org', 7, record), {pr_descriptions.fingerprint('[A] His')})
+
 
 if __name__ == '__main__':
     unittest.main()

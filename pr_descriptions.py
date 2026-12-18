@@ -128,6 +128,26 @@ def remember(org, pr_id, text, path=None, now=None, pending=False, title=None): 
         data[key] = {'sha256': fingerprint(text),
                      **({'title': fingerprint(title)} if title is not None else {}),
                      'at': (now or datetime.now(timezone.utc)).isoformat(timespec='seconds')}
+    _write(path, data)
+
+
+def reviewed(org, pr_id, description=None, title=None, path=None, now=None):  # pylint: disable=too-many-arguments
+    """Record a description and/or title edited outside the tooling, which a reviewer has reviewed, as the tooling's
+    own from now on, so the team's check flags only later edits; whichever isn't given keeps its recorded
+    fingerprint."""
+    path = Path(path or RECORD)
+    data = _read(path)
+    key = _key(org, pr_id)
+    entry = data.get(key) if isinstance(data.get(key), dict) else {}
+    if description is not None:
+        entry['sha256'] = fingerprint(description)
+    if title is not None:
+        entry['title'] = fingerprint(title)
+    data[key] = {**entry, 'reviewedAt': (now or datetime.now(timezone.utc)).isoformat(timespec='seconds')}
+    _write(path, data)
+
+
+def _write(path, data):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=Path(path).parent, delete=False) as stream:
         json.dump(data, stream, indent=1, sort_keys=True)
