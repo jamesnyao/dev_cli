@@ -675,8 +675,38 @@ class TestCmdRepoPublish(unittest.TestCase):
         for name in ('dev.py', 'parallel_tests.py'):
             (self.work / name).write_text('')
         with patch('dev.get_os_type', return_value='windows'):
-            self.assertEqual(dev._publish_checks(self.work, None), [[sys.executable, 'dev.py', 'test', '--wsl']])
-        self.assertEqual(dev._publish_checks(self.work, ['make']), ['make'])
+            self.assertEqual(dev._publish_checks(self.work, None),
+                             [dev._check_markdown, [sys.executable, 'dev.py', 'test', '--wsl']])
+        self.assertEqual(dev._publish_checks(self.work, ['make']), [dev._check_markdown, 'make'])
+
+    def test_changed_markdown_may_keep_older_lint_findings_but_never_gains_one(self):
+        lint = self.tmp / 'lint.py'
+        lint.write_text('import pathlib, sys\nfound = 0\nfor name in sys.argv[1:]:\n'
+                        '    for number, line in enumerate(pathlib.Path(name).read_text().splitlines(), 1):\n'
+                        '        if "BAD" in line:\n'
+                        '            print(f"{name}:{number}:1 error MD999/bad", file=sys.stderr)\n'
+                        '            found += 1\n'
+                        'sys.exit(1 if found else 0)\n')
+        self.enterContext(patch('dev.load_config', return_value={}))
+        self.enterContext(patch('dev._markdownlint_command', return_value=[sys.executable, str(lint)]))
+        self.commit(self.work, 'notes.md', 'BAD old\n', 'old finding')
+        self.git(self.work, 'push', '-q', 'origin', 'HEAD:main')
+        self.commit(self.work, 'notes.md', 'BAD old\nfine\n', 'keeps the old finding')
+        self.assertEqual(self.publish(), 0)
+        self.git(self.work, 'mv', 'notes.md', 'moved.md')
+        self.git(self.work, 'commit', '-q', '-m', 'renamed with its old finding')
+        self.assertEqual(self.publish(), 0)
+        self.commit(self.work, 'moved.md', 'BAD old\nfine\nBAD new\n', 'adds a finding')
+        (self.work / 'docs').mkdir()
+        self.commit(self.work, 'docs/new.md', 'BAD\n', 'a new file')
+        self.assertEqual(self.publish(), 1)
+        self.assertIn('docs/new.md has 1, 0 at origin; moved.md has 2, 1 at origin', self.stderr.getvalue())
+        self.assertIn('moved.md:3:1 error MD999/bad', self.stderr.getvalue())
+        self.assertEqual(self.published()[0], 'renamed with its old finding')
+        with patch('dev._markdownlint_command', return_value=None):
+            self.assertEqual(self.publish(), 1)
+        self.assertIn("Markdown lint can't run: no installed markdownlint", self.stderr.getvalue())
+        self.assertEqual(self.published()[0], 'renamed with its old finding')
 
     def test_a_configuration_checkout_must_load_with_the_dev_cli_it_pins(self):
         tool_origin = self.tmp / 'tool.git'
@@ -696,7 +726,7 @@ class TestCmdRepoPublish(unittest.TestCase):
         self.git(self.work, 'update-index', '--add', '--cacheinfo', f'160000,{pin},dev_cli')
         self.git(self.work, 'add', 'dev_config.json')
         self.git(self.work, 'commit', '-q', '-m', 'config ahead of its tool')
-        self.assertEqual(dev._publish_checks(self.work, ['make'])[0], dev._check_pinned_config)
+        self.assertEqual(dev._publish_checks(self.work, ['make'])[1], dev._check_pinned_config)
         with patch('dev.SCRIPT_DIR', tool):
             self.assertEqual(self.publish(self.command('-c', 'pass')), 1)
             self.assertIn(f'fails with the dev_cli it pins ({pin[:12]}): ValueError: unknown ai key',

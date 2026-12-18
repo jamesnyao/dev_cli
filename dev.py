@@ -1992,7 +1992,7 @@ def _publish_git(root, *command):
                           text=True, encoding='utf-8', errors='replace', check=False)
 
 
-def _check_pinned_config(root):
+def _check_pinned_config(root, _base):
     """Load dev_config.json with the dev_cli that HEAD pins, since the two go live together."""
     import tempfile  # pylint: disable=import-outside-toplevel
     pin = _publish_git(root, 'rev-parse', 'HEAD:dev_cli').stdout.strip()
@@ -2018,20 +2018,88 @@ def _check_pinned_config(root):
     return result.returncode
 
 
+MARKDOWN_CONFIGS = ('.markdownlint.json', '.markdownlint.jsonc', '.markdownlint.yaml', '.markdownlint.yml')
+
+
+def _lint_findings(command, config, folder, names):
+    """markdownlint's finding lines for `names` (paths relative to `folder`), by name; None when it can't run."""
+    if not names:
+        return {}
+    result = subprocess.run([*command, *config, *names], cwd=str(folder), capture_output=True, text=True,
+                            encoding='utf-8', errors='replace', check=False)
+    if result.returncode not in (0, 1):
+        return None
+    found = {name: [] for name in names}
+    for line in (result.stdout + result.stderr).splitlines():
+        match = re.match(r'(.+?):\d+(?::\d+)? ', line)
+        if match and match[1] in found:
+            found[match[1]].append(line)
+    return found
+
+
+def _check_markdown(root, base):
+    """Markdown the commits change has no more lint findings than at origin"""
+    import tempfile  # pylint: disable=import-outside-toplevel
+    fields = _publish_git(root, 'diff', '-z', '--name-status', '-M', '--diff-filter=d', f'{base}..HEAD', '--',
+                          '*.md').stdout.split('\0')
+    origins, index = {}, 0  # each changed file's path at origin, its old one when it was renamed
+    while index < len(fields) - 1 and fields[index]:
+        renamed = fields[index][0] in 'RC'
+        origins[fields[index + 1 + renamed]] = fields[index + 1]
+        index += 2 + renamed
+    if not origins:
+        return 0
+    command = _markdownlint_command()
+    configured = (load_config().get('markdown') or {}).get('lintConfig')
+    config = Path(expand_config_path(configured)) if configured else next(
+        (root / name for name in MARKDOWN_CONFIGS if (root / name).is_file()), None)
+    if command is None:
+        emit_error("Markdown lint can't run: no installed markdownlint and none cached for npm offline use "
+                   "(`dev init` online caches it)")
+        return 2
+    if config and not config.is_file():
+        emit_error(f"Markdown lint can't run: its config {config} does not exist")
+        return 2
+    names = list(origins)
+    with tempfile.TemporaryDirectory() as folder:
+        for name, origin in origins.items():
+            shown = subprocess.run(['git', '-C', str(root), 'show', f'{base}:{origin}'], capture_output=True,
+                                   check=False)
+            if shown.returncode == 0:
+                copy = Path(folder) / name
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                copy.write_bytes(shown.stdout)
+        flags = ['--config', str(config)] if config else []
+        now = _lint_findings(command, flags, root, names)
+        was = _lint_findings(command, flags, folder, [name for name in names if (Path(folder) / name).is_file()])
+    if now is None or was is None:
+        emit_error("Markdown lint can't run: markdownlint failed, so nothing was linted")
+        return 2
+    worse = [name for name in names if len(now[name]) > len(was.get(name, []))]
+    if not worse:
+        return 0
+    for name in worse:
+        print('\n'.join(now[name]), file=sys.stderr)
+    emit_error('New Markdown lint findings: ' + '; '.join(
+        f'{name} has {len(now[name])}, {len(was.get(name, []))} at origin' for name in worse))
+    return 1
+
+
 def _publish_checks(root, checks):
     """What must pass before a push.
 
-    A private configuration checkout (dev_config.json beside a dev_cli submodule) always loads its
-    configuration with the pinned dev_cli. Then come --check commands, else a dev_cli checkout's own `dev test`.
+    Markdown the commits change never gains lint findings. A private configuration checkout (dev_config.json beside
+    a dev_cli submodule) always loads its configuration with the pinned dev_cli. Then come --check commands, else a
+    dev_cli checkout's own `dev test`.
     """
-    required = []
+    required = [_check_markdown]
     if (root / 'dev_config.json').is_file() and \
             _publish_git(root, 'ls-tree', 'HEAD', 'dev_cli').stdout.startswith('160000 '):
         required.append(_check_pinned_config)
     if checks:
         return required + checks
     if (root / 'dev.py').is_file() and (root / 'parallel_tests.py').is_file():
-        return [[sys.executable, 'dev.py', 'test'] + (['--wsl'] if get_os_type() == 'windows' else [])]
+        return required + [[sys.executable, 'dev.py', 'test'] + (['--wsl'] if get_os_type() == 'windows' else [])]
     return required
 
 
@@ -2049,12 +2117,12 @@ def _rebase_onto(root, target):
     return True
 
 
-def _run_publish_checks(root, checks):
+def _run_publish_checks(root, checks, base):
     for check in checks:
         if callable(check):
             label = check.__doc__.splitlines()[0]
             print(f"{Colors.BLUE}Check: {label}{Colors.NC}", flush=True)
-            status = check(root)
+            status = check(root, base)
         else:
             label = check if isinstance(check, str) else subprocess.list2cmdline(check)
             print(f"{Colors.BLUE}Check: {label}{Colors.NC}", flush=True)
@@ -2078,8 +2146,9 @@ def cmd_repo_publish(args):
         return 1
     target = args.target
     checks = _publish_checks(root, args.check)
-    if not checks:
-        print(f"{Colors.YELLOW}[!]{Colors.NC} No checks for this repository; pass --check to add one", flush=True)
+    if checks == [_check_markdown]:
+        print(f"{Colors.YELLOW}[!]{Colors.NC} No checks for this repository besides Markdown lint; pass --check to "
+              "add one", flush=True)
     for attempt in (1, 2):
         if not _rebase_onto(root, target):
             return 1
@@ -2088,7 +2157,7 @@ def cmd_repo_publish(args):
         if base == head:
             print(f"Nothing to publish: HEAD is origin/{target}")
             return 0
-        if not _run_publish_checks(root, checks):
+        if not _run_publish_checks(root, checks, base):
             return 1
         push = _publish_git(root, 'push', 'origin', f'HEAD:refs/heads/{target}')
         if push.returncode == 0:
