@@ -557,14 +557,25 @@ as written. An item starts with the tag of where James acts on it, `[PC]`,
 prints his to-do from the top N items (default 3) by rank: one numbered heading
 per place, in the order of each place's first item; under it each item's PRs, one
 `dev pr link` line each, then the item's text with its PR IDs linked; and a last
-line counting the items not shown. It exits 1, naming the item on stderr, when a
-shown item has no tag or a PR can't be resolved. `check` flags each untagged item,
+line counting the items not shown. An item asking James to publish a PR (gate
+`publish`, or text starting "Publish") is held back, and the next item takes its
+slot, until the PR's live head is one a `Ready for James: ..., head <sha>` line in
+its active WIP names, it is still a draft, its merge status is `succeeded`, and
+every blocking build and status check passed with the pass still accepted (not
+running, needing a run, expired, or failed). A PR no active WIP links, or one it
+can't read, is held as unknown. Each held item is named on stderr with why. Under
+each shown item, a `Proof of presence needed` line names any of its PRs whose
+blocking Proof of Presence policy hasn't passed or can't be read, once per PR,
+since only James can attest it; `pr.policyExclude` hides that policy from `dev pr
+policy`, so `todo` reads it directly. It exits 1, naming the item on stderr, when
+an item is held, a shown item has no tag, or a PR can't be resolved. `check` flags each untagged item,
 each active WIP waiting on James that the section never names (by WIP ID or a
 listed PR) or a PR its `James waits:` line names, each item naming a PR whose
 active WIP neither waits on James nor names it in `James waits:` (so the tick
 won't nudge an owner whose item sits with James), each item naming an active PR
 whose merge status isn't `succeeded` (such as merge conflicts; `todo` reports it
-too, so a PR James can't merge never reaches his to-do), and each item naming a
+too, except on a push item, which is how a conflict gets fixed, so a PR James can't
+merge never reaches his to-do), and each item naming a
 PR that is completed, abandoned, or unreadable;
 the scheduled tick adds these `order:` lines on its hourly pass.
 

@@ -92,7 +92,9 @@ class TestTeamOrder(unittest.TestCase):
         dev = type('Dev', (), {})()
         dev.pr_link = lambda pr_id: None if pr_id == 17889772 else f'[PR {pr_id} T](https://x/{pr_id})'
         dev._resolve_pr_context = lambda lookup: None  # pylint: disable=protected-access
-        with redirect_stdout(io.StringIO()) as out:
+        with redirect_stdout(io.StringIO()) as out, \
+                patch.object(team_order, 'publish_hold', return_value=lambda pr_id: None), \
+                patch.object(team_order, 'presence_reader', return_value=lambda pr_id: None):
             status = team_order.main({'state': str(self.state)}, {}, str, ['todo'], dev)
         self.assertEqual(status, 0)
         self.assertEqual(out.getvalue().splitlines(), [
@@ -154,7 +156,7 @@ class TestTeamOrder(unittest.TestCase):
         self.run_order('add', 'READY: step 1 of the package.', '--at', '0', '--where', 'pc', '--gate', 'publish')
         self.assertEqual(self.run_order()[1], before.replace('package.', 'package. (gate: publish)', 1))
 
-    def test_an_item_whose_pr_cant_be_merged_is_flagged_by_check_and_todo(self):
+    def test_an_item_whose_pr_cant_be_merged_is_flagged_by_check_and_todo_unless_it_is_a_push(self):
         merges = {17886617: 'conflicts', 17889772: 'rejectedByPolicy'}
         out = self.run_order('check', merges=merges)[1].splitlines()
         self.assertIn('order: item 1: PR 17886617 has merge conflicts', out)
@@ -168,7 +170,13 @@ class TestTeamOrder(unittest.TestCase):
         with redirect_stdout(io.StringIO()), patch('sys.stderr', new_callable=io.StringIO) as err:
             status = team_order.main({'state': str(self.state)}, {}, str, ['todo'], dev)
         self.assertEqual(status, 1)
-        self.assertIn('item 1: PR 17886617 has merge conflicts', err.getvalue())
+        self.assertIn('item 2: PR 17889772 has merge status rejectedByPolicy', err.getvalue())
+        self.run_order('add', 'Push the conflict fix to 17889772.', '--at', '0', '--where', 'pc', '--gate',
+                       'push-to-published')
+        with redirect_stdout(io.StringIO()) as out, patch('sys.stderr', new_callable=io.StringIO) as err:
+            team_order.main({'state': str(self.state)}, {}, str, ['todo', '--top', '1'], dev)
+        self.assertIn('Item 0: Push the conflict fix to [17889772]', out.getvalue())
+        self.assertEqual(err.getvalue(), '')
 
     def test_check_flags_a_missed_james_wait_and_an_item_whose_pr_closed(self):
         wips = [('missed', {'State': 'waiting', 'Waiting on': 'James since 2026-12-16 09:00'}, 'missed-text'),
@@ -223,6 +231,143 @@ class TestTeamOrder(unittest.TestCase):
         self.assertEqual(out, ["order: big says James waits on 17930125 but the Review order doesn't name it",
                                f'order: item 2 names PR 17889772, but big is active, not waiting on James; {HINT}',
                                '2 findings'])
+
+
+def _build(name, status='approved', expired=False, not_current=False, build=168111380):
+    return {'status': status, 'context': {'buildId': build, 'isExpired': expired, 'buildIsNotCurrent': not_current},
+            'configuration': {'isBlocking': True, 'type': {'displayName': 'Build'},
+                              'settings': {'displayName': name, 'validDuration': 720, 'queueOnSourceUpdateOnly': True}}}
+
+
+def _read(head, merge='succeeded', draft=True, checks=None):
+    """team_downtime.read_pr's (pr, iterations, threads, evaluations) for a PR at `head`."""
+    pr = {'status': 'active', 'isDraft': draft, 'mergeStatus': merge,
+          'lastMergeSourceCommit': {'commitId': head.ljust(40, '0')}}
+    return pr, [], [], [_build('pr_analytics')] if checks is None else checks
+
+
+def _presence(status):
+    return {'status': status, 'configuration': {'isBlocking': True, 'type': {'displayName': 'Proof Of Presence'}}}
+
+
+class TestPublishGate(unittest.TestCase):
+    """`todo` shows a publish item only once its PR is ready, replaying R's 12-17 evidence rows."""
+
+    def setUp(self):
+        self.state = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'state.md'
+
+    def todo(self, order, top, wips=None, reads=None, policies=None):
+        """(exit status, stdout lines, stderr lines) of `todo --top top` over `order`, with `wips` (PR ID to its
+        WIP's text) as the active WIPs, `reads` (PR ID to read_pr's result, or the error it raises), and `policies`
+        (PR ID to its raw policy evaluations, or the error reading them raises; none by default)."""
+        wips, reads, policies = wips or {}, reads or {}, policies or {}
+        self.state.write_text('# Team state\n\n## Review order\n\n'
+                              + ''.join(f'{number}. {text}\n' for number, text in enumerate(order)), encoding='utf-8')
+        dev = type('Dev', (), {})()
+        dev.pr_link = lambda pr_id: f'[PR {pr_id} T](https://x/{pr_id})'
+
+        def resolve(lookup):
+            lookup.resolved_pr = {'status': 'active', 'mergeStatus': 'succeeded', 'repository': {'project': {'id': 'p'}},
+                                  'url': f'https://dev.azure.com/o/p/_apis/git/repositories/r/pullRequests/{lookup.id}'}
+        dev._resolve_pr_context = resolve  # pylint: disable=protected-access
+
+        def evaluations(org, project, pr_id):
+            self.assertEqual((org, project), ('o', 'p'))
+            if isinstance(policies.get(pr_id), Exception):
+                raise policies[pr_id]
+            return policies.get(pr_id, [])
+        dev._fetch_pr_policy_evaluations = evaluations  # pylint: disable=protected-access
+
+        def read(_dev, *link):
+            if isinstance(reads[link[3]], Exception):
+                raise reads[link[3]]
+            return reads[link[3]]
+        rows = [(f'wip-{pr_id}', {'State': 'waiting', 'Waiting on': 'James since 2026-12-17 12:00'}, text)
+                for pr_id, text in wips.items()]
+        owner = {text: pr_id for pr_id, text in wips.items()}
+        with patch.object(team_order.team_downtime, 'active_wips', return_value=rows), \
+                patch.object(team_order.work_check, '_linked_prs',
+                             side_effect=lambda text: [('o', 'p', 'r', owner[text])]), \
+                patch.object(team_order.team_downtime, 'read_pr', side_effect=read), \
+                patch.object(team_order.work_check, 'configured', return_value={Path('work.txt'): 'work'}), \
+                redirect_stdout(io.StringIO()) as out, patch('sys.stderr', new_callable=io.StringIO) as err:
+            status = team_order.main({'state': str(self.state)}, {'work.txt': 'work'}, str,
+                                     ['todo', '--top', str(top)], dev)
+        return status, out.getvalue().splitlines(), err.getvalue().splitlines()
+
+    def test_a_conflict_or_a_changed_head_holds_the_item_and_a_ready_one_takes_its_slot(self):
+        # 17886617 is the case James caught: its head still matched the final look, but master moved and it
+        # conflicted. 17941879's later head is a synthetic stale-head case; 17913646 shows a pass that is only not
+        # current (master moved) still counts.
+        order = ['[browser] Publish 0b 17886617. (gate: publish)',
+                 '[browser] Publish 17941879 image build gate. (gate: publish)',
+                 '[decide] Retire pipeline 137595.',
+                 '[browser] Publish 17913646 re-container-insights.',
+                 '[browser] Complete 17889772.']
+        wips = {17886617: '17886617 Ready for James: 2026-12-16 16:48, head `9de83cbcbb`.',
+                17941879: '17941879 Ready for James: 2026-12-17 11:58, head `9be0bcfedc`.',
+                17913646: '17913646 Ready for James: 2026-12-16 16:40, head `aaad63b53a` (final look).'}
+        reads = {17886617: _read('9de83cbcbbc88b795bc7de1045b5fd4bb8d8f156', merge='conflicts'),
+                 17941879: _read('da4b9a78954ca0385261e778f7dd1c9ebbcd12fe'),
+                 17913646: _read('aaad63b53a77d55279566a19b4602737d5c44d37',
+                                 checks=[_build('RE Build and Test', not_current=True)])}
+        status, out, err = self.todo(order, 2, wips, reads)
+        self.assertEqual(status, 1)
+        self.assertEqual(out, ['1. Decide', '   - Item 2: Retire pipeline 137595.', '2. Act in the browser',
+                               '   - [PR 17913646 T](https://x/17913646)',
+                               '   - Item 3: Publish [17913646](https://x/17913646) re-container-insights.',
+                               '3 more items in the order.'])
+        self.assertEqual(err, [
+            'ai team order todo: item 0 held: PR 17886617 has merge conflicts',
+            'ai team order todo: item 1 held: PR 17941879 is at head da4b9a7895, not 9be0bcfedc from its last Ready '
+            'for James line'])
+
+    def test_expired_or_running_checks_a_missing_receipt_or_an_unknown_pr_hold_the_item(self):
+        order = [f'[browser] Publish {pr_id}. (gate: publish)'
+                 for pr_id in (17927155, 17907725, 17933248, 17935552, 17914383, 17936830)]
+        wips = {17927155: '17927155 Ready for James: 2026-12-16 15:04, head `d32c20586f`.',
+                17907725: '17907725 Ready for James: 2026-12-16 16:20, head `0318d4b01d`.',
+                17933248: '17933248 Final look Pass at `7792adf5ea2e5`, every cell Pass.',
+                17935552: '17935552 Ready for James: 2026-12-17 01:44, head `c6c1a0442c50`.',
+                17936830: '17936830 Ready for James: 2026-12-17 17:12, head `9a939ae39a`.'}
+        reads = {17927155: _read('d32c20586f', checks=[_build('Integration Pump Validation', status='queued',
+                                                              expired=True, build=167925837)]),
+                 17907725: _read('0318d4b01d', checks=[_build('Integration Pump Validation', status='running',
+                                                              build=168039659)]),
+                 17933248: _read('7792adf5ea2e5'),
+                 17935552: ValueError('could not read PR 17935552 (HTTP 503)'),
+                 17936830: _read('9a939ae39a', draft=False)}
+        status, out, err = self.todo(order, 3, wips, reads)
+        self.assertEqual(status, 1)
+        self.assertEqual(out, ['6 more items in the order.'])
+        self.assertEqual(err, [
+            'ai team order todo: item 0 held: PR 17927155 has checks needing a run: Integration Pump Validation',
+            'ai team order todo: item 1 held: PR 17907725 has checks running: Integration Pump Validation',
+            'ai team order todo: item 2 held: PR 17933248 has no Ready for James line in its WIP',
+            'ai team order todo: item 3 held: PR 17935552 is unknown: could not read PR 17935552 (HTTP 503)',
+            'ai team order todo: item 4 held: PR 17914383 is unknown: no active WIP links it',
+            'ai team order todo: item 5 held: PR 17936830 is already published'])
+        self.assertEqual(team_order.publish_hold(None, None)(17927155),
+                         'is unknown: no work list is configured to find its WIP')
+
+    def test_proof_of_presence_still_needed_is_shown_once_as_james_action_not_held(self):
+        order = ['[browser] Complete 17941879.', '[browser] Complete 17886617.', '[browser] Complete 17889772.',
+                 '[browser] Ask reviewers for 17941879.']
+        policies = {17941879: [_build('pr_analytics'), _presence('rejected')],
+                    17886617: OSError('connection reset'), 17889772: [_presence('approved')]}
+        status, out, err = self.todo(order, 4, policies=policies)
+        self.assertEqual((status, err), (0, []))
+        self.assertEqual(out, [
+            '1. Act in the browser', '   - [PR 17941879 T](https://x/17941879)',
+            '   - Item 0: Complete [17941879](https://x/17941879).',
+            '   - Proof of presence needed on [17941879](https://x/17941879) (policy rejected)',
+            '   - [PR 17886617 T](https://x/17886617)', '   - Item 1: Complete [17886617](https://x/17886617).',
+            "   - Proof of presence needed on [17886617](https://x/17886617) (couldn't read its policies)",
+            '   - [PR 17889772 T](https://x/17889772)', '   - Item 2: Complete [17889772](https://x/17889772).',
+            '   - [PR 17941879 T](https://x/17941879)',
+            '   - Item 3: Ask reviewers for [17941879](https://x/17941879).',
+            '0 more items in the order.'])
+
 
 if __name__ == '__main__':
     unittest.main()
