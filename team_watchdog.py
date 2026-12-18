@@ -177,7 +177,8 @@ def _due(entry, key, now):
 
 
 def repair(github, primaries, escalate, now, held=(), jobs=None, runner=None):  # pylint: disable=too-many-arguments,too-many-locals,too-many-branches,too-many-statements
-    """Resume each member's offline session, and wake an interrupted idle one whose recorded interruption reason is
+    """Resume each member's offline session, and a `held` (cloud) member's whose host connection isn't `available`,
+    such as a remote host stopped while idle; wake an interrupted idle one whose recorded interruption reason is
     not a user's Stop (a missing reason is never woken), each at most once per GAP; the wake names her active work
     from `jobs` (member to entry IDs), when it lists any, and a resumed member with work gets one too. The tick's
     scheduled `runner` is nudged when its last run is TICK_STALE old.
@@ -188,9 +189,10 @@ def repair(github, primaries, escalate, now, held=(), jobs=None, runner=None):  
     for member, row in primaries.items():
         status = row.get('status') or {}
         activity = (status.get('activity') or {}).get('status')
+        connection = (status.get('activity') or {}).get('connection')
         entry = state.get(member) if isinstance(state.get(member), dict) else {}
         entry = entry if entry.get('session') == row['id'] else {'session': row['id']}
-        if activity == 'offline':
+        if activity == 'offline' or (member in held and connection not in (None, 'available')):
             attention += 1
             if _due(entry, 'resumeAt', now):
                 done = app_bridge.resume(github, row['id']).returncode == 0

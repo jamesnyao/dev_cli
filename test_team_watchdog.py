@@ -88,6 +88,16 @@ class TestRepair(unittest.TestCase):
         self.assertEqual(self.resume.call_count, 2)
         self.send.assert_not_called()
 
+    def test_a_cloud_chat_whose_host_connection_is_not_available_is_resumed_silently(self):
+        def chat(connection):
+            return {'id': 'p1', 'interruption_reason': None,
+                    'status': {'activity': {'status': 'unknown', 'connection': connection}, 'was_interrupted': False}}
+        self.assertEqual(self.repair({'proxy': chat('available')}, 0, {'proxy'}), 0)
+        self.assertEqual(self.repair({'gamma': chat('unavailable')}, 0), 0)
+        self.assertEqual(self.repair({'proxy': chat('unavailable')}, 5, {'proxy'}), 1)
+        self.assertEqual([call.args[1] for call in self.resume.call_args_list], ['p1'])
+        self.send.assert_not_called()
+
     def test_a_resumed_member_with_work_is_told_to_resume_it(self):
         with redirect_stdout(io.StringIO()):
             team_watchdog.repair('github', {'gamma': row('z1', 'offline'), 'theta': row('r1', 'offline')}, 'delta',
