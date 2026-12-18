@@ -418,9 +418,10 @@ whose last turn was interrupted for a recorded reason other than a user's Stop,
 and who sits idle, gets a wake message naming her active entries from the work
 lists' owner fields, such as after an app restart (a cloud member gets none and goes straight
 to the escalation). A resumed member with active entries gets a message naming
-them too. A cloud member's chat, whose remote host shuts down after about an
-hour idle, gets `Watchdog: keepalive, nothing to relay.` once its last activity
-(`updated_at`) is 45 minutes old, at most once per 45 minutes. `ai team wake`
+them too. A cloud member's chat gets `Watchdog: keepalive, nothing to relay.`
+whenever 15 minutes have passed since its last one (a failed one is tried again
+next run), which keeps its remote host from shutting down after about an hour
+idle and gives the chat a regular cue. `ai team wake`
 runs the same repair at once and prints only what it did, or `nothing to wake`.
 Each resume or wake happens at most once
 per 30 minutes per member, except that a resume that failed (its host still
@@ -432,7 +433,7 @@ command line, so the team's own scheduled checks cover that. Each repair is
 appended to `~/.dev_temp/dev_cli/team-watchdog/repairs.log`, and every
 `ai team check` lists the last day's as `repaired` lines. `ai team
 copilot-keepalive install` registers the Windows scheduled task "dev_cli
-Copilot app keepalive", run windowless through `pythonw` every 10 minutes and at
+Copilot app keepalive", run windowless through `pythonw` every 5 minutes and at
 logon, that runs `ai team check --repair`. Once it is registered, install
 removes the task's former name, "dev_cli team watchdog", so reinstalling
 migrates it with no gap. The task may wake the PC from standby, since a

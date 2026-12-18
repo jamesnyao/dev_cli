@@ -64,15 +64,16 @@ class TestRepair(unittest.TestCase):
         self.assertEqual([call.args[2] for call in self.send.call_args_list],
                          [f'{team_watchdog.WAKE} Your active work: mac-cap, friction-1217.', team_watchdog.WAKE])
 
-    def test_a_kept_alive_chat_is_pinged_before_its_host_idles_out_at_most_once_per_window(self):
-        def chat(minutes_idle):
-            return {**row('p1', 'unknown'), 'updated_at': (NOW - timedelta(minutes=minutes_idle)).isoformat()}
+    def test_a_kept_alive_chat_is_pinged_every_15_minutes_and_a_failed_ping_is_tried_again_next_run(self):
         with redirect_stdout(io.StringIO()):
-            for minutes, idle in ((0, 30), (10, 50), (20, 60), (56, 50)):
-                team_watchdog.repair('github', {'proxy': chat(idle)}, 'delta', NOW + timedelta(minutes=minutes),
-                                     {'proxy'}, ping={'proxy'})
-        self.assertEqual([(call.args[1], call.args[2]) for call in self.send.call_args_list],
-                         [('p1', team_watchdog.KEEPALIVE)] * 2)
+            for minutes, code in ((0, 0), (10, 0), (15, 0), (20, 0), (30, 1), (35, 0)):
+                self.send.return_value = subprocess.CompletedProcess([], code, '', '')
+                team_watchdog.repair('github', {'proxy': row('p1', 'unknown')}, 'delta',
+                                     NOW + timedelta(minutes=minutes), {'proxy'}, ping={'proxy'})
+        self.assertEqual([call.args[1:] for call in self.send.call_args_list],
+                         [('p1', team_watchdog.KEEPALIVE)] * 4)
+        self.assertEqual([line.split('  ')[2:] for line in team_watchdog.recent(NOW + timedelta(minutes=40))],
+                         [['proxy', 'keepalive', 'p1', 'failed']])
 
     def test_a_failed_resume_is_tried_again_on_the_next_run(self):
         self.resume.return_value = subprocess.CompletedProcess([], 1, '', 'recovery failed')
@@ -323,7 +324,7 @@ class TestScheduledTask(unittest.TestCase):
         with patch.dict(team_watchdog.os.environ, {'DEV': 'D:\\work\\', 'DEVCONFIG': 'box'}):
             self.assertEqual(self.watchdog('install', 'D:\\work', 'delta'), 0)
         self.assertEqual(self.calls[0][:3], ['schtasks', '/Create', '/TN'])
-        for part in ('<LogonTrigger>', '<Interval>PT10M</Interval>', '<MultipleInstancesPolicy>IgnoreNew',
+        for part in ('<LogonTrigger>', '<Interval>PT5M</Interval>', '<MultipleInstancesPolicy>IgnoreNew',
                      '<WakeToRun>true</WakeToRun>',
                      'team_watchdog.py&quot; --env &quot;DEV=D:\\work&quot; --env &quot;DEVCONFIG=box&quot; '
                      'ai team check --repair --escalate delta', '<WorkingDirectory>D:\\work</WorkingDirectory>'):
