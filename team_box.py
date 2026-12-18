@@ -24,6 +24,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -40,6 +41,7 @@ WRITERS = frozenset({'edit', 'create'})
 SLACK = timedelta(seconds=2)  # between a log's timestamps and the file system's write time
 FINAL = ('changed', 'touched', 'used', 'superseded')
 WATCH_FOR = timedelta(hours=24)
+PASSKEY_FOR = timedelta(minutes=60)  # how long a box's passkey challenge lasts
 NOTE = 'Watchdog: '  # the watchdog's prefix, so the lead's presence check never reads the message as User's
 
 
@@ -85,8 +87,10 @@ def arm(source, folder, path=None, sessions=SESSIONS, now=None):
     copy.write_bytes(data)
     pin = PIN.search(data.decode('utf-8', 'replace'))
     number = str(max(map(int, boxes), default=0) + 1)
+    now = now or datetime.now(timezone.utc)
     boxes[number] = {'doc': str(copy), 'action': match[2], 'pin': pin[1] if pin else None, 'sha256': _sha(data),
-                     'armed': (now or datetime.now(timezone.utc)).isoformat(timespec='seconds'), 'state': 'open',
+                     'armed': now.isoformat(timespec='seconds'), 'state': 'open',
+                     'nonce': secrets.token_hex(16), 'expires': (now + PASSKEY_FOR).isoformat(timespec='seconds'),
                      'logs': {key: log.stat().st_size for key, log in _logs(sessions).items()}}
     _write(boxes, path)
     return number, copy
@@ -194,7 +198,7 @@ def check(path=None, sessions=SESSIONS, record=True, only=None):
             continue
         if box['state'] in FINAL or box['state'] == 'approved' and record:
             continue
-        state, detail = status(box, sessions)
+        state, detail = (box['state'], box.get('detail')) if box.get('via') == 'passkey' else status(box, sessions)
         if record and (state, detail) == (box['state'], box.get('detail')):
             continue
         if state != 'open' or not record:
@@ -217,10 +221,59 @@ def verify(number, pin, path=None, sessions=SESSIONS, now=None):
         raise ValueError(f"box {number} is {box['state']}, not approved")
     if box.get('pin') and pin != box['pin']:
         raise ValueError(f"box {number} approves pin {box['pin']}, not {pin}")
-    state, detail = status(box, sessions)
+    state, detail = ('approved', None) if box.get('via') == 'passkey' else status(box, sessions)
     if state != 'approved':
         raise ValueError(f'box {number} no longer reads as approved: {state}, {detail}')
     box.update(state='used', used=(now or datetime.now(timezone.utc)).isoformat(timespec='seconds'), logs={})
+    _write(boxes, path)
+    return box
+
+
+def approval_text(number, box):
+    """The canonical text a passkey signs to approve box `number`."""
+    import team_passkey  # pylint: disable=import-outside-toplevel
+    return team_passkey.canonical(number, box['action'], box['pin'], box['nonce'], box['expires'])
+
+
+def approve(number, code, path=None, keys_path=None, now=None, page=None):  # pylint: disable=too-many-arguments
+    """Mark box `number` approved by a registered passkey's signature over its canonical text, once: the box must be
+    open, armed with a passkey challenge, unexpired, and a push box (`team_passkey.approvable`), and the key must be
+    for approval page `page` when one is configured. Records every attempt on the box; raises ValueError on a
+    refusal."""
+    import team_passkey  # pylint: disable=import-outside-toplevel
+    now = now or datetime.now(timezone.utc)
+    boxes = _read(path)
+    box = boxes.get(str(number))
+    if not box:
+        raise ValueError(f'no box {number}')
+    attempt = {'at': now.isoformat(timespec='seconds'), 'code': _sha((code or '').encode('utf-8'))[:16]}
+    try:
+        if box['state'] != 'open':
+            raise ValueError(f"box {number} is {box['state']}, not open")
+        if not box.get('nonce'):
+            raise ValueError(f'box {number} has no passkey challenge; arm it again')
+        if now >= _when(box['expires']):
+            raise ValueError(f"box {number} expired at {box['expires']}")
+        why = team_passkey.approvable(box['action'], box.get('pin'))
+        if why:
+            raise ValueError(f'box {number} needs the PC: {why}')
+        keys = {label: entry for label, entry in team_passkey.read_keys(keys_path).items()
+                if page is None or entry.get('page') == page}
+        label = team_passkey.check_assertion(code, approval_text(number, box), keys)
+        spent = Path(path or RECORD).with_name(f"approval-box-{number}-{box['nonce']}.spent")
+        try:
+            with open(spent, 'x', encoding='utf-8') as marker:
+                marker.write(attempt['at'])
+        except FileExistsError as error:
+            raise ValueError(f'box {number} was already approved with this challenge') from error
+    except ValueError as error:
+        box.setdefault('attempts', []).append({**attempt, 'result': str(error)})
+        _write(boxes, path)
+        raise
+    detail = f"passkey {label} ({keys[label]['fingerprint']}, {keys[label]['host']})"
+    box.setdefault('attempts', []).append({**attempt, 'result': f'approved by {detail}'})
+    box.update(state='approved', via='passkey', key=label, fingerprint=keys[label]['fingerprint'], detail=detail,
+               approved=attempt['at'], logs={})
     _write(boxes, path)
     return box
 
@@ -276,8 +329,32 @@ def _spawn(number, session):
                                 **hidden).pid
 
 
-def main(arguments):
-    """Run `ai team box arm|check|verify|list`."""
+def _print_link(number, page):
+    """Print box `number`'s passkey approval link on `page`, when a key is registered for it and the box may be
+    approved away from the PC."""
+    import team_passkey  # pylint: disable=import-outside-toplevel
+    box = _read()[str(number)]
+    try:
+        keys = [entry for entry in team_passkey.read_keys().values() if not entry['revoked'] and entry['page'] == page]
+        why = team_passkey.approvable(box['action'], box.get('pin'))
+        url = team_passkey.link(approval_text(number, box), page) if keys and not why else None
+    except (OSError, ValueError) as error:
+        why = str(error)
+    if why:
+        print(f'No passkey link: {why}')
+    elif url:
+        print(f"Passkey approval link (until {box['expires']}): {url}")
+
+
+def _commit():
+    found = subprocess.run(['git', '-C', str(Path(__file__).resolve().parent), 'rev-parse', '--short', 'HEAD'],
+                           capture_output=True, text=True, check=False)
+    return found.stdout.strip() or 'unknown'
+
+
+def main(arguments, page=None):
+    """Run `ai team box arm|check|verify|list|key`; `page` is the configured approval page (`ai.approvalPage`), the
+    only one whose keys approve."""
     parser = argparse.ArgumentParser(prog='ai team box', description="User's approval box on review docs.")
     actions = parser.add_subparsers(dest='action', required=True)
     arming = actions.add_parser('arm', help="Copy a doc into this session's files and watch its box")
@@ -289,9 +366,11 @@ def main(arguments):
     watching.add_argument('number')
     watching.add_argument('--notify', metavar='SESSION', required=True)
     actions.add_parser('check', help='Print every live box and what it reads as now (records nothing)')
-    verifying = actions.add_parser('verify', help='Spend an approved box on its push, once')
+    verifying = actions.add_parser('verify', help='Spend an approved box on its push, once; or, with --assertion, '
+                                                  "approve it with a phone passkey's code")
     verifying.add_argument('number', type=int)
     verifying.add_argument('--pin', help='The pin the push uses, for a push box')
+    verifying.add_argument('--assertion', metavar='CODE', help='The approval code the approval page showed')
     actions.add_parser('list', help='Print every box and its recorded state')
     keys = actions.add_parser('key', help="Register, list, or revoke the phone passkeys that approve boxes")
     key_actions = keys.add_subparsers(dest='key_action', required=True)
@@ -299,7 +378,8 @@ def main(arguments):
     adding.add_argument('label', help='A name for the phone, such as iphone')
     adding.add_argument('--code', required=True, help='The key code the approval page shows')
     adding.add_argument('--fingerprint', required=True, help='The fingerprint as typed at the PC')
-    adding.add_argument('--page', required=True, help="The approval page's URL; its host is the passkey's RP ID")
+    adding.add_argument('--page', help="The approval page's URL, whose host is the passkey's RP ID (default: "
+                                       'ai.approvalPage, the only page allowed when set)')
     key_actions.add_parser('list', help='Print every key, its fingerprint, host, and whether it is revoked')
     revoking = key_actions.add_parser('revoke', help='Stop a key from approving anything')
     revoking.add_argument('label')
@@ -312,6 +392,8 @@ def main(arguments):
             number, copy = arm(args.doc, args.to or SESSIONS / session / 'files' / 'pr-reviews')
             print(f'box {number} armed at {copy}')
             print(f'Open it with open_canvas: canvasId "editor", scope "workspace", path "pr-reviews/{copy.name}"')
+            if page:
+                _print_link(number, page)
             notify = args.notify or session
             if notify:
                 print(f'Watching it (pid {_spawn(number, notify)}): session {notify} gets the verdict within '
@@ -327,14 +409,21 @@ def main(arguments):
                 print(f"{datetime.now():%H:%M:%S} " + (f'sent: {text}' if sent.returncode == 0
                                                        else f'send failed: {(sent.stderr or sent.stdout).strip()}'))
             print(watch(args.number, notify) or f'box {args.number} settled elsewhere or not saved; nothing sent')
+        elif args.action == 'verify' and args.assertion:
+            box = approve(args.number, args.assertion, page=page)
+            print(f"box {args.number} APPROVED by {box['detail']}: {box['action']} (verifier {_commit()})")
         elif args.action == 'verify':
             box = verify(args.number, args.pin)
             print(f"box {args.number} verified and spent: {box['action']}")
         elif args.action == 'key':
             import team_passkey  # pylint: disable=import-outside-toplevel
             if args.key_action == 'add':
-                printed = team_passkey.add_key(args.label, args.code, args.fingerprint, args.page)
-                print(f'key {args.label} stored ({printed}, {args.page}) in {team_passkey.keys_path()}')
+                chosen = args.page or page
+                if not chosen or page and chosen != page:
+                    raise ValueError(f'keys register only for the configured approval page {page}' if page else
+                                     'give --page, or set ai.approvalPage')
+                printed = team_passkey.add_key(args.label, args.code, args.fingerprint, chosen)
+                print(f'key {args.label} stored ({printed}, {chosen}) in {team_passkey.keys_path()}')
             elif args.key_action == 'revoke':
                 team_passkey.revoke_key(args.label)
                 print(f'key {args.label} revoked; it approves nothing now')

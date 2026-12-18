@@ -21,7 +21,7 @@ MODE_FLAGS = {'--mode', '--autopilot', '--plan'}
 PROMPT_FLAGS = {'-p', '--prompt'}
 MODEL_TIERS = {'auto': 'auto'}
 AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles', 'team', 'teamTables',
-              'teamGreeting', 'teamTick', 'teamLogs', 'teamReport', 'publicNameExempt', 'teamHost'}
+              'teamGreeting', 'teamTick', 'teamLogs', 'teamReport', 'publicNameExempt', 'teamHost', 'approvalPage'}
 PROFILE_OPTIONS = {'command', 'addWorkspace', 'defaultModel', 'agent', 'env', 'flags'}
 DEFAULT_PROFILE = 'default'
 PROFILE_NAME = re.compile(r'^[A-Za-z0-9_-]+$')
@@ -574,7 +574,7 @@ def run_chat(config, arguments, workspace, dev):
                                     dev.expand_config_path, arguments[2:])
         if arguments[:2] == ['team', 'box']:
             import team_box  # pylint: disable=import-outside-toplevel
-            return team_box.main(arguments[2:])
+            return team_box.main(arguments[2:], config.get('ai', {}).get('approvalPage'))
         if arguments[:2] == ['team', 'order']:
             import team_order  # pylint: disable=import-outside-toplevel
             return team_order.main(config.get('ai', {}).get('teamTick'), config.get('workLists'),

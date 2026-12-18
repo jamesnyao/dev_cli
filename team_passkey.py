@@ -23,8 +23,22 @@ from urllib.parse import urlsplit
 
 VERSION = 'dev-box-approval/v1'
 UP, UV, AT, ED = 0x01, 0x04, 0x40, 0x80
-# Actions a passkey never approves: they stay at the PC.
-REFUSED = re.compile(r'\b(prod|production|pme|security)\b', re.IGNORECASE)
+# The only box a passkey approves: a push from `dev pr push-review`. Everything else stays at the PC.
+PUSH = re.compile(r'push to PR \d+, pin (?P<base>[0-9a-f]{10})\.\.(?P<tree>[0-9a-f]{10}), '
+                  r'(commit [0-9a-f]{10}|commit after review \(uncommitted changes\))')
+PRINTABLE = re.compile(r'[\x20-\x7e]*')
+
+
+def approvable(action, pin):
+    """Why a box with `action` and full `pin` can't be approved by passkey, or None when it can: only a push box whose
+    short pin matches its full pin."""
+    match = PUSH.fullmatch(action or '')
+    if not match:
+        return 'only a push box from dev pr push-review is approved away from the PC'
+    base, _, tree = (pin or '').partition('..')
+    if not base.startswith(match['base']) or not tree.rpartition(':')[2].startswith(match['tree']):
+        return f"its action's pin doesn't match its full pin {pin or 'none'}"
+    return None
 
 
 def keys_path():
@@ -211,3 +225,49 @@ def key_lines(path=None):
     return [f"{label}  {entry['fingerprint']}  {entry['host']}  added {entry['added']}"
             + (f"  REVOKED {entry['revoked']}" if entry['revoked'] else '')
             for label, entry in read_keys(path).items()] or ['no keys registered']
+
+
+def canonical(number, action, pin, nonce, expires):
+    """The exact text a box approval signs and the page shows: facts only, one per line."""
+    lines = [VERSION, f'box: {number}', f'action: {action}', f"pin: {pin or 'none'}", f'nonce: {nonce}',
+             f'expires: {expires}']
+    if not all(PRINTABLE.fullmatch(line) for line in lines):
+        raise ValueError('a box field holds a line break or a character outside printable ASCII')
+    return '\n'.join(lines) + '\n'
+
+
+def link(text, page):
+    """The link to approval page `page` that shows and signs `text`."""
+    return f"{page}#{_b64e(text.encode('ascii'))}"
+
+
+def check_assertion(code, text, keys):
+    """The label of the registered, unrevoked key whose passkey signed `text`, checked in this order: the code's four
+    fields (and an optional user handle); a registered credential; the ES256 signature over the authenticator data and
+    the SHA-256 of the raw client data, before that data is parsed; the client data's type, exact origin and no
+    framing; its challenge, SHA-256 of `text`; and the authenticator data's RP ID hash, user presence and
+    verification, and exact length. Raises ValueError at the first failure."""
+    from cryptography.exceptions import InvalidSignature  # pylint: disable=import-outside-toplevel
+    from cryptography.hazmat.primitives import hashes  # pylint: disable=import-outside-toplevel
+    from cryptography.hazmat.primitives.asymmetric import ec  # pylint: disable=import-outside-toplevel
+    parts = (code or '').strip().split('.')
+    if len(parts) not in (5, 6) or parts[0] != 'p1':
+        raise ValueError('an approval code is p1.<id>.<authenticator data>.<client data>.<signature>')
+    credential, auth, raw, signature, *_ = (_b64(part) for part in parts[1:])
+    found = [(label, entry) for label, entry in keys.items() if entry.get('id') == _b64e(credential)]
+    if not found:
+        raise ValueError('the approval comes from no registered passkey')
+    label, entry = found[0]
+    if entry.get('revoked'):
+        raise ValueError(f'key {label} is revoked')
+    try:
+        _key(_b64(entry['key'])).verify(signature, auth + hashlib.sha256(raw).digest(), ec.ECDSA(hashes.SHA256()))
+    except InvalidSignature as error:
+        raise ValueError(f'the signature does not verify with key {label}') from error
+    client = _client(raw, 'webauthn.get', entry['host'])
+    if _b64(client.get('challenge') or '') != hashlib.sha256(text.encode('utf-8')).digest():
+        raise ValueError('the approval signs different text than this box')
+    flags = _flags(auth, entry['host'])
+    if len(auth) != 37 or flags & (AT | ED):
+        raise ValueError('the authenticator data has extra content')
+    return label
