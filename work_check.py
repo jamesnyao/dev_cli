@@ -852,31 +852,32 @@ def set_header(path, changes, now=None):
         wanted[field] = value
     original = path.read_bytes()
     text = original.decode('utf-8-sig')
-    newline = '\r\n' if '\r\n' in text else '\n'
-    lines = text.split(newline)
+    # Split on LF and keep each line's own CR: a WIP can mix line endings, and the header's lines take its heading's.
+    lines = text.split('\n')
     start = next((i for i, line in enumerate(lines) if line.strip() == f'## {TRACKING_HEADING}'), None)
     if start is None:
         raise ValueError(f'{path.name} has no "## {TRACKING_HEADING}" section to set')
+    cr = '\r' if lines[start].endswith('\r') else ''
     end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith('## ')), len(lines))
-    current = {line[2:].partition(': ')[0]: line[2:].partition(': ')[2] for line in lines[start + 1:end]
-               if line.startswith('- ')}
+    current = {field: value for field, _, value in (line[2:].rstrip('\r').partition(': ')
+                                                    for line in lines[start + 1:end] if line.startswith('- '))}
     leaving = wanted.get('State', current.get('State')) != 'waiting'
     if leaving and 'Waiting on' in current and 'Waiting on' not in wanted:
         wanted['Waiting on'] = ''
         notes.append(f"Waiting on: dropped ({current['Waiting on']}), since State is not waiting")
     body, placed = [], set()
     for line in lines[start + 1:end]:
-        field = line[2:].partition(': ')[0] if line.startswith('- ') else None
+        field = line[2:].rstrip('\r').partition(': ')[0] if line.startswith('- ') else None
         if field in wanted:
             if field not in placed and wanted[field]:
-                body.append(f'- {field}: {wanted[field]}')
+                body.append(f'- {field}: {wanted[field]}{cr}')
             placed.add(field)
             continue
         body.append(line)
     last = max((i for i, line in enumerate(body) if line.startswith('- ')), default=0)
-    body[last + 1:last + 1] = [f'- {field}: {value}' for field, value in wanted.items()
+    body[last + 1:last + 1] = [f'- {field}: {value}{cr}' for field, value in wanted.items()
                                if field not in placed and value]
-    revised = newline.join([*lines[:start + 1], *body, *lines[end:]])
+    revised = '\n'.join([*lines[:start + 1], *body, *lines[end:]])
     try:
         _tracking_header(revised)
     except ValueError as error:

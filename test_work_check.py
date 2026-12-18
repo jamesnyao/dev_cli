@@ -344,6 +344,18 @@ Shipped the old thing. Impact: unproven - id: old-thing
         self.assertIn('Wrote: ', output.getvalue())
         self.assertIn('VIEW ship-thing differs from its WIP header; run dev work sync', output.getvalue())
 
+    def test_header_sets_a_wip_with_mixed_line_endings_keeping_each_line_ending(self):
+        wip = self.root / 'wip' / 'wip-ship-thing.md'
+        text = ('# Ship the thing\n\nGoal (User): "a goal above the header".\n\n## Work tracking\n\n- Priority: P1\n'
+                '- Owner: Zeta\n- State: active\n- Impact: unproven\n\n## Design and goals\n\nLast line.\n')
+        # LF with one CRLF line, as wip-shared-azure-functions.md has; and CRLF with one LF line in the header.
+        for mixed in (text.replace('Last line.\n', 'Last line.\r\n'),
+                      text.replace('\n', '\r\n').replace('- Owner: Zeta\r\n', '- Owner: Zeta\n')):
+            with self.subTest(mixed=mixed):
+                wip.write_bytes(mixed.encode('utf-8'))
+                work_check.set_header(wip, ['State=review'])
+                self.assertEqual(wip.read_bytes().decode('utf-8'), mixed.replace('State: active', 'State: review'))
+
     def test_kind_is_optional_and_names_the_efforts_origin(self):
         path = self.root / 'work.txt'
         wip = self.root / 'wip' / 'wip-ship-thing.md'
