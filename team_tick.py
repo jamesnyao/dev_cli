@@ -324,11 +324,14 @@ def desc_lines(lists, dev):
             live = pr_descriptions.fingerprint(read[0].get('description')) if read else None
             if live and live not in ours:
                 found[f'{link[3]}:{live[:12]}'] = (f"desc edited by James: !{link[3]} ({entry}, {header['Owner']}), "
-                                                   'no longer the tooling\'s last write')
+                                                   "no longer the tooling's last write; once reviewed, run dev pr "
+                                                   f'desc --id {link[3]} --reviewed {live[:12]}')
             title = pr_descriptions.fingerprint(read[0].get('title')) if read and titled else None
             if title and title not in titled:
                 found[f'{link[3]}:title:{title[:12]}'] = (f"title edited by James: !{link[3]} ({entry}, "
-                                                          f"{header['Owner']}), no longer the tooling's last write")
+                                                          f"{header['Owner']}), no longer the tooling's last write; "
+                                                          f'once reviewed, run dev pr desc --id {link[3]} --reviewed '
+                                                          f'{title[:12]}')
     return found
 
 

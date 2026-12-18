@@ -4966,6 +4966,34 @@ def _remember_description(org, project, repo, pr_id, written, title=None):  # py
     return pr if isinstance(pr, dict) else None
 
 
+def _record_reviewed(org, project, repo, pr_id, prints):  # pylint: disable=too-many-arguments
+    """Record the live description and title a reviewer reviewed after an edit outside the tooling, each named by
+    the start of its fingerprint as the team's check prints it, as the tooling's own, so the check flags only later
+    edits. Refuses, recording nothing, when one matches neither: the text changed after the review."""
+    import pr_descriptions  # pylint: disable=import-outside-toplevel
+    pr = _fetch_pr(org, project, repo, pr_id)
+    if not isinstance(pr, dict):
+        emit_error(f"Failed to fetch PR !{pr_id}")
+        return 1
+    live = {'description': pr.get('description') or '', 'title': pr.get('title') or ''}
+    named = {part: pr_descriptions.fingerprint(text) for part, text in live.items()}
+    prints = [value.lower() for value in prints]
+    stale = [value for value in prints if len(value) < 8 or not any(full.startswith(value) for full in named.values())]
+    if stale:
+        emit_error(f"!{pr_id}: {', '.join(stale)} matches neither its live description nor its title, so it changed "
+                   'after the review; review the live text again')
+        return 1
+    chosen = {part: live[part] for part, full in named.items() if any(full.startswith(value) for value in prints)}
+    try:
+        pr_descriptions.reviewed(org, pr_id, **chosen)
+    except (OSError, ValueError) as error:
+        emit_error(f"Could not record the reviewed text of !{pr_id}: {error}")
+        return 1
+    print(f"{Colors.GREEN}[OK]{Colors.NC} Recorded the reviewed {' and '.join(chosen)} of !{pr_id}; the team's "
+          'check flags only later edits')
+    return 0
+
+
 def cmd_pr_desc(args):
     """Show, check, or update the description of an existing PR."""
     target = _require_pr(args)
@@ -4973,6 +5001,9 @@ def cmd_pr_desc(args):
         return 1
     org, project, repo, pr_id = target
     description = '\n'.join(args.description or [])
+
+    if getattr(args, 'reviewed', None):
+        return _record_reviewed(org, project, repo, pr_id, args.reviewed)
 
     if getattr(args, 'check', False):
         pr = _fetch_pr(org, project, repo, pr_id)
@@ -5720,6 +5751,9 @@ def main():
     pr_desc_p.add_argument('--check', action='store_true',
                            help='Check the given text, or the live description, against the exact PR description '
                                 'rules without writing; exit 1 on a refusal')
+    pr_desc_p.add_argument('--reviewed', action='append', metavar='FINGERPRINT',
+                           help="Record the live description or title, named by the fingerprint the team's check "
+                                'printed, as reviewed, so only later edits are flagged; refuses if it changed since')
 
     pr_diff_p = pr_sub.add_parser('diff', help='Show PR diff (merge-base diff against target)')
     pr_diff_p.add_argument('--repo', '-r', help='Path to git repository (default: current directory)')

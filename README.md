@@ -303,7 +303,12 @@ merge from ADO), and `dev pr desc` warns when a roll's description misses one.
 Each `pr.rolls` entry is `{"repository": "<repo>", "files": ["<path>", ...],
 "pins": "<project>/<repo>"}`. Each description the tooling writes is recorded as a
 fingerprint of what ADO stored, with the PR's title beside it, in
-`~/.dev_temp/dev_cli/pr-descriptions.json`.
+`~/.dev_temp/dev_cli/pr-descriptions.json`. After an edit made outside the
+tooling is reviewed, `dev pr desc --id <PR_ID> --reviewed <fingerprint>` records
+the live description or title that fingerprint names (the start of it, at least
+8 characters, as the team's check prints it) as the tooling's own, so only later
+edits are flagged; it refuses, recording nothing, when the live text no longer
+matches, since it changed after the review.
 
 ```shell
 ai team specs [--json]             # each member's spec; JSON adds her "id", "title", and "sessionName"
@@ -471,7 +476,8 @@ in review that passed with no handoff or `Ready for James:` line for its head,
 which `--new` prints once per head), and `desc edited by James:` (an open PR an
 active WIP lists whose live description no longer matches the tooling's last
 write to it; the team writes under his account, so that edit is his; printed
-once per edit), and `title edited by James:` the same for a title recorded with
+once per edit, with the `dev pr desc --reviewed` command that records it once
+reviewed), and `title edited by James:` the same for a title recorded with
 a write. With `--new`,
 each James thread and each stalled handoff prints once while it stays open, and
 again if it is resolved and reopened or handed off anew, and it also prints one `hourly:` line on its first run in each clock hour,

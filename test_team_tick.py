@@ -130,7 +130,8 @@ class TestTick(unittest.TestCase):
             found = team_tick.desc_lines({}, None)
         edited = team_tick.pr_descriptions.fingerprint(live[17936938])[:12]
         self.assertEqual(found, {f'17936938:{edited}': "desc edited by James: !17936938 (trusted, Ada), no longer "
-                                                       "the tooling's last write"})
+                                                       "the tooling's last write; once reviewed, run dev pr desc --id "
+                                                       f'17936938 --reviewed {edited}'})
 
     def test_a_title_that_no_longer_matches_the_recorded_one_is_james_edit_and_an_untitled_record_never_is(self):
         record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'record.json'
@@ -147,7 +148,26 @@ class TestTick(unittest.TestCase):
             found = team_tick.desc_lines({}, None)
         key = f"17886617:title:{team_tick.pr_descriptions.fingerprint(title)[:12]}"
         self.assertEqual(found, {key: "title edited by James: !17886617 (functions, Ada), no longer the tooling's "
-                                      'last write'})
+                                      f'last write; once reviewed, run dev pr desc --id 17886617 --reviewed '
+                                      f'{key[-12:]}'})
+
+    def test_a_reviewed_edit_is_not_flagged_again_but_a_later_edit_is(self):
+        # 17941879: James cut the plan paragraph at 13:46, Z folded it in, and the 16:17 tick flagged it again
+        # because the record still held the 12:10 write.
+        record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'record.json'
+        ours = 'Resolve the gate.\n\nThe job ships disabled. I\'ll enable it once the pin includes resolve-passed.'
+        team_tick.pr_descriptions.remember('o', 17941879, ours, record)
+        live = {'description': 'Resolve the gate.'}
+        with patch.object(team_tick.pr_descriptions, 'RECORD', record), \
+                patch.object(team_tick, '_work_wips', return_value=[('images', {'Owner': 'Pia', 'State': 'review'},
+                                                                      'a')]), \
+                patch.object(team_tick.work_check, '_linked_prs', return_value=[('o', 'p', 'r', 17941879)]), \
+                patch.object(team_tick.team_downtime, 'read_threads', side_effect=lambda dev, *link: (live, [])):
+            self.assertEqual(len(team_tick.desc_lines({}, None)), 1)
+            team_tick.pr_descriptions.reviewed('o', 17941879, description='Resolve the gate.', path=record)
+            self.assertEqual(team_tick.desc_lines({}, None), {})
+            live['description'] = 'Resolve the gate today.'
+            self.assertEqual(len(team_tick.desc_lines({}, None)), 1)
 
     def test_a_tooling_write_landing_between_the_record_and_live_reads_is_ours(self):
         record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'record.json'

@@ -2541,6 +2541,24 @@ class TestRememberDescription(unittest.TestCase):
             dev._remember_description('contoso', 'Platform', 'repo', 42, 'Fix it.')
         self.assertEqual(pr_descriptions.written('contoso', 42, record), {pr_descriptions.fingerprint('Fix it.')})
 
+    @patch('dev._resolve_pr_context', return_value=('contoso', 'Platform', 'repo', 'main', 42, 'az', None))
+    def test_reviewed_records_the_named_live_text_and_refuses_one_that_changed_since(self, _ctx):
+        import pr_descriptions  # pylint: disable=import-outside-toplevel
+        record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'record.json'
+        pr_descriptions.remember('contoso', 42, 'Ours.', record, title='[A] Ours')
+        live = {'pullRequestId': 42, 'description': 'His.', 'title': '[A] Ours'}
+        his = pr_descriptions.fingerprint('His.')
+        args = argparse.Namespace(description=None, repo=None, branch=None, id=42)
+        with patch.object(pr_descriptions, 'RECORD', record), patch('dev._fetch_pr', return_value=live), \
+                patch('sys.stdout', new_callable=StringIO), patch('sys.stderr', new_callable=StringIO) as err:
+            for stale in (pr_descriptions.fingerprint('An older edit.')[:12], his[:7]):
+                self.assertEqual(dev.cmd_pr_desc(argparse.Namespace(**vars(args), reviewed=[stale])), 1)
+            self.assertIn('changed after the review', err.getvalue())
+            self.assertEqual(pr_descriptions.written('contoso', 42, record), {pr_descriptions.fingerprint('Ours.')})
+            self.assertEqual(dev.cmd_pr_desc(argparse.Namespace(**vars(args), reviewed=[his[:12].upper()])), 0)
+        self.assertEqual(pr_descriptions.written('contoso', 42, record), {his})
+        self.assertEqual(pr_descriptions.titles('contoso', 42, record), {pr_descriptions.fingerprint('[A] Ours')})
+
 
 class TestTeammateNameGuard(unittest.TestCase):
     """Public text never names a member of the private `ai.team` roster."""
