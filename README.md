@@ -324,6 +324,7 @@ ai team check --repair [--escalate <member>]   # also restart what is down (see 
 ai team copilot-keepalive install|uninstall|status [--escalate <member>]
 ai team presence <member> [--via <member>] [--idle 30] [--switch | --away]
 ai team greet                      # send ai.teamGreeting's message to every idle member but its except list
+ai team brief --check [file]       # lint a brief for the user with ai.briefLint (stdin without a file)
 ai team tick                       # one line per item that needs action now; silent when all is well
 ai team downtime                   # each active task's time without progress and what it waits on, worst first
 ```
@@ -452,6 +453,12 @@ or on a cloud host,
 at the newest session running her agent, and prints `asked`, `skipped` (busy, so
 not interrupted) or `missed` per member (exit 1 when any was missed). `ai team presence --switch` runs it once
 when it switches the member back to interactive.
+
+Optional `ai.briefLint` is the path of a node script that lints a brief written
+for the user (`$DEV` and `~` expand). `ai team brief --check [file]` runs it on
+the file, or on stdin: the script prints each finding and exits 1 when there is
+any, and the command reports a clean brief. When the path is unset or missing, or
+node isn't on PATH, it exits 2 with "can't run the brief lint", never a pass.
 
 `ai team tick` is the read-only core of a scheduled team check: it prints one line
 per item that needs action and nothing otherwise, exiting 1 when it printed any.

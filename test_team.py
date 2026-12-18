@@ -8,8 +8,9 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import ai
 import team
@@ -572,6 +573,31 @@ class TestTeamStats(unittest.TestCase):
             team._since('bogus', self.NOW)  # pylint: disable=protected-access
         with self.assertRaisesRegex(ValueError, 'must be in the past'):
             team._since('2026-12-15T09:30:00Z', self.NOW)  # pylint: disable=protected-access
+
+
+class TestTeamBrief(unittest.TestCase):
+    def test_the_lint_runs_on_the_brief_and_never_passes_when_it_cannot_run(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
+        script = folder / 'guard.mjs'
+        script.write_text('', encoding='utf-8')
+        dev = SimpleNamespace(expand_config_path=str, emit_ok=Mock(), emit_error=Mock())
+        with patch.object(team.shutil, 'which', return_value='node'), \
+                patch.object(team.subprocess, 'run', side_effect=[SimpleNamespace(returncode=1),
+                                                                  SimpleNamespace(returncode=0)]) as run:
+            self.assertEqual(team.brief(str(script), ['--check', 'brief.md'], dev), 1)
+            dev.emit_ok.assert_not_called()
+            self.assertEqual(team.brief(str(script), ['--check'], dev), 0)
+        self.assertEqual([call.args[0] for call in run.call_args_list],
+                         [['node', str(script), 'brief.md'], ['node', str(script)]])
+        dev.emit_ok.assert_called_once()
+        for lint, node, why in ((None, 'node', 'ai.briefLint is not set'), (str(folder / 'gone.mjs'), 'node',
+                                                                             'does not exist'),
+                                (str(script), None, 'node is not on PATH')):
+            with self.subTest(why), patch.object(team.shutil, 'which', return_value=node), \
+                    patch.object(team.subprocess, 'run') as run:
+                self.assertEqual(team.brief(lint, ['--check'], dev), 2)
+                run.assert_not_called()
+                self.assertRegex(dev.emit_error.call_args.args[0], f"^can't run the brief lint: .*{why}")
 
 
 if __name__ == '__main__':
