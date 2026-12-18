@@ -64,6 +64,24 @@ class TestRepair(unittest.TestCase):
         self.assertEqual([call.args[2] for call in self.send.call_args_list],
                          [f'{team_watchdog.WAKE} Your active work: mac-cap, friction-1217.', team_watchdog.WAKE])
 
+    def test_a_kept_alive_chat_is_pinged_before_its_host_idles_out_at_most_once_per_window(self):
+        def chat(minutes_idle):
+            return {**row('p1', 'unknown'), 'updated_at': (NOW - timedelta(minutes=minutes_idle)).isoformat()}
+        with redirect_stdout(io.StringIO()):
+            for minutes, idle in ((0, 30), (10, 50), (20, 60), (56, 50)):
+                team_watchdog.repair('github', {'proxy': chat(idle)}, 'delta', NOW + timedelta(minutes=minutes),
+                                     {'proxy'}, ping={'proxy'})
+        self.assertEqual([(call.args[1], call.args[2]) for call in self.send.call_args_list],
+                         [('p1', team_watchdog.KEEPALIVE)] * 2)
+
+    def test_a_resumed_member_with_work_is_told_to_resume_it(self):
+        with redirect_stdout(io.StringIO()):
+            team_watchdog.repair('github', {'gamma': row('z1', 'offline'), 'theta': row('r1', 'offline')}, 'delta',
+                                 NOW, (), {'gamma': ['mac-cap'], 'theta': []})
+        self.assertEqual([call.args[1] for call in self.resume.call_args_list], ['z1', 'r1'])
+        self.assertEqual([call.args[1:] for call in self.send.call_args_list],
+                         [('z1', f'{team_watchdog.RESUMED} Your active work: mac-cap.')])
+
     def test_a_held_member_is_never_messaged_and_goes_straight_to_the_escalation(self):
         primaries = {'gamma': row('z1', 'idle', True), 'delta': row('l1', 'busy')}
         for minutes in (0, 31, 62):

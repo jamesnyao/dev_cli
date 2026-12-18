@@ -577,7 +577,7 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
         # The VS Code host has no command line to resume or wake a session, so only the app's are repaired.
         if HOST != 'vscode':
             held = {member for member, spec in team.items() if spec.get('location') == 'cloud'}
-            problems += team_watchdog.repair(github, primaries, escalate, now, held, jobs)
+            problems += team_watchdog.repair(github, primaries, escalate, now, held, jobs, ping=held)
         problems += team_watchdog.credentials(now)
     for line in team_watchdog.recent(now):
         print(line)
@@ -585,6 +585,24 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
         print(line)
         problems += 1
     return 1 if problems else 0
+
+
+def wake(team, agents, escalate, jobs):
+    """`ai team wake`: run the watchdog's repair now and print only what it did (keepalive pings, resumes, and wakes
+    naming each member's work), or that nothing needed it. Returns 1 when a member still needs attention."""
+    if HOST == 'vscode':
+        print('wake: the VS Code host has no command line to resume or message a session')
+        return 1
+    github, now = app_bridge.github_command(), datetime.now(timezone.utc)
+    found = survey(team, app_bridge.list_sessions(github), github, agents)
+    primaries = {member: entry['row'] for member, entry in found['members'].items() if entry['row']}
+    held = {member for member, spec in team.items() if spec.get('location') == 'cloud'}
+    log = team_watchdog.state_dir() / 'repairs.log'
+    before = log.stat().st_size if log.exists() else 0
+    attention = team_watchdog.repair(github, primaries, escalate, now, held, jobs, ping=held)
+    if (log.stat().st_size if log.exists() else 0) == before:
+        print('wake: nothing to wake' + (f'; {attention} still need attention' if attention else ''))
+    return 1 if attention else 0
 
 
 def event_time(stamp):
@@ -857,6 +875,9 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
                            help='Set autopilot once he is idle, and interactive once he writes again')
     switching.add_argument('--away', action='store_true', help='Set autopilot now, after he says he is away')
     actions.add_parser('greet', help="Send ai.teamGreeting's message to every idle member but its except list")
+    waking = actions.add_parser('wake', help="Run the watchdog's repair now: keep proxy's chat alive, resume offline "
+                                             'sessions and wake interrupted ones, naming their work')
+    waking.add_argument('--escalate', metavar='MEMBER', help='The member told when a member stays interrupted')
     starting = actions.add_parser('kickoff', help="Print and copy a cloud member's first message: her profile and "
                                                   'kickoff, for her new app chat')
     starting.add_argument('member', help="The member's roster ID")
@@ -904,6 +925,11 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
         return greet(team, greeting, app_bridge.github_command())
     if args.action == 'copilot-keepalive':
         return team_watchdog.watchdog(args.task, workspace, args.escalate)
+    if args.action == 'wake':
+        if not team_watchdog.running(work_lists, expand):
+            print('wake: paused: the team ledger does not say State: running')
+            return 0
+        return wake(team, agents, args.escalate, _jobs(team, work_lists, expand))
     if args.action == 'ack':
         if args.member not in team:
             raise ValueError(f"Unknown team member {args.member}; choose from {', '.join(team)}.")

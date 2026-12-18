@@ -315,12 +315,14 @@ ai team specs [--json]             # each member's spec; JSON adds her "id", "ti
 ai team check [--archive-stale]    # app sessions versus the roster
 ai team stats [--since 2h|<time>]  # busy and idle time per member, then the improvement metrics
 ai team report [--since <date>]    # an EOD report draft from the dated team logs
+ai team report --hourly [--send [--file <text>]]  # the hourly update; --send lints, sends and records it
 ai team order [list|add|where|move|done|drop|todo|check] # the state file's Review order for James
 ai team box [arm <doc>|check|verify <N> --pin <pin>|--assertion <code>|list|key ...]  # approval box
 ai team ack <member>               # record that she read and confirmed her current agent file
 ai team kickoff <member> [--reload] [--send <chat>]  # a cloud member's first message or updated profile
 ai team set-session <member> <id> --config <worktree dev_config.json> [--probe <session>]  # pin her chat by ID
 ai team check --repair [--escalate <member>]   # also restart what is down (see below)
+ai team wake [--escalate <member>]  # the same repair now, printing only what it did
 ai team copilot-keepalive install|uninstall|status [--escalate <member>]
 ai team presence <member> [--via <member>] [--idle 30] [--switch | --away]
 ai team greet                      # send ai.teamGreeting's message to every idle member but its except list
@@ -415,7 +417,12 @@ there. A member whose session is offline gets `github session resume`; a member
 whose last turn was interrupted for a recorded reason other than a user's Stop,
 and who sits idle, gets a wake message naming her active entries from the work
 lists' owner fields, such as after an app restart (a cloud member gets none and goes straight
-to the escalation). Each happens at most once
+to the escalation). A resumed member with active entries gets a message naming
+them too. A cloud member's chat, whose remote host shuts down after about an
+hour idle, gets `Watchdog: keepalive, nothing to relay.` once its last activity
+(`updated_at`) is 45 minutes old, at most once per 45 minutes. `ai team wake`
+runs the same repair at once and prints only what it did, or `nothing to wake`.
+Each resume or wake happens at most once
 per 30 minutes per member; after two wakes that did not take, `--escalate`'s
 member gets one message naming her. It also checks that `az` can mint an Azure
 DevOps token and that `gh` is signed in, logging a failing credential at most
@@ -489,7 +496,10 @@ a write. With `--new`,
 each James thread and each stalled handoff prints once while it stays open, and
 again if it is resolved and reopened or handed off anew, and it also prints one `hourly:` line on its first run in each clock hour,
 even when nothing changed, so its caller wakes at least hourly: the three tasks
-`ai team downtime` finds idle longest, and how many it couldn't measure. Within
+`ai team downtime` finds idle longest, and how many it couldn't measure. On any
+`--new` run where no hourly update was recorded in the last 65 minutes and the
+state file doesn't say `State: EOD`, it sends the update itself (`ai team report
+--hourly --send`) and prints an `hourly update:` line saying whether it went. Within
 one run each ADO read happens once and is shared by every line; a read that
 fails is retried once after 3 seconds, and its outcome is kept for the run. It needs
 `ai.teamTick`: `{"state": "<path>", "presence": "<member>", "via": ["<member>"],
@@ -668,6 +678,18 @@ and each dated line under a work list's Done heading (from `workLists`); with
 `origin/main`, oldest first and linked when the origin is on GitHub; and the
 team's metrics as they stand now. It writes `<folder>/<today>.md`, or
 `--out`, and never overwrites an existing file.
+
+`ai team report --hourly` prints the hourly update for the user instead: the
+first sentence of each `Shipped` entry in today's log since the last recorded
+update (or the last hour), the user's to-do from `ai team order todo`, and each
+P0-P2 item in the work list's In Progress section with its owner and latest
+status, PR IDs linked. `--send` lints it with `ai.briefLint`, sends it to the
+chat `ai.team.cloud.session` names, tries once more after 30 seconds if that
+fails, and records the send; a draft the lint flags goes out as a one-line
+summary of the counts instead, and `--file` sends that text, refused if the lint
+flags it or it doesn't open like the draft (`Here's where the team stands at
+HH:MM`): a message sent through the app's command line carries no sender, so the
+relaying chat tells the update apart by that opening.
 
 `ai team cost [--since 2h]` reports each member's model use in the window (default
 today) from her sessions' `session.usage_record` events, most AI credits first:

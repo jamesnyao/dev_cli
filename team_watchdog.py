@@ -28,6 +28,10 @@ RECENT = timedelta(hours=24)
 TASK = 'dev_cli Copilot app keepalive'
 LEGACY_TASK = 'dev_cli team watchdog'  # the task's name before 12-15; install and uninstall remove it
 WAKE = 'Watchdog: your last turn was interrupted and you are idle; resume your queue where you left off.'
+RESUMED = 'Watchdog: your session was offline and is back; resume your queue where you left off.'
+# A remote chat's host shuts down after about an hour idle, so a kept-alive member is pinged well inside that.
+PING_AFTER = timedelta(minutes=45)
+KEEPALIVE = 'Watchdog: keepalive, nothing to relay.'
 SW_SHOWMINNOACTIVE = 7
 WINDOWS = os.name == 'nt'
 HIDDEN = 'DEV_CLI_HIDDEN_CONSOLE'  # set on the scheduled run's hidden-console rerun
@@ -171,10 +175,19 @@ def _due(entry, key, now):
         return True
 
 
-def repair(github, primaries, escalate, now, held=(), jobs=None):  # pylint: disable=too-many-arguments
+def _idle_for(row, now):
+    try:
+        return now - datetime.fromisoformat(str(row.get('updated_at')).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+
+
+def repair(github, primaries, escalate, now, held=(), jobs=None, ping=()):  # pylint: disable=too-many-arguments,too-many-locals,too-many-branches,too-many-statements
     """Resume each member's offline session, and wake an interrupted idle one whose recorded interruption reason is
     not a user's Stop (a missing reason is never woken), each at most once per GAP; the wake names her active work
-    from `jobs` (member to entry IDs), when it lists any.
+    from `jobs` (member to entry IDs), when it lists any, and a resumed member with work gets one too. A `ping`
+    member whose session's last activity (`updated_at`) is PING_AFTER old gets KEEPALIVE, at most once per
+    PING_AFTER, so her remote host doesn't shut down idle.
     After WAKE_LIMIT wakes that did not take, message the `escalate` member's session once. A `held` member takes
     messages only from people, so she is never woken and goes straight to the escalation. Returns how many members
     still need attention. `primaries` maps each member to her session's row, with its `status`."""
@@ -190,12 +203,28 @@ def repair(github, primaries, escalate, now, held=(), jobs=None):  # pylint: dis
                 done = app_bridge.resume(github, row['id']).returncode == 0
                 _log(now, member, 'resume', row['id'], 'ok' if done else 'failed')
                 entry['resumeAt'] = now.isoformat()
+                work = (jobs or {}).get(member)
+                if done and work and member not in held:
+                    sent = app_bridge.send_message(github, row['id'], f"{RESUMED} Your active work: {', '.join(work)}.")
+                    _log(now, member, 'wake', row['id'], 'ok' if sent.returncode == 0 else 'failed')
             state[member] = entry
             continue
+        idle = _idle_for(row, now)
+        pinged = entry.get('pingAt')
+        if member in ping and idle is not None and idle >= PING_AFTER and (
+                not pinged or now - datetime.fromisoformat(pinged) >= PING_AFTER):
+            sent = app_bridge.send_message(github, row['id'], KEEPALIVE).returncode == 0
+            minutes = int(idle.total_seconds() // 60)
+            _log(now, member, 'keepalive', row['id'], f"{'ok' if sent else 'failed'} (idle {minutes}m)")
+            entry['pingAt'] = now.isoformat()
+            state[member] = entry
         reason = str(row.get('interruption_reason') or '').casefold()
         if not (status.get('was_interrupted') and activity == 'idle' and reason
                 and not any(word in reason for word in USER_STOP)):
-            state.pop(member, None)
+            if entry.get('pingAt'):
+                state[member] = {'session': row['id'], 'pingAt': entry['pingAt']}
+            else:
+                state.pop(member, None)
             continue
         attention += 1
         wakes = entry.get('wakes', 0) if isinstance(entry.get('wakes'), int) else 0
