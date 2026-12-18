@@ -926,7 +926,9 @@ publishes nothing, and its exit code is printed. Without `--check`, a dev_cli
 checkout runs its own `dev test`, with `--wsl` on Windows. A private
 configuration checkout (a `dev_config.json` beside a `dev_cli` submodule)
 always loads its `dev_config.json` with the dev_cli commit that HEAD pins, so
-configuration never goes live ahead of the code that accepts it.
+configuration never goes live ahead of the code that accepts it, and runs its
+own `checks.py`, when it has one, as `python checks.py <origin/<target>
+revision>`, so it can check what the commits change.
 
 Every publish also lints the Markdown files its commits change, with the same
 markdownlint and `markdown.lintConfig` as `dev md lint` (else the repository's

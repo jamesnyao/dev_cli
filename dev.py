@@ -2085,17 +2085,24 @@ def _check_markdown(root, base):
     return 1
 
 
+def _check_private(root, base):
+    """The private configuration's own checks.py passes"""
+    return subprocess.run([sys.executable, 'checks.py', base], cwd=str(root), check=False).returncode
+
+
 def _publish_checks(root, checks):
     """What must pass before a push.
 
     Markdown the commits change never gains lint findings. A private configuration checkout (dev_config.json beside
-    a dev_cli submodule) always loads its configuration with the pinned dev_cli. Then come --check commands, else a
-    dev_cli checkout's own `dev test`.
+    a dev_cli submodule) always loads its configuration with the pinned dev_cli, then runs its own checks.py, when it
+    has one, with the base revision. Then come --check commands, else a dev_cli checkout's own `dev test`.
     """
     required = [_check_markdown]
     if (root / 'dev_config.json').is_file() and \
             _publish_git(root, 'ls-tree', 'HEAD', 'dev_cli').stdout.startswith('160000 '):
         required.append(_check_pinned_config)
+        if (root / 'checks.py').is_file():
+            required.append(_check_private)
     if checks:
         return required + checks
     if (root / 'dev.py').is_file() and (root / 'parallel_tests.py').is_file():
