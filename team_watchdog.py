@@ -29,8 +29,9 @@ TASK = 'dev_cli Copilot app keepalive'
 LEGACY_TASK = 'dev_cli team watchdog'  # the task's name before 12-15; install and uninstall remove it
 WAKE = 'Watchdog: your last turn was interrupted and you are idle; resume your queue where you left off.'
 RESUMED = 'Watchdog: your session was offline and is back; resume your queue where you left off.'
-# A remote chat's host shuts down after about an hour idle, so a kept-alive member is pinged well inside that.
-PING_AFTER = timedelta(minutes=45)
+# A kept-alive member is pinged this often: her remote host shuts down after about an hour idle, and each ping is
+# also her cue to check in with the lead.
+PING_EVERY = timedelta(minutes=15)
 KEEPALIVE = 'Watchdog: keepalive, nothing to relay.'
 SW_SHOWMINNOACTIVE = 7
 WINDOWS = os.name == 'nt'
@@ -175,19 +176,12 @@ def _due(entry, key, now):
         return True
 
 
-def _idle_for(row, now):
-    try:
-        return now - datetime.fromisoformat(str(row.get('updated_at')).replace('Z', '+00:00'))
-    except ValueError:
-        return None
-
-
 def repair(github, primaries, escalate, now, held=(), jobs=None, ping=()):  # pylint: disable=too-many-arguments,too-many-locals,too-many-branches,too-many-statements
     """Resume each member's offline session, and wake an interrupted idle one whose recorded interruption reason is
     not a user's Stop (a missing reason is never woken), each at most once per GAP; the wake names her active work
     from `jobs` (member to entry IDs), when it lists any, and a resumed member with work gets one too. A `ping`
-    member whose session's last activity (`updated_at`) is PING_AFTER old gets KEEPALIVE, at most once per
-    PING_AFTER, so her remote host doesn't shut down idle.
+    member gets KEEPALIVE once PING_EVERY has passed since her last one that went through; only a failed one is
+    logged, since a routine ping isn't a repair.
     After WAKE_LIMIT wakes that did not take, message the `escalate` member's session once. A `held` member takes
     messages only from people, so she is never woken and goes straight to the escalation. Returns how many members
     still need attention. `primaries` maps each member to her session's row, with its `status`."""
@@ -211,15 +205,13 @@ def repair(github, primaries, escalate, now, held=(), jobs=None, ping=()):  # py
                     _log(now, member, 'wake', row['id'], 'ok' if sent.returncode == 0 else 'failed')
             state[member] = entry
             continue
-        idle = _idle_for(row, now)
         pinged = entry.get('pingAt')
-        if member in ping and idle is not None and idle >= PING_AFTER and (
-                not pinged or now - datetime.fromisoformat(pinged) >= PING_AFTER):
-            sent = app_bridge.send_message(github, row['id'], KEEPALIVE).returncode == 0
-            minutes = int(idle.total_seconds() // 60)
-            _log(now, member, 'keepalive', row['id'], f"{'ok' if sent else 'failed'} (idle {minutes}m)")
-            entry['pingAt'] = now.isoformat()
-            state[member] = entry
+        if member in ping and (not pinged or now - datetime.fromisoformat(pinged) >= PING_EVERY):
+            if app_bridge.send_message(github, row['id'], KEEPALIVE).returncode == 0:
+                entry['pingAt'] = now.isoformat()
+                state[member] = entry
+            else:
+                _log(now, member, 'keepalive', row['id'], 'failed')
         reason = str(row.get('interruption_reason') or '').casefold()
         if not (status.get('was_interrupted') and activity == 'idle' and reason
                 and not any(word in reason for word in USER_STOP)):
@@ -384,7 +376,7 @@ def _task_xml(command, arguments, workspace, user):
   <Triggers>
     <LogonTrigger><Enabled>true</Enabled><UserId>{value(user)}</UserId></LogonTrigger>
     <TimeTrigger>
-      <Repetition><Interval>PT10M</Interval></Repetition>
+      <Repetition><Interval>PT5M</Interval></Repetition>
       <StartBoundary>2026-01-01T00:00:00</StartBoundary>
       <Enabled>true</Enabled>
     </TimeTrigger>
@@ -456,7 +448,7 @@ def mark_checked(now):
 
 def _status(result, now):
     """One line: not installed, or installed with its state and when a scheduled check last finished; exit 0 only
-    when the task is enabled and a check finished within the last 25 minutes (it runs every 10). A run that crashes
+    when the task is enabled and a check finished within the last 25 minutes (it runs every 5). A run that crashes
     leaves no completion stamp, whatever exit code Task Scheduler records."""
     if result.returncode:
         print(f'{TASK}: not installed ({(result.stderr or result.stdout).strip()})')
@@ -473,7 +465,7 @@ def _status(result, now):
 
 
 def watchdog(action, workspace, escalate=None):
-    """Install, uninstall, or show the scheduled task that runs `ai team check --repair` every 10 minutes and at
+    """Install, uninstall, or show the scheduled task that runs `ai team check --repair` every 5 minutes and at
     logon, windowless through pythonw. Install records the installing shell's `CONTEXT`, which the task replays
     through `scheduled`, since a scheduled run gets none of a dev shell's environment."""
     if not WINDOWS:
