@@ -72,14 +72,14 @@ class TestTeamCalls(unittest.TestCase):
         self.check()
         self.entry(5)
         self.assertEqual(self.check(), [f"call: P's {(NOW - timedelta(minutes=5)).astimezone():%H:%M} message never "
-                                        "reached User's chat"])
+                                        "reached the user's chat"])
 
     def test_a_post_with_different_words_is_altered_not_missing_and_extra(self):
         self.check()
         self.entry(5)
         self.posts = [('🟧 P', clock(4), TEXT.replace('iOS', 'Android'))]
         [line] = self.check()
-        self.assertIn('reached User\'s chat with different text', line)
+        self.assertIn('reached the user\'s chat with different text', line)
 
     def test_an_unlogged_group_post_is_extra_once_and_history_is_seeded_silently(self):
         self.posts = [('🟥 L', clock(30), '🟥 L to 🟧 P, 19:00: from before the guard')]
@@ -148,7 +148,7 @@ class TestTeamCalls(unittest.TestCase):
 
         self.assertEqual(team_calls.mismatches('github', PROXY, NOW, log=self.log, settings=appending), [])
         self.assertEqual(self.check(), [f"call: P's {(NOW - timedelta(minutes=4)).astimezone():%H:%M} message never "
-                                        "reached User's chat"])
+                                        "reached the user's chat"])
 
     def test_a_run_that_stopped_early_is_checked_again_without_false_alarms(self):
         self.check()

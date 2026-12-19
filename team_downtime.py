@@ -4,13 +4,12 @@ A task is a WIP in State active, waiting, or review, with the ADO PRs its "Work 
 when any of them moved, so its newest PR decides. A PR's progress is a push or a comment (`last_progress`). A PR waits
 on, in order: `policy` while a blocking build runs or a status check is pending; its owner while a human thread has
 no reply, a blocking build waits to be queued (no run behind it, or its pass expired, as `dev pr policy` reads
-`needsRun`), or a blocking check failed; once it is published, `User`
-while a thread he opened is open or his vote is requested, else `reviewers` (code owners). A draft with green checks
-waits, from the WIP's Review coverage section for that PR, on `User` once a `Ready for User:` line names its current
-head, on `final look` once every cell passes and it was handed off for the final look, else on `review`. The header's
-`Waiting on` field takes precedence, and an
-`upstream (<event>)` wait counts as `external`. It only reads; a WIP or PR it cannot read, or a WIP with no PR
-section, is unknown (`?`), never idle or all clear.
+`needsRun`), or a blocking check failed; once it is published, the user (`team_user`'s name)
+while a thread they opened is open or their vote is requested, else `reviewers` (code owners). A draft with green
+checks waits, from the WIP's Review coverage section for that PR, on the user once a `Ready for <user>:` line names its
+current head, on `final look` once every cell passes and it was handed off for the final look, else on `review`. The
+header's `Waiting on` field takes precedence, and an `upstream (<event>)` wait counts as `external`. It only reads; a
+WIP or PR it cannot read, or a WIP with no PR section, is unknown (`?`), never idle or all clear.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -20,14 +19,15 @@ import time
 import urllib.parse
 
 import pr_policies
+import team_user
 import work_check
 from work_join import NESTED_UNDER
 
 MACHINE = ('Build', 'Status')
 RUNNING = ('queued', 'running')
 FAILED = ('rejected', 'broken')
-BOT_PREFIX = 'Code-review-bot:'  # dev.BOT_COMMENT_PREFIX: a teammate's comment posted under User's account
-READY = re.compile(r'Ready for User: [^\n]*?head `?([0-9a-f]{7,40})', re.IGNORECASE)
+BOT_PREFIX = 'Code-review-bot:'  # dev.BOT_COMMENT_PREFIX: a teammate's comment posted under the user's account
+READY = r'Ready for {user}: [^\n]*?head `?([0-9a-f]{7,40})'  # with `team_user.pattern`, re.IGNORECASE
 HEAD = re.compile(r'\bhead `?([0-9a-f]{7,40})', re.IGNORECASE)
 # A coverage cell's reviewed source, as in "Pass (Dee @ `abc`/`def`)".
 CELL_PIN = re.compile(r'@ `?([0-9a-f]{7,40})', re.IGNORECASE)
@@ -62,7 +62,7 @@ def _policies(evaluations, states, started=None, stale=False):
     old run's buildId, so `pr_policies.needs_run` decides, not the buildId; with `stale`, only passes ADO no longer
     accepts, as in dev's
     `needsRun`; one that is only not current still counts. Reviewer policies are approvals, which a published PR
-    waits on User for, and others resolve at completion."""
+    waits on the user for, and others resolve at completion."""
     names = set()
     for item in evaluations:
         config = item.get('configuration') or {}
@@ -79,8 +79,8 @@ def _policies(evaluations, states, started=None, stale=False):
 
 
 def user_threads(pr, threads):
-    """The open threads User opened. His account creates the team's PRs, so his comments are the creator's without
-    the teammate prefix."""
+    """The open threads the user opened. Their account creates the team's PRs, so their comments are the creator's
+    without the teammate prefix."""
     user = (pr.get('createdBy') or {}).get('id')
     return [thread for thread in threads if thread.get('status') in ('active', 'pending')
             and (texts := _texts(thread)) and (texts[0].get('author') or {}).get('id') == user
@@ -88,12 +88,12 @@ def user_threads(pr, threads):
 
 
 def _user_needed(pr, threads):
-    """Why a published PR waits on User, else None."""
+    """Why a published PR waits on the user, else None."""
     user = (pr.get('createdBy') or {}).get('id')
     if any(reviewer.get('id') == user and not reviewer.get('vote') for reviewer in pr.get('reviewers') or []):
-        return 'published, his vote is requested'
+        return 'published, their vote is requested'
     opened = [str(thread['id']) for thread in user_threads(pr, threads)]
-    return f"published, his thread {', '.join(opened)} is open" if opened else None
+    return f"published, their thread {', '.join(opened)} is open" if opened else None
 
 
 def waits_on(pr, threads, evaluations, owner):
@@ -118,19 +118,19 @@ def waits_on(pr, threads, evaluations, owner):
         return owner, f"failed: {', '.join(failed)}"
     if not pr.get('isDraft'):
         reason = _user_needed(pr, threads)
-        return ('User', reason) if reason else ('reviewers', 'published, awaiting code-owner reviewers')
+        return (team_user.name(), reason) if reason else ('reviewers', 'published, awaiting code-owner reviewers')
     return 'review', 'draft with green checks'
 
 
-# Actions only User takes on a team PR (a team rule), as ADO's system threads name them under his account.
+# Actions only the user takes on a team PR (a team rule), as ADO's system threads name them under their account.
 USER_ACTIONS = ('published the pull request', 'set auto-complete', 'cancelled auto-complete',
                  'updated the pull request status to Completed')
 
 
 def user_action(pr, threads):
-    """When User last took an action only he takes on this PR (publish, set or cancel auto-complete, complete), from
-    its system threads, or None. ADO completes an auto-complete PR under the setter's name when its policies pass, so a
-    completion while auto-complete is on is ADO's, not his."""
+    """When the user last took an action only they take on this PR (publish, set or cancel auto-complete, complete),
+    from its system threads, or None. ADO completes an auto-complete PR under the setter's name when its policies pass,
+    so a completion while auto-complete is on is ADO's, not theirs."""
     name = (pr.get('createdBy') or {}).get('displayName')
     if not name:
         return None
@@ -354,15 +354,15 @@ def handoff_due(text, pr_id, pr):
 
 def review_stage(text, pr_id, pr):
     """(waits on, why) for a draft with green checks, from the WIP's Review coverage section for this PR (its heading
-    names the PR, or it is the WIP's only one): `User` once a `Ready for User:` line in that section, or outside
+    names the PR, or it is the WIP's only one): the user once a `Ready for <user>:` line in that section, or outside
     every coverage section, names the PR's current head; `final look` once every cell passes and it was handed off
     for the final look; else `review`."""
     section = _own_section(text, pr_id)
     if section is None:
         return 'review', 'draft with green checks'
-    head = (pr.get('lastMergeSourceCommit') or {}).get('commitId', '')
-    if head and any(head.startswith(sha) for sha in READY.findall(section) + READY.findall(_outside_coverage(text))):
-        return 'User', 'ready (draft), waiting for publish'
+    head, ready = (pr.get('lastMergeSourceCommit') or {}).get('commitId', ''), team_user.pattern(READY, re.IGNORECASE)
+    if head and any(head.startswith(sha) for sha in ready.findall(section) + ready.findall(_outside_coverage(text))):
+        return team_user.name(), 'ready (draft), waiting for publish'
     if work_check.HANDED_OFF.search(section) and not work_check._unreviewed_coverage(section):  # pylint: disable=protected-access
         handoff = [line for line in section.splitlines() if work_check.HANDED_OFF.search(line)][-1]
         pinned = HEAD.search(handoff)

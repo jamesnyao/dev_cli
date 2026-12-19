@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 
 import team
 import team_hours
+import team_user
 import team_watchdog
 
 
@@ -89,8 +90,9 @@ class TestSend(unittest.TestCase):
                                                 for inner in ast.walk(node) if inner is not node)):
                                 found.add((path.name, function.name))
         self.assertEqual(found, allowed)
-        self.assertTrue(team_watchdog.NOT_USER.match(team.RELOAD_LEAD.format(name='proxy')))
-        self.assertIsNone(team_watchdog.NOT_USER.match('This is for Alfa: ship it'))
+        not_user = team_user.pattern(team_watchdog.NOT_USER)
+        self.assertTrue(not_user.match(team.RELOAD_LEAD.format(name='proxy', user=team_user.name())))
+        self.assertIsNone(not_user.match('This is for Alfa: ship it'))
 
     def test_the_helper_opens_every_message_with_its_services_name(self):
         with patch.object(team_watchdog.app_bridge, 'send_message') as send:

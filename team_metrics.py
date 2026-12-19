@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 
 import team_downtime
+import team_user
 import work_check
 import work_join
 
@@ -87,17 +88,17 @@ def goals(work_path):
 
 
 def waiting_on_user(work_path, now):
-    """Active WIPs waiting on User, and the one waiting longest."""
+    """Active WIPs waiting on the user, and the one waiting longest."""
     waits = []
     for entry, header, _ in team_downtime.active_wips(work_path):
-        if header and header.get('State') == 'waiting' and header.get('Waiting on', '').startswith('User'):
+        if header and header.get('State') == 'waiting' and header.get('Waiting on', '').startswith(team_user.name()):
             waits.append((work_check._waiting_since(header['Waiting on']), entry))  # pylint: disable=protected-access
     if not waits:
-        return 'waiting on User none'
+        return f'waiting on {team_user.name()} none'
     since, entry = min(waits)
     hours = int((now.astimezone().replace(tzinfo=None) - since).total_seconds() // 3600)
     age = f'{hours // 24}d{hours % 24:02}h' if hours >= 24 else f'{hours}h'
-    return f'waiting on User {len(waits)}, oldest {entry} {age}'
+    return f'waiting on {team_user.name()} {len(waits)}, oldest {entry} {age}'
 
 
 def shipped(work_path, today):

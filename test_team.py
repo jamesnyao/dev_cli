@@ -84,11 +84,11 @@ class TestTeam(unittest.TestCase):
 
     def test_an_agent_named_like_its_session_takes_her_first_name_from_its_id_or_the_roster(self):
         (self.agents / 'alfa.agent.md').write_text('---\nname: Infra Engineer (A)\n---\n', encoding='utf-8')
-        (self.agents / 'beta.agent.md').write_text('---\nname: user-relay\n---\n', encoding='utf-8')
+        (self.agents / 'beta.agent.md').write_text('---\nname: team-relay\n---\n', encoding='utf-8')
         specs = json.loads(self.main('list', '--json', roster={'alfa': ALFA, 'beta': {**BETA, 'name': 'relay'}})[1])
         self.assertEqual([(spec['name'], spec['title'], spec['sessionName'], spec['agent']) for spec in specs], [
             ('Alfa', 'Infra Engineer', 'Infra Engineer (A)', 'Infra Engineer (A)'),
-            ('relay', 'user-relay', 'user-relay', 'user-relay')])
+            ('relay', 'team-relay', 'team-relay', 'team-relay')])
         with self.assertRaisesRegex(ValueError, 'ai.team must map'):
             self.main('list', roster={'alfa': {**ALFA, 'name': ''}})
 

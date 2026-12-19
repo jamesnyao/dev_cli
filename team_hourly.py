@@ -1,8 +1,8 @@
-"""User's hourly update, delivered every hour without depending on one session being up.
+"""The user's hourly update, delivered every hour without depending on one session being up.
 
 `Hourly.draft` builds it from what landed since the last update (the team's PRs merged since then, and the team
 ledger's `Done` entries; a merge is reported as merged, never as rolled out), a pointer to any newer entries in today's
-team log, User's to-do (`ai blocked todo`), the P0-P2 items in the work list, and then the team ledger's P0 and P1
+team log, the user's to-do (`ai blocked todo`), the P0-P2 items in the work list, and then the team ledger's P0 and P1
 items. `Hourly.send` lints it with the brief lint (`ai.briefLint`), sends it to proxy's chat through the app, tries
 once more after 30 seconds, and records the send. When the full draft fails the lint it sends a short summary instead,
 so an update always goes out. The work monitor calls `Hourly.send` itself on any run where `due` finds no update
@@ -21,10 +21,11 @@ import time
 
 import app_bridge
 import team_order
+import team_user
 import team_watchdog
 import work_check
 
-DUE = timedelta(minutes=45)  # User, December 18 18:17: "Make it forty five minutes and standardize that"
+DUE = timedelta(minutes=45)
 RETRY_AFTER = 30
 ITEM = re.compile(r'^\(([0-2])\) (.+?) - id: [\w-]+ - owner: (\S+)')
 ANY_ITEM = re.compile(r'^\(\d+\) ')
@@ -156,9 +157,8 @@ def work_items(text, link, marks=None):
 
 def ledger_items(text, link, marks=None):
     """The team ledger's In Progress P0 and P1 entries in the work list's shape: each owner's marker, the title without
-    its trailing "(User ...)" source quote, the owner's first name, and the first sentence of its last detail line,
-    which the lead keeps as its newest status (User, December 18 21:41: "why does routine status updates not show
-    it")."""
+    its trailing "(<user> ...)" source quote, the owner's first name, and the first sentence of its last detail line,
+    which the lead keeps as its newest status."""
     items, in_progress, open_item = [], False, False
     for line in text.splitlines():
         if line.startswith('# '):
@@ -179,14 +179,15 @@ def ledger_items(text, link, marks=None):
 
 
 def _without_quote(title):
-    """`title` less a trailing parenthetical that opens "(User", the dated quote the ledger keeps as its source."""
+    """`title` less a trailing parenthetical that opens with "(" and the user's name, the dated quote the ledger keeps
+    as its source."""
     if not title.endswith(')'):
         return title
     depth = 0
     for index in range(len(title) - 1, -1, -1):
         depth += {')': 1, '(': -1}.get(title[index], 0)
         if not depth:
-            return title[:index].rstrip() if title.startswith('(User', index) else title
+            return title[:index].rstrip() if title.startswith(f'({team_user.name()}', index) else title
     return title
 
 
@@ -196,8 +197,8 @@ CLOCK_TIME = re.compile(r'(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?![\d:]|\s?[AP]M)
 
 
 def _twelve_hour(text):
-    """`text` with each `YYYY-MM-DD HH:MM` stamp copied from a work list written as User reads one: Dec 17, 3:03 PM.
-    A stamp that isn't a real time, such as a hand-written 24:00, stays as written rather than stopping the update."""
+    """`text` with each `YYYY-MM-DD HH:MM` work-list stamp written as the user reads one: Dec 17, 3:03 PM. A
+    stamp that isn't a real time, such as a hand-written 24:00, stays as written rather than stopping the update."""
     def written(match):
         try:
             moment = datetime.strptime(match[1], '%Y-%m-%d %H:%M')
@@ -212,8 +213,7 @@ def _clock_times(text):
 
 
 def clock(moment):
-    """A clock time as User reads it: 12-hour local time with AM or PM, such as 5:53 PM (User, December 18 17:53:
-    "Can you also show the time not in military time but like twelve hours")."""
+    """A clock time as the user reads it: 12-hour local time with AM or PM, such as 5:53 PM."""
     return f'{moment.astimezone():%I:%M %p}'.lstrip('0')
 
 

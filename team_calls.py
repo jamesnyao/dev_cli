@@ -1,13 +1,12 @@
-"""`ai proxy-monitor`: compares the relay guard's call log with what proxy posted to User's chat.
+"""`ai proxy-monitor`: compares the relay guard's call log with what proxy posted to the user's chat.
 
 On a call, a teammate speaking to another sends proxy one message and the identical text straight to each addressee,
-headed "🟧 P to 🟨 C, 17:42:" (User, December 18 18:34-18:54: "ensure the um the legitimacy of the group chat um and
-the replies that come afterwards"). The relay guard (rcfiles cloud-relay-guard) appends a fingerprint of each headed
-send to calls.jsonl: when, the sending session, the speaker its header names, the target session, and a sha256 of the
-text and of the text after its header, never the text. `mismatches` reads proxy's chat and reports, without text,
-each logged message she never posted or posted altered, each group message she posted that no teammate logged,
-and each header whose speaker isn't the sending session's member. Entries younger than two minutes wait for the next
-run; checked ones are pruned.
+headed "🟧 P to 🟨 C, 17:42:", so the group chat and the replies that follow can be checked. The relay guard (rcfiles
+cloud-relay-guard) appends a fingerprint of each headed send to calls.jsonl: when, the sending session, the speaker its
+header names, the target session, and a sha256 of the text and of the text after its header, never the text.
+`mismatches` reads proxy's chat and reports, without text, each logged message she never posted or posted altered, each
+group message she posted that no teammate logged, and each header whose speaker isn't the sending session's member.
+Entries younger than two minutes wait for the next run; checked ones are pruned.
 """
 
 import argparse
@@ -28,8 +27,8 @@ SETTLE = timedelta(minutes=2)
 HORIZON = timedelta(hours=1)
 NEAR = timedelta(minutes=3)
 # Proxy's reply line, `*reply* 🟦 A — *9:41 PM*`, or on a call `*reply* 🟦 A — *9:41 PM — cc* 🟥 L, 🟪 R` with the
-# post's other recipients, its header dropped (User, December 18 21:57); the dash is a long one since 22:12, a
-# hyphen before, and absent in the oldest form, `*reply* 🟦 A *9:41 PM*`.
+# post's other recipients and its header dropped; the dash is a long one, a hyphen in an earlier form, and absent in
+# the oldest, `*reply* 🟦 A *9:41 PM*`.
 REPLY = re.compile(r'\*reply\* \S+ ?([A-Z]) (?:[-—] )?\*(\d{1,2}:\d{2} [AP]M)(?:\*| [-—] cc\* (\S.*))')
 # Where a post's text ends: the next status or reply line (one message can carry several), or the next turn.
 BREAK = re.compile(r'(?m)^(?:\*\w+\* .*\*\d{1,2}:\d{2} [AP]M(?:\*| [-—] cc\* .+)|User:|Assistant:)$')
@@ -48,8 +47,8 @@ def fingerprint(text):
 
 def posts(github, proxy_session, now):
     """Proxy's reply posts in her last 100 messages, oldest first: {speaker, at, sha256, headed}. Only her own turns
-    count: a reply line quoted in a message to her, such as User's, is not a post. A post is headed (a group message)
-    when it opens with a call header or its reply line names others as cc."""
+    count: a reply line quoted in a message to her, such as the user's, is not a post. A post is headed (a group
+    message) when it opens with a call header or its reply line names others as cc."""
     result = subprocess.run([github, 'session', 'log', '--json', '--last', '100', proxy_session], capture_output=True,
                             text=True, encoding='utf-8', errors='replace', timeout=60, check=False)
     if result.returncode:
@@ -162,10 +161,10 @@ def mismatches(github, proxy_session, now, log=None, settings=app_bridge.setting
         if near:
             extra.remove(near)
             seen.add(_key(near))
-            lines.append(f"call: {entry.get('speaker')}'s {when:%H:%M} message reached User's chat with different "
+            lines.append(f"call: {entry.get('speaker')}'s {when:%H:%M} message reached the user's chat with different "
                          f"text at {near['at']:%H:%M}")
         else:
-            lines.append(f"call: {entry.get('speaker')}'s {when:%H:%M} message never reached User's chat")
+            lines.append(f"call: {entry.get('speaker')}'s {when:%H:%M} message never reached the user's chat")
     for post in extra:
         seen.add(_key(post))
         if not first:
@@ -188,7 +187,7 @@ def mismatches(github, proxy_session, now, log=None, settings=app_bridge.setting
 
 
 def proxy_chat(roster):
-    """The cloud member's pinned chat in the `ai.team` roster, which posts to User's chat, or None."""
+    """The cloud member's pinned chat in the `ai.team` roster, which posts to the user's chat, or None."""
     return next((spec['session'] for spec in (roster or {}).values()
                  if isinstance(spec, dict) and spec.get('location') == 'cloud' and spec.get('session')), None)
 
@@ -197,7 +196,7 @@ def main(config, arguments, github=None, now=None):
     """`ai proxy-monitor run|status`. `run`, the scheduled pass the heartbeat makes every 5 minutes, prints a line per
     mismatch and prunes what it checked; `status` counts what waits, read-only."""
     parser = argparse.ArgumentParser(prog='ai proxy-monitor',
-                                     description='Checks that what User saw on a call matches what was sent.')
+                                     description='Checks that what the user saw on a call matches what was sent.')
     actions = parser.add_subparsers(dest='action', required=True)
     actions.add_parser('run', help='The scheduled pass: report each mismatch and prune what it checked (the '
                                    'heartbeat runs it)')

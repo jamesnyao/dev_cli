@@ -290,7 +290,7 @@ class TestTick(unittest.TestCase):
         self.write('delta', [*events, _event('user.message', back, content='hi')])
         line = team_tick.presence('delta', self.rows['delta'], {}, self.root, NOW, timedelta(minutes=30))
         self.assertEqual(line, f'presence: User back (wrote {back.astimezone():%H:%M}): '
-                               'set delta interactive and greet him')
+                               'set delta interactive and greet them')
 
     def test_interactive_with_user_quiet_for_the_idle_window_says_switch(self):
         self.write('lambda', [_event('user.message', NOW - timedelta(minutes=31), content='relay this')])
@@ -311,7 +311,7 @@ class TestTick(unittest.TestCase):
         acted = NOW - timedelta(minutes=6)
         self.assertEqual(team_tick.presence('delta', row, {}, self.root, NOW, timedelta(minutes=30), acted),
                          f'presence: User back (acted on a PR {acted.astimezone():%H:%M}): '
-                         'set delta interactive and greet him')
+                         'set delta interactive and greet them')
         self.assertIsNone(team_tick.presence('delta', row, {}, self.root, NOW, timedelta(minutes=30),
                                              NOW - timedelta(minutes=31)))
 

@@ -1215,7 +1215,8 @@ class TestShellWorkspace(unittest.TestCase):
         tool = self.home / 'dev_cli'
         (tool / 'shell').mkdir(parents=True)
         for name in ('dev', 'dev.py', 'configuration.py', 'checkouts.py', 'diff_view.py', 'environments.py', 'terminal.py',
-                     'team_commands.py', 'team_dispatch.py', 'team.py', 'team_watchdog.py', 'app_bridge.py', 'dev_config.json',
+                     'team_commands.py', 'team_dispatch.py', 'team_user.py',
+                     'team.py', 'team_watchdog.py', 'app_bridge.py', 'dev_config.json',
                      'shell/zsh.sh', 'shell/context.sh'):
             shutil.copy2(Path(__file__).parent / name, tool / name)
         (tool / 'dev').write_text(

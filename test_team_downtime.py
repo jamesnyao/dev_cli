@@ -121,7 +121,7 @@ class TestWaitsOn(unittest.TestCase):
         self.assertEqual(self.waits(pr=published, threads=[opened('Code-review-bot: noted')]), 'reviewers')
         self.assertEqual(self.waits(pr=published, threads=[opened('Why here?', status='fixed')]), 'reviewers')
         self.assertEqual(team_downtime.waits_on(published, [opened('Why here?')], [], 'Gamma'),
-                         ('User', 'published, his thread 7 is open'))
+                         ('User', 'published, their thread 7 is open'))
         self.assertEqual(self.waits(pr={**published, 'reviewers': [{'id': 'user', 'vote': 0}]}), 'User')
         deleted = _thread(9)
         deleted['comments'][0].update(author={'id': 'user'}, content='', isDeleted=True)
@@ -269,8 +269,8 @@ class TestReport(unittest.TestCase):
                 (timedelta(minutes=45), 'User', 'd', 'Eta', '!4 published')]
         self.assertEqual(team_downtime.report(rows), [
             '  1d02h  policy    c (Zeta): !3 running: Build',
-            '  0h45m  User     d (Eta): !4 published',
-            '  0h30m  User     a (Gamma): !1 published',
+            '  0h45m  User      d (Eta): !4 published',
+            '  0h30m  User      a (Gamma): !1 published',
             '      -  ?         b (Theta): unknown: could not read PR 2',
             'waiting: policy 1d02h, User 1h15m'])
 

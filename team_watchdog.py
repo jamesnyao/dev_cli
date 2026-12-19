@@ -22,6 +22,7 @@ import sys
 import tempfile
 
 import app_bridge
+import team_user
 
 GAP = timedelta(minutes=30)
 WAKE_LIMIT = 2
@@ -29,24 +30,25 @@ RECENT = timedelta(hours=24)
 TASK = 'session-heartbeat'
 # The task's earlier names; install and uninstall remove them, so nothing runs twice.
 LEGACY_TASKS = ('dev_cli Copilot app keepalive', 'dev_cli team watchdog')
-# Each service's messages open with its name, as its command and task are named (User, December 18 20:04), so they
-# are code: never User's words and never an approval, even when they quote him.
+# Each service's messages open with its name, as its command and task are named, so they are code: never the user's
+# words and never an approval, even when they quote the user.
 HEARTBEAT, PAGER, WORK, PROXY_MONITOR, POP = ('session-heartbeat:', 'session-heartbeat-pager:', 'work-monitor:',
                                               'proxy-monitor:', 'pop:')
 TEAMMATE = 'teammate:'  # `ai teammate greet`
-# Every service message before the rename opened with this; it stays code for good, since User's activity is read
+# Every service message before the rename opened with this; it stays code for good, since the user's activity is read
 # from session history.
 LEGACY_OPENING = 'Watchdog:'
-HOURLY_OPENING = "Here's where the team stands at"  # the status updates sent to his relay
-# Messages code sends that never count as User; a profile reload (`ai teammate kickoff --reload`) is matched by
+HOURLY_OPENING = "Here's where the team stands at"  # the status updates sent to the user's relay
+# Messages code sends that never count as the user; a profile reload (`ai teammate kickoff --reload`) is matched by
 # `NOT_USER`.
 CODE_OPENINGS = (HEARTBEAT, PAGER, WORK, PROXY_MONITOR, POP, TEAMMATE, LEGACY_OPENING, HOURLY_OPENING,
                  'Roster probe:')
-NOT_USER = re.compile(r"This is for [^:\n]+, not for User:")
-# A line of User's that his relay forwards, with the time he wrote it, anywhere in her message: "User to 🟥 L, 21:24:"
-# on a call, or in relay mode "User, 21:18:" and "User, 21:18, to me:"; or "User to L: ..." opening a line on a call,
-# which she sends as he writes.
-RELAYED = re.compile(r'User(?: to [^\n:]{1,40}?)?, (\d{1,2}):(\d{2})(?:, to me)?:|^User to [^\n:,]{1,40}:', re.M)
+# `team_user.pattern` templates, with the user's name for {user}.
+NOT_USER = r"This is for [^:\n]+, not for {user}:"
+# A line of the user's that their relay forwards, with the time they wrote it, anywhere in her message:
+# "<user> to 🟥 L, 21:24:" on a call, or in relay mode "<user>, 21:18:" and "<user>, 21:18, to me:"; or
+# "<user> to L: ..." opening a line on a call, which she sends as they write.
+RELAYED = r'{user}(?: to [^\n:]{1,40}?)?, (\d{1,2}):(\d{2})(?:, to me)?:|^{user} to [^\n:,]{1,40}:'
 WAKE = 'your last turn was interrupted and you are idle; resume your queue where you left off.'
 RESUMED = 'your session was offline and is back; resume your queue where you left off.'
 # The work monitor's scheduled runner is nudged when its last run is this old; it runs every 5 minutes.
@@ -202,7 +204,7 @@ def _save(state):
 
 def send(github, session, text, opening=HEARTBEAT):
     """Send `text` to a session as a service: every service message goes through here and opens with its service's
-    name (`opening`, one of `CODE_OPENINGS`), so it is code: it never counts as User and never approves anything,
+    name (`opening`, one of `CODE_OPENINGS`), so it is code: it never counts as the user and never approves anything,
     even when it quotes him."""
     return app_bridge.send_message(github, session, text if text.startswith(CODE_OPENINGS) else f'{opening} {text}')
 
@@ -348,10 +350,10 @@ def last_user_message(path, relays=None):
     """The time of the newest message a person typed into a session, from its events.jsonl, or None. Teammates'
     messages carry an `agent-...` source and automation wakes a `system` one; code's messages (`CODE_OPENINGS`) are
     skipped.
-    `relays` maps a relaying member's session ID to her header: her messages carry User's words, so they count
-    when they arrive. Lines of his she forwards (`RELAYED`) count at the time each was written instead, so a late
-    batch never extends his activity: in a message that opens with her header, her own note, which otherwise doesn't
-    count, or with "FYI", a batch of lines someone missed, which otherwise is his own words."""
+    `relays` maps a relaying member's session ID to her header: her messages carry the user's words, so they count
+    when they arrive. Lines of theirs she forwards (`RELAYED`) count at the time each was written instead, so a late
+    batch never extends their activity: in a message that opens with her header, her own note, which otherwise
+    doesn't count, or with "FYI", a batch of lines someone missed, which otherwise is the user's own words."""
     newest = None
     for event in session_events(path, 'user.message'):
         data = event.get('data') or {}
@@ -364,17 +366,18 @@ def last_user_message(path, relays=None):
                 arrived = max(relayed)
             elif content.startswith(header):
                 continue
-        elif header is None and (source or content.startswith(CODE_OPENINGS) or NOT_USER.match(content)):
+        elif header is None and (source or content.startswith(CODE_OPENINGS)
+                                 or team_user.pattern(NOT_USER).match(content)):
             continue
         newest = max(newest or arrived, arrived)
     return newest
 
 
 def _relayed(content, arrived):
-    """When each line of User's in a relay's message was written: its own time stamp, on the day it arrived (the day
+    """When each line of the user's in a relay's message was written: its own time stamp, on the day it arrived (the day
     before when that time is later), or `arrived` for an unstamped call line."""
     local, times = arrived.astimezone(), []
-    for match in RELAYED.finditer(content):
+    for match in team_user.pattern(RELAYED, re.M).finditer(content):
         if not match[1]:
             times.append(arrived)
             continue
@@ -392,7 +395,7 @@ def away_since(path):
 
 
 def wanted_mode(mode, last, away, now, idle):
-    """The mode that follows User: interactive when he wrote within `idle` and after her last switch to autopilot
+    """The mode that follows the user: interactive when they wrote within `idle` and after her last switch to autopilot
     (`away`), so the message that sent her away never reads as a return; autopilot once he has been quiet `idle`
     or never wrote; otherwise her current `mode`."""
     if last and now - last < idle and (away is None or last > away):
@@ -403,7 +406,7 @@ def wanted_mode(mode, last, away, now, idle):
 
 
 def presence(github, member, row, channels, root, now, idle, action, on_back=None, label=None):  # pylint: disable=too-many-arguments
-    """Report whether User is present, from his newest message in the member's session and her channel sessions
+    """Report whether the user is present, from their newest message in the member's session and her channel sessions
     (`channels` maps each one's session ID to its member's name, and that member's relays count, by `relay_headers`),
     and with `action` keep her mode with it: `switch` sets autopilot once he has been idle `idle` and interactive once
     he writes after she went to autopilot; `away` sets autopilot now, after his explicit "I'm away". `on_back` runs
@@ -413,7 +416,8 @@ def presence(github, member, row, channels, root, now, idle, action, on_back=Non
     want = 'autopilot' if action == 'away' else wanted_mode(mode, last, away_since(root / row['id'] / 'events.jsonl'),
                                                             now, idle)
     minutes = f'{int((now - last).total_seconds() // 60)}m ago' if last else 'never'
-    print(f"User last wrote {minutes}: {'present' if want == 'interactive' else 'away'}; {label or member} is {mode}")
+    print(f"{team_user.name()} last wrote {minutes}: {'present' if want == 'interactive' else 'away'}; "
+          f'{label or member} is {mode}')
     if action and want != mode:
         done = set_mode_logged(github, member, row['id'], want, now)
         if done and want == 'interactive' and on_back:
@@ -423,7 +427,7 @@ def presence(github, member, row, channels, root, now, idle, action, on_back=Non
 
 
 def user_last(row, channels, root):
-    """When User last wrote in the member's session or one of her `channels` sessions, whose relays count, or
+    """When the user last wrote in the member's session or one of her `channels` sessions, whose relays count, or
     None."""
     return max((stamp for session in [row['id'], *channels]
                 if (stamp := last_user_message(root / session / 'events.jsonl', relay_headers(channels)))),
