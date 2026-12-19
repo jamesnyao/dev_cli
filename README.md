@@ -1305,7 +1305,7 @@ parent's. The join reports:
 | Rule | Finding |
 | --- | --- |
 | `PRIMARY` | An active or Backlog row without exactly one primary item, or two such rows sharing one |
-| `STATE` | A row whose primary item's state doesn't fit its section: active rows need Started (Deliverable, Task) or Active (Bug), or a Resolved or Closed Bug while the WIP waits on its rollout (`State: shipped`, or `Waiting on: rollout (...)`); Backlog rows Proposed or Committed, or an Active Bug; Done rows Completed or Closed (Cut and Resolved are not shipped) |
+| `STATE` | A row whose primary item's state doesn't fit its section: active rows need Started (Deliverable, Task) or Active (Bug), or a Resolved Bug while the WIP waits on its rollout (`State: shipped`, or `Waiting on: rollout (...)`); Backlog rows Proposed or Committed, or an Active Bug; Done rows Completed or Closed (Cut and Resolved are not shipped) |
 | `ITERATION` | An active row's item outside the one dated iteration containing today |
 | `COHORT` | A Proposed Deliverable assigned to you under `workBoardArea` with no Backlog row, a Started one with no active row, or a Committed one with no row |
 | `UNLISTED` | An active PR you authored (drafts included) that no WIP lists |
@@ -1340,11 +1340,12 @@ Boards with the local list. It uses `az boards` with the signed-in identity
 matching `identity.creatorEmail`, derives the current cycle from dated project
 iterations, and reports assigned Started/Active items with no tracked entry
 or active entries with a closed or reassigned primary item. A primary item
-Resolved or Closed while its WIP waits on the rollout (`State: shipped`, or
+Resolved while its WIP waits on the rollout (`State: shipped`, or
 `Waiting on: rollout (...)`) is expected, since ADO resolves a Bug when its PR
-completes. A tracked parent
-also covers its child tasks. Board membership never changes priority. An
-unverified board read stops sync before writing; `dev work check` stays offline.
+completes; a Closed one is reported, since only the closeout completes it. A
+tracked parent also covers its child tasks. Board membership never changes
+priority. An unverified board read stops sync before writing; `dev work check`
+stays offline.
 
 `dev work check` checks plain-text work lists against the tracking format, and
 the WIP docs beside each `work` list, without changing them. List each file and

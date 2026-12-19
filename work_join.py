@@ -229,7 +229,7 @@ def _check_rows(report, work_path, efforts, items, leaf):
             report.add(work_path, effort.line, 'UNKNOWN', f'{effort.id} primary item {effort.primary} was not readable')
             continue
         kind, state = _kind(fields)
-        if effort.section == 'active' and effort.rollout and kind == 'bug' and state in work_check.ROLLOUT_STATES:
+        if effort.section == 'active' and effort.rollout and kind == 'bug' and state == work_check.ROLLOUT_STATE:
             continue
         allowed = {'active': ACTIVE_STATES, 'backlog': BACKLOG_STATES, 'done': DONE_STATES}[effort.section]
         if kind not in allowed:

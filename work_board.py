@@ -162,7 +162,7 @@ def check(path, text, board, login):
         assignee = assigned.get('uniqueName') if isinstance(assigned, dict) else None
         if not isinstance(state, str) or assigned is not None and not isinstance(assignee, str):
             raise ValueError(f'Could not verify state or assignee of primary item {item}')
-        if entry_id in rollout and state.casefold() in work_check.ROLLOUT_STATES:
+        if entry_id in rollout and state.casefold() == work_check.ROLLOUT_STATE:
             continue
         if state.casefold() in _TERMINAL_STATES:
             findings.append(f'{path}: BOARD {entry_id} primary item {item} is {state}')
