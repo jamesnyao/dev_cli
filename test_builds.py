@@ -131,7 +131,7 @@ def iso(moment):
 
 
 def clock(moment):
-    return moment.astimezone().strftime('%H:%M')
+    return f'{moment.astimezone():%I:%M %p}'.lstrip('0')
 
 
 def record(ident, kind, name=None, parent=None, start=None, finish=None, **fields):

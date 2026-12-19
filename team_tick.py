@@ -45,6 +45,7 @@ DESC = 'desc '  # tick.json key prefix for a description edited outside the tool
 HANDOFF_TIME = re.compile(r'(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})')
 DURATION = re.compile(r'\b\d+[mh]\b')
 OPEN_ASK = re.compile(r'- \[open\] (\w+): (.+)')
+ASK_ENTRY = re.compile(r'\bid: ([\w.-]+)')  # an ask's work entry, as work.txt names it: "id: batch-trusted-pool"
 
 
 def _check_lines(found):
@@ -66,6 +67,16 @@ def open_asks(path):
         return [('?', f'could not read {path}: {error.strerror}')]
     section = text.partition(f'\n{ASKS}\n')[2].split('\n## ')[0]
     return [match.groups() for line in section.splitlines() if (match := OPEN_ASK.fullmatch(line.strip()))]
+
+
+def ask_owner(owner, text, headers):
+    """Whom an open ask waits on: when it names its work entry (`id: <entry>`) and that WIP is active, the live
+    header's owner, or None while the header says `State: waiting`; otherwise the owner the ask names."""
+    named = ASK_ENTRY.search(text)
+    header = headers.get(named[1]) if named else None
+    if header is None:
+        return owner
+    return None if header.get('State') == 'waiting' else header.get('Owner') or owner
 
 
 def last_turn(path):
@@ -211,7 +222,12 @@ def tick(members, options, agents, lists, github, now, found=None, acted=None): 
             continue
         lines.append(stalled(member, jobs, rows[member], team.session_root(), now) if jobs
                      else f'idle with no job: {member}')
+    headers = {entry: header or {} for path, kind in lists.items() if kind == 'work'
+               for entry, header, _ in team_downtime.active_wips(path)}
     for owner, text in open_asks(options['state']):
+        owner = ask_owner(owner, text, headers)
+        if owner is None:
+            continue
         member = names.get(owner.casefold())
         if member is None or activity.get(member) == 'idle':
             lines.append(f"ask: open, {owner} {'idle' if member else 'is not on the roster'}: {text}")

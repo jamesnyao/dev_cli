@@ -101,6 +101,22 @@ class TestTick(unittest.TestCase):
         self.assertFalse([line for line in lines if line.startswith('stalled: gamma')])
         self.assertIn('stalled: delta idle 75m with live', lines)
 
+    def test_an_open_ask_naming_its_entry_follows_that_wips_live_header(self):
+        self.state.write_text("# Team state\n\n## James's asks\n\n"
+                              '- [open] Gamma: Batch elevated writer (P1; id: trusted-pool)\n'
+                              '- [open] Alfa: retire the old pool (id: old-pool)\n- [open] Gamma: no entry named\n',
+                              encoding='utf-8')
+        wips = [('trusted-pool', {'Owner': 'Gamma', 'State': 'waiting',
+                                  'Waiting on': 'James since 2026-12-16 17:24'}, ''),
+                ('old-pool', {'Owner': 'Gamma', 'State': 'active'}, '')]
+        with patch.object(team_tick.team_downtime, 'active_wips', return_value=wips):
+            options = {'state': str(self.state), 'presence': 'delta', 'via': ['lambda']}
+            lines = team_tick.tick(MEMBERS, options, [], {Path('work.txt'): 'work'}, 'github', NOW)
+        # The P1 waits on James, so its idle owner isn't flagged; the old pool is Gamma's now, per its header.
+        self.assertEqual([line for line in lines if line.startswith('ask:')],
+                         ['ask: open, Gamma idle: retire the old pool (id: old-pool)',
+                          'ask: open, Gamma idle: no entry named'])
+
     def test_an_active_wip_with_a_pr_waiting_on_james_stays_workable_and_an_all_waiting_owner_has_no_job(self):
         self.owners.return_value = ({'gamma': ['trusted-pool'], 'delta': ['gated']}, [])
         self.write('6dbd86b4', [_event('assistant.turn_end', NOW - timedelta(minutes=75))])

@@ -49,7 +49,7 @@ def _minutes(span):
 
 
 def _clock(moment):
-    return moment.astimezone().strftime('%H:%M')
+    return f'{moment.astimezone():%I:%M %p}'.lstrip('0')
 
 
 def _timeline(dev, endpoint):

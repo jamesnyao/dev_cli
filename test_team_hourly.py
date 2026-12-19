@@ -76,11 +76,22 @@ class HourlyTests(unittest.TestCase):
                 '(2) Timeouts - id: time - owner: Bravo\n  - active\n\n'
                 '(3) Later - id: later - owner: Alfa\n  - active\n\n# Backlog\n(1) Not yet - id: no - owner: Alfa\n')
         self.assertEqual(team_hourly.work_items(work, link, {'Bravo': '\U0001F7E6'})[1],
-                         '- \U0001F7E6 P1 Lock Batch (Bravo): waiting on James since 2026-12-17 15:03')
+                         '- \U0001F7E6 P1 Lock Batch (Bravo): waiting on James since Dec 17, 3:03 PM')
         self.assertEqual(team_hourly.work_items(work, link),
                          ['- P0 Fix Mac (Alfa): active; Found it.',
-                          '- P1 Lock Batch (Bravo): waiting on James since 2026-12-17 15:03',
+                          '- P1 Lock Batch (Bravo): waiting on James since Dec 17, 3:03 PM',
                           '- P2: 2 items in progress'])
+
+    def test_times_written_for_james_are_12_hour(self):
+        self.assertEqual([team_hourly.clock(datetime(2026, 12, 18, hour, minute).astimezone())
+                          for hour, minute in ((17, 53), (0, 5), (12, 0), (9, 7))],
+                         ['5:53 PM', '12:05 AM', '12:00 PM', '9:07 AM'])
+        self.hourly.parts = lambda now: ([], [], [], now - timedelta(hours=1))
+        since = team_hourly.clock(NOW - timedelta(hours=1))
+        self.assertTrue(team_hourly.Hourly.draft(self.hourly, NOW).startswith(
+            f'{team_hourly.OPENING} {team_hourly.clock(NOW)}.\n\nMerged and done since {since}:'))
+        self.assertTrue(team_hourly.Hourly.summary(self.hourly, NOW).startswith(
+            f'{team_hourly.OPENING} {team_hourly.clock(NOW)}: 0 merged or done since {since},'))
 
     def test_a_send_is_recorded_and_retried_once(self):
         self.assertEqual(self.send([0])[0], (True, 'sent to proxy at ' + f'{NOW.astimezone():%H:%M}'))
