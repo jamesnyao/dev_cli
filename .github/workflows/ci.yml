@@ -36,6 +36,11 @@ jobs:
       # As with dev test --wsl, run the unit suite on Linux and lint on Windows.
       - if: runner.os == 'Linux'
         run: python -u -m unittest discover -p "test_*.py" -b
+      # The bounded type check: mypy.ini names the strictly typed modules; Pylint stays the repository-wide lint.
+      - if: runner.os == 'Linux'
+        run: python -m pip install mypy==2.4.1
+      - if: runner.os == 'Linux'
+        run: python -m mypy
 
   macos-smoke:
     name: macOS launcher smoke
