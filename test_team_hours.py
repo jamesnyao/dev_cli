@@ -249,8 +249,20 @@ class TestKeepalive(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.keepalive.status(local(*FRIDAY, 18, 7))
         self.assertEqual(sent[-1][1], "Here's where the team stands at 6:07 PM.\n\n- 6:03 PM: Batch deploy started\n")
-        self.keepalive.status(local(*FRIDAY, 18, 12))
+        self.james.return_value = local(*FRIDAY, 18, 10)
+        self.keepalive.status(local(*FRIDAY, 18, 11))
         self.assertEqual(len(sent), 2)
+        self.keepalive.status(local(*FRIDAY, 18, 12))
+        self.assertEqual(sent[-1], (local(*FRIDAY, 18, 12),
+                                    "Here's where the team stands at 6:12 PM. No changes since 6:07 PM.\n"))
+        self.assertNotIn('No changes', sent[0][1] + sent[1][1])
+
+    def test_a_quiet_first_cycle_says_no_changes_since_ten_minutes_ago(self):
+        _, sent = self.hourly()
+        self.james.return_value = local(*FRIDAY, 18, 0)
+        self.keepalive.status(local(*FRIDAY, 18, 2))
+        self.assertEqual(sent, [(local(*FRIDAY, 18, 2),
+                                 "Here's where the team stands at 6:02 PM. No changes since 5:52 PM.\n")])
 
     def test_only_the_leads_session_records_an_update(self):
         updater = Mock(check=Mock(return_value=''))

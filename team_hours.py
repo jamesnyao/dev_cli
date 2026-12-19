@@ -256,7 +256,8 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
     def status(self, now=None):
         """Every minute, while James is active (`james_activity` within 10 minutes): send him the lines written with
         `ai team update` since the last send, at most every 5 minutes, through his relay with the hourly's lint and
-        send path, opening like the hourly. No new lines, nothing sent. Returns 1 when a send failed."""
+        send path, opening like the hourly. No new lines: one short "No changes since" line, so a quiet cycle still
+        shows he missed nothing (James, December 18 21:43). Returns 1 when a send failed."""
         now = now or datetime.now(timezone.utc)
         github, via = app_bridge.github_command(), self.options.get('via', [])
         rows = {member: row for member, row in team.newest_sessions(github, list(self.members), self.members).items()
@@ -267,11 +268,13 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
         last = team_hourly.last_sent(record)
         if not james or now - james >= ACTIVE or (last and now - last < EVERY) or not self.hourly:
             return 0
-        lines = [entry for entry in updates() if entry[0] > (last or now - ACTIVE)]
-        if not lines:
-            return 0
-        text = '\n'.join([f'{team_hourly.OPENING} {team_hourly.clock(now)}.', '',
-                          *(f'- {team_hourly.clock(at)}: {line}' for at, line in lines)]) + '\n'
+        since = last or now - ACTIVE
+        lines = [entry for entry in updates() if entry[0] > since]
+        opening = f'{team_hourly.OPENING} {team_hourly.clock(now)}.'
+        if lines:
+            text = '\n'.join([opening, '', *(f'- {team_hourly.clock(at)}: {line}' for at, line in lines)]) + '\n'
+        else:
+            text = f'{opening} No changes since {team_hourly.clock(since)}.\n'
         sent, detail = self.hourly().send(now, text, path=record)
         if not sent:
             print(f'status update: {detail}')
