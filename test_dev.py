@@ -214,6 +214,22 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(dev.load_config(), {'repos': []})
         self.assertEqual(marker.read_text(), 'keep this file')
 
+    @unittest.skipUnless(os.name == 'nt', 'requires Windows link metadata')
+    def test_repo_add_keeps_link_target_when_metadata_read_fails(self):
+        home = Path(self.temp_dir).resolve()
+        repo = home / 'target'
+        link = home / 'project'
+        subprocess.run(['git', 'init', str(repo)], check=True, capture_output=True)
+        dev._ensure_link(link, repo)
+        dev.save_config({'repos': []})
+        with patch('dev.get_base_path', return_value=str(home)), \
+             patch('dev.Path.home', return_value=home), \
+             patch.object(Path, 'lstat', side_effect=PermissionError('fixture access denied')), \
+             patch.object(dev, 'emit_warn') as warn:
+            self.assertEqual(dev.cmd_repo_add(argparse.Namespace(path=str(link))), 0)
+        self.assertEqual(dev.load_config()['repos'][0]['pathLinksTo'], '$HOME/target')
+        self.assertTrue(any('fixture access denied' in call.args[0] for call in warn.call_args_list))
+
     def test_registering_home_link_preserves_destination_and_bootstrap(self):
         home = Path(self.temp_dir) / 'real-home'
         workspace = Path(self.temp_dir) / 'workspace'
@@ -303,7 +319,7 @@ class TestResolveOverrideConfigFile(unittest.TestCase):
     it's the private write target, not just a read lookup)."""
 
     def setUp(self):
-        self.temp_dir = Path(tempfile.mkdtemp())
+        self.temp_dir = Path(tempfile.mkdtemp()).resolve()
         self.orig_script_dir = dev.SCRIPT_DIR
         dev.SCRIPT_DIR = self.temp_dir / 'dev_cli'
         dev.SCRIPT_DIR.mkdir()
@@ -1801,7 +1817,7 @@ class TestCmdInitSelfHealing(unittest.TestCase):
     without touching content the user has since customized."""
 
     def setUp(self):
-        self.tmpdir = Path(tempfile.mkdtemp())
+        self.tmpdir = Path(tempfile.mkdtemp()).resolve()
         self.home = self.tmpdir / 'home'
         self.home.mkdir()
         home_patch = patch('dev.Path.home', return_value=self.home)

@@ -16,7 +16,7 @@ import diff_view
 class TestDiffView(unittest.TestCase):
     def setUp(self):
         self.temp = self.enterContext(tempfile.TemporaryDirectory())
-        self.root = Path(self.temp)
+        self.root = Path(self.temp).resolve()
         self.before = self.root / 'before' / 'SKILL.md'
         self.after = self.root / 'working files' / 'SKILL.md'
         self.before.parent.mkdir()

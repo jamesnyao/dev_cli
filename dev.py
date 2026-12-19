@@ -19,6 +19,7 @@ import platform
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -936,7 +937,15 @@ def cmd_repo_add(args):
     config['repos'] = [r for r in config['repos'] if r['path'] != repo_name]
 
     entry.update(path=repo_name, remoteUrl=remote_url)
-    if display_path != target_path:
+    linked = display_path != target_path
+    if linked and os.name == 'nt':
+        # Resolving a Windows path also expands 8.3 names, which are not links.
+        try:
+            linked = any(path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                         for path in (display_path, *display_path.parents))
+        except OSError as error:
+            emit_warn(f"Could not verify whether {display_path} is a link: {error}. Recording the resolved path.")
+    if linked:
         try:
             relative = target_path.relative_to(Path.home().resolve())
         except ValueError:
@@ -1149,7 +1158,6 @@ def _is_dir_link(path):
         return True
     if os.name == 'nt':
         try:
-            import stat
             attrs = os.lstat(path).st_file_attributes
             return bool(attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT)
         except (OSError, AttributeError):

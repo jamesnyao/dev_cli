@@ -106,7 +106,7 @@ class TestCmdSet(unittest.TestCase):
 class TestPowerShellRender(unittest.TestCase):
     def test_switching_rebuilds_path_and_clears_previous_variables(self):
         with tempfile.TemporaryDirectory(prefix="dev set '") as temp:
-            target = Path(temp)
+            target = Path(temp).resolve()
             first = environments.render('first', {
                 'path': [str(target / 'a')], 'env': {'ONLY_FIRST': "it's", 'SHARED': 'one'},
                 'cwd': str(target)}, 'pwsh')
@@ -158,7 +158,7 @@ class TestPosixRender(unittest.TestCase):
 class TestPowerShellDevFunction(unittest.TestCase):
     def test_set_is_evaluated_in_session_and_cached(self):
         with tempfile.TemporaryDirectory(prefix='dev set ') as temp:
-            home = Path(temp)
+            home = Path(temp).resolve()
             tool = home / 'dev_cli'
             (tool / 'shell').mkdir(parents=True)
             shutil.copy2(Path(__file__).parent / 'shell' / 'profile.ps1', tool / 'shell')
@@ -180,6 +180,7 @@ class TestPowerShellDevFunction(unittest.TestCase):
                 '. "$HOME\\dev_cli\\shell\\profile.ps1"; dev set alpha; dev set alpha; '
                 '@($env:SET_TEST, (dev pr list)) | ConvertTo-Json -Compress']
             env = dict(os.environ, USERPROFILE=str(home), DEVCONFIG='example-machine')
+            env.pop('DEV_CONFIG_OVERRIDE', None)
             result = subprocess.run(command, env=env, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout), ['alpha', 'passthrough pr list'])
