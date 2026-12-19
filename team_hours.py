@@ -203,17 +203,11 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
 
     @staticmethod
     def saved():
-        try:
-            state = json.loads((team_watchdog.state_dir() / 'hours.json').read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            return {}
-        return state if isinstance(state, dict) else {}
+        return team_timers.load_state('hours.json')
 
     @staticmethod
     def _save(state):
-        folder = team_watchdog.state_dir()
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / 'hours.json').write_text(json.dumps(state, indent=2), encoding='utf-8')
+        team_timers.save_state('hours.json', state)
 
     def guarded(self, step, now=None):
         """Run a keepalive step (`run` or `status`); on any error, print it and tell the lead once per failing stretch,
