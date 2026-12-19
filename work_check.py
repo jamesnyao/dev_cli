@@ -327,6 +327,20 @@ def awaits_rollout(header):
         header.get('State') == 'waiting' and header.get('Waiting on', '').startswith('rollout')))
 
 
+def rollout_waits(work_path):
+    """{entry: header} for each WIP beside `work_path` whose header waits on its rollout. A WIP it can't read is left
+    out; `dev work check` reports it."""
+    waits = {}
+    for wip in sorted((Path(work_path).parent / 'wip').glob('wip-*.md')):
+        try:
+            header = _tracking_header(wip.read_text(encoding='utf-8-sig'))
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if awaits_rollout(header):
+            waits[wip.stem[len('wip-'):]] = header
+    return waits
+
+
 def _tracking_header(text):
     sections = _wip_sections(text)
     if not sections or sections[0].partition('\n')[0].strip() != TRACKING_HEADING:

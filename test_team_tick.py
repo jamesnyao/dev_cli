@@ -101,6 +101,31 @@ class TestTick(unittest.TestCase):
         self.assertFalse([line for line in lines if line.startswith('stalled: gamma')])
         self.assertIn('stalled: delta idle 75m with live', lines)
 
+    def test_a_review_with_a_pr_at_the_user_and_a_shipped_rollout_wait_are_not_stalled_work(self):
+        # Three real headers from one owner's WIPs on 12-18, when the work monitor flagged her stalled at 21:10 and
+        # 22:11: a review whose PR sits with the user, a shipped change waiting on its rollout, and a plain wait.
+        (self.root / 'wip').mkdir()
+        for entry, fields in (
+                ('instructions', f'- Priority: P3\n- Kind: requested\n- Owner: Gamma\n- State: review\n'
+                                 f'- Impact: unproven\n- {team_tick.work_check.waits_field()}: 17889433 since '
+                                 '2026-12-17 16:12\n'),
+                ('unstarted', '- Priority: P3\n- Kind: fix-squad\n- Owner: Gamma\n- State: shipped\n'
+                              '- Impact: unproven\n'),
+                ('trusted-pool', '- Priority: P1\n- Kind: requested\n- Owner: Gamma\n- State: waiting\n'
+                                 '- Waiting on: User since 2026-12-16 17:24\n- Impact: unproven\n'),
+                ('live', '- Priority: P2\n- Owner: Delta\n- State: review\n- Impact: unproven\n')):
+            (self.root / 'wip' / f'wip-{entry}.md').write_text(
+                f'# {entry}\n\n## Work tracking\n\n{fields}\n## Design and goals\n\nx\n', encoding='utf-8')
+        self.owners.return_value = ({'gamma': ['instructions', 'unstarted', 'trusted-pool'], 'delta': ['live']}, [])
+        self.write('6dbd86b4', [_event('assistant.turn_end', NOW - timedelta(minutes=75))])
+        self.write('delta', [_event('assistant.turn_end', NOW - timedelta(minutes=75))])
+        options = {'state': str(self.state), 'presence': 'delta', 'via': ['lambda']}
+        lines = team_tick.tick(MEMBERS, options, [], {self.root / 'work.txt': 'work'}, 'github', NOW)
+        self.assertIn('idle with no job: gamma', lines)
+        self.assertFalse([line for line in lines if line.startswith('stalled: gamma')])
+        # A review with no PR at the user is still the owner's work, so its idle owner still flags.
+        self.assertIn('stalled: delta idle 75m with live', lines)
+
     def test_an_open_ask_naming_its_entry_follows_that_wips_live_header(self):
         self.state.write_text("# Team state\n\n## User's asks\n\n"
                               '- [open] Gamma: Batch elevated writer (P1; id: trusted-pool)\n'
