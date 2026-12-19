@@ -139,12 +139,17 @@ def runner_problem(members, found, caller, keepalive=False):
 
 
 def workable(lists):
-    """Each owner's active entries, as `work_check.active_owners` maps them, without those whose WIP header says
-    `State: waiting` or whose ledger entry has a `- Waiting on:` line: an item gated on someone else is not work she
-    can be stalled on."""
+    """Each owner's active entries, as `work_check.active_owners` maps them, without those gated on someone else, which
+    she can't be stalled on: a WIP whose header says `State: waiting`, waits on its rollout (`State: shipped`, or
+    waiting on `rollout (...)`), or has a PR sitting with the user (`<user> waits:`) in any state but `active`, where
+    other work goes on; and a ledger entry with a `- Waiting on:` line."""
     owners, _ = work_check.active_owners(lists)
-    waiting = {entry for path, kind in lists.items() if kind == 'work'
-               for entry, header, _ in team_downtime.active_wips(path) if header and header.get('State') == 'waiting'}
+    waits = work_check.waits_field()
+    works = [path for path, kind in lists.items() if kind == 'work']
+    waiting = {entry for path in works for entry, header, _ in team_downtime.active_wips(path)
+               if header and (header.get('State') == 'waiting'
+                              or (waits in header and header.get('State') != 'active'))}
+    waiting |= {entry for path in works for entry in work_check.rollout_waits(path)}
     waiting |= {entry for path, kind in lists.items() if kind == 'ledger' for entry in work_check.ledger_waiting(path)}
     return {name: [entry for entry in entries if entry not in waiting] for name, entries in owners.items()}
 

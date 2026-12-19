@@ -119,16 +119,8 @@ def _tooling(state, recipient):
 
 def _rollouts(state, lists, lead, now):
     """Rollout waits that started or ended since the last daily run, and each one older than `AGED`."""
-    waits = {}
-    for path in _work_paths(lists):
-        for wip in sorted((path.parent / 'wip').glob('wip-*.md')):
-            try:
-                header = work_check._tracking_header(wip.read_text(encoding='utf-8-sig'))  # pylint: disable=protected-access
-            except (OSError, UnicodeDecodeError, ValueError):
-                continue  # `dev work check` reports an unreadable header
-            if work_check.awaits_rollout(header):
-                waits[wip.stem[len('wip-'):]] = (header.get('Owner', '?'),
-                                                header.get('Waiting on', 'shipped; closeout pending'))
+    waits = {entry: (header.get('Owner', '?'), header.get('Waiting on', 'shipped; closeout pending'))
+             for path in _work_paths(lists) for entry, header in work_check.rollout_waits(path).items()}
     previous = state.get('rollouts')
     state['rollouts'] = sorted(waits)
     lines = []
