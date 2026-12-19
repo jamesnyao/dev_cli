@@ -82,6 +82,36 @@ class HourlyTests(unittest.TestCase):
                           '- P1 Lock Batch (Bravo): waiting on James since Dec 17, 3:03 PM',
                           '- P2: 2 items in progress'])
 
+    def test_the_ledger_adds_its_p0_and_p1_entries_after_the_work_list(self):
+        folder = self.record.parent
+        (folder / 'work.txt').write_text('# Work In Progress\n\n(1) Lock Batch - id: batch - owner: Bravo\n'
+                                         '  - Draft passed review. Builds next.\n', encoding='utf-8')
+        (folder / 'ledger.txt').write_text(
+            "# Team ledger\n\n# In Progress\n\n- (P1) One name per service (James 12-18 19:39, 'Lets go (now)'; 20:01,"
+            " 'call it') - id: names - owner: Alfa (Bravo reviews)\n  - Locked 20:04 by James.\n"
+            ' - 21:20 James to A: approved with PR 17809434. Next: checks.\n'
+            "- (P2) Later (James 12-18 18:45, 'yes') - id: later - owner: Bravo\n  - Monday.\n\n"
+            '# Done\n\n- (P1) Old - id: old - owner: Alfa\n  - Finished.\n', encoding='utf-8')
+        hourly = team_hourly.Hourly.__new__(team_hourly.Hourly)
+        hourly.dev = type('Dev', (), {'pr_link': staticmethod(link)})()
+        hourly.logs, hourly.state, hourly.marks = folder, folder / 'state.md', {}
+        hourly.state.write_text('## Review order\n', encoding='utf-8')
+        hourly.work, hourly.ledger = folder / 'work.txt', folder / 'ledger.txt'
+        self.enterContext(patch.object(team_hourly, 'merged_prs', return_value=[]))
+        self.enterContext(patch.multiple(team_hourly.team_order, todo=lambda *args: ([], None),
+                                         _pr_reader=lambda dev: None, publish_hold=lambda *args: None,
+                                         presence_reader=lambda *args: None))
+        self.assertTrue(team_hourly.Hourly.draft(hourly, NOW).endswith(
+            'P0 and P1 work:\n- P1 Lock Batch (Bravo): Draft passed review.\nTeam:\n'
+            f'- P1 One name per service (Alfa): 9:20 PM James to A: approved with PR [17809434]({URL}).\n'))
+        self.assertIn('2 P0 and P1 items in progress', team_hourly.Hourly.summary(hourly, NOW))
+        self.assertEqual(team_hourly.ledger_items('# In Progress\n- (P0) Fix - id: f - owner: Alfa\n'
+                                                  '  - Waiting on James since 2026-12-18 24:00\n', link),
+                         ['- P0 Fix (Alfa): Waiting on James since 2026-12-18 24:00'])
+        (folder / 'work.txt').write_text('# Work In Progress\n', encoding='utf-8')
+        self.assertIn('P0 and P1 work:\n- none\nTeam:\n- P1 One name',
+                      team_hourly.Hourly.draft(hourly, NOW))
+
     def test_times_written_for_james_are_12_hour(self):
         self.assertEqual([team_hourly.clock(datetime(2026, 12, 18, hour, minute).astimezone())
                           for hour, minute in ((17, 53), (0, 5), (12, 0), (9, 7))],

@@ -2,11 +2,11 @@
 
 `Hourly.draft` builds it from what landed since the last update (the team's PRs merged since then, and the team
 ledger's `Done` entries; a merge is reported as merged, never as rolled out), a pointer to any newer entries in today's
-team log, James's to-do (`ai blocked todo`), and the P0-P2 items in the work list. `Hourly.send` lints it with the
-brief lint (`ai.briefLint`), sends it to proxy's chat through the app, tries once more after 30 seconds, and records
-the send. When the full draft fails the lint it sends a short summary instead, so an update always goes out. The
-work monitor calls `Hourly.send` itself on any run where `due` finds no update recorded in the last 45 minutes,
-unless the state file says the team is at EOD.
+team log, James's to-do (`ai blocked todo`), the P0-P2 items in the work list, and then the team ledger's P0 and P1
+items. `Hourly.send` lints it with the brief lint (`ai.briefLint`), sends it to proxy's chat through the app, tries
+once more after 30 seconds, and records the send. When the full draft fails the lint it sends a short summary instead,
+so an update always goes out. The work monitor calls `Hourly.send` itself on any run where `due` finds no update
+recorded in the last 45 minutes, unless the state file says the team is at EOD.
 """
 
 from datetime import datetime, timedelta
@@ -30,6 +30,8 @@ ITEM = re.compile(r'^\(([0-2])\) (.+?) - id: [\w-]+ - owner: (\S+)')
 ANY_ITEM = re.compile(r'^\(\d+\) ')
 ENTRY = re.compile(r'^- (\d{1,2}):(\d{2}) (.*)$')
 LEDGER_ITEM = re.compile(r'^- .* - id: ([\w-]+)')
+LEDGER_IN_PROGRESS = re.compile(r'^- \(P([01])\) (.+?) - id: \S+(?: - owner: (\S+))?')
+LEDGER_DETAIL = re.compile(r'^\s+- (.*)$')
 LEDGER_DONE = re.compile(r'^\s+- Done (\d{2}-\d{2}) (\d{1,2}:\d[\dx]) \(([^)]+)\): (.*)$')
 CLOSED = re.compile(r'^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})')
 AT_EOD = re.compile(r'^State: EOD\b', re.MULTILINE)
@@ -152,15 +154,61 @@ def work_items(text, link, marks=None):
     return found + ([f"- P2: {p2} item{'s' if p2 != 1 else ''} in progress"] if p2 else [])
 
 
+def ledger_items(text, link, marks=None):
+    """The team ledger's In Progress P0 and P1 entries in the work list's shape: each owner's marker, the title without
+    its trailing "(James ...)" source quote, the owner's first name, and the first sentence of its last detail line,
+    which the lead keeps as its newest status (James, December 18 21:41: "why does routine status updates not show
+    it")."""
+    items, in_progress, open_item = [], False, False
+    for line in text.splitlines():
+        if line.startswith('# '):
+            in_progress, open_item = line[2:].startswith('In Progress'), False
+        elif line.startswith('- '):
+            open_item = False
+            if in_progress and (match := LEDGER_IN_PROGRESS.match(line)):
+                items.append((match[1], _without_quote(match[2]), match[3] or 'no owner', []))
+                open_item = True
+        elif open_item and (detail := LEDGER_DETAIL.match(line)):
+            items[-1][3].append(detail[1].strip())
+    found = []
+    for priority, title, owner, details in items:
+        status = _first_sentence(_clock_times(_twelve_hour(details[-1] if details else 'no status')))
+        found.append(f'- {team_order.owner_marker(owner, marks)}P{priority} {title} ({owner}): '
+                     f'{_link_prs(status, link)}')
+    return found
+
+
+def _without_quote(title):
+    """`title` less a trailing parenthetical that opens "(James", the dated quote the ledger keeps as its source."""
+    if not title.endswith(')'):
+        return title
+    depth = 0
+    for index in range(len(title) - 1, -1, -1):
+        depth += {')': 1, '(': -1}.get(title[index], 0)
+        if not depth:
+            return title[:index].rstrip() if title.startswith('(James', index) else title
+    return title
+
+
 STAMP = re.compile(r'\b(\d{4}-\d\d-\d\d \d\d:\d\d)\b')
+# A bare 24-hour clock time, such as the ledger's "21:20", not one already written with AM or PM.
+CLOCK_TIME = re.compile(r'(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?![\d:]|\s?[AP]M)')
 
 
 def _twelve_hour(text):
-    """`text` with each `YYYY-MM-DD HH:MM` stamp copied from a work list written as James reads one: Dec 17, 3:03 PM."""
+    """`text` with each `YYYY-MM-DD HH:MM` stamp copied from a work list written as James reads one: Dec 17, 3:03 PM.
+    A stamp that isn't a real time, such as a hand-written 24:00, stays as written rather than stopping the update."""
     def written(match):
-        moment = datetime.strptime(match[1], '%Y-%m-%d %H:%M')
+        try:
+            moment = datetime.strptime(match[1], '%Y-%m-%d %H:%M')
+        except ValueError:
+            return match[0]
         return f'{moment:%b} {moment.day}, {clock(moment)}'
     return STAMP.sub(written, text)
+
+
+def _clock_times(text):
+    return CLOCK_TIME.sub(lambda match: clock(datetime(2000, 1, 1, int(match[1]), int(match[2]))), text)
 
 
 def clock(moment):
@@ -216,7 +264,11 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
                                   team_order.publish_hold(self.work, self.dev),
                                   team_order.presence_reader(self.dev, read_pr), self.marks)
         todo = [_first_sentence(line) if _unmarked(line).lstrip().startswith('- Item') else line for line in todo]
-        return done, todo, work_items(self._read(self.work), self.dev.pr_link, self.marks), since
+        work = work_items(self._read(self.work), self.dev.pr_link, self.marks)
+        team = ledger_items(self._read(self.ledger), self.dev.pr_link, self.marks)
+        if team:
+            work = [*(work or ['- none']), 'Team:', *team]
+        return done, todo, work, since
 
     def draft(self, now):
         done, todo, work, since = self.parts(now)
