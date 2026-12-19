@@ -3,10 +3,11 @@
 On a call, a teammate speaking to another sends proxy one message and the identical text straight to each addressee,
 headed "🟧 P to 🟨 C, 17:42:" (User, December 18 18:34-18:54: "ensure the um the legitimacy of the group chat um and
 the replies that come afterwards"). The relay guard (rcfiles cloud-relay-guard) appends a fingerprint of each headed
-send to calls.jsonl: when, the sending session, the speaker its header names, the target session and a sha256 of the
-text, never the text. `mismatches` reads proxy's chat and reports, without text, each logged message she never posted
-or posted altered, each group message she posted that no teammate logged, and each header whose speaker isn't the
-sending session's member. Entries younger than two minutes wait for the next run; checked ones are pruned.
+send to calls.jsonl: when, the sending session, the speaker its header names, the target session, and a sha256 of the
+text and of the text after its header, never the text. `mismatches` reads proxy's chat and reports, without text,
+each logged message she never posted or posted altered, each group message she posted that no teammate logged,
+and each header whose speaker isn't the sending session's member. Entries younger than two minutes wait for the next
+run; checked ones are pruned.
 """
 
 import argparse
@@ -26,9 +27,12 @@ SETTLE = timedelta(minutes=2)
 # Older entries may have left the 100 messages the app prints, so they are dropped unchecked, with a line.
 HORIZON = timedelta(hours=1)
 NEAR = timedelta(minutes=3)
-REPLY = re.compile(r'\*reply\* \S+ ?([A-Z]) \*(\d{1,2}:\d{2} [AP]M)\*')
-# Where a post's text ends: the next status line (one message can carry several), or the next turn.
-BREAK = re.compile(r'(?m)^(?:\*\w+\* .*\*\d{1,2}:\d{2} [AP]M\*|User:|Assistant:)$')
+# Proxy's reply line, `*reply* 🟦 A — *9:41 PM*`, or on a call `*reply* 🟦 A — *9:41 PM — cc* 🟥 L, 🟪 R` with the
+# post's other recipients, its header dropped (User, December 18 21:57); the dash is a long one since 22:12, a
+# hyphen before, and absent in the oldest form, `*reply* 🟦 A *9:41 PM*`.
+REPLY = re.compile(r'\*reply\* \S+ ?([A-Z]) (?:[-—] )?\*(\d{1,2}:\d{2} [AP]M)(?:\*| [-—] cc\* (\S.*))')
+# Where a post's text ends: the next status or reply line (one message can carry several), or the next turn.
+BREAK = re.compile(r'(?m)^(?:\*\w+\* .*\*\d{1,2}:\d{2} [AP]M(?:\*| [-—] cc\* .+)|User:|Assistant:)$')
 HEADED = re.compile(r'\S+\s*[A-Z]\s+to\s+.+?,\s*\d{1,2}:\d{2}\s*:')
 
 
@@ -43,24 +47,29 @@ def fingerprint(text):
 
 
 def posts(github, proxy_session, now):
-    """Proxy's reply posts in her last 100 messages, oldest first: {speaker, at, sha256, headed}."""
+    """Proxy's reply posts in her last 100 messages, oldest first: {speaker, at, sha256, headed}. Only her own turns
+    count: a reply line quoted in a message to her, such as User's, is not a post. A post is headed (a group message)
+    when it opens with a call header or its reply line names others as cc."""
     result = subprocess.run([github, 'session', 'log', '--json', '--last', '100', proxy_session], capture_output=True,
                             text=True, encoding='utf-8', errors='replace', timeout=60, check=False)
     if result.returncode:
         raise ValueError(f'github session log {proxy_session} failed: {(result.stderr or result.stdout).strip()}')
     transcript = json.loads(result.stdout).get('transcript', '')
     marks = list(BREAK.finditer(transcript))
-    found = []
+    found, turn = [], None
     for mark, following in zip(marks, marks[1:] + [None]):
+        if mark[0] in ('User:', 'Assistant:'):
+            turn = mark[0]
+            continue
         match = REPLY.fullmatch(mark[0])
-        if not match:
+        if not match or turn != 'Assistant:':
             continue
         local = now.astimezone()
         clock = datetime.strptime(match[2], '%I:%M %p')
         at = local.replace(hour=clock.hour, minute=clock.minute, second=0, microsecond=0)
         body = transcript[mark.end():following.start() if following else len(transcript)]
         found.append({'speaker': match[1], 'at': at - timedelta(days=1) if at > local + timedelta(minutes=1) else at,
-                      'sha256': fingerprint(body), 'headed': bool(HEADED.match(body.strip()))})
+                      'sha256': fingerprint(body), 'headed': bool(match[3] or HEADED.match(body.strip()))})
     return found
 
 
@@ -105,6 +114,10 @@ def _write(file, text):
     os.replace(spare, file)
 
 
+def _hashes(entry):
+    return {entry['sha256'], entry.get('bodySha256')} - {None}
+
+
 def _key(post):
     return f"{post['speaker']}|{post['at']:%H:%M}|{post['sha256']}"
 
@@ -127,17 +140,18 @@ def mismatches(github, proxy_session, now, log=None, settings=app_bridge.setting
         seen, first = set(), True
     lines = [f'call: {len(stale)} logged message(s) over an hour old were not checked'] if stale else []
 
-    # Entries match any post, even one already counted, so a run that stopped early can check them again.
+    # Entries match any post, even one already counted, so a run that stopped early can check them again. Proxy posts
+    # a group message without its header, which the guard fingerprints apart as `bodySha256`.
     unmatched = list(shown)
     missing = []
     for entry in (entry for entry in due if entry.get('to') == [proxy_session]):
-        match = next((post for post in unmatched if post['sha256'] == entry['sha256']), None)
+        match = next((post for post in unmatched if post['sha256'] in _hashes(entry)), None)
         if match:
             unmatched.remove(match)
             seen.add(_key(match))
         else:
             missing.append(entry)
-    logged = {entry['sha256'] for entry in entries}
+    logged = {digest for entry in entries for digest in _hashes(entry)}
     extra = [post for post in unmatched
              if post['headed'] and _key(post) not in seen and post['sha256'] not in logged
              and now - post['at'] >= SETTLE]
