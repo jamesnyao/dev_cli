@@ -251,6 +251,42 @@ class TestPresence(unittest.TestCase):
                           (20, 'agent-c1', 'Cloud: James sent a screenshot'), (25, 'agent-x9', 'teammate')])
         self.assertIn('James last wrote 25m ago: present', self.presence(35)[1])
 
+    def test_his_lines_a_relay_forwards_count_when_he_wrote_them(self):
+        def at(minute):
+            return f'{(NOW + timedelta(minutes=minute)).astimezone():%H:%M}'
+        # A relay's note that carries his line counts at that line's time.
+        self.write('l1', [(0, None, 'hi'), (21, 'agent-c1', f'Cloud: call on, with A. His line: James to 🟦 A, {at(20)}: go')])
+        self.assertIn('James last wrote 10m ago', self.presence(30)[1])
+        # A late batch counts each line at its own time, never when it arrived, so it can't extend his activity.
+        self.write('l1', [(0, None, 'hi'), (40, 'agent-c1', f"FYI, James's lines you missed:\n"
+                                                            f'James to 🟥 L, {at(22)}: one\nJames to 🟥 L, {at(24)}: two')])
+        self.assertIn('James last wrote 16m ago', self.presence(40)[1])
+        # An unstamped call line counts when it arrived.
+        self.write('l1', [(0, None, 'hi'), (38, 'agent-c1', 'Cloud: on the call.\nJames to L: let me see')])
+        self.assertIn('James last wrote 2m ago', self.presence(40)[1])
+        # A relay's note without his lines, or code quoting one, never counts.
+        self.write('l1', [(0, None, 'hi'), (30, 'agent-c1', 'Cloud: his call ended after 10 quiet minutes'),
+                          (31, None, f'work-monitor: James to 🟥 L, {at(31)}: quoted')])
+        self.assertIn('James last wrote 35m ago', self.presence(35)[1])
+
+    def test_a_relay_mode_line_in_her_note_counts_at_its_time(self):
+        arrived = datetime(2026, 12, 18, 21, 30).astimezone()
+        note = 'proxy: call ended at 21:18 after 10 quiet minutes; back to relay mode. ...\n\nJames, 21:18: "@L status update"'
+        path = self.folder / 'relay.jsonl'
+        for text, written in ((note, arrived - timedelta(minutes=12)),
+                              ('proxy: James, 21:25, to me: are you there?', arrived - timedelta(minutes=5)),
+                              ('proxy: call ended at 21:18 after 10 quiet minutes (last from James 21:08).', None),
+                              # His own words she relays count when they arrive, even quoting an older line.
+                              ('as I said: James, 21:02: "the old thing"', arrived),
+                              ('FYI the build is green', arrived),
+                              ("FYI, mostly context, act only if it's yours:\nJames to 🟪 R, 21:04: check the run",
+                               arrived - timedelta(minutes=26))):
+            path.write_text(json.dumps({'type': 'user.message', 'timestamp': arrived.astimezone(timezone.utc).isoformat()
+                                        .replace('+00:00', 'Z'), 'data': {'source': 'agent-c1', 'content': text}}) + '\n',
+                            encoding='utf-8')
+            with self.subTest(text=text):
+                self.assertEqual(team_watchdog.last_user_message(path, {'c1': 'proxy:'}), written)
+
     def test_switch_goes_autopilot_when_idle_and_back_only_on_a_newer_message(self):
         self.write('l1', [(0, None, 'hi')])
         self.presence(10, 'switch')
