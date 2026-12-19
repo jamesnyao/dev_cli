@@ -382,11 +382,50 @@ class TestConfigGet(unittest.TestCase):
 
     def test_missing_key_returns_1(self):
         dev.OVERRIDE_CONFIG_FILE.write_text(json.dumps({'identity': {}}))
-        self.assertEqual(dev.cmd_config_get(self._args('identity.gitEmail')), 1)
+        out, err = StringIO(), StringIO()
+        with patch('sys.stdout', out), patch('sys.stderr', err):
+            self.assertEqual(dev.cmd_config_get(self._args('identity.gitEmail')), 1)
+        # Callers fall back to a default on this quiet exit, so it stays silent.
+        self.assertEqual((out.getvalue(), err.getvalue()), ('', ''))
 
-    def test_malformed_json_returns_1(self):
+    def test_malformed_json_returns_1_and_names_the_file_without_its_content(self):
         dev.OVERRIDE_CONFIG_FILE.write_text('{not valid')
-        self.assertEqual(dev.cmd_config_get(self._args('identity.gitEmail')), 1)
+        out, err = StringIO(), StringIO()
+        with patch('sys.stdout', out), patch('sys.stderr', err):
+            self.assertEqual(dev.cmd_config_get(self._args('identity.gitEmail')), 1)
+        self.assertEqual(out.getvalue(), '')
+        self.assertIn(str(dev.OVERRIDE_CONFIG_FILE), err.getvalue())
+        self.assertIn('line 1 column 2', err.getvalue())
+        self.assertNotIn('not valid', err.getvalue())
+
+    def test_unreadable_config_returns_1_and_names_the_file(self):
+        denied = PermissionError(13, 'Permission denied', str(dev.OVERRIDE_CONFIG_FILE))
+        out, err = StringIO(), StringIO()
+        with patch('dev.load_config', side_effect=denied), patch('sys.stdout', out), patch('sys.stderr', err):
+            self.assertEqual(dev.cmd_config_get(self._args('identity.gitEmail')), 1)
+        self.assertEqual(out.getvalue(), '')
+        self.assertIn(str(dev.OVERRIDE_CONFIG_FILE), err.getvalue())
+
+
+class TestRepoStatusConfig(unittest.TestCase):
+    """A command without a workspace root for DEVCONFIG is a setup error, not a traceback."""
+
+    def setUp(self):
+        _isolate_config(self, 'no-sample-here.json')
+        dev.CONFIG_DIR.mkdir(parents=True)
+
+    def test_a_missing_workspace_root_names_the_setting_and_the_file_for_any_command(self):
+        dev.OVERRIDE_CONFIG_FILE.write_text(json.dumps({
+            'workspaceRoots': {'elsewhere': '/x'},
+            'repos': [{'name': 'tool', 'path': 'tool', 'url': 'https://example.invalid/tool.git'}]}))
+        for command in (['repo', 'status'], ['repo', 'list']):
+            out, err = StringIO(), StringIO()
+            with self.subTest(command=command), patch.dict(os.environ, {'DEVCONFIG': 'nowhere'}), \
+                    patch('sys.argv', ['dev', *command]), patch('sys.stdout', out), patch('sys.stderr', err):
+                self.assertEqual(dev.main(), 1)
+                self.assertIn("No workspaceRoot found for DEVCONFIG='nowhere'", err.getvalue())
+                self.assertIn(str(dev.OVERRIDE_CONFIG_FILE), err.getvalue())
+                self.assertNotIn('Traceback', out.getvalue() + err.getvalue())
 
 
 class TestCheckoutConfigCommand(CheckoutTestCase):

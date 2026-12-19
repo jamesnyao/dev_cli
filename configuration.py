@@ -54,15 +54,23 @@ def resolve_override_config_file(script_dir):
     return checkouts.resolve_context(script_dir).config_file
 
 
+def _load_file(path):
+    """A config file's JSONC; a parse failure names the file and position, never its content, and keeps its type."""
+    try:
+        return load_jsonc(path)
+    except json.JSONDecodeError as error:
+        raise json.JSONDecodeError(f'{path}: {error.msg}', error.doc, error.pos) from None
+
+
 def load_config(sample=None, override=None):
     """Merge bundled defaults with the private override; arrays replace wholesale."""
     if sample is None:
         sample = Path(__file__).resolve().parent / 'dev_config.json'
     if override is None:
         override = resolve_override_config_file(sample.parent)
-    config = load_jsonc(sample) if sample.is_file() else {}
+    config = _load_file(sample) if sample.is_file() else {}
     if override != sample and override.is_file():
-        for key, value in load_jsonc(override).items():
+        for key, value in _load_file(override).items():
             if isinstance(value, dict) and isinstance(config.get(key), dict):
                 config[key] = {**config[key], **value}
             else:
