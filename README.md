@@ -331,6 +331,7 @@ ai team presence <member> [--via <member>] [--idle 30] [--switch | --away]
 ai team greet                      # send ai.teamGreeting's message to every idle member but its except list
 ai team brief --check [file]       # lint a brief for the user with ai.briefLint (stdin without a file)
 ai team tick                       # one line per item that needs action now; silent when all is well
+ai team hours [--dry-run]          # on or off hours, why, and runs in flight
 ai team downtime                   # each active task's time without progress and what it waits on, worst first
 ```
 
@@ -413,8 +414,9 @@ name, and reports drift when the row is missing or its Name, Title, or Session
 cell disagrees with her agent file's name, title, or session name.
 
 `ai team check --repair` also restarts what a scheduled run can see is down.
-It repairs only while the team ledger's `State:` line says `running`, so an EOD
-or a deliberate stop is never undone. When the app does not answer on two runs
+It repairs only while the team ledger's `State:` line says `running` (or `EOD`,
+with `ai.teamTick` `keepalive`, since EOD is then off hours), so a deliberate
+stop is never undone. When the app does not answer on two runs
 in a row, it starts `github` detached, minimized, and without focus, and stops
 there. A member whose session is offline gets `github session resume`, and so
 does a cloud member whose host connection isn't `available`, such as a remote
@@ -438,7 +440,8 @@ appended to `~/.dev_temp/dev_cli/team-watchdog/repairs.log`, and every
 `ai team check` lists the last day's as `repaired` lines. `ai team
 copilot-keepalive install` registers the Windows scheduled task "dev_cli
 Copilot app keepalive", run windowless through `pythonw` every 5 minutes and at
-logon, that runs `ai team check --repair`. Once it is registered, install
+logon (every minute with `ai.teamTick` `keepalive`; see Off hours), that runs
+`ai team check --repair`. Once it is registered, install
 removes the task's former name, "dev_cli team watchdog", so reinstalling
 migrates it with no gap. The task may wake the PC from standby, since a
 Windows Update restart leaves it idle at the lock screen with nothing running;
@@ -509,8 +512,10 @@ state file doesn't say `State: EOD`, it sends the update itself (`ai team report
 one run each ADO read happens once and is shared by every line; a read that
 fails is retried once after 3 seconds, and its outcome is kept for the run. It needs
 `ai.teamTick`: `{"state": "<path>", "presence": "<member>", "via": ["<member>"],
-"idleMinutes": 30}`. `state` is a Markdown file whose `## User's asks` section
-lists asks as `- [open] Owner: text`, where Owner is a roster first name. A
+"idleMinutes": 30}`, and optionally `"keepalive": true` and `"offHoursScope":
+"p1-in-flight"` or `"queue"` (see Off hours). `state` is a Markdown file
+whose `## User's asks` section lists asks as `- [open] Owner: text`, where
+Owner is a roster first name. A
 message from User is a return only when it is newer than the member's last
 switch to autopilot, so the message that sent her away never reads as one.
 A User-only action on a PR an active WIP lists counts as presence too:
@@ -534,15 +539,62 @@ or a survey that fails prints `tick: refused, nothing consumed: ...` and exits 1
 without reading or writing the hold record, so a host left running after a
 cutover can't take the lines or the hourly line. Each refusal is logged, and
 `ai team check` prints a `runner:` line while one happened in the last hour.
+With `ai.teamTick` `keepalive`, only the keepalive's own run consumes it, and
+every session's `--new` is refused.
 
-While the state file has a `Proxy: on` line, the tick also prints a `proxy:`
-line on every run, never held for the hour, when the `presence` member last
-sent a `via` session a message 5 or more minutes ago (or never, in her current
-session): in proxy mode User is owed an update at least every 5 minutes.
-`Proxy: off`, or no such line, turns it off. Every call ends after 10 minutes
-with no message from User through a `via` session (one not headed with its
-member's name), so once that passes the line says the call has ended and to set
-`Proxy: off`, instead of nudging.
+### Off hours
+
+With `ai.teamTick` `"keepalive": true`, each `ai team check --repair` run (the
+keepalive task) also runs the tick itself, as plain code, so no session spends
+a turn on a quiet check. On hours it messages the roster's `scheduled` member
+only when the tick prints something. Off hours it holds the tick's lines for
+the morning and messages the `presence` member (the lead) only for a wake line.
+Every message it sends opens with `Watchdog:`; such messages, and status
+updates that open with "Here's where the team stands at", never count as the
+user's own message anywhere presence is read.
+
+Working days, Monday to Friday, are on hours from 8:00 AM until the later of
+5:00 PM and 60 minutes after the user's last activity; weekends are off hours,
+and so is the ledger's `State: EOD`. His activity is his newest message in any
+roster member's session (his relay's messages count), or a user-only action on
+a team PR; within 60 minutes of it, it is on hours at any time.
+
+Off hours, the in-flight list comes from each WIP header's optional `In
+flight:` field: `run <id>` (in the default ADO project), or `any run of
+<definition> after <yyyy-mm-dd HH:MM>`, several separated by semicolons. The first
+off-hours run wakes the lead with each WIP that waits on `rollout (...)` or
+`policy (...)` with no such field, each item it can't parse, and each WIP it
+can't read. Every run polls the list and wakes
+her once per line for a run that fails (`failed`, `canceled`, or
+`partiallySucceeded`) or that it can't read, for a pending Windows restart
+while anything is in flight, and for a repair that failed (a failing credential
+only while anything is in flight). A failing run whose wait mentions Prod, a
+lead who can't be repaired, and a wake she hasn't taken within 10 minutes also
+go to each `via` member's pinned chat, for the user. The hourly update pauses.
+The first on-hours run, at 8:00 AM or on his return, sends the `scheduled`
+member everything held, including any gap over 15 minutes between runs, and
+wakes the lead when his return caused it.
+
+Off hours, `offHoursScope` `p1-in-flight` (the default) keeps each member's
+repair wakes to her P0 and P1 entries and runs in flight; a member with neither
+is resumed but not woken. `queue` leaves her whole queue. `ai team hours` prints
+the keepalive's last on or off reading and why, the scope, and the in-flight
+list; `--dry-run` prints what a run at the start of off hours would send and
+hold, sending nothing and writing no state. The state is `hours.json` beside the
+repair log.
+
+With `ai.teamTick` `keepalive`, `copilot-keepalive install` registers the task
+to run every minute, and each run does the full check (repairs and the tick)
+only once 4.5 minutes have passed since the last one finished. Every run checks
+proxy mode: while the state file has a `Proxy: on` line, it messages the
+`presence` member once per gap when she last sent a `via` session a message 5
+or more minutes ago (or never, in her current session), since in proxy mode
+User is owed an update at least every 5 minutes. `Proxy: off`, or no such
+line, turns it off. Every call ends after 10 minutes with no message from User
+through a `via` session (one not headed with its member's name), so once that
+passes the message says the call has ended and to set `Proxy: off` instead.
+The gap's record, `nudge.json` beside the repair log, clears when she sends
+one.
 
 `ai team downtime` measures productivity as each task's downtime. A task is a WIP
 beside the `work` list in State active, waiting, or review; its progress is the

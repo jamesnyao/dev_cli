@@ -270,6 +270,15 @@ def _team_metrics(config, dev):
     return collect
 
 
+def _keepalive(config, dev, workspace, always=False):
+    """`team_hours.Keepalive` when ai.teamTick has keepalive set (or `always`, for `ai team hours`); else None."""
+    if not (always or ((config.get('ai') or {}).get('teamTick') or {}).get('keepalive')):
+        return None
+    import team_hours  # pylint: disable=import-outside-toplevel
+    return team_hours.Keepalive(config, dev, _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
+                                _team_metrics(config, dev), _hourly(config, dev))
+
+
 def _hourly(config, dev):
     """`() -> team_hourly.Hourly`, which drafts User's hourly update and sends it to proxy's chat."""
     def build():
@@ -600,12 +609,15 @@ def run_chat(config, arguments, workspace, dev):
                                   _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
                                   config.get('workLists'), dev.expand_config_path, arguments[2:], dev,
                                   metrics=_team_metrics(config, dev), hourly=_hourly(config, dev))
+        if arguments[:2] == ['team', 'hours']:
+            import team_hours  # pylint: disable=import-outside-toplevel
+            return team_hours.main(_keepalive(config, dev, workspace, always=True), arguments[2:])
         if arguments[:1] == ['team']:
             return team.main(config.get('ai', {}).get('team', {}), list(arguments[1:]), workspace,
                              _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
                              config.get('workLists'), dev.expand_config_path, config.get('ai', {}).get('teamTables'),
                              config.get('ai', {}).get('teamGreeting'), dev.OVERRIDE_CONFIG_FILE,
-                             metrics=_team_metrics(config, dev))
+                             metrics=_team_metrics(config, dev), keepalive=_keepalive(config, dev, workspace))
         if arguments[:1] == ['--add-env']:
             return add_profile(config, list(arguments), dev)
         requested, arguments = _profile_argument(list(arguments), profiles)

@@ -27,6 +27,9 @@ WAKE_LIMIT = 2
 RECENT = timedelta(hours=24)
 TASK = 'dev_cli Copilot app keepalive'
 LEGACY_TASK = 'dev_cli team watchdog'  # the task's name before 12-15; install and uninstall remove it
+PREFIX = 'Watchdog:'  # every keepalive message opens with it (`send`): code, never User, never an approval
+# Messages code sends that never count as User: the keepalive's, and the status updates sent to his relay.
+CODE_OPENINGS = (PREFIX, "Here's where the team stands at")
 WAKE = 'Watchdog: your last turn was interrupted and you are idle; resume your queue where you left off.'
 RESUMED = 'Watchdog: your session was offline and is back; resume your queue where you left off.'
 # The tick's scheduled runner is nudged when its last run is this old: its automation runs it every 5 minutes.
@@ -84,6 +87,11 @@ def refusals(now):
 
 def recent(now):
     """The repair log's entries from the last day as printable lines; a missing log or malformed line is skipped."""
+    return ['  '.join(['repaired', *fields]) for when, fields in repairs() if timedelta(0) <= now - when <= RECENT]
+
+
+def repairs():
+    """(time, its five fields) for each well-formed repair log entry; none when the log can't be read."""
     try:
         lines = (state_dir() / 'repairs.log').read_text(encoding='utf-8').splitlines()
     except OSError:
@@ -95,8 +103,8 @@ def recent(now):
             when = datetime.fromisoformat(fields[0])
         except ValueError:
             continue
-        if len(fields) == 5 and timedelta(0) <= now - when <= RECENT:
-            found.append('  '.join(['repaired', *fields]))
+        if len(fields) == 5:
+            found.append((when, fields))
     return found
 
 
@@ -105,16 +113,21 @@ USER_STOP = ('user', 'stop', 'cancel', 'abort')
 
 def running(work_lists, expand):
     """Whether the team ledger's `State:` line, near its top, says running; no ledger or no such line means no."""
+    return ledger_state(work_lists, expand) == 'running'
+
+
+def ledger_state(work_lists, expand):
+    """The first word of the team ledger's `State:` line, near its top, such as running or EOD; None without one."""
     for path, kind in (work_lists or {}).items() if isinstance(work_lists, dict) else []:
         if kind != 'ledger':
             continue
         try:
             lines = Path(expand(path)).read_text(encoding='utf-8-sig').splitlines()[:10]
         except OSError:
-            return False
+            return None
         state = next((line.partition(':')[2].strip() for line in lines if line.startswith('State:')), '')
-        return state.split()[:1] == ['running']
-    return False
+        return (state.split() or [None])[0]
+    return None
 
 
 def app_down(github, now):
@@ -169,6 +182,12 @@ def _save(state):
     (folder / 'state.json').write_text(json.dumps(state, indent=2), encoding='utf-8')
 
 
+def send(github, session, text):
+    """Send `text` to a session as the keepalive: every keepalive message goes through here and opens with
+    "Watchdog:", so it is code: it never counts as User and never approves anything, even when it quotes him."""
+    return app_bridge.send_message(github, session, text if text.startswith(PREFIX) else f'{PREFIX} {text}')
+
+
 def _due(entry, key, now):
     try:
         return not entry.get(key) or now - datetime.fromisoformat(entry[key]) >= GAP
@@ -176,12 +195,13 @@ def _due(entry, key, now):
         return True
 
 
-def repair(github, primaries, escalate, now, held=(), jobs=None, runner=None):  # pylint: disable=too-many-arguments,too-many-locals,too-many-branches,too-many-statements
+def repair(github, primaries, escalate, now, held=(), jobs=None, runner=None, asleep=()):  # pylint: disable=too-many-arguments,too-many-locals,too-many-branches,too-many-statements
     """Resume each member's offline session, and a `held` (cloud) member's whose host connection isn't `available`,
     such as a remote host stopped while idle; wake an interrupted idle one whose recorded interruption reason is
     not a user's Stop (a missing reason is never woken), each at most once per GAP; the wake names her active work
     from `jobs` (member to entry IDs), when it lists any, and a resumed member with work gets one too. The tick's
-    scheduled `runner` is nudged when its last run is TICK_STALE old.
+    scheduled `runner` is nudged when its last run is TICK_STALE old. An `asleep` member (off hours, with no work in
+    scope) is resumed but never woken or escalated.
     After WAKE_LIMIT wakes that did not take, message the `escalate` member's session once. A `held` member takes
     messages only from people, so she is never woken and goes straight to the escalation. Returns how many members
     still need attention. `primaries` maps each member to her session's row, with its `status`."""
@@ -202,13 +222,13 @@ def repair(github, primaries, escalate, now, held=(), jobs=None, runner=None):  
                     entry['resumeAt'] = now.isoformat()
                 work = (jobs or {}).get(member)
                 if done and work and member not in held:
-                    sent = app_bridge.send_message(github, row['id'], f"{RESUMED} Your active work: {', '.join(work)}.")
+                    sent = send(github, row['id'], f"{RESUMED} Your active work: {', '.join(work)}.")
                     _log(now, member, 'wake', row['id'], 'ok' if sent.returncode == 0 else 'failed')
             state[member] = entry
             continue
         reason = str(row.get('interruption_reason') or '').casefold()
         if not (status.get('was_interrupted') and activity == 'idle' and reason
-                and not any(word in reason for word in USER_STOP)):
+                and not any(word in reason for word in USER_STOP)) or member in asleep:
             state.pop(member, None)
             continue
         attention += 1
@@ -216,13 +236,13 @@ def repair(github, primaries, escalate, now, held=(), jobs=None, runner=None):  
         if _due(entry, 'wakeAt', now) and wakes < WAKE_LIMIT and member not in held:
             work = (jobs or {}).get(member)
             text = WAKE + (f" Your active work: {', '.join(work)}." if work else '')
-            sent = app_bridge.send_message(github, row['id'], text).returncode == 0
+            sent = send(github, row['id'], text).returncode == 0
             _log(now, member, 'wake', row['id'], 'ok' if sent else 'failed')
             entry.update(wakes=wakes + 1, wakeAt=now.isoformat())
         elif _due(entry, 'wakeAt', now) and not entry.get('escalated'):
             target = primaries.get(escalate) if escalate != member else None
             text = f'Watchdog: {member} is still interrupted and idle after {wakes} wakes (session {row["id"]}).'
-            sent = bool(target) and app_bridge.send_message(github, target['id'], text).returncode == 0
+            sent = bool(target) and send(github, target['id'], text).returncode == 0
             _log(now, member, 'escalate', row['id'], f"{escalate or 'nobody'} {'ok' if sent else 'failed'}")
             entry['escalated'] = True
         state[member] = entry
@@ -245,7 +265,7 @@ def _nudge_tick(github, runner, session, state, now):
         return 0
     nudged = (state.get('tick') or {}).get('nudgeAt') if isinstance(state.get('tick'), dict) else None
     if not nudged or now - datetime.fromisoformat(nudged) >= TICK_STALE:
-        sent = app_bridge.send_message(github, session, TICK_NUDGE.format(f'{ran.astimezone():%H:%M}')).returncode == 0
+        sent = send(github, session, TICK_NUDGE.format(f'{ran.astimezone():%H:%M}')).returncode == 0
         _log(now, runner, 'tick-nudge', session, 'ok' if sent else 'failed')
         if sent:
             state['tick'] = {'nudgeAt': now.isoformat()}
@@ -307,7 +327,8 @@ def session_events(path, *kinds):
 
 def last_user_message(path, relays=None):
     """The time of the newest message a person typed into a session, from its events.jsonl, or None. Teammates'
-    messages carry an `agent-...` source and automation wakes a `system` one; the watchdog's own wakes are skipped.
+    messages carry an `agent-...` source and automation wakes a `system` one; code's messages (`CODE_OPENINGS`) are
+    skipped.
     `relays` maps a relaying member's session ID to her header: her messages carry User's words, so they count
     unless they start with that header, which marks her own notes."""
     newest = None
@@ -318,7 +339,7 @@ def last_user_message(path, relays=None):
         if header is not None:
             if content.startswith(header):
                 continue
-        elif source or content.startswith(WAKE.partition(':')[0] + ':'):
+        elif source or content.startswith(CODE_OPENINGS):
             continue
         newest = max(newest or event['timestamp'], event['timestamp'])
     return datetime.fromisoformat(newest.replace('Z', '+00:00')) if newest else None
@@ -382,14 +403,14 @@ def set_mode_logged(github, member, session, mode, now):
     return done
 
 
-def _task_xml(command, arguments, workspace, user):
+def _task_xml(command, arguments, workspace, user, every=5):
     value = html.escape
     return f'''<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Triggers>
     <LogonTrigger><Enabled>true</Enabled><UserId>{value(user)}</UserId></LogonTrigger>
     <TimeTrigger>
-      <Repetition><Interval>PT5M</Interval></Repetition>
+      <Repetition><Interval>PT{every}M</Interval></Repetition>
       <StartBoundary>2026-01-01T00:00:00</StartBoundary>
       <Enabled>true</Enabled>
     </TimeTrigger>
@@ -452,6 +473,14 @@ def _schtasks(*arguments):
                           check=False)
 
 
+def last_checked():
+    """When a `check --repair` run last finished, or None."""
+    try:
+        return datetime.fromisoformat((state_dir() / 'last-check.txt').read_text(encoding='utf-8').strip())
+    except (OSError, ValueError):
+        return None
+
+
 def mark_checked(now):
     """Record that a `check --repair` run finished, drift or not; a crashed run never gets here."""
     folder = state_dir()
@@ -468,18 +497,15 @@ def _status(result, now):
         return 1
     state = next((line.partition(':')[2].strip() for line in result.stdout.splitlines()
                   if line.partition(':')[0].strip() == 'Scheduled Task State'), '?')
-    try:
-        finished = datetime.fromisoformat((state_dir() / 'last-check.txt').read_text(encoding='utf-8').strip())
-    except (OSError, ValueError):
-        finished = None
+    finished = last_checked()
     age = f"{int((now - finished).total_seconds() // 60)}m ago" if finished else 'never'
     print(f'{TASK}: installed, {state}; last completed check {age}')
     return 0 if state == 'Enabled' and finished and now - finished <= timedelta(minutes=25) else 1
 
 
-def watchdog(action, workspace, escalate=None):
-    """Install, uninstall, or show the scheduled task that runs `ai team check --repair` every 5 minutes and at
-    logon, windowless through pythonw. Install records the installing shell's `CONTEXT`, which the task replays
+def watchdog(action, workspace, escalate=None, every=5):
+    """Install, uninstall, or show the scheduled task that runs `ai team check --repair` every `every` minutes and
+    at logon, windowless through pythonw. Install records the installing shell's `CONTEXT`, which the task replays
     through `scheduled`, since a scheduled run gets none of a dev shell's environment."""
     if not WINDOWS:
         raise ValueError('ai team copilot-keepalive uses Windows Task Scheduler; elsewhere, schedule '
@@ -502,7 +528,7 @@ def watchdog(action, workspace, escalate=None):
         user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}".lstrip('\\')
         with tempfile.TemporaryDirectory() as folder:
             definition = Path(folder) / 'task.xml'
-            definition.write_text(_task_xml(str(command), arguments, workspace, user), encoding='utf-16')
+            definition.write_text(_task_xml(str(command), arguments, workspace, user, every), encoding='utf-16')
             result = _schtasks('/Create', '/TN', TASK, '/XML', str(definition), '/F')
         if result.returncode == 0:
             _remove_legacy()

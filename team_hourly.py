@@ -37,7 +37,7 @@ AT_EOD = re.compile(r'^State: EOD\b', re.MULTILINE)
 MARKED = re.compile(r'^(\s*- )\S+ (?=Item |Done |Merged:|P\d)')
 # Every hourly opens with this: a message sent through the app's command line carries no sender, so the chat that
 # relays to the user tells the update from the user's own words by it.
-OPENING = "Here's where the team stands at"
+OPENING = team_watchdog.CODE_OPENINGS[1]
 
 
 def record_path():
