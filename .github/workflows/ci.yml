@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: '3.12.10'
+  PYTHONUTF8: '1'
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: python -m pip install cryptography==51.0.1
+      - if: runner.os == 'Windows'
+        run: python -m pip install pylint==4.0.8
+      - if: runner.os == 'Windows'
+        run: python -u dev.py test
+      # As with dev test --wsl, run the unit suite on Linux and lint on Windows.
+      - if: runner.os == 'Linux'
+        run: python -u -m unittest discover -p "test_*.py" -b
+
+  macos-smoke:
+    name: macOS launcher smoke
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: >-
+          python -m unittest -v
+          test_runtime.LauncherTests.test_unix_launchers_preserve_arguments_symlinks_and_status
+          test_runtime.LauncherTests.test_unix_cold_bootstrap_installer_and_offline_cache_without_python

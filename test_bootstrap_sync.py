@@ -88,7 +88,7 @@ class BootstrapFixture(unittest.TestCase):
     def git(self, path, *arguments):
         result = subprocess.run(
             ['git', '-C', str(path), *arguments], capture_output=True,
-            text=True, encoding='utf-8', timeout=30, check=False)
+            text=True, encoding='utf-8', timeout=120 if os.name == 'nt' else 30, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.strip()
 

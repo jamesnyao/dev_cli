@@ -91,7 +91,7 @@ class CheckoutFixture:
         return subprocess.run(
             [sys.executable, '-X', 'utf8', *arguments], cwd=cwd or self.home,
             env={**self.env, **(environment or {})}, capture_output=True, text=True,
-            encoding='utf-8', check=False, timeout=30)
+            encoding='utf-8', check=False, timeout=120 if os.name == 'nt' else 30)
 
     def module_python(self, code, *, tool=None, cwd=None, environment=None):
         return self.python(
