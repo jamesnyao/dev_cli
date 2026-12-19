@@ -141,11 +141,20 @@ if (-not $Interpreter) {
 $Json = ConvertTo-Json -InputObject @($args | ForEach-Object { [string]$_ }) -Compress
 $Encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Json))
 $PreviousEncoding = [Console]::OutputEncoding
+$PreviousInputEncoding = $null
 try {
     # A caller's scoped output encoding can take precedence over a global setting.
     $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
     [Console]::OutputEncoding = $OutputEncoding
     if ($MyInvocation.ExpectingInput) {
+        # Windows PowerShell also uses the console input encoding's BOM when opening a native pipe.
+        $PreviousInputEncoding = [Console]::InputEncoding
+        if ($PreviousInputEncoding.CodePage -eq 65001 -and $PreviousInputEncoding.GetPreamble().Length) {
+            [Console]::InputEncoding = $OutputEncoding
+        }
+        else {
+            $PreviousInputEncoding = $null
+        }
         $input | & $Interpreter -X utf8 -I "$PSScriptRoot\runtime.py" --encoded-args $Encoded
     }
     else {
@@ -154,6 +163,9 @@ try {
     $Result = $LASTEXITCODE
 }
 finally {
+    if ($null -ne $PreviousInputEncoding) {
+        [Console]::InputEncoding = $PreviousInputEncoding
+    }
     [Console]::OutputEncoding = $PreviousEncoding
 }
 exit $Result

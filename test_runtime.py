@@ -429,11 +429,17 @@ class LauncherTests(unittest.TestCase):
         self.create_native_runtime_fixture()
         invocation = self.directory / 'capture.ps1'
         invocation.write_text(
-            '$Value = @(& {\n'
-            '  $OutputEncoding = [System.Text.UTF8Encoding]::new($true)\n'
-            "  'pipeline \u00e9!' | & \"$PSScriptRoot\\dev.ps1\" config get 'space \u00e9!' '' '\"quoted\"'\n"
-            '})\n'
-            '$Status = $LASTEXITCODE\n'
+            '$OriginalInputEncoding = [Console]::InputEncoding\n'
+            'try {\n'
+            '  [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($true)\n'
+            '  $Value = @(& {\n'
+            '    $OutputEncoding = [System.Text.UTF8Encoding]::new($true)\n'
+            "    'pipeline \u00e9!' | & \"$PSScriptRoot\\dev.ps1\" config get 'space \u00e9!' '' '\"quoted\"'\n"
+            '  })\n'
+            '  $Status = $LASTEXITCODE\n'
+            '  if ([Console]::InputEncoding.GetPreamble().Length -ne 3) { throw "Input encoding was not restored" }\n'
+            '}\n'
+            'finally { [Console]::InputEncoding = $OriginalInputEncoding }\n'
             '[Console]::Out.Write((ConvertTo-Json -InputObject @{value=$Value;code=$Status} -Compress))\n',
             encoding='utf-8-sig')
         powershell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
