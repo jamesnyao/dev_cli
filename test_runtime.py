@@ -429,7 +429,10 @@ class LauncherTests(unittest.TestCase):
         self.create_native_runtime_fixture()
         invocation = self.directory / 'capture.ps1'
         invocation.write_text(
-            "$Value = @('pipeline \u00e9!' | & \"$PSScriptRoot\\dev.ps1\" config get 'space \u00e9!' '' '\"quoted\"')\n"
+            '$Value = @(& {\n'
+            '  $OutputEncoding = [System.Text.UTF8Encoding]::new($true)\n'
+            "  'pipeline \u00e9!' | & \"$PSScriptRoot\\dev.ps1\" config get 'space \u00e9!' '' '\"quoted\"'\n"
+            '})\n'
             '$Status = $LASTEXITCODE\n'
             '[Console]::Out.Write((ConvertTo-Json -InputObject @{value=$Value;code=$Status} -Compress))\n',
             encoding='utf-8-sig')

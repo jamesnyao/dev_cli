@@ -141,10 +141,10 @@ if (-not $Interpreter) {
 $Json = ConvertTo-Json -InputObject @($args | ForEach-Object { [string]$_ }) -Compress
 $Encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Json))
 $PreviousEncoding = [Console]::OutputEncoding
-$PreviousOutputEncoding = $global:OutputEncoding
 try {
-    $global:OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-    [Console]::OutputEncoding = $global:OutputEncoding
+    # A caller's scoped output encoding can take precedence over a global setting.
+    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    [Console]::OutputEncoding = $OutputEncoding
     if ($MyInvocation.ExpectingInput) {
         $input | & $Interpreter -X utf8 -I "$PSScriptRoot\runtime.py" --encoded-args $Encoded
     }
@@ -155,6 +155,5 @@ try {
 }
 finally {
     [Console]::OutputEncoding = $PreviousEncoding
-    $global:OutputEncoding = $PreviousOutputEncoding
 }
 exit $Result

@@ -161,7 +161,7 @@ class TestInstaller(unittest.TestCase):
 class TestPowerShellProfile(unittest.TestCase):
     def test_managed_python_precedes_system_and_custom_hook_runs_last(self):
         with tempfile.TemporaryDirectory(prefix='dev profile ') as temp:
-            home = Path(temp)
+            home = Path(temp).resolve()
             tool = home / 'dev_cli'
             shell = tool / 'shell'
             shell.mkdir(parents=True)
@@ -195,7 +195,7 @@ class TestPowerShellProfile(unittest.TestCase):
                 '$env:HOOK_SEEN = "yes"\n', encoding='utf-8')
             env = dict(os.environ, USERPROFILE=str(home), MANAGED_TEST_BIN=str(managed),
                        OVERRIDE_TEST_BIN=str(override), DEVCONFIG='example-machine')
-            for name in ('HOOK_SEEN', 'COPILOT_SKILLS_DIRS', 'COPILOT_CUSTOM_INSTRUCTIONS_DIRS'):
+            for name in ('DEV_CONFIG_OVERRIDE', 'HOOK_SEEN', 'COPILOT_SKILLS_DIRS', 'COPILOT_CUSTOM_INSTRUCTIONS_DIRS'):
                 env.pop(name, None)
             default_profile = home / 'dev_ai' / 'default'
             default_profile.mkdir(parents=True)
