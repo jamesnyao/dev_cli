@@ -25,6 +25,33 @@ shared development tools and configures shell integration while preserving
 existing configuration and custom hooks. As workflows need additional tools,
 onboard them through `dev init` so setup stays repeatable across machines.
 
+Read [install.ps1](install.ps1) or [install.sh](install.sh) before you run it.
+Besides cloning, it installs Git when it is missing (with winget, or your OS
+package manager on macOS and Linux, using sudo when needed), and on Windows it
+sets the current user's PowerShell execution policy to `RemoteSigned` when it
+is `Restricted`.
+
+## Quick start
+
+Open a new terminal, then check the install. These commands only read:
+
+```text
+dev --version                          dev and its version, such as dev 2.0.0
+dev -h                                 the commands, with examples
+dev config context --field configFile  the configuration file to edit
+```
+
+Next, add a `workspaceRoots` entry for this machine to that file and set
+`DEVCONFIG` to its key ([Customize](#customize)). `dev repo status` then shows
+which tracked repositories exist here, without changing anything.
+
+Commands that use Azure DevOps (`dev pr`, `dev ado`, `dev build`, and
+`dev pipeline`) need the Azure CLI signed in: run `az login` first. The
+commands above need no credentials.
+
+`dev repo sync` changes things: it clones and updates tracked repositories, and
+can commit and push the bootstrap repository ([Sync](#sync)).
+
 ## Customize
 
 Edit the private override shown by `dev config context --field configFile`.

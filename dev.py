@@ -5748,8 +5748,9 @@ def _dispatch():
         description='Dev CLI - cross-platform development workflow tool.',
         epilog=(
             'Examples:\n'
-            '  dev repo sync                 Clone/refresh every tracked repo to origin HEAD\n'
-            '  dev repo status               Show which tracked repositories exist here\n'
+            '  dev repo status               Show which tracked repositories exist here (read-only)\n'
+            '  dev repo sync --tooling       Fast-forward only this tool; never commits or pushes\n'
+            '  dev repo sync                 Update tracked repos; can commit and push the bootstrap repo\n'
             '  dev repo old --days 30        List stale user branches (add --delete to prune)\n'
             '  dev pr create -t "Title"      Open a draft PR from the current branch\n'
             '  dev pr list                   List your active PRs in an Azure DevOps project\n'
@@ -5794,7 +5795,13 @@ def _dispatch():
     remove_p.add_argument('name', help='Name of the repository')
 
     repo_sub.add_parser('list', help='List all tracked repositories')
-    sync_p = repo_sub.add_parser('sync', help='Clone missing repositories')
+    sync_p = repo_sub.add_parser(
+        'sync', help='Clone and update tracked repositories; can commit and push the bootstrap repository',
+        description='Clone missing repositories and bring each tracked repository\'s default branch up to origin. '
+                    'With `bootstrap` set, sync first updates that repository and its submodules, and commits and '
+                    f'pushes its pending changes. Uncommitted changes older than {STALE_DAYS} days on a default branch '
+                    'are stashed (see `git stash list`) before the reset. Use --tooling to update only this tool, '
+                    'without committing or pushing.')
     sync_p.add_argument('-f', '--force', action='store_true',
                         help="Answer 'y' to every prompt (switch stale branches, clone missing repos)")
     sync_p.add_argument('--tooling', action='store_true',
