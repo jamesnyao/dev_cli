@@ -191,6 +191,10 @@ def save_config(config):
     with open(OVERRIDE_CONFIG_FILE, 'w', encoding='utf-8', newline='\n') as f:
         json.dump(config, f, indent=2, sort_keys=True)
 
+class WorkspaceRootError(ValueError):
+    """No `workspaceRoots` entry for DEVCONFIG: a setup error that `main` reports in one line, not a traceback."""
+
+
 def get_base_path(config=None):
     if config is None:
         config = load_config()
@@ -198,7 +202,7 @@ def get_base_path(config=None):
     roots = config.get('workspaceRoots', {})
     if devconfig and devconfig in roots:
         return expand_config_path(roots[devconfig])
-    raise ValueError(
+    raise WorkspaceRootError(
         f'No workspaceRoot found for DEVCONFIG={devconfig!r}. Check {OVERRIDE_CONFIG_FILE} workspaceRoots.')
 
 def trust_claude_workspace(base_path):
@@ -1594,7 +1598,10 @@ def cmd_config_get(args):
     """
     try:
         config = load_config()
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError) as error:
+        # Quiet only for a missing key: a config that can't be read or parsed is a setup error to fix.
+        detail = f'{error.filename}: {error.strerror}' if isinstance(error, OSError) and error.filename else error
+        emit_error(f"Can't read the dev config ({detail}); fix that file, then rerun.")
         return 1
     value = config
     for part in args.key.split('.'):
@@ -5718,6 +5725,15 @@ def cmd_pr_comments(args):
 
 
 def main():
+    """Run one `dev` command; a missing workspace root is one line on stderr and exit 1, never a traceback."""
+    try:
+        return _dispatch()
+    except WorkspaceRootError as error:
+        emit_error(str(error))
+        return 1
+
+
+def _dispatch():
     parser = argparse.ArgumentParser(
         prog='dev',
         description='Dev CLI - cross-platform development workflow tool.',
