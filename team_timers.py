@@ -37,7 +37,7 @@ COUNTS = re.compile(r'\d+ (?:folders under|entries in) .+: (.+)')
 CHECKS = (('discovery', False), ('rollouts', True), ('stale', True), ('tooling', False))
 
 
-def _load(name):
+def load_state(name):
     try:
         state = json.loads((team_watchdog.state_dir() / name).read_text(encoding='utf-8'))
     except (OSError, ValueError):
@@ -45,7 +45,7 @@ def _load(name):
     return state if isinstance(state, dict) else {}
 
 
-def _save(name, state):
+def save_state(name, state):
     folder = team_watchdog.state_dir()
     folder.mkdir(parents=True, exist_ok=True)
     (folder / name).write_text(json.dumps(state, indent=2), encoding='utf-8')
@@ -161,7 +161,7 @@ def checks(options, lists, dev, now):  # pylint: disable=unused-argument
     lead = options.get('lead')
     if not lead:
         return []
-    state, messages = _load('timers.json'), []
+    state, messages = load_state('timers.json'), []
     local = now.astimezone()
     replay = options.get('replay')
     if replay and local.weekday() < 5 and local.time() >= REPLAY_AT and state.get('replay') != local.date().isoformat():
@@ -185,22 +185,22 @@ def checks(options, lists, dev, now):  # pylint: disable=unused-argument
         except Exception as error:  # pylint: disable=broad-exception-caught
             # Any check that fails, even on a corrupt timers.json, is a finding, never an escape from the keepalive.
             messages.append((lead, f'{name} check failed: {error!r}'))
-    _save('timers.json', state)
+    save_state('timers.json', state)
     return messages
 
 
 def watch(now):
     """The second watcher's alert when the keepalive's last finished check is over `STALE` old (or never), once per
     stale stretch; None while it's fresh."""
-    last, state = team_watchdog.last_checked(), _load('keepalive-watch.json')
+    last, state = team_watchdog.last_checked(), load_state('keepalive-watch.json')
     if last and now - last <= STALE:
         if state:
-            _save('keepalive-watch.json', {})
+            save_state('keepalive-watch.json', {})
         return None
     stretch = last.isoformat() if last else 'never'
     if state.get('alerted') == stretch:
         return None
-    _save('keepalive-watch.json', {'alerted': stretch})
+    save_state('keepalive-watch.json', {'alerted': stretch})
     if not last:
         return 'keepalive watch: the keepalive has no finished check on record; run `ai team copilot-keepalive status`.'
     return (f"keepalive watch: the keepalive's last finished check was at {team_hourly.clock(last)}, "
@@ -226,7 +226,7 @@ def main(config, arguments):
         results = [team_watchdog.send(github, row['id'], alert).returncode == 0 for row in rows]  # every watcher
         if any(results):
             return 0
-        _save('keepalive-watch.json', {})  # unsent, so the next run alerts again
+        save_state('keepalive-watch.json', {})  # unsent, so the next run alerts again
         print(f'{alert} (not sent: no session for the watchers)' if not rows else f'{alert} (send failed)')
         return 1
     if not team_watchdog.WINDOWS:
