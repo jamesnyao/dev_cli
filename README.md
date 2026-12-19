@@ -257,13 +257,12 @@ ai app log <name|id> [--last N]     # recent messages, such as a reply
 
 A team member's agent ID or first name from the `ai.team` roster reaches the
 session running her agent, never one found by its name, since session names
-are James's labels: `ai app send alice-agent` reaches the session running
-`alice-agent` and
-fails, naming a session ID as the fix, when none or several do. Other names
-match a session's name or a chat's title, ignoring case; without an exact
-match, a "Title - Name" label also matches its Name. An unknown or ambiguous
-name fails and lists the available ones. The app retitles chats on its own,
-so use the ID in scripts.
+are labels the user chooses: `ai app send alice-agent` reaches the session
+running `alice-agent` and fails, naming a session ID as the fix, when none or
+several do. Other names match a session's name or a chat's title, ignoring case;
+without an exact match, a "Title - Name" label also matches its Name. An unknown
+or ambiguous name fails and lists the available ones. The app retitles chats on
+its own, so use the ID in scripts.
 
 ### Team commands
 
@@ -396,6 +395,8 @@ Optional fields:
 
 The other settings under `ai`, and the commands that read them:
 
+- `user`: the name the team's formats use for the person the team works for
+(default `User`).
 - `teamTables`: team tables to compare with the roster (`teammate check`).
 - `teamHost`: `app` (the default) or `vscode` (`teammate check`, the
   heartbeat, and the work monitor).
@@ -579,20 +580,20 @@ chat for `check --archive-stale` to retire, and with `--probe <session>` pins
 only after the chat sends a nonce back to that idle session, never your own.
 
 `ai teammate presence alice-agent --via bob-agent` reports whether the user is
-present: his newest message in her session and the `--via` sessions is a
-`user.message` with no `source` (teammates' messages carry `agent-...`,
-automation wakes `system`, and service messages are skipped). Older than
+present. It looks for the user's newest `user.message` with no `source` in her
+session and the `--via` sessions. Teammates' messages carry `agent-...`,
+automation wakes carry `system`, and service messages are skipped. Older than
 `--idle` minutes means away. It changes nothing unless asked: `--switch` sets
-her session to autopilot once he is idle and back to interactive once he
-writes after that, and `--away` sets autopilot now, after he says he is away,
-holding it until he writes again. Each mode change is logged with the
+her session to autopilot when the user is idle and back to interactive when they
+write again. `--away` sets autopilot immediately and holds it until the user
+writes again. Each mode change is logged with the
 repairs. A message from the user is a return only when it is newer than the
 member's last switch to autopilot, so the message that sent her away never
 reads as one. A user-only action on a PR an active WIP lists counts as
 presence too: publishing it, setting or cancelling auto-complete, or
 completing it, from the PR's system threads, including PRs closed within the
-idle window. A completion while auto-complete is on is ADO's, under his name,
-so it doesn't count.
+idle window. A completion while auto-complete is on is performed by ADO under
+the user's account, so it doesn't count.
 
 Optional `ai.teamGreeting` is `{"message": "...", "except": ["<member>"]}`.
 `ai teammate greet` sends that message, opening `teammate:`, to every idle
@@ -708,24 +709,24 @@ when it printed any. Lines are:
   hour.
 - `ask:` an open ask whose owner is idle.
 - `presence:` the member's mode no longer follows the user.
-- `james:` an open thread the user opened on an open PR that an active WIP
+- `<user>:` an open thread the user opened on an open PR that an active WIP
   lists, named with the WIP's owner; `unknown` when a PR can't be read,
   naming the failure: the HTTP status and ADO's TF code, or the network error.
 - `final look:` an active WIP whose Review coverage section's last "Handed to
   ... for ... final look" line is over 30 minutes old, or has no readable
-  time, with no later `Ready for James:` line.
+  time, with no later `Ready for <user>:` line.
 - `policy done:` a WIP waiting on `policy` whose open PRs' checks have all
   passed: every blocking build or status-check policy approved and not
   expired, and each PR status context's latest status, such as an aggregate
   policy service's, succeeded on the newest push; and a draft in a WIP in
-  review that passed with no handoff or `Ready for James:` line for its head,
+  review that passed with no handoff or `Ready for <user>:` line for its head,
   which `run` prints once per head.
-- `desc edited by James:` an open PR an active WIP lists whose live
+- `desc edited by <user>:` an open PR an active WIP lists whose live
   description no longer matches the tooling's last write to it; the team
-  writes under the user's account, so that edit is his. It prints once per
-  edit, with the `dev pr desc --reviewed` command that records it once
-  reviewed. `title edited by James:` is the same for a title recorded with a
-  write.
+  writes under the user's account, so the monitor treats that edit as the
+  user's. It prints once per edit, with the `dev pr desc --reviewed` command
+  that records it once reviewed. `title edited by <user>:` is the same for a
+  title recorded with a write.
 - `order:` the `ai blocked check` findings, on the hourly pass.
 
 The job view leaves out entries whose WIP header says `State: waiting`, and
@@ -755,7 +756,7 @@ It needs `ai.teamTick`: `{"state": "<path>", "presence": "<member>", "via":
 ["<member>"], "idleMinutes": 30}`, and optionally `"keepalive": true` (see
 `session-heartbeat`) and `"offHoursScope": "p1-in-flight"` or `"queue"` (see
 `off-hours`). `presence` is the lead and `via` the relay that reaches the
-user. `state` is a Markdown file whose `## James's asks` section lists asks
+user. `state` is a Markdown file whose `## <user>'s asks` section lists asks
 as `- [open] Owner: text`, where Owner is a roster first name.
 
 Only one host may make the scheduled run. `run` first reads the calling
@@ -787,10 +788,10 @@ check, recording nothing.
 
 Working days, Monday to Friday, are on hours from 8:00 AM until the later of
 5:00 PM and 60 minutes after the user's last activity; weekends are off
-hours, and so is the ledger's `State: EOD`. His activity is his newest
-message in any roster member's session (his relay's messages count), or a
-user-only action on a team PR; within 60 minutes of it, it is on hours at any
-time.
+hours, and so is the ledger's `State: EOD`. Activity is the user's newest
+message in any roster member's session (messages from their relay count), or a
+user-only action on a team PR. The team is on hours for 60 minutes after that
+activity, regardless of the clock.
 
 Off hours, the in-flight list comes from each WIP header's optional `In
 flight:` field: `run <id>` (in the default ADO project), or
@@ -805,8 +806,8 @@ repair that failed (a failing credential only while anything is in flight). A
 failing run whose wait mentions Prod, a lead who can't be repaired, and a wake
 she hasn't taken within 10 minutes also go to each `via` member's pinned chat,
 for the user. The hourly update pauses. The first on-hours run, at 8:00 AM or
-on his return, sends the lead everything held, including any gap over 15
-minutes between runs, and wakes the lead when his return caused it.
+on the user's return, sends the lead everything held, including any gap over 15
+minutes between runs, and wakes the lead if the user returned.
 
 Off hours, `offHoursScope` `p1-in-flight` (the default) keeps each member's
 repair wakes to her P0 and P1 entries and runs in flight; a member with
@@ -828,12 +829,12 @@ ai status-update lint [file]       # lint a brief (stdin without a file)
 
 `ai status-update add "<text>"`, run from the lead's own session, records one
 plain line for the user, stamped from the clock, after the brief lint passes,
-in `updates.jsonl` beside the repair log. While he is active (his last
-activity, as for off hours, within 10 minutes), the heartbeat sends the lines
-recorded since the last send to the relay's chat at most every 5 minutes,
-opening "Here's where the team stands at" and the time, through the hourly
-update's lint and send path; with no new lines, one short line goes instead,
-"No changes since" the last send's time, so a quiet cycle still shows
+in `updates.jsonl` beside the repair log. While the user is active (within 10
+minutes of their last activity, as defined by off hours), the heartbeat sends
+the lines recorded since the last send to the relay's chat at most every 5
+minutes, opening "Here's where the team stands at" and the time, through the
+hourly update's lint and send path; with no new lines, one short line goes
+instead, "No changes since" the last send's time, so a quiet cycle still shows
 nothing was missed. The full update goes out every 45 minutes on hours.
 
 `ai status-update list` prints today's lines, each marked `sent` or `queued`,
@@ -869,10 +870,10 @@ report draft for the lead to edit, from `ai.teamReport`: `{"logs":
 "<folder>", "state": "<file>"}`. It reads every `<yyyy-mm-dd>-log.md` in the
 folder after the newest `<yyyy-mm-dd>.md` report (or from `--since`) and sorts
 each `- HH:MM` entry, verbatim and with its indented lines, by how it starts:
-`Shipped`; `Decision`, `Decided`, or `Team change`; `James`; `Health`; a
+`Shipped`; `Decision`, `Decided`, or `Team change`; `<user>`; `Health`; a
 roster member's first name; or Unsorted, so no entry is dropped. Health lines
 also give a one-line utilization trend, and the state file's `## Review order`
-and `## James's asks: done` sections are copied as they are. From the first
+and `## <user>'s asks: done` sections are copied as they are. From the first
 log's day it also adds, verbatim: each ledger `Done MM-DD HH:MM (owner): ...`
 line, after its item's ID, and each dated line under a work list's Done
 heading (from `workLists`); with `"repos": ["<path>", ...]` in
@@ -884,58 +885,58 @@ file.
 #### blocked
 
 `ai blocked` keeps the `## Review order` section of the `ai.teamTick` state
-file, the user's list of everything waiting on him. `list` prints its
+file, the list of everything waiting on the user. `list` prints its
 numbered items; `add "<text>" --gate GATE [--why "<line>"] [--at N] [--where
 PLACE]` inserts one. An item comes to the user only through a gate, which
 `add` records at its end as `(gate: GATE)`: `publish`, `complete`,
 `push-to-published`, `prod-or-security`, `new-deliverable`,
-`pipeline-outside-grant`, `importance`, or `james-decision`, which also needs
-`--why`, the line saying why only he can decide it, and `--authority`: his
-own request, quoted, or the rule that makes it his call (a named rule,
-`AGENTS.md`, the preferences, a skill, or a `PA-` decision). The lead judges
-the authority; the command only checks that one is named. Without a known
+`pipeline-outside-grant`, `importance`, or `<user>-decision`, which also needs
+`--why`, the line saying why only the user can decide it, and `--authority`:
+the user's request, quoted, or the rule that makes it their decision (a named
+rule, `AGENTS.md`, the preferences, a skill, or a `PA-` decision). The lead
+judges the authority; the command only checks that one is named. Without a known
 gate, `add` changes nothing, prints the list, and exits 2.
 
 `move N --to M` gives item N rank M, shifting the items between across the
-same item lines; `done N` moves one to the `Done by James:` line with the
-time, and `drop N --reason "<why>"` withdraws one he didn't do to the
+same item lines; `done N` moves one to the `Done by <user>:` line with the
+time, and `drop N --reason "<why>"` withdraws one the user didn't do to the
 `Withdrawn:` line with the time and reason, which `check` doesn't count as
 naming anything. Each renumbers the items from 0 and leaves every other line
 as written. An item starts with the tag of where the user acts on it, `[PC]`,
 `[browser]` or `[decide]` (`where N pc|browser|decide` sets it).
 
-`todo [--top N]` prints his to-do from the top N items (default 3) by rank:
-one numbered heading per place, in the order of each place's first item;
-under it each item's PRs, one `dev pr link` line each, then the item's text
-with its PR IDs linked; and a last line counting the items not shown. An item
-asking the user to publish a PR (gate `publish`, or text starting "Publish")
-is held back, and the next item takes its slot, until the PR's live head is
-one a `Ready for James: ..., head <sha>` line in its active WIP names, it is
-still a draft, its merge status is `succeeded`, and every blocking build and
-status check passed with the pass still accepted (not running, needing a run,
-expired, or failed). A PR no active WIP links, or one it can't read, is held
-as unknown. Each held item is named on stderr with why. Under each shown
-item, a `Proof of presence needed` line names any of its PRs whose blocking
-Proof of Presence policy hasn't passed for its head or can't be read, once
-per PR, since only the user can attest it; it reads it as `dev pr policy`
-does. It exits 1, naming the item on stderr, when an item is held, a shown
-item has no tag, or a PR can't be resolved.
+`todo [--top N]` prints the user's to-do from the top N items (default 3) by
+rank: one numbered heading per place, in the order of each place's first item;
+under it each item's PRs, one `dev pr link` line each, then the item's text with
+its PR IDs linked; and a last line counting the items not shown. An item asking
+the user to publish a PR (gate `publish`, or text starting "Publish") is held
+back, and the next item takes its slot, until the PR's live head is one a
+`Ready for <user>: ..., head <sha>` line in its active WIP names, it is still a
+draft, its merge status is `succeeded`, and every blocking build and status
+check passed with the pass still accepted (not running, needing a run, expired,
+or failed). A PR no active WIP links, or one it can't read, is held as unknown.
+Each held item is named on stderr with why. Under each shown item, a
+`Proof of presence needed` line names any of its PRs whose blocking Proof of
+Presence policy hasn't passed for its head or can't be read, once per PR, since
+only the user can attest it; it reads it as `dev pr policy` does. It exits 1,
+naming the item on stderr, when an item is held, a shown item has no tag, or a
+PR can't be resolved.
 
 `check` flags each untagged item; each active WIP waiting on the user that
-the section never names (by WIP ID or a listed PR) or a PR its `James waits:`
+the section never names (by WIP ID or a listed PR) or a PR its `<user> waits:`
 line names; each item naming a PR whose active WIP neither waits on the user
-nor names it in `James waits:` (so the work monitor won't nudge an owner
-whose item sits with him); each item naming an active PR whose merge status
+nor names it in `<user> waits:` (so the work monitor won't nudge an owner
+whose item sits with the user); each item naming an active PR whose merge status
 isn't `succeeded` (such as merge conflicts; `todo` reports it too, except on
 a push item, which is how a conflict gets fixed, so a PR the user can't merge
-never reaches his to-do); and each item naming a PR that is completed,
+never reaches the user's to-do); and each item naming a PR that is completed,
 abandoned, or unreadable. The work monitor adds these `order:` lines on its
 hourly pass.
 
 #### pop
 
 `ai pop` turns a ticked checkbox into a recorded approval. A review doc whose
-first line is `- [ ] James approves: <action>` (as `dev pr push-review` writes
+first line is `- [ ] <user> approves: <action>` (as `dev pr push-review` writes
 it) is armed with `arm <doc>`, run in the session that opens it: it copies
 the doc to that session's `files\pr-reviews\` (or `--to DIR`), where the
 editor canvas opens it, records the copy's SHA-256 and the size of every
@@ -947,7 +948,7 @@ each second, records every write it sees, and on a write sends the box's
 verdict once, opening `pop:`. It ends when it sends one, when another check
 settles the box, or after 24 hours.
 
-The work monitor reports each box too, once it changes: `APPROVED by James`
+The work monitor reports each box too, once it changes: `APPROVED by <user>`
 when the line reads `[x]`, the copy with the line set back to `[ ]` has the
 recorded SHA-256, and no log written since arming shows a tool call that
 wrote it; `changed` or `touched` (naming the tool, session and time) when
@@ -1040,7 +1041,7 @@ one `- ` line per event.
   a number.
 - Fix-squad: with `workBoard`, the open fix-squad and unknown-origin PRs that
   `dev work check --live` counts, and its verdict.
-- Waiting on James: active WIPs whose header waits on the user, and the
+- Waiting on the user: active WIPs whose header waits on them, and the
   oldest.
 
 A source that can't be read shows `unknown`, never zero; one that isn't
@@ -1061,20 +1062,20 @@ links, and its newest PR decides. A PR waits on `policy` while a blocking
 build runs or a status check is pending, on its owner while a human thread
 has no reply, a blocking build waits to be queued (no run behind it, or its
 pass expired, as `dev pr policy` reads `needsRun`), or a check failed; once it
-is published, on `James` while a thread he opened is open or his vote is
-requested, else on `reviewers` (code owners). A draft with green checks
-waits, per the WIP's Review coverage section for that PR (the one whose
-heading names it, or the only one), on `James` once a `Ready for James: ...
-head <sha>` line names its current head, on `final look` once every cell
-passes and a "Handed to ... for ... final look" line is there, and otherwise
-on `review`. The user is the PR's creator; a comment with the
-`Code-review-bot:` prefix is a teammate's, not his. The header's `Waiting on`
-field takes precedence, as does a nested WIP's single column-0 `- Waiting on:
-<who> since <yyyy-mm-dd HH:MM>` line (it has no header; `dev work check`
-validates the line), and an `upstream (<event>)` wait counts as `external`.
-Rows run worst first, then the tasks it couldn't measure (`?`: an unreadable
-WIP or PR, or no PR section), then the idle time summed by what it waits on;
-it exits 1 when any task is `?`.
+is published, on `<user>` while a thread the user opened is open or their vote
+is requested, else on `reviewers` (code owners). A draft with green checks
+waits, per the WIP's Review coverage section for that PR (the one whose heading
+names it, or the only one), on `<user>` once a
+`Ready for <user>: ... head <sha>` line names its current head, on `final look`
+once every cell passes and a "Handed to ... for ... final look" line is there,
+and otherwise on `review`. The user is the PR's creator; a comment with the
+`Code-review-bot:` prefix is a teammate's, not the user's. The header's
+`Waiting on` field takes precedence, as does a nested WIP's single column-0
+`- Waiting on: <who> since <yyyy-mm-dd HH:MM>` line (it has no header;
+`dev work check` validates the line), and an `upstream (<event>)` wait counts as
+`external`. Rows run worst first, then the tasks it couldn't measure (`?`: an
+unreadable WIP or PR, or no PR section), then the idle time summed by what it
+waits on; it exits 1 when any task is `?`.
 
 ### AI profiles
 
@@ -1551,8 +1552,8 @@ other states must not have it. An optional `- Kind:` names the effort's origin:
 `- Merged: <id>, <id>` names efforts merged into this one: once a merged
 effort's WIP is deleted, `dev work sync` drops its row, and `dev work check`
 reports a merged ID whose WIP still exists. An `active` or `review` WIP whose
-other work goes on while some of its PRs sit with James adds
-`- James waits: <PR ID>, <PR ID> since <yyyy-mm-dd HH:MM>`.
+other work goes on while some of its PRs sit with the user adds
+`- <user> waits: <PR ID>, <PR ID> since <yyyy-mm-dd HH:MM>`.
 An optional `- In flight: run <id>` or
 `- In flight: any run of <definition> after <yyyy-mm-dd HH:MM>` (several
 separated by semicolons) names the pipeline runs the off-hours heartbeat polls;
@@ -1575,7 +1576,7 @@ no WIP, such as a legacy row, and appends the time, the row and the reason to
 `work/dropped.txt` beside the list. A row with a WIP changes through its header.
 `dev work header <id or path> --set Field=value [--set ...]` sets tracking
 fields in place (an empty value removes one, and a field it sets loses any
-duplicate lines), adds ` since <now>` to a `Waiting on` or `James waits` value
+duplicate lines), adds ` since <now>` to a `Waiting on` or `<user> waits` value
 without a time, and drops `Waiting on` when State leaves `waiting`. It writes
 only a valid header, then runs `dev work check`; each header error names the
 accepted form, such as `` `- Priority: P0|P1|P2|P3` ``.

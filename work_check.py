@@ -10,6 +10,8 @@ import re
 import tempfile
 import urllib.parse
 
+import team_user
+
 FORMATS = ('work', 'ledger')
 WORK_HEADINGS = ('Work In Progress', 'Work Done since')
 LEDGER_HEADINGS = ('In Progress', 'Published, closeout pending', 'Backlog', 'Done')
@@ -32,15 +34,31 @@ TRACKING_STATES = ('active', 'waiting', 'review', 'shipped', 'closed', 'backlog'
 # An effort's origin: fix-squad when the researcher's proactive discovery started it, team-found when another
 # teammate found it, requested otherwise.
 TRACKING_KINDS = ('fix-squad', 'team-found', 'requested')
-# Each tracking field's accepted form, printed with its errors.
-FORMS = {'Priority': 'P0|P1|P2|P3', 'Owner': '<first name>', 'State': '|'.join(TRACKING_STATES),
-         'Impact': '<what changed, with an observed number> or unproven ...', 'Area': '<area>',
-         'Waiting on': '<who> since <yyyy-mm-dd HH:MM>', 'Kind': '|'.join(TRACKING_KINDS),
-         'Merged': '<wip-id>[, <wip-id>]', 'James waits': '<PR ID>[, <PR ID>] since <yyyy-mm-dd HH:MM>',
-         'In flight': 'run <id>|any run of <definition> after <yyyy-mm-dd HH:MM>[; ...]'}
+
+
+def waits_field():
+    """The field of an active WIP naming the PRs that sit with the user while its other work goes on: `<user> waits`,
+    with `team_user`'s name."""
+    return f'{team_user.name()} waits'
+
+
+def forms():
+    """Each tracking field's accepted form, printed with its errors."""
+    return {'Priority': 'P0|P1|P2|P3', 'Owner': '<first name>', 'State': '|'.join(TRACKING_STATES),
+            'Impact': '<what changed, with an observed number> or unproven ...', 'Area': '<area>',
+            'Waiting on': '<who> since <yyyy-mm-dd HH:MM>', 'Kind': '|'.join(TRACKING_KINDS),
+            'Merged': '<wip-id>[, <wip-id>]', waits_field(): '<PR ID>[, <PR ID>] since <yyyy-mm-dd HH:MM>',
+            'In flight': 'run <id>|any run of <definition> after <yyyy-mm-dd HH:MM>[; ...]'}
+
+
 IN_FLIGHT_ITEM = re.compile(r'run (\d+)|any run of (\d+) after (\d{4}-\d{2}-\d{2} \d{2}:\d{2})')
-# Fields whose value ends in ` since <time>`; `dev work header` adds the time when it's left out.
-SINCE_FIELDS = ('Waiting on', 'James waits')
+
+
+def since_fields():
+    """Fields whose value ends in ` since <time>`; `dev work header` adds the time when it's left out."""
+    return ('Waiting on', waits_field())
+
+
 # ADO resolves a Bug when its PR completes, and it stays Resolved through the rollout until the closeout
 # completes it, so a Closed one while its effort still waits on the rollout was completed early.
 ROLLOUT_STATE = 'resolved'
@@ -259,14 +277,14 @@ def _waiting_since(value, field='Waiting on'):
     except ValueError:
         since = None
     if since is None:
-        raise ValueError(f'{field} must be "{FORMS.get(field, "<who> since <yyyy-mm-dd HH:MM>")}", not "{value}"')
+        raise ValueError(f'{field} must be "{forms().get(field, "<who> since <yyyy-mm-dd HH:MM>")}", not "{value}"')
     if since > datetime.now():
         raise ValueError(f'{field} time must not be in the future')
     return since
 
 
 def _form(field):
-    return f'`- {field}: {FORMS[field]}`'
+    return f'`- {field}: {forms()[field]}`'
 
 
 def _in_flight(value):
@@ -280,7 +298,7 @@ def _in_flight(value):
         except ValueError:
             match = None
         if not match:
-            raise ValueError(f'Work tracking In flight must be "{FORMS["In flight"]}", not "{value}"')
+            raise ValueError(f'Work tracking In flight must be "{forms()["In flight"]}", not "{value}"')
 
 
 def _fields(section, name, required, optional=()):
@@ -295,7 +313,7 @@ def _fields(section, name, required, optional=()):
                              f"{', '.join(known)}; not `{line.strip()}`")
         if key in fields:
             raise ValueError(f'{name} has duplicate {key}; keep one'
-                             + (f' {_form(key)} line' if key in FORMS else ''))
+                             + (f' {_form(key)} line' if key in forms() else ''))
         fields[key] = value.strip()
     missing = [key for key in required if key not in fields]
     if missing:
@@ -317,7 +335,7 @@ def _tracking_header(text):
     if not text.startswith('# ') or not title:
         raise ValueError('Work tracking needs a document title')
     fields = _fields(sections[0], TRACKING_HEADING, ('State', 'Impact'),
-                     ('Priority', 'Owner', 'Area', 'Waiting on', 'Kind', 'Merged', 'James waits', 'In flight'))
+                     ('Priority', 'Owner', 'Area', 'Waiting on', 'Kind', 'Merged', waits_field(), 'In flight'))
     if fields['State'] not in TRACKING_STATES:
         raise ValueError(f"Work tracking State must be one of {', '.join(TRACKING_STATES)}; accepted: {_form('State')}")
     # A backlog idea may be unprioritized and unassigned. A closed record needs no Priority, and no Owner when its
@@ -340,13 +358,14 @@ def _tracking_header(text):
         _waiting_since(fields['Waiting on'])
     if 'In flight' in fields:
         _in_flight(fields['In flight'])
-    if 'James waits' in fields:
+    waits = waits_field()
+    if waits in fields:
         if fields['State'] not in ('active', 'review'):
-            raise ValueError('Work tracking James waits belongs to an active or review WIP; a waiting one uses '
+            raise ValueError(f'Work tracking {waits} belongs to an active or review WIP; a waiting one uses '
                              f"{_form('Waiting on')}")
-        _waiting_since(fields['James waits'], 'James waits')
-        if not all(pr_id.isdigit() for pr_id in james_waits(fields)):
-            raise ValueError(f"Work tracking James waits must be \"{FORMS['James waits']}\"")
+        _waiting_since(fields[waits], waits)
+        if not all(pr_id.isdigit() for pr_id in user_waits(fields)):
+            raise ValueError(f"Work tracking {waits} must be \"{forms()[waits]}\"")
     if not _has_impact(fields['Impact']):
         raise ValueError(f"Work tracking Impact needs an observed number or unproven; accepted: {_form('Impact')}")
     for value in (title, fields.get('Owner', '')):
@@ -365,11 +384,11 @@ def nested_waiting(text):
     return found[0].strip() if found else None
 
 
-def james_waits(header):
-    """The PR IDs an active WIP's `- James waits:` line says sit with James while the rest of its work goes on."""
-    if not header or 'James waits' not in header:
+def user_waits(header):
+    """The PR IDs an active WIP's `- <user> waits:` line says sit with the user while the rest of its work goes on."""
+    if not header or waits_field() not in header:
         return []
-    return [pr_id.strip() for pr_id in header['James waits'].rpartition(' since ')[0].split(',')]
+    return [pr_id.strip() for pr_id in header[waits_field()].rpartition(' since ')[0].split(',')]
 
 
 def _merged(header):
@@ -856,7 +875,7 @@ def _wip_path(lists, wip):
 
 def set_header(path, changes, now=None):
     """Set each `Field=value` of `changes` in the WIP's tracking header, in place (an empty value removes the field,
-    and a field set once loses any duplicate lines), check the result, and write it. A `Waiting on` or `James waits`
+    and a field set once loses any duplicate lines), check the result, and write it. A `Waiting on` or `<user> waits`
     value without ` since <time>` gets the current time, and a State other than waiting drops Waiting on. Returns notes
     on what it filled in or dropped; raises ValueError, writing nothing, when the result isn't a valid header."""
     now = now or datetime.now()
@@ -864,9 +883,9 @@ def set_header(path, changes, now=None):
     for change in changes:
         field, separator, value = change.partition('=')
         field, value = field.strip(), ' '.join(value.split())
-        if not separator or field not in FORMS:
-            raise ValueError(f"--set takes Field=value, with Field one of {', '.join(FORMS)}; not {change!r}")
-        if field in SINCE_FIELDS and value and ' since ' not in value:
+        if not separator or field not in forms():
+            raise ValueError(f"--set takes Field=value, with Field one of {', '.join(forms())}; not {change!r}")
+        if field in since_fields() and value and ' since ' not in value:
             value = f'{value} since {now:%Y-%m-%d %H:%M}'
             notes.append(f'{field}: added the time, {value}')
         wanted[field] = value
@@ -1158,8 +1177,8 @@ def main(options, arguments, expand, *, fetch_pr=None, roster=None, board_check=
                                                 'run the check')
     heading.add_argument('wip', help="The WIP's ID (wip\\wip-<id>.md beside work.txt) or its path")
     heading.add_argument('--set', action='append', required=True, metavar='FIELD=VALUE',
-                         help='A field to set; repeat for more. An empty value removes it. Waiting on and James waits '
-                              'get " since <now>" when they have no time')
+                         help=f'A field to set; repeat for more. An empty value removes it. Waiting on and '
+                              f'{waits_field()} get " since <now>" when they have no time')
     drafting = actions.add_parser('review', help='Write a review draft from current and snapshotted Done rows')
     drafting.add_argument('--since', required=True, metavar='YYYY-MM-DD',
                           help='Include closeouts on or after this date')

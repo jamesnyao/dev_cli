@@ -1,11 +1,10 @@
 """`ai summary-report`: a faithful EOD report draft from the dated team logs and the state file, for the lead to edit.
 
 It reads every `<yyyy-mm-dd>-log.md` after the newest `<yyyy-mm-dd>.md` report (or from `--since`) and sorts each
-`- HH:MM ...` entry, verbatim, by how it starts: Shipped; Decision, Decided, or Team change; James's own lines; Health;
-a teammate's first name; or unsorted. Nothing is reworded or inferred, and no entry is dropped. It adds, from the same
-first day: each `Done` line in the configured work lists, each commit on `origin/main` of the configured repositories,
-and the team's metrics as they stand now.
-"""
+`- HH:MM ...` entry, verbatim, by how it starts: Shipped; Decision, Decided, or Team change; the user's own lines;
+Health; a teammate's first name; or unsorted. Nothing is reworded or inferred, and no entry is dropped. It adds, from
+the same first day: each `Done` line in the configured work lists, each commit on `origin/main` of the configured
+repositories, and the team's metrics as they stand now."""
 
 import argparse
 from datetime import date, datetime, timezone
@@ -14,6 +13,7 @@ import re
 import subprocess
 
 import team
+import team_user
 import work_check
 
 LOG = re.compile(r'^(\d{4}-\d{2}-\d{2})-log\.md$')
@@ -112,7 +112,8 @@ def _owner(text, names):
 def draft(paths, state_text, names, done=None, shipped=None, metrics=None):  # pylint: disable=too-many-arguments
     """The draft's Markdown; `done`, `shipped` and `metrics` are lines for the work lists' Done lines, the commits, and
     the metrics now, each left out when None."""
-    sections = {key: [] for key in ('shipped', 'decisions', 'james', 'health', 'unsorted')}
+    user = team_user.name()
+    sections = {key: [] for key in ('shipped', 'decisions', 'user', 'health', 'unsorted')}
     teammates = {name: [] for name in names}
     multi = len({LOG.match(path.name)[1] for path in paths}) > 1
     for day, time, text in entries(paths):
@@ -123,14 +124,14 @@ def draft(paths, state_text, names, done=None, shipped=None, metrics=None):  # p
             sections['decisions'].append(line)
         elif text.startswith('Health'):
             sections['health'].append(line)
-        elif text.startswith('James'):
-            sections['james'].append(line)
+        elif text.startswith(user):
+            sections['user'].append(line)
         elif (owner := _owner(text, names)):
             teammates[owner].append(line)
         else:
             sections['unsorted'].append(line)
     days = [LOG.match(path.name)[1] for path in paths]
-    out = [f'# Team jamyao EOD report: {days[0]}' + (f' to {days[-1]}' if days[-1] != days[0] else ''), '',
+    out = [f'# Team EOD report: {days[0]}' + (f' to {days[-1]}' if days[-1] != days[0] else ''), '',
            f"Draft from {', '.join(path.name for path in paths)}. Entries are verbatim and sorted by how they start; "
            'edit before sending.', '', '## Shipped', '', *(sections['shipped'] or ['None logged.']), '']
     if done is not None:
@@ -140,10 +141,10 @@ def draft(paths, state_text, names, done=None, shipped=None, metrics=None):  # p
     out += ['## Each teammate', '']
     for name in names:
         out += [f'### {name}', '', *(teammates[name] or ['No entries.']), '']
-    out += ['## Decisions and team changes (James)', '', *(sections['decisions'] or ['None logged.']), '',
-            "### James's words", '', *(sections['james'] or ['None logged.']), '',
-            '## Waiting on James', '', _section(state_text, 'Review order') or 'No Review order section in state.md.',
-            '', "### James's asks: done", '', _section(state_text, "James's asks: done") or 'None.', '',
+    out += [f'## Decisions and team changes ({user})', '', *(sections['decisions'] or ['None logged.']), '',
+            f"### {user}'s words", '', *(sections['user'] or ['None logged.']), '',
+            f'## Waiting on {user}', '', _section(state_text, 'Review order') or 'No Review order section in state.md.',
+            '', f"### {user}'s asks: done", '', _section(state_text, f"{user}'s asks: done") or 'None.', '',
             '## Orchestration health', '']
     trend = [f"{line.split(' Health', 1)[0][2:]} {match[1]}%" for line in sections['health']
              if (match := UTILIZATION.search(line))]

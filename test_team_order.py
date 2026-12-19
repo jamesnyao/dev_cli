@@ -1,4 +1,4 @@
-"""Tests for James's Review order in the team state file."""
+"""Tests for User's Review order in the team state file."""
 
 from datetime import datetime
 import io
@@ -15,26 +15,26 @@ STATE = """# Team state
 
 ## Review order
 
-James's ranked queue: the top 1 to 3 at a time.
+User's ranked queue: the top 1 to 3 at a time.
 
-With James (sent 16:56):
+With User (sent 16:56):
 0. [PC] READY: step 1 of the package.
 
 1. [browser] Publish 0b 17886617 and solicit reviews.
 
-Done by James: 17929381 published 15:45
+Done by User: 17929381 published 15:45
 
 Queued, in order:
 2. [browser] Complete 17889772.
 3. [decide] Abandon 17892069 (recommend yes).
 
-Waiting on James's own action, not brought: JIT 17828260.
+Waiting on User's own action, not brought: JIT 17828260.
 
 ## In progress
 
 - Nothing.
 """
-HINT = 'set its Waiting on: James (or, while other work goes on, James waits: <PR> since <time>) or drop the item'
+HINT = 'set its Waiting on: User (or, while other work goes on, User waits: <PR> since <time>) or drop the item'
 
 
 class TestTeamOrder(unittest.TestCase):
@@ -58,7 +58,7 @@ class TestTeamOrder(unittest.TestCase):
     def test_add_and_done_renumber_and_leave_every_other_line_as_written(self):
         self.assertEqual(self.run_order()[1].splitlines()[1], '1. [browser] Publish 0b 17886617 and solicit reviews.')
         self.run_order('add', 'Publish 17913646.', '--at', '2', '--where', 'browser', '--gate', 'publish')
-        self.run_order('add', 'Retire pipeline 137595.', '--where', 'decide', '--gate', 'james-decision', '--why',
+        self.run_order('add', 'Retire pipeline 137595.', '--where', 'decide', '--gate', 'user-decision', '--why',
                        'its owner left', '--authority', 'preferences: retiring a pipeline is his call')
         with patch.object(team_order, 'datetime') as clock:
             clock.now.return_value = datetime(2026, 12, 16, 20, 5)
@@ -70,12 +70,12 @@ class TestTeamOrder(unittest.TestCase):
             '0. [PC] READY: step 1 of the package.', '1. [browser] Publish 17913646. (gate: publish)',
             '2. [browser] Complete 17889772.',
             '3. [decide] Abandon 17892069 (recommend yes).',
-            '4. [decide] Retire pipeline 137595. (gate: james-decision: its owner left; authority: preferences: '
+            '4. [decide] Retire pipeline 137595. (gate: user-decision: its owner left; authority: preferences: '
             'retiring a pipeline is his call)'])
-        self.assertIn('Done by James: 17929381 published 15:45; 20:05 Publish 0b 17886617 and solicit reviews.\n',
+        self.assertIn('Done by User: 17929381 published 15:45; 20:05 Publish 0b 17886617 and solicit reviews.\n',
                       text)
-        for kept in ("James's ranked queue: the top 1 to 3 at a time.", 'With James (sent 16:56):',
-                     'Queued, in order:', "Waiting on James's own action, not brought: JIT 17828260.",
+        for kept in ("User's ranked queue: the top 1 to 3 at a time.", 'With User (sent 16:56):',
+                     'Queued, in order:', "Waiting on User's own action, not brought: JIT 17828260.",
                      '## In progress\n\n- Nothing.'):
             self.assertIn(kept, text)
         with self.assertRaisesRegex(ValueError, 'no item 9'):
@@ -86,8 +86,8 @@ class TestTeamOrder(unittest.TestCase):
         self.run_order('where', '3', 'browser')
         self.run_order('move', '4', '--to', '1')
         text = self.state.read_bytes().decode('utf-8').replace('\r\n', '\n')
-        self.assertIn('With James (sent 16:56):\n0. [PC] READY: step 1 of the package.\n\n'
-                      '1. [PC] Approve PA-070; push 17871264. (gate: push-to-published)\n\nDone by James:', text)
+        self.assertIn('With User (sent 16:56):\n0. [PC] READY: step 1 of the package.\n\n'
+                      '1. [PC] Approve PA-070; push 17871264. (gate: push-to-published)\n\nDone by User:', text)
         self.assertIn('Queued, in order:\n2. [browser] Publish 0b 17886617 and solicit reviews.\n'
                       '3. [browser] Complete 17889772.\n4. [browser] Abandon 17892069 (recommend yes).\n\n', text)
         dev = type('Dev', (), {})()
@@ -134,36 +134,36 @@ class TestTeamOrder(unittest.TestCase):
     def test_add_refuses_an_item_without_a_gate_and_lists_them(self):
         before = self.state.read_bytes()
         with redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(self.run_order('add', 'Background James knew.', '--where', 'decide')[0], 2)
-            self.assertEqual(self.run_order('add', 'Pick a tool.', '--gate', 'james-decision')[0], 2)
+            self.assertEqual(self.run_order('add', 'Background User knew.', '--where', 'decide')[0], 2)
+            self.assertEqual(self.run_order('add', 'Pick a tool.', '--gate', 'user-decision')[0], 2)
             self.assertEqual(self.run_order('add', 'Fix it.', '--gate', 'technical')[0], 2)
-            self.assertEqual(self.run_order('add', 'Pick a tool.', '--gate', 'james-decision', '--why', 'it is big')[0],
+            self.assertEqual(self.run_order('add', 'Pick a tool.', '--gate', 'user-decision', '--why', 'it is big')[0],
                              2)
-            self.assertEqual(self.run_order('add', 'Pick a tool.', '--gate', 'james-decision', '--why', 'it is big',
+            self.assertEqual(self.run_order('add', 'Pick a tool.', '--gate', 'user-decision', '--why', 'it is big',
                                             '--authority', 'he would want to')[0], 2)
         self.assertEqual(self.state.read_bytes(), before)
-        self.assertIn('  james-decision: a decision only James can make (--why and --authority)', err.getvalue())
-        self.assertIn('--gate james-decision needs --why', err.getvalue())
-        self.assertIn('--gate james-decision needs --authority', err.getvalue())
-        self.assertEqual(self.run_order('add', 'Pick a tool.', '--gate', 'james-decision', '--why', 'it is big',
-                                        '--authority', 'James, 15:04: "you pick the tool"')[0], 0)
+        self.assertIn('  user-decision: a decision only User can make (--why and --authority)', err.getvalue())
+        self.assertIn('--gate user-decision needs --why', err.getvalue())
+        self.assertIn('--gate user-decision needs --authority', err.getvalue())
+        self.assertEqual(self.run_order('add', 'Pick a tool.', '--gate', 'user-decision', '--why', 'it is big',
+                                        '--authority', 'User, 15:04: "you pick the tool"')[0], 0)
 
     def test_drop_withdraws_an_item_to_its_own_line_and_check_no_longer_counts_it(self):
         with patch.object(team_order, 'datetime') as clock:
             clock.now.return_value = datetime(2026, 12, 17, 4, 5)
-            self.run_order('drop', '1', '--reason', 'too thin for James')
+            self.run_order('drop', '1', '--reason', 'too thin for User')
             self.run_order('drop', '2', '--reason', 'superseded')
         text = self.state.read_bytes().decode('utf-8').replace('\r\n', '\n')
         self.assertIn('Queued, in order:\n1. [browser] Complete 17889772.\n\nWithdrawn: 04:05 Publish 0b 17886617 and '
-                      'solicit reviews. (reason: too thin for James); 04:05 Abandon 17892069 (recommend yes). '
+                      'solicit reviews. (reason: too thin for User); 04:05 Abandon 17892069 (recommend yes). '
                       '(reason: superseded)\n\nWaiting on', text)
         with self.assertRaisesRegex(ValueError, 'drop needs a --reason'):
             self.run_order('drop', '1', '--reason', ' ')
-        wips = [('gone', {'State': 'waiting', 'Waiting on': 'James since 2026-12-16 09:00'}, 'gone-text')]
+        wips = [('gone', {'State': 'waiting', 'Waiting on': 'User since 2026-12-16 09:00'}, 'gone-text')]
         with patch.object(team_order.team_downtime, 'active_wips', return_value=wips), \
                 patch.object(team_order.work_check, '_linked_prs', return_value=[('o', 'p', 'r', 17886617)]), \
                 patch.object(team_order.work_check, 'configured', return_value={Path('work.txt'): 'work'}):
-            self.assertIn("order: gone waits on James since 2026-12-16 09:00 but the Review order doesn't name it or "
+            self.assertIn("order: gone waits on User since 2026-12-16 09:00 but the Review order doesn't name it or "
                           'its PRs (17886617)', self.run_order('check')[1])
 
     def test_items_stay_numbered_from_0_so_dropping_the_top_and_adding_it_back_round_trips(self):
@@ -195,10 +195,10 @@ class TestTeamOrder(unittest.TestCase):
         self.assertIn('Item 0: Push the conflict fix to [17889772]', out.getvalue())
         self.assertEqual(err.getvalue(), '')
 
-    def test_check_flags_a_missed_james_wait_and_an_item_whose_pr_closed(self):
-        wips = [('missed', {'State': 'waiting', 'Waiting on': 'James since 2026-12-16 09:00'}, 'missed-text'),
-                ('named', {'State': 'waiting', 'Waiting on': 'James since 2026-12-16 09:00'}, 'named-text'),
-                ('not-brought', {'State': 'waiting', 'Waiting on': 'James since 2026-12-11 12:35'}, 'jit-text'),
+    def test_check_flags_a_missed_user_wait_and_an_item_whose_pr_closed(self):
+        wips = [('missed', {'State': 'waiting', 'Waiting on': 'User since 2026-12-16 09:00'}, 'missed-text'),
+                ('named', {'State': 'waiting', 'Waiting on': 'User since 2026-12-16 09:00'}, 'named-text'),
+                ('not-brought', {'State': 'waiting', 'Waiting on': 'User since 2026-12-11 12:35'}, 'jit-text'),
                 ('reviewers', {'State': 'waiting', 'Waiting on': 'reviewers since 2026-12-16 09:00'}, 'r-text')]
         links = {'missed-text': [('o', 'p', 'r', 17930125)], 'named-text': [('o', 'p', 'r', 17889772)],
                  'jit-text': [('o', 'p', 'r', 17828260)], 'r-text': [('o', 'p', 'r', 17000001)]}
@@ -208,17 +208,17 @@ class TestTeamOrder(unittest.TestCase):
             status, out = self.run_order('check', statuses={17886617: 'completed', 17892069: None})
         self.assertEqual(status, 1)
         self.assertEqual(out.splitlines(), [
-            "order: missed waits on James since 2026-12-16 09:00 but the Review order doesn't name it or its PRs "
+            "order: missed waits on User since 2026-12-16 09:00 but the Review order doesn't name it or its PRs "
             '(17930125)',
             'order: item 1 names PR 17886617, which is completed; move it to Done or drop it',
             'order: unknown: item 3 names PR 17892069, which could not be read',
             '3 findings'])
 
-    def test_check_flags_an_item_whose_pr_belongs_to_a_wip_not_waiting_on_james(self):
+    def test_check_flags_an_item_whose_pr_belongs_to_a_wip_not_waiting_on_user(self):
         wips = [('gated', {'State': 'waiting', 'Waiting on': 'reviewers since 2026-12-16 09:00'}, 'gated-text'),
                 ('nested', {'Owner': 'Bea', 'State': 'waiting'}, 'nested-text'),
                 ('reviewing', {'State': 'review'}, 'review-text'),
-                ('named', {'State': 'waiting', 'Waiting on': 'James since 2026-12-16 09:00'}, 'named-text')]
+                ('named', {'State': 'waiting', 'Waiting on': 'User since 2026-12-16 09:00'}, 'named-text')]
         links = {'gated-text': [('o', 'p', 'r', 17886617)], 'nested-text': [('o', 'p', 'r', 17889772)],
                  'review-text': [('o', 'p', 'r', 17892069)], 'named-text': [('o', 'p', 'r', 17892069)]}
         with patch.object(team_order.team_downtime, 'active_wips', return_value=wips[:3]), \
@@ -228,8 +228,8 @@ class TestTeamOrder(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertEqual(out.splitlines(), [
             'order: item 1 names PR 17886617, but gated is waiting on reviewers since 2026-12-16 09:00, not waiting '
-            f'on James; {HINT}',
-            f'order: item 3 names PR 17892069, but reviewing is in review, not waiting on James; {HINT}',
+            f'on User; {HINT}',
+            f'order: item 3 names PR 17892069, but reviewing is in review, not waiting on User; {HINT}',
             '2 findings'])
         with patch.object(team_order.team_downtime, 'active_wips', return_value=wips), \
                 patch.object(team_order.work_check, '_linked_prs', side_effect=lambda text: links[text]), \
@@ -237,16 +237,16 @@ class TestTeamOrder(unittest.TestCase):
             self.assertNotIn('item 3', self.run_order('check')[1])
 
 
-    def test_james_waits_on_an_active_wip_covers_its_named_prs_in_both_directions(self):
-        waits = {'State': 'active', 'James waits': '17886617, 17930125 since 2026-12-16 09:00'}
+    def test_user_waits_on_an_active_wip_covers_its_named_prs_in_both_directions(self):
+        waits = {'State': 'active', 'User waits': '17886617, 17930125 since 2026-12-16 09:00'}
         wips = [('big', waits, 'big-text')]
         links = {'big-text': [('o', 'p', 'r', 17886617), ('o', 'p', 'r', 17889772), ('o', 'p', 'r', 17930125)]}
         with patch.object(team_order.team_downtime, 'active_wips', return_value=wips), \
                 patch.object(team_order.work_check, '_linked_prs', side_effect=lambda text: links[text]), \
                 patch.object(team_order.work_check, 'configured', return_value={Path('work.txt'): 'work'}):
             out = self.run_order('check')[1].splitlines()
-        self.assertEqual(out, ["order: big says James waits on 17930125 but the Review order doesn't name it",
-                               f'order: item 2 names PR 17889772, but big is active, not waiting on James; {HINT}',
+        self.assertEqual(out, ["order: big says User waits on 17930125 but the Review order doesn't name it",
+                               f'order: item 2 names PR 17889772, but big is active, not waiting on User; {HINT}',
                                '2 findings'])
 
 
@@ -305,7 +305,7 @@ class TestPublishGate(unittest.TestCase):
             if isinstance(reads[link[3]], Exception):
                 raise reads[link[3]]
             return reads[link[3]]
-        rows = [(f'wip-{pr_id}', {'State': 'waiting', 'Waiting on': 'James since 2026-12-17 12:00'}, text)
+        rows = [(f'wip-{pr_id}', {'State': 'waiting', 'Waiting on': 'User since 2026-12-17 12:00'}, text)
                 for pr_id, text in wips.items()]
         owner = {text: pr_id for pr_id, text in wips.items()}
         with patch.object(team_order.team_downtime, 'active_wips', return_value=rows), \
@@ -319,7 +319,7 @@ class TestPublishGate(unittest.TestCase):
         return status, out.getvalue().splitlines(), err.getvalue().splitlines()
 
     def test_a_conflict_or_a_changed_head_holds_the_item_and_a_ready_one_takes_its_slot(self):
-        # 17886617 is the case James caught: its head still matched the final look, but master moved and it
+        # 17886617 is the case User caught: its head still matched the final look, but master moved and it
         # conflicted. 17941879's later head is a synthetic stale-head case; 17913646 shows a pass that is only not
         # current (master moved) still counts.
         order = ['[browser] Publish 0b 17886617. (gate: publish)',
@@ -327,9 +327,9 @@ class TestPublishGate(unittest.TestCase):
                  '[decide] Retire pipeline 137595.',
                  '[browser] Publish 17913646 re-container-insights.',
                  '[browser] Complete 17889772.']
-        wips = {17886617: '17886617 Ready for James: 2026-12-16 16:48, head `9de83cbcbb`.',
-                17941879: '17941879 Ready for James: 2026-12-17 11:58, head `9be0bcfedc`.',
-                17913646: '17913646 Ready for James: 2026-12-16 16:40, head `aaad63b53a` (final look).'}
+        wips = {17886617: '17886617 Ready for User: 2026-12-16 16:48, head `9de83cbcbb`.',
+                17941879: '17941879 Ready for User: 2026-12-17 11:58, head `9be0bcfedc`.',
+                17913646: '17913646 Ready for User: 2026-12-16 16:40, head `aaad63b53a` (final look).'}
         reads = {17886617: _read('9de83cbcbbc88b795bc7de1045b5fd4bb8d8f156', merge='conflicts'),
                  17941879: _read('da4b9a78954ca0385261e778f7dd1c9ebbcd12fe'),
                  17913646: _read('aaad63b53a77d55279566a19b4602737d5c44d37',
@@ -343,16 +343,16 @@ class TestPublishGate(unittest.TestCase):
         self.assertEqual(err, [
             'ai blocked todo: item 0 held: PR 17886617 has merge conflicts',
             'ai blocked todo: item 1 held: PR 17941879 is at head da4b9a7895, not 9be0bcfedc from its last Ready '
-            'for James line'])
+            'for User line'])
 
     def test_expired_or_running_checks_a_missing_receipt_or_an_unknown_pr_hold_the_item(self):
         order = [f'[browser] Publish {pr_id}. (gate: publish)'
                  for pr_id in (17927155, 17907725, 17933248, 17935552, 17914383, 17936830)]
-        wips = {17927155: '17927155 Ready for James: 2026-12-16 15:04, head `d32c20586f`.',
-                17907725: '17907725 Ready for James: 2026-12-16 16:20, head `0318d4b01d`.',
+        wips = {17927155: '17927155 Ready for User: 2026-12-16 15:04, head `d32c20586f`.',
+                17907725: '17907725 Ready for User: 2026-12-16 16:20, head `0318d4b01d`.',
                 17933248: '17933248 Final look Pass at `7792adf5ea2e5`, every cell Pass.',
-                17935552: '17935552 Ready for James: 2026-12-17 01:44, head `c6c1a0442c50`.',
-                17936830: '17936830 Ready for James: 2026-12-17 17:12, head `9a939ae39a`.'}
+                17935552: '17935552 Ready for User: 2026-12-17 01:44, head `c6c1a0442c50`.',
+                17936830: '17936830 Ready for User: 2026-12-17 17:12, head `9a939ae39a`.'}
         reads = {17927155: _read('d32c20586f', checks=[_build('Integration Pump Validation', status='queued',
                                                               expired=True, build=167925837)]),
                  17907725: _read('0318d4b01d', checks=[_build('Integration Pump Validation', status='running',
@@ -366,14 +366,14 @@ class TestPublishGate(unittest.TestCase):
         self.assertEqual(err, [
             'ai blocked todo: item 0 held: PR 17927155 has checks needing a run: Integration Pump Validation',
             'ai blocked todo: item 1 held: PR 17907725 has checks running: Integration Pump Validation',
-            'ai blocked todo: item 2 held: PR 17933248 has no Ready for James line in its WIP',
+            'ai blocked todo: item 2 held: PR 17933248 has no Ready for User line in its WIP',
             'ai blocked todo: item 3 held: PR 17935552 is unknown: could not read PR 17935552 (HTTP 503)',
             'ai blocked todo: item 4 held: PR 17914383 is unknown: no active WIP links it',
             'ai blocked todo: item 5 held: PR 17936830 is already published'])
         self.assertEqual(team_order.publish_hold(None, None)(17927155),
                          'is unknown: no work list is configured to find its WIP')
 
-    def test_proof_of_presence_still_needed_is_shown_once_as_james_action_not_held(self):
+    def test_proof_of_presence_still_needed_is_shown_once_as_user_action_not_held(self):
         # 17809434 rejected at its head d1a039de69 (R's evidence); a pass for an older push isn't proof for the head.
         order = ['[browser] Complete 17809434.', '[browser] Complete 17886617.', '[browser] Complete 17907725.',
                  '[browser] Complete 17941879.', '[browser] Ask reviewers for 17809434.']

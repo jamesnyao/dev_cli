@@ -204,7 +204,7 @@ def inspect(path, find_pr, tracking, sessions, find_commit=lambda url, sha: Fals
 
 
 def verdict(item):
-    """(keep|remove|archive|ask, why) under James's cleanup rules (12-17 11:54-11:55): `archive` is stale but not
+    """(keep|remove|archive|ask, why) under the user's cleanup rules: `archive` is stale but not
     provably safe to remove, and `ask` is anything a read left unknown."""
     if item.get('error') and not item.get('loose'):
         return 'ask', item['error']

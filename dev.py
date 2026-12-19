@@ -37,6 +37,7 @@ from pathlib import Path
 import ai
 import team_commands
 import team_dispatch
+import team_user
 import checkouts
 import configuration
 import diff_view
@@ -180,7 +181,9 @@ def get_os_type():
     return 'linux'
 
 def load_config():
-    return configuration.load_config(SAMPLE_CONFIG_FILE, OVERRIDE_CONFIG_FILE)
+    config = configuration.load_config(SAMPLE_CONFIG_FILE, OVERRIDE_CONFIG_FILE)
+    team_user.configure(config)
+    return config
 
 def save_config(config):
     """Write real values to OVERRIDE_CONFIG_FILE. SAMPLE_CONFIG_FILE (inside
@@ -3906,7 +3909,7 @@ PR_HISTORY_KINDS = {'IsDraftUpdate', 'AutoCompleteUpdate', 'StatusUpdate', 'Revi
 
 def _pr_history(threads):
     """The PR's state changes from its system threads, oldest first: publishing or drafting, auto-complete, status,
-    and reviewer changes, each with its time and ADO's own text ("James Yao set auto-complete"). ADO names the
+    and reviewer changes, each with its time and ADO's own text ("<display name> set auto-complete"). ADO names the
     account, so an action a teammate took through it reads as that account's."""
     history = []
     for thread in threads:
@@ -4672,7 +4675,8 @@ def _push_review_markdown(pr_id, link, pr, name, state):
                'not added to')
     else:
         tip = f"`{state['base'][:10]}`, fast-forwards"
-    lines = [f"- [ ] James approves: push to PR {pr_id}, pin {state['base'][:10]}..{state['tree'][:10]}, {commit}",
+    lines = [f"- [ ] {team_user.name()} approves: push to PR {pr_id}, pin {state['base'][:10]}.."
+             f"{state['tree'][:10]}, {commit}",
              '', f'# Push review: PR {pr_id}', '', link, '', '| | |', '| --- | --- |',
              f'| Repository | {name}, {branches} |', f"| State | {'draft' if pr.get('isDraft') else 'published'} |",
              f'| Published tip | {tip} |', f'| Pushes | {pending} |',

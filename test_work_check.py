@@ -65,7 +65,7 @@ class TestWorkCheck(unittest.TestCase):
         (self.root / name).write_text(text, encoding='utf-8')
 
     def track(self, entry_id, title='New title', priority='P2', owner='Alfa', state='waiting', impact='unproven',
-              waiting_on='James since 2026-12-01 09:00'):
+              waiting_on='User since 2026-12-01 09:00'):
         waiting = f'- Waiting on: {waiting_on}\n' if waiting_on and state == 'waiting' else ''
         header = (f'# {title}\n\n## Work tracking\n\n' + (f'- Priority: {priority}\n' if priority else '')
                   + (f'- Owner: {owner}\n' if owner else '') + f'- State: {state}\n- Impact: {impact}\n{waiting}\n')
@@ -344,17 +344,17 @@ Shipped the old thing. Impact: unproven - id: old-thing
         self.track('ship-thing', title='Ship the thing', priority='P1', owner='Zeta', state='waiting')
         wip = self.root / 'wip' / 'wip-ship-thing.md'
         wip.write_text(wip.read_text(encoding='utf-8').replace(
-            '- Impact: unproven\n', '- Impact: unproven\n- James waits: 1 since 2026-12-01 09:00\n'
-            '- James waits: 2 since 2026-12-01 09:00\n'), encoding='utf-8')
-        self.assertIn('Work tracking has duplicate James waits; keep one `- James waits: <PR ID>[, <PR ID>] since '
+            '- Impact: unproven\n', '- Impact: unproven\n- User waits: 1 since 2026-12-01 09:00\n'
+            '- User waits: 2 since 2026-12-01 09:00\n'), encoding='utf-8')
+        self.assertIn('Work tracking has duplicate User waits; keep one `- User waits: <PR ID>[, <PR ID>] since '
                       '<yyyy-mm-dd HH:MM>` line', '\n'.join(work_check.check({path: 'work'})))
-        notes = work_check.set_header(wip, ['State=active', 'Priority=P0', 'James waits=17941879'],
+        notes = work_check.set_header(wip, ['State=active', 'Priority=P0', 'User waits=17941879'],
                                       now=datetime(2026, 12, 2, 9, 30))
-        self.assertEqual(notes, ['James waits: added the time, 17941879 since 2026-12-02 09:30',
-                                 'Waiting on: dropped (James since 2026-12-01 09:00), since State is not waiting'])
+        self.assertEqual(notes, ['User waits: added the time, 17941879 since 2026-12-02 09:30',
+                                 'Waiting on: dropped (User since 2026-12-01 09:00), since State is not waiting'])
         text = wip.read_text(encoding='utf-8')
         self.assertIn('## Work tracking\n\n- Priority: P0\n- Owner: Zeta\n- State: active\n- Impact: unproven\n'
-                      '- James waits: 17941879 since 2026-12-02 09:30\n\n## Design and goals', text)
+                      '- User waits: 17941879 since 2026-12-02 09:30\n\n## Design and goals', text)
         for change, accepted in (('Priority=high', 'accepted: `- Priority: P0|P1|P2|P3`'),
                                  ('State=waiting', 'with `- Waiting on: <who> since <yyyy-mm-dd HH:MM>`'),
                                  ('Status=done', 'with Field one of Priority, Owner, State')):
@@ -370,7 +370,7 @@ Shipped the old thing. Impact: unproven - id: old-thing
 
     def test_header_sets_a_wip_with_mixed_line_endings_keeping_each_line_ending(self):
         wip = self.root / 'wip' / 'wip-ship-thing.md'
-        text = ('# Ship the thing\n\nGoal (James): "a goal above the header".\n\n## Work tracking\n\n- Priority: P1\n'
+        text = ('# Ship the thing\n\nGoal (User): "a goal above the header".\n\n## Work tracking\n\n- Priority: P1\n'
                 '- Owner: Zeta\n- State: active\n- Impact: unproven\n\n## Design and goals\n\nLast line.\n')
         # LF with one CRLF line, as wip-shared-azure-functions.md has; and CRLF with one LF line in the header.
         for mixed in (text.replace('Last line.\n', 'Last line.\r\n'),
@@ -417,7 +417,7 @@ Shipped the old thing. Impact: unproven - id: old-thing
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(work_check.sync(lists, dry_run=True), [])
         self.assertEqual(path.read_bytes(), before)
-        self.assertIn('+  - Built the tool\n+  - Shipped one consumer\n+  - waiting on James since 2026-12-01 09:00\n',
+        self.assertIn('+  - Built the tool\n+  - Shipped one consumer\n+  - waiting on User since 2026-12-01 09:00\n',
                       output.getvalue())
         self.assertEqual(rules(work_check.check(lists, generated=True)), ['VIEW', 'VIEW'])
         with redirect_stdout(io.StringIO()):
@@ -428,7 +428,7 @@ Shipped the old thing. Impact: unproven - id: old-thing
         self.assertEqual(path.read_text(encoding='utf-8'), WORK.replace(
             '(1) Ship the thing - id: ship-thing - owner: Zeta\n  - Milestone reached; waiting on review.\n',
             '(1) Ship the thing - id: ship-thing - owner: Zeta\n  - Built the tool\n  - Shipped one consumer\n'
-            '  - waiting on James since 2026-12-01 09:00\n\n(3) Fresh - id: fresh - owner: Zeta\n  - in review\n'))
+            '  - waiting on User since 2026-12-01 09:00\n\n(3) Fresh - id: fresh - owner: Zeta\n  - in review\n'))
         self.assertEqual(work_check.check(lists, generated=True), [])
 
     def test_generated_view_moves_a_row_to_backlog_and_still_renders_the_rows_after_it(self):
@@ -450,9 +450,9 @@ Shipped the old thing. Impact: unproven - id: old-thing
         path = self.root / 'work.txt'
         self.write('work.txt', WORK.replace(
             '(1) Ship the thing - id: ship-thing - owner: Zeta\n  - Milestone reached; waiting on review.\n',
-            '(1) Ship the thing - id: ship-thing - owner: Zeta\n  - Built it\n  - waiting on James since 2026-12-15 18:54\n')
+            '(1) Ship the thing - id: ship-thing - owner: Zeta\n  - Built it\n  - waiting on User since 2026-12-15 18:54\n')
             .replace('  - Later idea - id: later-idea\n', '  - Later idea - id: later-idea\n    - Drafted\n'
-                     '    - waiting on James since 2026-12-15 17:10\n'))
+                     '    - waiting on User since 2026-12-15 17:10\n'))
         self.track('ship-thing', title='Ship the thing', priority='P1', owner='Zeta', state='backlog')
         self.track('later-idea', title='Later idea', priority=None, owner=None, state='backlog')
         with redirect_stdout(io.StringIO()):
@@ -460,7 +460,7 @@ Shipped the old thing. Impact: unproven - id: old-thing
         text = path.read_text(encoding='utf-8')
         self.assertIn('  - Later idea - id: later-idea\n    - Drafted\n  - Untracked idea', text)
         self.assertIn('  - Ship the thing - id: ship-thing\n    - Built it\n\n# Work Done', text)
-        self.assertNotIn('waiting on James', text)
+        self.assertNotIn('waiting on User', text)
         self.assertEqual(work_check.check({path: 'work'}, generated=True), [])
 
     def test_sync_drops_the_row_of_an_effort_merged_into_another_wip(self):
@@ -498,20 +498,20 @@ Shipped the old thing. Impact: unproven - id: old-thing
         self.assertRegex(log, r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2} Untracked idea with no id: superseded by an alert\n$')
 
     def test_check_validates_a_headerless_wips_own_waiting_on_line(self):
-        self.write('wip/wip-nested.md', '# Nested\n\nNested under ship-thing.\n\n- Waiting on: James\n')
+        self.write('wip/wip-nested.md', '# Nested\n\nNested under ship-thing.\n\n- Waiting on: User\n')
         self.assertTrue(any('wip-nested.md: HEADER Waiting on must be' in line
                             for line in work_check.check({self.root / 'work.txt': 'work'})))
 
-    def test_james_waits_names_prs_and_a_time_on_an_active_or_review_wip_only(self):
+    def test_user_waits_names_prs_and_a_time_on_an_active_or_review_wip_only(self):
         header = '# T\n\n## Work tracking\n\n- Priority: P1\n- Owner: Zeta\n- State: {}\n- Impact: unproven\n{}'
-        valid = work_check._tracking_header(header.format('active', '- James waits: 17809434, 17809435 since '
+        valid = work_check._tracking_header(header.format('active', '- User waits: 17809434, 17809435 since '
                                                                     '2026-12-16 18:00\n'))
-        self.assertEqual(work_check.james_waits(valid), ['17809434', '17809435'])
-        for state, line in (('waiting', '- Waiting on: James since 2026-12-16 18:00\n- James waits: 17809434 since '
+        self.assertEqual(work_check.user_waits(valid), ['17809434', '17809435'])
+        for state, line in (('waiting', '- Waiting on: User since 2026-12-16 18:00\n- User waits: 17809434 since '
                                         '2026-12-16 18:00\n'),
-                            ('active', '- James waits: the push since 2026-12-16 18:00\n'),
-                            ('review', '- James waits: 17809434\n')):
-            with self.assertRaisesRegex(ValueError, 'James waits|Waiting on must be'):
+                            ('active', '- User waits: the push since 2026-12-16 18:00\n'),
+                            ('review', '- User waits: 17809434\n')):
+            with self.assertRaisesRegex(ValueError, 'User waits|Waiting on must be'):
                 work_check._tracking_header(header.format(state, line))
 
     def test_p0_is_a_priority_in_a_wip_header_and_the_ledger(self):
@@ -556,9 +556,9 @@ Shipped the old thing. Impact: unproven - id: old-thing
         self.assertEqual(work_check.check({path: 'work'}), [])
         for label, state, waiting_on, message in (
                 ('missing', 'waiting', None, 'exactly when State is waiting'),
-                ('not waiting', 'active', 'James since 2026-12-01 09:00', 'exactly when State is waiting'),
-                ('no time', 'waiting', 'James', 'must be "<who> since <yyyy-mm-dd HH:MM>"'),
-                ('impossible time', 'waiting', 'James since 2026-13-01 09:00', 'must be "<who>'),
+                ('not waiting', 'active', 'User since 2026-12-01 09:00', 'exactly when State is waiting'),
+                ('no time', 'waiting', 'User', 'must be "<who> since <yyyy-mm-dd HH:MM>"'),
+                ('impossible time', 'waiting', 'User since 2026-13-01 09:00', 'must be "<who>'),
                 ('future', 'waiting', f'policy since {future}', 'must not be in the future')):
             with self.subTest(label=label):
                 self.track('ship-thing', state=state, waiting_on=waiting_on, **matching)
@@ -575,8 +575,8 @@ Shipped the old thing. Impact: unproven - id: old-thing
         future = (datetime.now() + timedelta(days=1)).strftime('%Y-%m-%d %H:%M')
         self.write('team/ledger.txt', LEDGER.replace('  - Status line.', '  - Waiting on: Iota since 2026-12-01 09:00'))
         self.assertEqual(work_check.check({path: 'ledger'}), [])
-        ledger = LEDGER.replace('  - Status line.', f'  - Waiting on: staging-lock since {future}\n  - Waiting on: James')
-        ledger = ledger.replace('- (P2) Someday - id: someday', '- (P2) Someday - id: someday\n  - Waiting on: James since 2026-12-01 09:00')
+        ledger = LEDGER.replace('  - Status line.', f'  - Waiting on: staging-lock since {future}\n  - Waiting on: User')
+        ledger = ledger.replace('- (P2) Someday - id: someday', '- (P2) Someday - id: someday\n  - Waiting on: User since 2026-12-01 09:00')
         self.write('team/ledger.txt', ledger)
         findings = work_check.check({path: 'ledger'})
         self.assertEqual(rules(findings), ['WAITING', 'WAITING', 'WAITING'])

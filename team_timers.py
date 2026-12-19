@@ -31,11 +31,11 @@ TASK = 'session-heartbeat-pager'
 LEGACY_TASKS = ('dev_cli keepalive watch',)  # the task's name before the rename; install and uninstall remove it
 PAGED = 'pager.json'  # the stale stretch the pager last paged for, apart from timers.json (separate processes)
 HOURLY = timedelta(hours=1)
-REPLAY_AT, REPLAY_END = time(8), time(17)  # on hours only (James, December 18 17:45 and 18:26)
+REPLAY_AT, REPLAY_END = time(8), time(17)  # on hours only
 STALE = timedelta(minutes=15)
 AGED = timedelta(days=7)
 REPLAY = ("weekday replay: check each commit staged on rcfiles staging/daily against the last working day's misses "
-          "and James's corrections, then send the lead one landing ask.")
+          "and the user's corrections, then send the lead one landing ask.")
 FINDINGS = re.compile(r'\d+ findings?')
 COUNTS = re.compile(r'\d+ (?:folders under|entries in) .+: (.+)')
 # The tooling sync fast-forwards this code, so it runs last.
@@ -235,8 +235,7 @@ def main(config, arguments):
         if not alert:
             return 0
         timers, github = ai.get('teamTimers') or {}, app_bridge.github_command()
-        # `watch` hears it first (James, December 18 19:30: "When I said own, that includes checking they are
-        # running"); without it, the lead.
+        # `watch` hears it first, since checking the services run is its owner's job; without it, the lead.
         watchers = [name for name in timers.get('watch') or [timers.get('lead')] if name]
         rows = [row for row in team.newest_sessions(github, watchers, ai.get('team') or {}).values() if row]
         results = [team_watchdog.send(github, row['id'], alert, team_watchdog.PAGER).returncode == 0  # every watcher

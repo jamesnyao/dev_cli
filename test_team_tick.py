@@ -33,9 +33,9 @@ class TestTick(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
         self.state = self.root / 'state.md'
-        self.state.write_text("# Team state\n\n## James's asks\n\n- [open] Gamma: move the live lists (James, 15:25)\n"
-                              '- [open] Alfa: ship tick (James, 15:25)\n- [done] Gamma: old ask\n\n'
-                              '## Waiting on James\n\n- [open] Gamma: not an ask\n', encoding='utf-8')
+        self.state.write_text("# Team state\n\n## User's asks\n\n- [open] Gamma: move the live lists (User, 15:25)\n"
+                              '- [open] Alfa: ship tick (User, 15:25)\n- [done] Gamma: old ask\n\n'
+                              '## Waiting on User\n\n- [open] Gamma: not an ask\n', encoding='utf-8')
         self.write('delta', [])
         self.enterContext(patch.object(team, 'session_root', return_value=self.root))
         self.sessions = self.enterContext(patch.object(team_tick.app_bridge, 'list_sessions', return_value=[]))
@@ -58,9 +58,9 @@ class TestTick(unittest.TestCase):
         self.assertEqual(self.tick(), [
             'check: alfa: model claude (want gpt)', 'check: stale 640555d7-old (zeta)',
             'idle with no job: delta', 'idle with no job: gamma',
-            'ask: open, Gamma idle: move the live lists (James, 15:25)'])
+            'ask: open, Gamma idle: move the live lists (User, 15:25)'])
         self.owners.return_value = ({'delta': ['x'], 'gamma': ['y']}, [])
-        self.state.write_text("## James's asks\n\n- [open] Alfa: ship tick\n", encoding='utf-8')
+        self.state.write_text("## User's asks\n\n- [open] Alfa: ship tick\n", encoding='utf-8')
         self.survey.return_value = {**SURVEY, 'members': {**SURVEY['members'], 'alfa': {
             'row': {'id': '407e8143'}, 'activity': 'busy', 'drift': []}}, 'extras': [{'id': 'f00d'}]}
         for session in ('delta', '6dbd86b4'):
@@ -91,7 +91,7 @@ class TestTick(unittest.TestCase):
         self.owners.return_value = ({'gamma': ['gated', 'review'], 'delta': ['gated', 'live']}, [])
         self.write('6dbd86b4', [_event('assistant.turn_end', NOW - timedelta(minutes=75))])
         self.write('delta', [_event('assistant.turn_end', NOW - timedelta(minutes=75))])
-        wips = [('gated', {'State': 'waiting', 'Waiting on': 'James since 2026-12-14 09:00'}, ''),
+        wips = [('gated', {'State': 'waiting', 'Waiting on': 'User since 2026-12-14 09:00'}, ''),
                 ('review', {'State': 'waiting', 'Waiting on': 'reviewers since 2026-12-14 09:00'}, ''),
                 ('live', {'State': 'active'}, '')]
         with patch.object(team_tick.team_downtime, 'active_wips', return_value=wips):
@@ -102,34 +102,34 @@ class TestTick(unittest.TestCase):
         self.assertIn('stalled: delta idle 75m with live', lines)
 
     def test_an_open_ask_naming_its_entry_follows_that_wips_live_header(self):
-        self.state.write_text("# Team state\n\n## James's asks\n\n"
+        self.state.write_text("# Team state\n\n## User's asks\n\n"
                               '- [open] Gamma: Batch elevated writer (P1; id: trusted-pool)\n'
                               '- [open] Alfa: retire the old pool (id: old-pool)\n- [open] Gamma: no entry named\n',
                               encoding='utf-8')
         wips = [('trusted-pool', {'Owner': 'Gamma', 'State': 'waiting',
-                                  'Waiting on': 'James since 2026-12-16 17:24'}, ''),
+                                  'Waiting on': 'User since 2026-12-16 17:24'}, ''),
                 ('old-pool', {'Owner': 'Gamma', 'State': 'active'}, '')]
         with patch.object(team_tick.team_downtime, 'active_wips', return_value=wips):
             options = {'state': str(self.state), 'presence': 'delta', 'via': ['lambda']}
             lines = team_tick.tick(MEMBERS, options, [], {Path('work.txt'): 'work'}, 'github', NOW)
-        # The P1 waits on James, so its idle owner isn't flagged; the old pool is Gamma's now, per its header.
+        # The P1 waits on User, so its idle owner isn't flagged; the old pool is Gamma's now, per its header.
         self.assertEqual([line for line in lines if line.startswith('ask:')],
                          ['ask: open, Gamma idle: retire the old pool (id: old-pool)',
                           'ask: open, Gamma idle: no entry named'])
 
-    def test_an_active_wip_with_a_pr_waiting_on_james_stays_workable_and_an_all_waiting_owner_has_no_job(self):
+    def test_an_active_wip_with_a_pr_waiting_on_user_stays_workable_and_an_all_waiting_owner_has_no_job(self):
         self.owners.return_value = ({'gamma': ['trusted-pool'], 'delta': ['gated']}, [])
         self.write('6dbd86b4', [_event('assistant.turn_end', NOW - timedelta(minutes=75))])
         self.write('delta', [_event('assistant.turn_end', NOW - timedelta(minutes=75))])
-        wips = [('trusted-pool', {'State': 'active', 'James waits': '17809434 since 2026-12-14 09:00'}, ''),
-                ('gated', {'State': 'waiting', 'Waiting on': 'James since 2026-12-14 09:00'}, '')]
+        wips = [('trusted-pool', {'State': 'active', 'User waits': '17809434 since 2026-12-14 09:00'}, ''),
+                ('gated', {'State': 'waiting', 'Waiting on': 'User since 2026-12-14 09:00'}, '')]
         with patch.object(team_tick.team_downtime, 'active_wips', return_value=wips):
             options = {'state': str(self.state), 'presence': 'delta', 'via': ['lambda']}
             lines = team_tick.tick(MEMBERS, options, [], {Path('work.txt'): 'work'}, 'github', NOW)
         self.assertIn('stalled: gamma idle 75m with trusted-pool', lines)
         self.assertIn('idle with no job: delta', lines)
 
-    def test_a_description_that_no_longer_matches_the_toolings_last_write_is_james_edit(self):
+    def test_a_description_that_no_longer_matches_the_toolings_last_write_is_user_edit(self):
         record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'record.json'
         team_tick.pr_descriptions.remember('o', 17936938, 'Replace the grants.', record)
         team_tick.pr_descriptions.remember('o', 17935552, 'An older write.', record)
@@ -145,11 +145,11 @@ class TestTick(unittest.TestCase):
                              side_effect=lambda dev, *link: ({'description': live[link[3]]}, [])):
             found = team_tick.desc_lines({}, None)
         edited = team_tick.pr_descriptions.fingerprint(live[17936938])[:12]
-        self.assertEqual(found, {f'17936938:{edited}': "desc edited by James: !17936938 (trusted, Ada), no longer "
+        self.assertEqual(found, {f'17936938:{edited}': "desc edited by User: !17936938 (trusted, Ada), no longer "
                                                        "the tooling's last write; once reviewed, run dev pr desc --id "
                                                        f'17936938 --reviewed {edited}'})
 
-    def test_a_title_that_no_longer_matches_the_recorded_one_is_james_edit_and_an_untitled_record_never_is(self):
+    def test_a_title_that_no_longer_matches_the_recorded_one_is_user_edit_and_an_untitled_record_never_is(self):
         record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'record.json'
         team_tick.pr_descriptions.remember('o', 17886617, 'Body.', record, title='[Area] Fix a, add b and c')
         team_tick.pr_descriptions.remember('o', 17935552, 'Body.', record)
@@ -163,12 +163,12 @@ class TestTick(unittest.TestCase):
                              side_effect=lambda dev, *link: ({'description': 'Body.', 'title': title}, [])):
             found = team_tick.desc_lines({}, None)
         key = f"17886617:title:{team_tick.pr_descriptions.fingerprint(title)[:12]}"
-        self.assertEqual(found, {key: "title edited by James: !17886617 (functions, Ada), no longer the tooling's "
+        self.assertEqual(found, {key: "title edited by User: !17886617 (functions, Ada), no longer the tooling's "
                                       f'last write; once reviewed, run dev pr desc --id 17886617 --reviewed '
                                       f'{key[-12:]}'})
 
     def test_a_reviewed_edit_is_not_flagged_again_but_a_later_edit_is(self):
-        # 17941879: James cut the plan paragraph at 13:46, Z folded it in, and the 16:17 tick flagged it again
+        # 17941879: User cut the plan paragraph at 13:46, Z folded it in, and the 16:17 tick flagged it again
         # because the record still held the 12:10 write.
         record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'record.json'
         ours = 'Resolve the gate.\n\nThe job ships disabled. I\'ll enable it once the pin includes resolve-passed.'
@@ -209,8 +209,8 @@ class TestTick(unittest.TestCase):
         with patch.object(team_tick, '_work_wips', return_value=wips), \
                 patch.object(team_tick.work_check, '_linked_prs', return_value=[('o', 'p', 'r', 17808172)]), \
                 patch.object(team_tick.team_downtime.time, 'sleep'):
-            unknown = team_tick.james_lines({}, dev)[2]
-        self.assertEqual(unknown, ['james: unknown: !17808172: could not read PR 17808172 (HTTP 401 TF400813)'])
+            unknown = team_tick.user_lines({}, dev)[2]
+        self.assertEqual(unknown, ['user: unknown: !17808172: could not read PR 17808172 (HTTP 401 TF400813)'])
 
     def test_a_wip_waiting_on_policy_whose_checks_passed_wakes_its_owner(self):
         text = '- PR: [PR 17936830](https://dev.azure.com/o/p/_git/r/pullrequest/17936830)'
@@ -259,7 +259,7 @@ class TestTick(unittest.TestCase):
         ledger.write_text(entries, encoding='utf-8')
         lines = team_tick.tick(MEMBERS, options, [], {ledger: 'ledger'}, 'github', NOW)
         self.assertIn('stalled: gamma idle 75m with later', lines)
-        ledger.write_text(entries.replace('  - Scope: next\n', '  - Waiting on: James since 2026-12-14 10:00\n'),
+        ledger.write_text(entries.replace('  - Scope: next\n', '  - Waiting on: User since 2026-12-14 10:00\n'),
                           encoding='utf-8')
         lines = team_tick.tick(MEMBERS, options, [], {ledger: 'ledger'}, 'github', NOW)
         self.assertIn('idle with no job: gamma', lines)
@@ -289,29 +289,29 @@ class TestTick(unittest.TestCase):
         back = switched + timedelta(minutes=20)
         self.write('delta', [*events, _event('user.message', back, content='hi')])
         line = team_tick.presence('delta', self.rows['delta'], {}, self.root, NOW, timedelta(minutes=30))
-        self.assertEqual(line, f'presence: James back (wrote {back.astimezone():%H:%M}): '
-                               'set delta interactive and greet him')
+        self.assertEqual(line, f'presence: User back (wrote {back.astimezone():%H:%M}): '
+                               'set delta interactive and greet them')
 
-    def test_interactive_with_james_quiet_for_the_idle_window_says_switch(self):
+    def test_interactive_with_user_quiet_for_the_idle_window_says_switch(self):
         self.write('lambda', [_event('user.message', NOW - timedelta(minutes=31), content='relay this')])
         row = {'id': 'delta', 'mode': 'interactive'}
         idle = timedelta(minutes=30)
         self.assertEqual(team_tick.presence('delta', row, {'lambda': 'Lambda'}, self.root, NOW, idle),
-                         'presence: James idle 31m: set delta to autopilot')
+                         'presence: User idle 31m: set delta to autopilot')
         self.assertIsNone(team_tick.presence('delta', row, {'lambda': 'Lambda'}, self.root, NOW - timedelta(minutes=2), idle))
 
         self.assertIsNone(team_tick.presence('delta', row, {'lambda': 'Lambda'}, self.root, NOW, idle,
                                              NOW - timedelta(minutes=12)))
 
-    def test_a_james_only_pr_action_after_autopilot_is_a_return(self):
+    def test_a_user_only_pr_action_after_autopilot_is_a_return(self):
         switched = NOW - timedelta(minutes=20)
         self.write('delta', [_event('user.message', switched - timedelta(minutes=40), content='bye'),
                              _event('session.mode_changed', switched, previousMode='interactive', newMode='autopilot')])
         row = {**self.rows['delta'], 'mode': 'autopilot'}
         acted = NOW - timedelta(minutes=6)
         self.assertEqual(team_tick.presence('delta', row, {}, self.root, NOW, timedelta(minutes=30), acted),
-                         f'presence: James back (acted on a PR {acted.astimezone():%H:%M}): '
-                         'set delta interactive and greet him')
+                         f'presence: User back (acted on a PR {acted.astimezone():%H:%M}): '
+                         'set delta interactive and greet them')
         self.assertIsNone(team_tick.presence('delta', row, {}, self.root, NOW, timedelta(minutes=30),
                                              NOW - timedelta(minutes=31)))
 
@@ -344,13 +344,13 @@ class TestHourlyLine(unittest.TestCase):
             return team_tick.hourly_line(self.LISTS, None, NOW)
 
     def test_it_names_the_three_longest_idle_tasks_and_counts_the_unknown(self):
-        rows = [(timedelta(minutes=30), 'James', 'a', 'Gamma', '!1 published'),
+        rows = [(timedelta(minutes=30), 'User', 'a', 'Gamma', '!1 published'),
                 (None, '?', 'b', 'Theta', 'unknown: could not read PR 2'),
                 (timedelta(hours=26), 'policy', 'c', 'Zeta', '!3 running: Build'),
                 (timedelta(minutes=45), 'review', 'd', 'Eta', '!4 draft'),
                 (timedelta(minutes=5), 'review', 'e', 'Alfa', '!5 draft')]
         self.assertEqual(self.line(rows), 'hourly: downtime worst: 1d02h policy c (Zeta): !3 running: Build; '
-                                          '0h45m review d (Eta): !4 draft; 0h30m James a (Gamma): !1 published; '
+                                          '0h45m review d (Eta): !4 draft; 0h30m User a (Gamma): !1 published; '
                                           '1 unknown')
 
     def test_it_still_prints_when_nothing_is_idle_or_nothing_can_be_read(self):
@@ -376,9 +376,9 @@ class TestFresh(unittest.TestCase):
         self.assertEqual(self.fresh(['a', 'b'], 60), ['b'])
 
     def test_a_line_whose_minutes_grow_is_the_same_item(self):
-        self.assertEqual(self.fresh(['presence: James idle 31m: set delta to autopilot'], 0), [
-            'presence: James idle 31m: set delta to autopilot'])
-        self.assertEqual(self.fresh(['presence: James idle 36m: set delta to autopilot'], 5), [])
+        self.assertEqual(self.fresh(['presence: User idle 31m: set delta to autopilot'], 0), [
+            'presence: User idle 31m: set delta to autopilot'])
+        self.assertEqual(self.fresh(['presence: User idle 36m: set delta to autopilot'], 5), [])
 
     def test_an_unreadable_record_prints_everything(self):
         self.path.parent.mkdir()
@@ -390,15 +390,15 @@ class TestFresh(unittest.TestCase):
         self.assertIn('could not record', team_tick.remember({'a': NOW.isoformat()}, self.path))
 
 
-class TestJamesLines(unittest.TestCase):
+class TestUserLines(unittest.TestCase):
     LISTS = {Path('work.txt'): 'work'}
 
-    def test_each_open_james_thread_names_its_owner_and_a_failed_read_is_unknown(self):
-        pr = {'createdBy': {'id': 'james'}}
+    def test_each_open_user_thread_names_its_owner_and_a_failed_read_is_unknown(self):
+        pr = {'createdBy': {'id': 'user'}}
 
         def thread(thread_id, content, status='active'):
             return {'id': thread_id, 'status': status, 'comments': [
-                {'commentType': 'text', 'author': {'id': 'james'}, 'content': content}]}
+                {'commentType': 'text', 'author': {'id': 'user'}, 'content': content}]}
         reads = {1: (pr, [thread(7, 'Should this be\ninside network.bicep?'), thread(8, 'Code-review-bot: done'),
                           thread(9, 'Old', status='fixed')]),
                  2: OSError('timed out'), 3: None}
@@ -412,9 +412,9 @@ class TestJamesLines(unittest.TestCase):
                 patch.object(team_tick.work_check, '_linked_prs',
                              side_effect=lambda text: [('o', 'p', 'r', int(pr_id)) for pr_id in text.split()]), \
                 patch.object(team_tick.team_downtime, 'read_threads', side_effect=read) as reader:
-            found, failed, unknown, _ = team_tick.james_lines(self.LISTS, None)
-        self.assertEqual(found, {'1:7': 'james: new thread 7 on !1 for Bea (b): Should this be inside network.bicep?'})
-        self.assertEqual((failed, unknown), ({2}, ['james: unknown: !2: timed out']))
+            found, failed, unknown, _ = team_tick.user_lines(self.LISTS, None)
+        self.assertEqual(found, {'1:7': 'user: new thread 7 on !1 for Bea (b): Should this be inside network.bicep?'})
+        self.assertEqual((failed, unknown), ({2}, ['user: unknown: !2: timed out']))
         self.assertEqual(reader.call_count, 3)
 
 
@@ -430,7 +430,7 @@ class TestFinalLookLines(unittest.TestCase):
         section = '## Review coverage\n\n| Box | Check |\n| --- | --- |\n| Site | Pass |\n\n'
         stale = section + 'Handed to Lee for her final look (Bea, 2026-12-15 10:28 PST, head `abc1234`).\n'
         fresh = section + 'Handed to Lee for her final look (Bea, 2026-12-15 16:45 PST).\n'
-        done = stale + 'Ready for James: 2026-12-15 17:10 PST, head `abc1234`.\n'
+        done = stale + 'Ready for User: 2026-12-15 17:10 PST, head `abc1234`.\n'
         undated = section + 'Handed to Lee for her final look (Bea, before lunch).\n'
         found = self.found(stale, fresh, done, undated, '# No coverage\n')
         self.assertEqual(sorted(line.split(' handed')[0] for line in found.values()),
@@ -440,7 +440,7 @@ class TestFinalLookLines(unittest.TestCase):
 
     def test_a_ready_line_for_the_handoffs_head_clears_it_wherever_it_sits(self):
         section = '## Review coverage\n\n| Box | Check |\n| --- | --- |\n| Site | Pass |\n\n'
-        ready = 'Ready for James: 2026-12-15 20:06, head `168ad48c9d`.\n'
+        ready = 'Ready for User: 2026-12-15 20:06, head `168ad48c9d`.\n'
         handoff = 'Handed to Lee for her final look (Bea, 2026-12-15 10:28 PST, head `168ad48c9d`).\n'
         other = 'Handed to Lee for her final look (Bea, 2026-12-15 10:28 PST, head `aaaa000000`).\n'
         unpinned = 'Handed to Lee for her final look (Bea, 2026-12-15 10:28 PST).\n'
@@ -508,10 +508,10 @@ class TestHandoffLines(unittest.TestCase):
                    'configuration': {'isBlocking': True, 'type': {'displayName': 'Build'}, 'settings': {}}}
         cases = {'pending gate': self.found(table, evaluations=[running]),
                  'other head': self.found(self.TABLE.format('aaaa000')),
-                 'ready': self.found(table + 'Ready for James: 2026-12-15 11:00, head `abc1234`.\n'),
+                 'ready': self.found(table + 'Ready for User: 2026-12-15 11:00, head `abc1234`.\n'),
                  'handed off': self.found(table + 'Handed to Lee for her final look (Bea, head `abc1234`).\n'),
                  'open cell': self.found(table.replace('| Docs | N/A |', '| Docs | Fail |')),
-                 'waiting on': self.found(table, header={'Waiting on': 'James since 2026-12-15 11:00'}),
+                 'waiting on': self.found(table, header={'Waiting on': 'User since 2026-12-15 11:00'}),
                  'published': self.found(table, pr={'isDraft': False}),
                  'not idle yet': self.found(table, progress=10)}
         self.assertEqual({name: found for name, (found, _) in cases.items() if found}, {})
@@ -546,7 +546,7 @@ class TestMain(unittest.TestCase):
         self.enterContext(patch.object(team_tick, 'hourly_line', return_value='hourly: downtime worst: a'))
         self.order = self.enterContext(patch.object(team_tick.team_order, 'lines_for_tick', return_value=[]))
         self.enterContext(patch.object(team_tick.team_box, 'tick_lines', return_value=[]))
-        self.james = self.enterContext(patch.object(team_tick, 'james_lines', return_value=({}, set(), [], None)))
+        self.user = self.enterContext(patch.object(team_tick, 'user_lines', return_value=({}, set(), [], None)))
         self.enterContext(patch.object(team_tick, 'final_look_lines', return_value={}))
         self.handoffs = self.enterContext(patch.object(team_tick, 'handoff_lines', return_value=({}, [])))
         self.enterContext(patch.object(team_tick, 'datetime', _Clock))
@@ -602,9 +602,9 @@ class TestMain(unittest.TestCase):
         self.assertEqual(self.run_tick('--new')[1], 'handoff: !5 ...\n')
 
     def test_the_review_order_check_joins_the_hourly_pass(self):
-        self.order.return_value = ['order: gated waits on James since 2026-12-16 09:00 but the Review order misses it']
+        self.order.return_value = ['order: gated waits on User since 2026-12-16 09:00 but the Review order misses it']
         self.assertEqual(self.run_tick('--new')[1], 'check: delta: drift\nhourly: downtime worst: a\n'
-                                                    'order: gated waits on James since 2026-12-16 09:00 but the '
+                                                    'order: gated waits on User since 2026-12-16 09:00 but the '
                                                     'Review order misses it\n')
         _Clock.moment += timedelta(minutes=5)
         self.assertEqual(self.run_tick('--new'), (0, ''))
@@ -633,26 +633,26 @@ class TestMain(unittest.TestCase):
         self.assertEqual(out.getvalue(), 'check: delta: drift\nhourly: downtime worst: a\n'
                                          'hourly: metrics: corrections 12-16 3; goals P1-P2 2: 2 confirmed\n')
 
-    def test_a_james_thread_flags_once_while_open_and_again_after_it_reopens(self):
-        thread = {'1:7': 'james: new thread 7 on !1 for Ann (x): Why here?'}
+    def test_a_user_thread_flags_once_while_open_and_again_after_it_reopens(self):
+        thread = {'1:7': 'user: new thread 7 on !1 for Ann (x): Why here?'}
         _Clock.moment = NOW.astimezone().replace(minute=10)
-        self.james.return_value = (thread, set(), [], None)
-        self.assertIn('james: new thread 7', self.run_tick()[1])
-        self.assertIn('james: new thread 7', self.run_tick('--new')[1])
+        self.user.return_value = (thread, set(), [], None)
+        self.assertIn('user: new thread 7', self.run_tick()[1])
+        self.assertIn('user: new thread 7', self.run_tick('--new')[1])
         _Clock.moment += timedelta(minutes=5)
         self.assertEqual(self.run_tick('--new'), (0, ''))
-        self.james.return_value = ({}, {1}, ['james: unknown: !1: could not read PR 1'], None)
+        self.user.return_value = ({}, {1}, ['user: unknown: !1: could not read PR 1'], None)
         _Clock.moment += timedelta(minutes=5)
-        self.assertEqual(self.run_tick('--new')[1], 'james: unknown: !1: could not read PR 1\n')
-        self.james.return_value = (thread, set(), [], None)
+        self.assertEqual(self.run_tick('--new')[1], 'user: unknown: !1: could not read PR 1\n')
+        self.user.return_value = (thread, set(), [], None)
         _Clock.moment += timedelta(minutes=5)
         self.assertEqual(self.run_tick('--new'), (0, ''))
-        self.james.return_value = ({}, set(), [], None)
+        self.user.return_value = ({}, set(), [], None)
         _Clock.moment += timedelta(minutes=1)
         self.run_tick('--new')
-        self.james.return_value = (thread, set(), [], None)
+        self.user.return_value = (thread, set(), [], None)
         _Clock.moment += timedelta(minutes=1)
-        self.assertEqual(self.run_tick('--new'), (1, 'james: new thread 7 on !1 for Ann (x): Why here?\n'))
+        self.assertEqual(self.run_tick('--new'), (1, 'user: new thread 7 on !1 for Ann (x): Why here?\n'))
 
 
 if __name__ == '__main__':

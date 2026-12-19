@@ -1,4 +1,4 @@
-"""ai pop: a ticked box is James's approval only on an unchanged doc that no tool wrote since arming."""
+"""ai pop: a ticked box is User's approval only on an unchanged doc that no tool wrote since arming."""
 
 from datetime import datetime
 import json
@@ -10,7 +10,7 @@ import unittest
 import team_box
 
 PIN = 'a' * 40 + '..' + 'b' * 40
-DOC = f'- [ ] James approves: push to PR 7, pin aaaaaaaaaa..bbbbbbbbbb\n\n# Push review\n\nPin: `{PIN}`\n'
+DOC = f'- [ ] User approves: push to PR 7, pin aaaaaaaaaa..bbbbbbbbbb\n\n# Push review\n\nPin: `{PIN}`\n'
 
 
 class TestTeamBox(unittest.TestCase):
@@ -56,7 +56,7 @@ class TestTeamBox(unittest.TestCase):
         self.tick()
         lines = self.check()
         self.assertEqual(len(lines), 1)
-        self.assertIn('box 1 APPROVED by James: push to PR 7', lines[0])
+        self.assertIn('box 1 APPROVED by User: push to PR 7', lines[0])
         self.assertIn('1 session logs read', lines[0])
         self.assertEqual(self.check(), [])
         with self.assertRaisesRegex(ValueError, 'not ' + 'c' * 40):
@@ -72,7 +72,7 @@ class TestTeamBox(unittest.TestCase):
         self.tick(at='2026-12-17T20:05:00Z')
         self.call('powershell', {'command': 'Get-Content 7-push.md'}, at='2026-12-17T20:06:00Z',
                   done='2026-12-17T20:06:01Z')
-        self.assertIn('box 1 APPROVED by James', self.check()[0])
+        self.assertIn('box 1 APPROVED by User', self.check()[0])
         number, _ = team_box.arm(self.source, self.root / 'files', self.record, self.sessions)
         self.call('powershell', {'command': "(gc 7-push.md) -replace '- \\[ \\]', '- [x]' | sc 7-push.md"},
                   at='2026-12-17T20:10:00Z', done='2026-12-17T20:10:01Z')
@@ -89,7 +89,7 @@ class TestTeamBox(unittest.TestCase):
         sent = []
         steps = iter([lambda: None, lambda: self.tick(at='2026-12-17T20:05:00Z')])
         line = team_box.watch('1', sent.append, self.record, self.sessions, sleep=lambda _: next(steps)())
-        self.assertIn('box 1 APPROVED by James: push to PR 7', line)
+        self.assertIn('box 1 APPROVED by User: push to PR 7', line)
         self.assertEqual(sent, [f'{team_box.NOTE}{line}'])
         self.assertIsNone(team_box.watch('1', sent.append, self.record, self.sessions, sleep=lambda _: None))
         # A tool's rewrite the watcher saw voids a later tick, though the last write time alone would pass.

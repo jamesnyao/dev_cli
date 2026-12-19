@@ -76,7 +76,8 @@ class CheckoutFixture:
     def copy_modules(self, target):
         for name in ('dev.py', 'ai.py', 'checkouts.py', 'configuration.py', 'runtime.py',
                      'diff_view.py', 'environments.py', 'terminal.py', 'app_bridge.py', 'team.py',
-                     'team_commands.py', 'team_dispatch.py', 'team_downtime.py', 'team_tick.py', 'team_watchdog.py',
+                     'team_commands.py', 'team_dispatch.py', 'team_user.py',
+                     'team_downtime.py', 'team_tick.py', 'team_watchdog.py',
                      'dev_config.json'):
             shutil.copyfile(ROOT / name, target / name)
 

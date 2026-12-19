@@ -14,11 +14,12 @@ from unittest.mock import Mock, patch
 
 import team
 import team_hours
+import team_user
 import team_watchdog
 
 
 def local(*parts):
-    """An aware time in this machine's zone, as James's clock reads it."""
+    """An aware time in this machine's zone, as User's clock reads it."""
     return datetime(*parts).astimezone()
 
 
@@ -27,29 +28,29 @@ TAKEN = team_hours._taken  # pylint: disable=protected-access  # the heartbeat t
 
 
 class TestHours(unittest.TestCase):
-    def test_a_working_day_ends_at_five_unless_james_was_active_within_the_hour(self):
+    def test_a_working_day_ends_at_five_unless_user_was_active_within_the_hour(self):
         early = local(*FRIDAY, 14, 0)
         self.assertEqual(team_hours.hours(local(*FRIDAY, 16, 59), early), (True, 'working hours'))
         self.assertEqual(team_hours.hours(local(*FRIDAY, 17, 0), early)[0], False)
-        james = local(*FRIDAY, 17, 30)
-        self.assertEqual(team_hours.hours(local(*FRIDAY, 18, 29), james), (True, 'James active at 5:30 PM'))
-        self.assertEqual(team_hours.hours(local(*FRIDAY, 18, 30), james),
-                         (False, 'after 5:00 PM, James last active 5:30 PM'))
+        user = local(*FRIDAY, 17, 30)
+        self.assertEqual(team_hours.hours(local(*FRIDAY, 18, 29), user), (True, 'User active at 5:30 PM'))
+        self.assertEqual(team_hours.hours(local(*FRIDAY, 18, 30), user),
+                         (False, 'after 5:00 PM, User last active 5:30 PM'))
 
-    def test_a_weekend_is_off_until_james_writes(self):
+    def test_a_weekend_is_off_until_user_writes(self):
         self.assertEqual(team_hours.hours(local(*SATURDAY, 12, 0), None), (False, 'weekend'))
         self.assertEqual(team_hours.hours(local(*SATURDAY, 12, 0), local(*SATURDAY, 11, 55)),
-                         (True, 'James active at 11:55 AM'))
+                         (True, 'User active at 11:55 AM'))
 
     def test_monday_starts_at_eight(self):
         self.assertEqual(team_hours.hours(local(*MONDAY, 7, 59), None), (False, 'before 8:00 AM'))
         self.assertEqual(team_hours.hours(local(*MONDAY, 8, 0), None), (True, 'working hours'))
 
-    def test_eod_is_off_hours_until_james_writes(self):
+    def test_eod_is_off_hours_until_user_writes(self):
         self.assertEqual(team_hours.hours(local(*FRIDAY, 10, 0), None, eod=True), (False, 'EOD'))
         self.assertTrue(team_hours.hours(local(*FRIDAY, 10, 0), local(*FRIDAY, 9, 50), eod=True)[0])
 
-    def test_code_never_counts_as_james(self):
+    def test_code_never_counts_as_user(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'events.jsonl'
             at = datetime(2026, 12, 18, 23, 0, tzinfo=timezone.utc)
@@ -68,7 +69,7 @@ class TestHours(unittest.TestCase):
 
 class TestSend(unittest.TestCase):
     def test_every_code_sender_opens_with_a_code_opening(self):
-        # Each call site that sends a session message, and the opening that keeps it from counting as James: the
+        # Each call site that sends a session message, and the opening that keeps it from counting as User: the
         # services' helper (each service's name), a reload ("This is for"), a roster probe ("Roster probe:"), and the
         # approval box's watcher ("pop:"). The hourly sends through its `send` parameter and refuses text
         # without its opening. `ai app send` is run by a person, so its message is that person's.
@@ -89,8 +90,9 @@ class TestSend(unittest.TestCase):
                                                 for inner in ast.walk(node) if inner is not node)):
                                 found.add((path.name, function.name))
         self.assertEqual(found, allowed)
-        self.assertTrue(team_watchdog.NOT_JAMES.match(team.RELOAD_LEAD.format(name='proxy')))
-        self.assertIsNone(team_watchdog.NOT_JAMES.match('This is for Alfa: ship it'))
+        not_user = team_user.pattern(team_watchdog.NOT_USER)
+        self.assertTrue(not_user.match(team.RELOAD_LEAD.format(name='proxy', user=team_user.name())))
+        self.assertIsNone(not_user.match('This is for Alfa: ship it'))
 
     def test_the_helper_opens_every_message_with_its_services_name(self):
         with patch.object(team_watchdog.app_bridge, 'send_message') as send:
@@ -112,8 +114,8 @@ class TestInFlight(unittest.TestCase):
                 _wip('b', 'Gamma', 'policy (checks) since 2026-12-18 17:40',
                      'run 202; any run of 300 after 2026-12-18 18:00'),
                 _wip('c', 'Delta', 'rollout (wheel and its vbump) since 2026-12-18 17:40'),
-                _wip('d', 'Delta', 'James since 2026-12-18 17:40', 'run 7; build 9; any run of 4 after 2026-12-18 24:00'),
-                _wip('e', 'Echo', 'James since 2026-12-18 17:40'), ('f', None, 'unreadable: bad')]
+                _wip('d', 'Delta', 'User since 2026-12-18 17:40', 'run 7; build 9; any run of 4 after 2026-12-18 24:00'),
+                _wip('e', 'Echo', 'User since 2026-12-18 17:40'), ('f', None, 'unreadable: bad')]
         with patch.object(team_hours.team_downtime, 'active_wips', return_value=wips):
             runs, missing = team_hours.in_flight({'work.txt': 'work'})
         self.assertEqual([(item['entry'], item.get('run'), item.get('definition'), item['prod']) for item in runs],
@@ -126,7 +128,7 @@ class TestInFlight(unittest.TestCase):
                                    "f: can't read its WIP (unreadable: bad)"])
 
     def test_a_nested_rollout_wait_takes_its_headed_ancestors_in_flight_field(self):
-        wips = [_wip('parent', 'Alfa', 'James since 2026-12-18 17:40', 'run 5'),
+        wips = [_wip('parent', 'Alfa', 'User since 2026-12-18 17:40', 'run 5'),
                 ('child', {'Owner': 'Alfa', 'State': 'waiting', 'Waiting on': 'rollout (x) since 2026-12-18 17:40'},
                  'Nested under parent\n')]
         with patch.object(team_hours.team_downtime, 'active_wips', return_value=wips):
@@ -169,7 +171,7 @@ class TestHeartbeat(unittest.TestCase):
             member: {'row': row} for member, row in ROWS.items()}}))
         self.enterContext(patch.object(team_watchdog, 'ledger_state', return_value='running'))
         self.enterContext(patch.object(team_watchdog, 'power_lines', return_value=[]))
-        self.james = self.enterContext(patch.object(team_hours, 'james_activity', return_value=None))
+        self.user = self.enterContext(patch.object(team_hours, 'user_activity', return_value=None))
         self.tick = self.enterContext(patch.object(team_hours.team_tick, 'run', return_value=([], None)))
         self.flight = self.enterContext(patch.object(team_hours, 'in_flight', return_value=([], [])))
         self.poll = self.enterContext(patch.object(team_hours, 'poll', return_value=None))
@@ -196,11 +198,11 @@ class TestHeartbeat(unittest.TestCase):
         self.poll.return_value = 'a (Alfa): run 101 failed (Prod): https://x'
         self.run_at(*FRIDAY, 17, 5)
         self.assertEqual(self.sent, [('L1', 'off hours:\n- a (Alfa): run 101 failed (Prod): https://x'),
-                                     ('P1', 'for James, off hours:\n- a (Alfa): run 101 failed (Prod): https://x')])
+                                     ('P1', 'for User, off hours:\n- a (Alfa): run 101 failed (Prod): https://x')])
         self.run_at(*FRIDAY, 17, 10)
         self.assertEqual(self.sent, [])
         self.run_at(*FRIDAY, 17, 16)
-        self.assertEqual(self.sent, [('P1', "for James, off hours:\n- the lead hasn't taken this in 10 minutes: off "
+        self.assertEqual(self.sent, [('P1', "for User, off hours:\n- the lead hasn't taken this in 10 minutes: off "
                                             'hours:\n- a (Alfa): run 101 failed (Prod): https://x')])
         self.run_at(*FRIDAY, 18, 0)
         self.assertEqual(self.sent, [])
@@ -210,7 +212,7 @@ class TestHeartbeat(unittest.TestCase):
                                             '5:16 PM to 6:00 PM\n- heartbeat gap: no run from 6:00 PM to 8:00 AM')])
         self.assertEqual(self.heartbeat.saved()['on'], True)
 
-    def test_a_lead_who_took_the_wake_is_not_escalated_and_james_back_wakes_her(self):
+    def test_a_lead_who_took_the_wake_is_not_escalated_and_user_back_wakes_her(self):
         self.run_at(*FRIDAY, 17, 0)
         self.poll.return_value = 'a (Alfa): can\'t see run 101: 401'
         self.flight.return_value = ([{'entry': 'a'}], [])
@@ -219,9 +221,9 @@ class TestHeartbeat(unittest.TestCase):
         self.taken.return_value = True
         self.run_at(*FRIDAY, 17, 20)
         self.assertEqual(self.sent, [])
-        self.james.return_value = local(*FRIDAY, 17, 30)
+        self.user.return_value = local(*FRIDAY, 17, 30)
         self.run_at(*FRIDAY, 17, 32)
-        self.assertEqual(self.sent, [('L1', 'James active at 5:30 PM: on hours again.')])
+        self.assertEqual(self.sent, [('L1', 'User active at 5:30 PM: on hours again.')])
 
     def hourly(self):
         sent = []
@@ -236,11 +238,11 @@ class TestHeartbeat(unittest.TestCase):
             member: row for member, row in ROWS.items()}))
         return updater, sent
 
-    def test_while_james_is_active_new_update_lines_go_out_at_most_every_five_minutes(self):
+    def test_while_user_is_active_new_update_lines_go_out_at_most_every_five_minutes(self):
         updater, sent = self.hourly()
         with redirect_stdout(io.StringIO()):
             self.assertEqual(team_hours.update(lambda: updater, '  PR 5 merged ', local(*FRIDAY, 18, 1)), 0)
-        self.james.return_value = local(*FRIDAY, 18, 0)
+        self.user.return_value = local(*FRIDAY, 18, 0)
         self.heartbeat.status(local(*FRIDAY, 18, 2))
         self.assertEqual(sent, [(local(*FRIDAY, 18, 2), "Here's where the team stands at 6:02 PM.\n\n"
                                                         '- 6:01 PM: PR 5 merged\n')])
@@ -250,7 +252,7 @@ class TestHeartbeat(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.heartbeat.status(local(*FRIDAY, 18, 7))
         self.assertEqual(sent[-1][1], "Here's where the team stands at 6:07 PM.\n\n- 6:03 PM: Batch deploy started\n")
-        self.james.return_value = local(*FRIDAY, 18, 10)
+        self.user.return_value = local(*FRIDAY, 18, 10)
         self.heartbeat.status(local(*FRIDAY, 18, 11))
         self.assertEqual(len(sent), 2)
         self.heartbeat.status(local(*FRIDAY, 18, 12))
@@ -260,7 +262,7 @@ class TestHeartbeat(unittest.TestCase):
 
     def test_a_quiet_first_cycle_says_no_changes_since_ten_minutes_ago(self):
         _, sent = self.hourly()
-        self.james.return_value = local(*FRIDAY, 18, 0)
+        self.user.return_value = local(*FRIDAY, 18, 0)
         self.heartbeat.status(local(*FRIDAY, 18, 2))
         self.assertEqual(sent, [(local(*FRIDAY, 18, 2),
                                  "Here's where the team stands at 6:02 PM. No changes since 5:52 PM.\n")])
@@ -292,13 +294,13 @@ class TestHeartbeat(unittest.TestCase):
         self.assertEqual(out.getvalue(), '6:01 PM  sent  PR 5 merged\n6:06 PM  queued  Deploy started\n\n'
                                          '45-minute draft:\n6:10 PM draft\n')
 
-    def test_updates_alone_never_keep_james_active(self):
+    def test_updates_alone_never_keep_user_active(self):
         updater, sent = self.hourly()
         with redirect_stdout(io.StringIO()):
             team_hours.update(lambda: updater, 'PR 5 merged', local(*FRIDAY, 18, 1))
-        self.james.return_value = None
+        self.user.return_value = None
         self.heartbeat.status(local(*FRIDAY, 18, 2))
-        self.james.return_value = local(*FRIDAY, 17, 50)
+        self.user.return_value = local(*FRIDAY, 17, 50)
         self.heartbeat.status(local(*FRIDAY, 18, 2))
         self.assertEqual(sent, [])
 

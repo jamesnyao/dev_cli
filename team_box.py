@@ -1,8 +1,8 @@
-"""`ai pop`: James's approval box, the first line of a review doc that he ticks in the editor canvas.
+"""`ai pop`: the user's approval box, the first line of a review doc that they tick in the editor canvas.
 
-`dev pr push-review` starts its doc with `- [ ] James approves: <action>`. `arm` copies the doc into the calling
+`dev pr push-review` starts its doc with `- [ ] <user> approves: <action>`. `arm` copies the doc into the calling
 session's files, where the editor canvas opens it, records the copy's SHA-256 and the size of every local session
-log, and starts a watcher that messages the arming session within seconds of a save. A box counts as James's approval
+log, and starts a watcher that messages the arming session within seconds of a save. A box counts as the user's approval
 only when all of these hold:
 
 - its line reads `[x]`;
@@ -30,9 +30,11 @@ import sys
 import tempfile
 import time
 
+import team_user
+
 RECORD = Path.home() / '.dev_temp' / 'dev_cli' / 'approval-boxes.json'
 SESSIONS = Path.home() / '.copilot' / 'session-state'
-BOX = re.compile(r'- \[([ xX])\] James approves: (.+)')
+BOX = r'- \[([ xX])\] {user} approves: (.+)'  # with `team_user.pattern`
 PIN = re.compile(r'^Pin: `([0-9a-f]{40}\.\.(?:[0-9a-f]{40}:)?[0-9a-f]{40})`\r?$', re.MULTILINE)
 # Tools that only read or message, never a touch.
 READS = frozenset({'view', 'open_canvas', 'grep', 'rg', 'glob', 'send_session_message', 'write_agent', 'ask_user'})
@@ -42,7 +44,7 @@ SLACK = timedelta(seconds=2)  # between a log's timestamps and the file system's
 FINAL = ('changed', 'touched', 'used', 'superseded')
 WATCH_FOR = timedelta(hours=24)
 PASSKEY_FOR = timedelta(minutes=60)  # how long a box's passkey challenge lasts
-NOTE = 'pop: '  # the service's opening, so a presence check never reads the message as James's
+NOTE = 'pop: '  # the service's opening, so a presence check never reads the message as the user's
 
 
 def _sha(data):
@@ -75,9 +77,9 @@ def arm(source, folder, path=None, sessions=SESSIONS, now=None):
     """Copy `source` into `folder` and start watching its box; returns (box ID, copy path)."""
     data = Path(source).read_bytes()
     first = data.partition(b'\n')[0].decode('utf-8', 'replace').rstrip('\r')
-    match = BOX.fullmatch(first)
+    match = team_user.pattern(BOX).fullmatch(first)
     if not match or match[1] != ' ':
-        raise ValueError(f'{source} does not start with an unticked "- [ ] James approves: <action>" line')
+        raise ValueError(f'{source} does not start with an unticked "- [ ] {team_user.name()} approves: <action>" line')
     copy = Path(folder) / Path(source).name
     boxes = _read(path)
     for box in boxes.values():
@@ -171,7 +173,7 @@ def status(box, sessions=SESSIONS):
     except OSError as error:
         return 'unknown', f'cannot read {doc}: {error}'
     first = data.partition(b'\n')[0].decode('utf-8', 'replace').rstrip('\r')
-    match = BOX.fullmatch(first)
+    match = team_user.pattern(BOX).fullmatch(first)
     if not match:
         return 'changed', 'its first line is no longer the box'
     if match[1] == ' ':
@@ -202,7 +204,8 @@ def check(path=None, sessions=SESSIONS, record=True, only=None):
         if record and (state, detail) == (box['state'], box.get('detail')):
             continue
         if state != 'open' or not record:
-            verdict = {'approved': 'APPROVED by James', 'unknown': 'unknown'}.get(state, f'{state}, not an approval')
+            verdict = {'approved': f'APPROVED by {team_user.name()}', 'unknown': 'unknown'}.get(
+                state, f'{state}, not an approval')
             lines.append(f"box {number} {verdict}: {box['action']}" + (f' ({detail})' if detail else ''))
         if record:
             box.update(state=state, detail=detail, **({'logs': {}} if state in FINAL else {}))
@@ -355,7 +358,7 @@ def _commit():
 def main(arguments, page=None):
     """Run `ai pop arm|check|verify|list|key`; `page` is the configured approval page (`ai.approvalPage`), the
     only one whose keys approve."""
-    parser = argparse.ArgumentParser(prog='ai pop', description="James's approval box on review docs.")
+    parser = argparse.ArgumentParser(prog='ai pop', description="The user's approval box on review docs.")
     actions = parser.add_subparsers(dest='action', required=True)
     arming = actions.add_parser('arm', help="Copy a doc into this session's files and watch its box")
     arming.add_argument('doc')
@@ -442,4 +445,6 @@ def main(arguments, page=None):
 
 
 if __name__ == '__main__':
+    # `arm` starts the watcher as this script, not through dev, so it reads the user's name itself.
+    team_user.configure_from_files()
     sys.exit(main(sys.argv[1:]))

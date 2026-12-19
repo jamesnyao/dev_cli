@@ -72,20 +72,20 @@ class TestTeamCalls(unittest.TestCase):
         self.check()
         self.entry(5)
         self.assertEqual(self.check(), [f"call: P's {(NOW - timedelta(minutes=5)).astimezone():%H:%M} message never "
-                                        "reached James's chat"])
+                                        "reached the user's chat"])
 
     def test_a_post_with_different_words_is_altered_not_missing_and_extra(self):
         self.check()
         self.entry(5)
         self.posts = [('🟧 P', clock(4), TEXT.replace('iOS', 'Android'))]
         [line] = self.check()
-        self.assertIn('reached James\'s chat with different text', line)
+        self.assertIn('reached the user\'s chat with different text', line)
 
     def test_an_unlogged_group_post_is_extra_once_and_history_is_seeded_silently(self):
         self.posts = [('🟥 L', clock(30), '🟥 L to 🟧 P, 19:00: from before the guard')]
         self.assertEqual(self.check(), [])
         self.posts.append(('🟥 L', clock(4), '🟥 L to 🟧 P, 19:26: never logged'))
-        self.posts.append(('🟥 L', clock(3), 'A headerless reply to James is not group chat.'))
+        self.posts.append(('🟥 L', clock(3), 'A headerless reply to User is not group chat.'))
         self.assertEqual(self.check(), [f'call: proxy posted a group message from L at '
                                         f'{(NOW - timedelta(minutes=4)).astimezone():%H:%M} that no teammate logged '
                                         'sending her'])
@@ -107,7 +107,7 @@ class TestTeamCalls(unittest.TestCase):
                 (self.folder / 'calls.posts.json').unlink(missing_ok=True)
                 self.posts = []
                 self.check()
-                self.entry(5, text='🟦 A to James and 🟥 L, 21:40: ' + body, speaker='A', body=body)
+                self.entry(5, text='🟦 A to User and 🟥 L, 21:40: ' + body, speaker='A', body=body)
                 self.agents[PAT] = 'alice'
                 self.posts = [(f'*reply* 🟦 A {dash} *{clock(5)} {dash} cc* 🟥 L', body),
                               (f'*status* 🟥 L {dash} *{clock(4)}*', "Here's where the team stands at 9:50 PM.")]
@@ -148,7 +148,7 @@ class TestTeamCalls(unittest.TestCase):
 
         self.assertEqual(team_calls.mismatches('github', PROXY, NOW, log=self.log, settings=appending), [])
         self.assertEqual(self.check(), [f"call: P's {(NOW - timedelta(minutes=4)).astimezone():%H:%M} message never "
-                                        "reached James's chat"])
+                                        "reached the user's chat"])
 
     def test_a_run_that_stopped_early_is_checked_again_without_false_alarms(self):
         self.check()

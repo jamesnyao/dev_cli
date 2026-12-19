@@ -15,6 +15,7 @@ import time
 import app_bridge
 import team_commands
 import team_watchdog
+import team_user
 
 MEMBER_FIELDS = ('contextTier', 'kickoff')
 HOST = 'app'  # ai.teamHost: the GitHub Copilot app, or 'vscode', the VS Code agent host
@@ -24,7 +25,7 @@ LOCATIONS = ('local', 'cloud')
 IDLE_GAP = timedelta(minutes=10)
 PROBE_WAIT = timedelta(minutes=5)
 PROBE_POLL = 10
-RELOAD_LEAD = 'This is for {name}, not for James: your updated profile follows, word for word.'
+RELOAD_LEAD = 'This is for {name}, not for {user}: your updated profile follows, word for word.'
 RELOAD = ('That is the full text of your updated profile, which replaces the one you have. Read it in full and follow '
           'it from now on, then reply in one line with what changed for you.')
 
@@ -86,7 +87,7 @@ def front_matter(agent, directories):
 
 def members(options, agents, selected):
     """The selected members' full specs: her agent display name, model, and effort come from her agent file, whose
-    name is her session name, James's label: "Title (initial)" or any other label he gives it. Her first name is
+    name is her session name, the user's label: "Title (initial)" or any other label they give it. Her first name is
     her agent ID capitalized, or the roster's `name`. An agent file still named "Title - Name" gives both, and her
     session name is then "Title (initial)"."""
     team, specs = {}, roster(options)
@@ -125,7 +126,7 @@ def aliases(options, agents):
 
 
 def _owner(row, team):
-    """The member whose `session` is this one, else whose agent it runs; its name is James's label and never
+    """The member whose `session` is this one, else whose agent it runs; its name is the user's label and never
     decides it."""
     pinned = next((member for member, spec in team.items() if spec.get('session') == row.get('id')), None)
     return pinned or (row.get('agent') if row.get('agent') in team else None)
@@ -298,7 +299,7 @@ def _name_drift(member, spec, session):
 
 
 def _label_drift(spec, label):
-    """A drift line when her agent file's name differs from her session's name, which James sets."""
+    """A drift line when her agent file's name differs from her session's name, which the user sets."""
     return [] if label == spec['agent'] else [f"agent file name {spec['agent']!r} (want her session name {label!r})"]
 
 
@@ -351,7 +352,7 @@ def kickoff(member, team, agents, github, send=None, reload=False):
     text = path.read_text(encoding='utf-8-sig')
     body = text.split('---', 2)[2].strip() if text.startswith('---') else text.strip()
     if reload:
-        lead = RELOAD_LEAD.format(name=team[member].get('name', member))
+        lead = RELOAD_LEAD.format(name=team[member].get('name', member), user=team_user.name())
         message, what = lead + '\n\n' + body + '\n\n' + RELOAD, 'updated profile'
     else:
         names = re.findall(r'\{session:(\w+)\}', team[member]['kickoff'])
@@ -835,7 +836,7 @@ def cost(team, root, since=None, now=None):
 
 
 def brief(lint, file, dev):
-    """`ai status-update lint [file]`: run the brief lint `ai.briefLint` names, a node script, on a brief for James
+    """`ai status-update lint [file]`: run the brief lint `ai.briefLint` names, a node script, on a brief for the user
     (the file, or stdin). The script prints each finding and exits 1 when there is any. A lint that can't run exits
     2 and says why, never a pass."""
     script, node = Path(dev.expand_config_path(lint)) if lint else None, shutil.which('node')
@@ -891,8 +892,8 @@ def main(command, options, arguments, workspace, agents, work_lists=None, expand
                                                                 'session (not your own)')
         acking = actions.add_parser('ack', help='Record that a teammate read and confirmed her current agent file')
         acking.add_argument('member', help="The teammate's roster ID")
-        present = actions.add_parser('presence', help="Report whether James is present from his newest message to a "
-                                                      "teammate; optionally keep her session's mode with it")
+        present = actions.add_parser('presence', help='Report whether the user is present from their newest message '
+                                                      "to a teammate; optionally keep her session's mode with it")
         present.add_argument('member', help='The teammate whose session mode follows his presence')
         present.add_argument('--via', action='append', default=[], metavar='MEMBER',
                              help='Another teammate whose session he also writes to (repeatable)')

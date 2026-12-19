@@ -37,7 +37,7 @@ class TestLastProgress(unittest.TestCase):
         self.assertEqual(team_downtime.last_progress(PR, [], []), datetime(2026, 12, 14, 10, tzinfo=timezone.utc))
 
 
-class TestJamesAction(unittest.TestCase):
+class TestUserAction(unittest.TestCase):
     PR = {'createdBy': {'displayName': 'Ann Lee'}}
 
     @staticmethod
@@ -51,12 +51,12 @@ class TestJamesAction(unittest.TestCase):
                    self.system(30, 'Bea Kim set auto-complete'),
                    {'comments': [{'commentType': 'text', 'content': 'Ann Lee set auto-complete',
                                   'publishedDate': '2026-12-17T00:31:00Z'}]}]
-        self.assertEqual(team_downtime.james_action(self.PR, threads),
+        self.assertEqual(team_downtime.user_action(self.PR, threads),
                          datetime(2026, 12, 17, 0, 14, tzinfo=timezone.utc))
         threads.insert(3, self.system(20, 'Ann Lee cancelled auto-complete'))
-        self.assertEqual(team_downtime.james_action(self.PR, threads),
+        self.assertEqual(team_downtime.user_action(self.PR, threads),
                          datetime(2026, 12, 17, 0, 27, tzinfo=timezone.utc))
-        self.assertIsNone(team_downtime.james_action({}, threads))
+        self.assertIsNone(team_downtime.user_action({}, threads))
 
 
 class TestWaitsOn(unittest.TestCase):
@@ -110,23 +110,23 @@ class TestWaitsOn(unittest.TestCase):
         self.assertEqual(team_downtime.waits_on(PR, [], [not_current], 'Gamma'),
                          ('review', 'draft with green checks'))
 
-    def test_a_published_pr_waits_on_reviewers_unless_james_has_an_open_thread_or_a_requested_vote(self):
-        published = {**PR, 'isDraft': False, 'createdBy': {'id': 'james'}, 'reviewers': [{'id': 'owners', 'vote': 0}]}
+    def test_a_published_pr_waits_on_reviewers_unless_user_has_an_open_thread_or_a_requested_vote(self):
+        published = {**PR, 'isDraft': False, 'createdBy': {'id': 'user'}, 'reviewers': [{'id': 'owners', 'vote': 0}]}
 
         def opened(content, status='active'):
             thread = _thread(9, 5, status=status)
-            thread['comments'][0].update(author={'id': 'james'}, content=content)
+            thread['comments'][0].update(author={'id': 'user'}, content=content)
             return thread
         self.assertEqual(self.waits(pr=published, evaluations=[_policy('Required reviewers', 'queued')]), 'reviewers')
         self.assertEqual(self.waits(pr=published, threads=[opened('Code-review-bot: noted')]), 'reviewers')
         self.assertEqual(self.waits(pr=published, threads=[opened('Why here?', status='fixed')]), 'reviewers')
         self.assertEqual(team_downtime.waits_on(published, [opened('Why here?')], [], 'Gamma'),
-                         ('James', 'published, his thread 7 is open'))
-        self.assertEqual(self.waits(pr={**published, 'reviewers': [{'id': 'james', 'vote': 0}]}), 'James')
+                         ('User', 'published, their thread 7 is open'))
+        self.assertEqual(self.waits(pr={**published, 'reviewers': [{'id': 'user', 'vote': 0}]}), 'User')
         deleted = _thread(9)
-        deleted['comments'][0].update(author={'id': 'james'}, content='', isDeleted=True)
+        deleted['comments'][0].update(author={'id': 'user'}, content='', isDeleted=True)
         self.assertEqual(self.waits(pr=published, threads=[deleted]), 'reviewers')
-        self.assertEqual(self.waits(pr={**published, 'reviewers': [{'id': 'james', 'vote': 10}]}), 'reviewers')
+        self.assertEqual(self.waits(pr={**published, 'reviewers': [{'id': 'user', 'vote': 10}]}), 'reviewers')
 
 
 class TestPoliciesDone(unittest.TestCase):
@@ -172,11 +172,11 @@ class TestReviewStage(unittest.TestCase):
         self.assertEqual(self.stage(section.format('Needs work') + '\nHanded to Ann for her final look.\n'), 'review')
         self.assertEqual(self.stage('# T\n'), 'review')
 
-    def test_ready_for_james_counts_only_at_the_current_head_and_in_the_prs_own_section(self):
-        ready = '\nHanded to Ann for her final look. Ready for James: 2026-12-15 14:36 PST, head `{}`.\n'
+    def test_ready_for_user_counts_only_at_the_current_head_and_in_the_prs_own_section(self):
+        ready = '\nHanded to Ann for her final look. Ready for User: 2026-12-15 14:36 PST, head `{}`.\n'
         other = '### PR 4 review coverage\n\n' + self.TABLE.format('Pass') + ready.format('abc1234')
         own = '### PR 5 review coverage\n\n' + self.TABLE.format('Pass')
-        self.assertEqual(self.stage(own + ready.format('abc1234')), 'James')
+        self.assertEqual(self.stage(own + ready.format('abc1234')), 'User')
         self.assertEqual(self.stage(own + ready.format('0000000')), 'review')
         self.assertEqual(self.stage(other + own), 'review')
 
@@ -184,8 +184,8 @@ class TestReviewStage(unittest.TestCase):
         own = '## Review coverage\n\n' + self.TABLE.format('Pass')
         author = '\n## Tracking\n\n### Author fix-pr handoff\n\n- source `abc1234`.\n'
         self.assertEqual(self.stage(own + author), 'review')
-        self.assertEqual(self.stage(own + author + '\n## References\n\nReady for James: 2026-12-15 19:41, '
-                                    'head `abc1234` (final look passed).\n'), 'James')
+        self.assertEqual(self.stage(own + author + '\n## References\n\nReady for User: 2026-12-15 19:41, '
+                                    'head `abc1234` (final look passed).\n'), 'User')
 
 
 class TestTask(unittest.TestCase):
@@ -236,7 +236,7 @@ class TestTasks(unittest.TestCase):
         (root / 'wip').mkdir()
         (root / 'wip' / 'wip-top.md').write_text(
             '# Top\n\n## Work tracking\n\n- Priority: P1\n- Owner: Ann\n- State: waiting\n'
-            '- Waiting on: James since 2026-12-15 16:29\n- Impact: unproven\n', encoding='utf-8')
+            '- Waiting on: User since 2026-12-15 16:29\n- Impact: unproven\n', encoding='utf-8')
         (root / 'wip' / 'wip-leaf.md').write_text('# Leaf\n\nNested under top.\n\n' + TestTask.SECTION.format(1),
                                                   encoding='utf-8')
         # Its own Waiting on line outranks the PR it would otherwise read; a malformed one is unknown.
@@ -247,7 +247,7 @@ class TestTasks(unittest.TestCase):
         running = (PR, [], [], [_policy('Build', 'running', name='Build', build=5)])
         with patch.object(team_downtime, 'read_pr', return_value=running):
             rows = {row[2]: row[1:] for row in team_downtime.tasks(root / 'work.txt', None, NOW)}
-        self.assertEqual(rows['top'][0], 'James')
+        self.assertEqual(rows['top'][0], 'User')
         self.assertEqual(rows['leaf'][:3], ('policy', 'leaf', 'Ann'))
         self.assertEqual(rows['own'], ('Bea', 'own', 'Ann', 'Bea since 2026-12-15 16:40'))
         self.assertEqual(rows['bad'][0], '?')
@@ -263,16 +263,16 @@ class TestTasks(unittest.TestCase):
 
 class TestReport(unittest.TestCase):
     def test_worst_first_then_unmeasured_then_totals_by_what_it_waits_on(self):
-        rows = [(timedelta(minutes=30), 'James', 'a', 'Gamma', '!1 published'),
+        rows = [(timedelta(minutes=30), 'User', 'a', 'Gamma', '!1 published'),
                 (None, '?', 'b', 'Theta', 'unknown: could not read PR 2'),
                 (timedelta(hours=26), 'policy', 'c', 'Zeta', '!3 running: Build'),
-                (timedelta(minutes=45), 'James', 'd', 'Eta', '!4 published')]
+                (timedelta(minutes=45), 'User', 'd', 'Eta', '!4 published')]
         self.assertEqual(team_downtime.report(rows), [
             '  1d02h  policy    c (Zeta): !3 running: Build',
-            '  0h45m  James     d (Eta): !4 published',
-            '  0h30m  James     a (Gamma): !1 published',
+            '  0h45m  User      d (Eta): !4 published',
+            '  0h30m  User      a (Gamma): !1 published',
             '      -  ?         b (Theta): unknown: could not read PR 2',
-            'waiting: policy 1d02h, James 1h15m'])
+            'waiting: policy 1d02h, User 1h15m'])
 
 
 class TestReadOnce(unittest.TestCase):

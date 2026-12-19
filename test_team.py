@@ -84,11 +84,11 @@ class TestTeam(unittest.TestCase):
 
     def test_an_agent_named_like_its_session_takes_her_first_name_from_its_id_or_the_roster(self):
         (self.agents / 'alfa.agent.md').write_text('---\nname: Infra Engineer (A)\n---\n', encoding='utf-8')
-        (self.agents / 'beta.agent.md').write_text('---\nname: jamyao-relay\n---\n', encoding='utf-8')
+        (self.agents / 'beta.agent.md').write_text('---\nname: team-relay\n---\n', encoding='utf-8')
         specs = json.loads(self.main('list', '--json', roster={'alfa': ALFA, 'beta': {**BETA, 'name': 'relay'}})[1])
         self.assertEqual([(spec['name'], spec['title'], spec['sessionName'], spec['agent']) for spec in specs], [
             ('Alfa', 'Infra Engineer', 'Infra Engineer (A)', 'Infra Engineer (A)'),
-            ('relay', 'jamyao-relay', 'jamyao-relay', 'jamyao-relay')])
+            ('relay', 'team-relay', 'team-relay', 'team-relay')])
         with self.assertRaisesRegex(ValueError, 'ai.team must map'):
             self.main('list', roster={'alfa': {**ALFA, 'name': ''}})
 
@@ -102,7 +102,7 @@ class TestTeam(unittest.TestCase):
 class TestTeamCheck(unittest.TestCase):
     ROWS = [{'id': 'alfa-child', 'name': 'Alfa', 'created_at': '0', 'path': '/work', 'creator_session_id': 'p'},
             {'id': 'alfa-old', 'name': 'Infra Engineer - Alfa', 'created_at': '1', 'path': '/work'},
-            {'id': 'chat-1', 'title': 'James chat', 'created_at': '1'},
+            {'id': 'chat-1', 'title': 'User chat', 'created_at': '1'},
             {'id': 'beta-named', 'name': 'Researcher - Beta', 'created_at': '1'},
             {'id': 'alfa-run', 'name': 'Infra Engineer - Alfa', 'created_at': '2'},
             {'id': 'alfa-new', 'name': 'Infra Engineer - Alfa', 'created_at': '3'}]
@@ -232,7 +232,7 @@ class TestTeamCheck(unittest.TestCase):
     def test_reload_carries_her_updated_profile_to_her_relay_never_her_own_chat(self):
         (self.agents / 'beta.agent.md').write_text('---\nname: Researcher (B)\n---\n\nNew rules.\n', encoding='utf-8')
         roster = {**ROSTER, 'beta': {**BETA, 'name': 'Bea', 'location': 'cloud', 'session': 'chat-7'}}
-        text = 'This is for Bea, not for James: your updated profile follows, word for word.\n\nNew rules.\n\n' + \
+        text = 'This is for Bea, not for User: your updated profile follows, word for word.\n\nNew rules.\n\n' + \
             team.RELOAD
         with patch.object(team.app_bridge, 'send_message', return_value=subprocess.CompletedProcess([], 0)) as send, \
                 patch.object(team.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)), \
@@ -437,7 +437,7 @@ class TestTeamCheck(unittest.TestCase):
             '  model gpt (want claude-opus-5.5)',
             '  remote control on (want off)',
             'beta  missing',  # a session named for her is not hers unless it runs her agent
-            'extra  chat-1  idle  James chat',
+            'extra  chat-1  idle  User chat',
             'extra  beta-named  idle  Researcher - Beta',
             'stale  alfa-child  idle  Alfa',
             'stale  alfa-old  idle  Infra Engineer - Alfa',

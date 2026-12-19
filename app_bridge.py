@@ -147,8 +147,8 @@ def resolve(github, target, members=None):
     """Return the ID of the session or chat whose ID is `target`, else the one it names (case-insensitive).
 
     `members` maps a team member's ID or first name to her agent ID, and her session is the one running her agent,
-    never one found by its name: session names are James's labels. Other names match a session's name or a chat's
-    title, and without an exact match, a "Title - Name" label's Name.
+    never one found by its name: session names are labels the user chooses. Other names match a session's name or a
+    chat's title, and without an exact match, a "Title - Name" label's Name.
     """
     sessions = list_sessions(github)
     if any(entry['id'] == target for entry in sessions):

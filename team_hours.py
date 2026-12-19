@@ -1,9 +1,9 @@
-"""Off hours (James, December 18 18:02: "keep the most important bits of this working ... I would like the
-opportunity to engage with y'all at a minutes notice"). `hours` says whether the team is on James's clock. The
+"""Off hours: the most important work keeps going, and the user can reach the team at a minute's notice. `hours`
+says whether the team is on the user's clock. The
 session heartbeat's scheduled run then runs the work monitor as plain code (`Heartbeat.run`): on hours it messages
 the lead only when the monitor prints something; off hours it holds the monitor's lines for the morning message and
 messages the lead only for a wake line. Every message goes through `team_watchdog.send`, so it opens with its
-service's name: code, never James, never an approval."""
+service's name: code, never the user, never an approval."""
 
 import argparse
 from datetime import datetime, time, timedelta, timezone
@@ -22,10 +22,11 @@ import team_downtime
 import team_hourly
 import team_tick
 import team_timers
+import team_user
 import team_watchdog
 import work_check
 
-START, END = time(8), time(17)  # James, December 18 18:26: "change it to eight a.m. instead of nine am"
+START, END = time(8), time(17)
 IDLE = timedelta(minutes=60)  # 18:04: "end of day is ... like an hour after I go idle"
 GAP = timedelta(minutes=15)
 # With the heartbeat, its task runs every minute for the status updates, and the full run (repairs and the monitors)
@@ -37,17 +38,17 @@ WAIT = re.compile(r'^(rollout|policy) \((.*)\) since ')
 IN_FLIGHT = work_check.IN_FLIGHT_ITEM  # one item of a WIP header's `In flight:` field
 FAILED = ('failed', 'canceled', 'partiallySucceeded')
 CURRENT = ('hourly', 'presence:')  # tick lines about the moment, not news for the morning
-ACTIVE = timedelta(minutes=10)  # James, December 18 18:14: "if I'm actively chatting with you"
+ACTIVE = timedelta(minutes=10)  # actively chatting with the team
 EVERY = timedelta(minutes=5)  # 18:17: "So when I'm active every five minutes, when I'm not every forty five minutes"
 API = '7.1'
 
 
-def hours(now, james, eod=False):
-    """(on, reason). Working days are on from 8:00 AM to the later of 5:00 PM or 60 minutes after James's last
-    activity; weekends and EOD (the ledger's State) are off; James active within 60 minutes is on at any time."""
+def hours(now, user, eod=False):
+    """(on, reason). Working days are on from 8:00 AM to the later of 5:00 PM or 60 minutes after the user's last
+    activity; weekends and EOD (the ledger's State) are off; the user active within 60 minutes is on at any time."""
     local = now.astimezone()
-    if james and now - james < IDLE:
-        return True, f'James active at {team_hourly.clock(james)}'
+    if user and now - user < IDLE:
+        return True, f'{team_user.name()} active at {team_hourly.clock(user)}'
     if eod:
         return False, 'EOD'
     if local.weekday() >= 5:
@@ -56,13 +57,13 @@ def hours(now, james, eod=False):
         return False, 'before 8:00 AM'
     if local.time() < END:
         return True, 'working hours'
-    return False, 'after 5:00 PM' + (f', James last active {team_hourly.clock(james)}' if james else '')
+    return False, 'after 5:00 PM' + (f', {team_user.name()} last active {team_hourly.clock(user)}' if user else '')
 
 
-def james_activity(rows, channels, root, acted=None):
-    """When James last wrote in any member's session (his relay's messages count, by `team_watchdog.relay_headers`)
-    or took a James-only action on a team PR (`acted`); None when never. Code's messages never count
-    (`team_watchdog.CODE_OPENINGS`)."""
+def user_activity(rows, channels, root, acted=None):
+    """When the user last wrote in any member's session (their relay's messages count, by
+    `team_watchdog.relay_headers`) or took an action only they take on a team PR (`acted`); None when never. Code's
+    messages never count (`team_watchdog.CODE_OPENINGS`)."""
     headers = team_watchdog.relay_headers(channels)
     stamps = [team_watchdog.last_user_message(root / row['id'] / 'events.jsonl', headers) for row in rows]
     return max(filter(None, [*stamps, acted]), default=None)
@@ -183,7 +184,7 @@ def _failed_repairs(since):
 
 class Heartbeat:  # pylint: disable=too-many-instance-attributes
     """The session heartbeat's monitor run, from `ai.teamTick`: `presence` is the lead it wakes, `via` the relay that
-    reaches James, and `offHoursScope` what teammates work on off hours."""
+    reaches the user, and `offHoursScope` what teammates work on off hours."""
 
     def __init__(self, config, dev, agents, metrics=None, hourly=None, send=team_watchdog.send):  # pylint: disable=too-many-arguments
         ai = config.get('ai', {})
@@ -197,8 +198,7 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         self.proxies = [spec['session'] for name in self.options.get('via', [])
                         if (spec := self.members.get(name, {})).get('location') == 'cloud' and spec.get('session')]
         self.scope = self.options.get('offHoursScope', 'p1-in-flight')
-        # ai.teamTimers: the timed checks (`team_timers`), and `watch`, who hears that the heartbeat itself failed
-        # (James, December 18 19:30: "When I said own, that includes checking they are running").
+        # ai.teamTimers: the timed checks (`team_timers`), and `watch`, who hears that the heartbeat itself failed.
         self.timers = ai.get('teamTimers') or {}
         self.watchers = self.timers.get('watch') or [self.lead]
 
@@ -228,7 +228,8 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
                            for name in self.watchers if rows.get(name)]
                 told = any(results)
                 for session in self.proxies if not self.saved().get('on', True) or not told else ():
-                    told = self.send(github, session, f'for James, off hours:\n- {text}').returncode == 0 or told
+                    note = f'for {team_user.name()}, off hours:\n- {text}'
+                    told = self.send(github, session, note).returncode == 0 or told
                 if told:
                     record.parent.mkdir(parents=True, exist_ok=True)
                     record.write_text(now.isoformat(), encoding='utf-8')
@@ -254,19 +255,19 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         return last is None or (now or datetime.now(timezone.utc)) - last >= FULL
 
     def status(self, now=None):
-        """Every minute, while James is active (`james_activity` within 10 minutes): send him the lines written with
-        `ai status-update add` since the last send, at most every 5 minutes, through his relay with the hourly's lint
-        and send path, opening like the hourly. No new lines: one short "No changes since" line, so a quiet cycle
-        still shows he missed nothing (James, December 18 21:43). Returns 1 when a send failed."""
+        """Every minute, while the user is active (`user_activity` within 10 minutes): send them the lines written
+        with `ai status-update add` since the last send, at most every 5 minutes, through their relay with the
+        hourly's lint and send path, opening like the hourly. No new lines: one short "No changes since" line, so a
+        quiet cycle still shows they missed nothing. Returns 1 when a send failed."""
         now = now or datetime.now(timezone.utc)
         github, via = app_bridge.github_command(), self.options.get('via', [])
         rows = {member: row for member, row in team.newest_sessions(github, list(self.members), self.members).items()
                 if row}
         channels = {rows[name]['id']: self.members[name]['name'] for name in via if rows.get(name)}
-        james = james_activity(rows.values(), channels, team.session_root())
+        user = user_activity(rows.values(), channels, team.session_root())
         record = team_watchdog.state_dir() / 'update-sent.json'
         last = team_hourly.last_sent(record)
-        if not james or now - james >= ACTIVE or (last and now - last < EVERY) or not self.hourly:
+        if not user or now - user >= ACTIVE or (last and now - last < EVERY) or not self.hourly:
             return 0
         since = last or now - ACTIVE
         lines = [entry for entry in updates() if entry[0] > since]
@@ -303,14 +304,14 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         channels = {rows[name]['id']: self.members[name]['name']
                     for name in self.options.get('via', []) if rows.get(name)}
         eod = team_watchdog.ledger_state(self.work_lists, self.dev.expand_config_path) == 'EOD'
-        james = james_activity(rows.values(), channels, team.session_root())
-        on, reason = (False, 'dry run: the start of off hours') if dry else hours(now, james, eod)
+        user = user_activity(rows.values(), channels, team.session_root())
+        on, reason = (False, 'dry run: the start of off hours') if dry else hours(now, user, eod)
         lines, acted = team_tick.run(self.roster, self.options, self.agents, self.work_lists,
                                      self.dev.expand_config_path, new=not dry, caller=team_tick.HEARTBEAT,
                                      dev=self.dev, metrics=self.metrics, hourly=self.hourly if on else None,
                                      found=found)
         if acted and not dry:
-            on, reason = hours(now, max(filter(None, [james, acted])), eod)
+            on, reason = hours(now, max(filter(None, [user, acted])), eod)
         was = state.get('on')
         failed = 0
         if was is False and state.get('lastRun'):
@@ -342,7 +343,7 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
                 state['held'] = held  # kept until it reaches her
             else:
                 state.pop('held', None)
-            if was is False and reason.startswith('James'):
+            if was is False and reason.startswith(team_user.name()):
                 wake(f'{reason}: on hours again.')
             state = {'on': True, 'reason': reason, **({'held': state['held']} if 'held' in state else {})}
             if lines:
@@ -371,8 +372,8 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
             if fresh and wake('off hours:\n' + '\n'.join(f'- {line}' for line in fresh)):
                 woken.update({_key(line): now.isoformat() for line in fresh})
             elif fresh:
-                # A wake that didn't reach the lead is the stuck-lead case: James hears it now, and the lead's wake is
-                # tried again next run (S-KA-2).
+                # A wake that didn't reach the lead is the stuck-lead case: the user hears it now, and the lead's wake
+                # is tried again next run (S-KA-2).
                 urgent += [f"couldn't reach the lead: {line}" for line in fresh
                            if f"couldn't reach the lead: {line}" not in state.get('told', {})]
             stuck = state.get('leadWake')
@@ -383,7 +384,8 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
                 stuck['escalated'] = True
             told = state.get('told', {})
             urgent = [line for line in urgent if line not in told]
-            sent = [deliver(None, 'for James, off hours:\n' + '\n'.join(f'- {line}' for line in urgent), session)
+            note = f'for {team_user.name()}, off hours:\n' + '\n'.join(f'- {line}' for line in urgent)
+            sent = [deliver(None, note, session)
                     for session in self.proxies] if urgent else []
             if any(sent):
                 told.update({line: now.isoformat() for line in urgent})
@@ -398,8 +400,8 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         return 1 if failed else 0
 
 
-UPDATE_USAGE = ('usage: ai status-update add "<text>": one plain line for James, sent within 5 minutes while he is '
-                'active, such as ai status-update add "PR 123 merged"')
+UPDATE_USAGE = ('usage: ai status-update add "<text>": one plain line for the user, sent within 5 minutes while '
+                'they are active, such as ai status-update add "PR 123 merged"')
 
 
 def updates_path():
@@ -423,20 +425,20 @@ def updates():
 
 
 def update(hourly, text, now=None, lead=None):
-    """`ai status-update add "<text>"`: one line for James, in plain words, when something lands, is decided or
-    blocks (18:14-18:17). It must pass the hourly's brief lint, and is recorded stamped from the clock; the heartbeat
-    sends it while he is active. With `lead` (a callable giving the lead's live session ID), only that session may
+    """`ai status-update add "<text>"`: one line for the user, in plain words, when something lands, is decided or
+    blocks. It must pass the hourly's brief lint, and is recorded stamped from the clock; the heartbeat sends it while
+    they are active. With `lead` (a callable giving the lead's live session ID), only that session may
     record."""
     now, text = now or datetime.now(timezone.utc), ' '.join(text.split())
     if text in ('-h', '--help'):
         print(UPDATE_USAGE)
         return 0
     if lead is not None and (not (caller := os.environ.get(team_tick.RUNNER_ENV)) or caller != lead()):
-        # Only the lead curates what reaches James; a teammate sends her the news instead (S, December 18).
-        raise ValueError('only the lead records status lines for James; send her your news instead')
+        # Only the lead curates what reaches the user; a teammate sends her the news instead.
+        raise ValueError('only the lead records status lines for the user; send her your news instead')
     if not text or text.startswith('-'):
-        # An option-like line is a mistyped command, never news for James.
-        raise ValueError(f'ai status-update add records one line for James; {UPDATE_USAGE}')
+        # An option-like line is a mistyped command, never news for the user.
+        raise ValueError(f'ai status-update add records one line for the user; {UPDATE_USAGE}')
     findings = hourly().check(f'- {text}\n')
     if findings:
         print(f'not recorded: the brief lint flags it:\n{findings}')
@@ -445,25 +447,25 @@ def update(hourly, text, now=None, lead=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('a', encoding='utf-8') as stream:
         stream.write(json.dumps({'at': now.isoformat(timespec='seconds'), 'text': text}) + '\n')
-    print(f'recorded at {team_hourly.clock(now)}; it goes to James within 5 minutes while he is active')
+    print(f'recorded at {team_hourly.clock(now)}; it goes to the user within 5 minutes while they are active')
     return 0
 
 
 def status_update(arguments, hourly, lead=None, lint=None, now=None):
-    """`ai status-update add|list|send|lint`: the lines in James's 5- and 45-minute updates. `hourly()` gives the
+    """`ai status-update add|list|send|lint`: the lines in the user's 5- and 45-minute updates. `hourly()` gives the
     `team_hourly.Hourly` that drafts and sends them, `lead()` the lead's live session (only it adds), and
     `lint(file)` runs the brief lint."""
-    parser = argparse.ArgumentParser(prog='ai status-update', description="The lines in James's 5- and 45-minute "
+    parser = argparse.ArgumentParser(prog='ai status-update', description="The lines in the user's 5- and 45-minute "
                                                                           'updates.')
     actions = parser.add_subparsers(dest='action', required=True)
-    adding = actions.add_parser('add', help='Record one plain line for James, sent within 5 minutes while he is '
-                                            "active (the lead's session only)")
+    adding = actions.add_parser('add', help='Record one plain line for the user, sent within 5 minutes while they '
+                                            "are active (the lead's session only)")
     adding.add_argument('text', nargs='+', help='The line, in plain words')
     actions.add_parser('list', help="Print today's lines, whether each went out, and the 45-minute draft")
     sending = actions.add_parser('send', help='Send the 45-minute status now, linted and recorded')
     sending.add_argument('--file', metavar='FILE', help="Send this text instead of the draft; it opens like the "
                                                         "draft, with the time")
-    linting = actions.add_parser('lint', help='Check a brief for James against his rules')
+    linting = actions.add_parser('lint', help="Check a brief for the user against the brief lint's rules")
     linting.add_argument('file', nargs='?', help='The brief as UTF-8 text; stdin without it')
     args = parser.parse_args(list(arguments))
     now = now or datetime.now(timezone.utc)

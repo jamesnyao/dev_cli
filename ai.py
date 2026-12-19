@@ -23,7 +23,7 @@ PROMPT_FLAGS = {'-p', '--prompt'}
 MODEL_TIERS = {'auto': 'auto'}
 AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles', 'team', 'teamTables',
               'teamGreeting', 'teamTick', 'teamTimers', 'teamLogs', 'teamReport', 'publicNameExempt', 'teamHost',
-              'approvalPage', 'briefLint'}
+              'approvalPage', 'briefLint', 'user'}
 PROFILE_OPTIONS = {'command', 'addWorkspace', 'defaultModel', 'agent', 'env', 'flags'}
 DEFAULT_PROFILE = 'default'
 PROFILE_NAME = re.compile(r'^[A-Za-z0-9_-]+$')
@@ -323,7 +323,7 @@ def _team_command(config, arguments, workspace, dev):  # pylint: disable=too-man
 
 
 def _hourly(config, dev):
-    """`() -> team_hourly.Hourly`, which drafts James's hourly update and sends it to proxy's chat."""
+    """Build the user's hourly update and send it to the relay's chat."""
     def build():
         import team_hourly  # pylint: disable=import-outside-toplevel
         return team_hourly.Hourly(config, dev)
@@ -414,6 +414,9 @@ def provider_name(config):
     provider = options.get('provider', DEFAULT_PROVIDER)
     if not isinstance(provider, str) or provider not in PROVIDERS:
         raise ValueError(f"ai.provider must be one of: {', '.join(PROVIDERS)}.")
+    user = options.get('user')
+    if user is not None and not (isinstance(user, str) and user.strip()):
+        raise ValueError('ai.user must be the name the team\'s formats use for the user, such as "Alice".')
     host = options.get('teamHost', 'app')
     if host not in ('app', 'vscode'):
         raise ValueError('ai.teamHost must be "app" (the GitHub Copilot app) or "vscode" (the VS Code agent host).')

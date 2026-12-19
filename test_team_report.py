@@ -14,14 +14,14 @@ import team_report
 LOG = """# 2026-12-16 log
 
 - 10:17 Resumed from EOD. State: running.
-- 10:24 Decision (James): yes to the Windows Update policy.
+- 10:24 Decision (User): yes to the Windows Update policy.
 - 10:31 Shipped: WinterChimes is clean.
   Task 66319096 completed.
-- 10:46 James closed the Copilot app.
+- 10:46 User closed the Copilot app.
 - 11:00 Health (10:23-11:00): team 55%; Ada 98%.
 - 12:39 Ada: pipeline can't apply the grants today.
 - 12:40 Bea's sweep: three findings.
-- 13:00 Team change (James): swap two names.
+- 13:00 Team change (User): swap two names.
 - 16:10 Health (16:06 stats): utilization 48% (ada 98%).
 """
 STATE = """# Team state
@@ -34,7 +34,7 @@ STATE = """# Team state
 
 - Nothing.
 
-## James's asks: done
+## User's asks: done
 
 - [done 15:50] Ada: review order.
 """
@@ -70,17 +70,17 @@ class TestTeamReport(unittest.TestCase):
         self.assertEqual([path.name for path in team_report.logs_since(self.root, date(2026, 12, 15))],
                          ['2026-12-15-log.md', '2026-12-16-log.md'])
         text = team_report.draft(paths, STATE, ['Ada', 'Bea', 'Cy'])
-        self.assertTrue(text.startswith('# Team jamyao EOD report: 2026-12-16\n'))
+        self.assertTrue(text.startswith('# Team EOD report: 2026-12-16\n'))
         for section, lines in (
                 ('## Shipped', ['- 10:31 Shipped: WinterChimes is clean.\n  Task 66319096 completed.']),
                 ('### Ada', ['- 12:39 Ada: pipeline can\'t apply the grants today.']),
                 ('### Bea', ["- 12:40 Bea's sweep: three findings."]),
                 ('### Cy', ['No entries.']),
-                ('## Decisions and team changes (James)', ['- 10:24 Decision (James): yes to the Windows Update policy.',
-                                                           '- 13:00 Team change (James): swap two names.']),
-                ("### James's words", ['- 10:46 James closed the Copilot app.']),
-                ('## Waiting on James', ['1. Publish 17886617.']),
-                ("### James's asks: done", ['- [done 15:50] Ada: review order.']),
+                ('## Decisions and team changes (User)', ['- 10:24 Decision (User): yes to the Windows Update policy.',
+                                                           '- 13:00 Team change (User): swap two names.']),
+                ("### User's words", ['- 10:46 User closed the Copilot app.']),
+                ('## Waiting on User', ['1. Publish 17886617.']),
+                ("### User's asks: done", ['- [done 15:50] Ada: review order.']),
                 ('## Orchestration health', ['Utilization: 11:00 55%, 16:10 48%.']),
                 ('## Unsorted', ['- 10:17 Resumed from EOD. State: running.'])):
             with self.subTest(section=section):
@@ -89,7 +89,7 @@ class TestTeamReport(unittest.TestCase):
                     self.assertIn(line, body)
         self.assertEqual(text.count('\n- 1'), 9)
         two_days = team_report.draft(team_report.logs_since(self.root, date(2026, 12, 15)), STATE, ['Ada'])
-        self.assertIn('# Team jamyao EOD report: 2026-12-15 to 2026-12-16', two_days)
+        self.assertIn('# Team EOD report: 2026-12-15 to 2026-12-16', two_days)
         self.assertIn('- 12-15 22:00 Ada: late note.', two_days)
 
     def test_the_draft_adds_done_lines_commits_and_metrics_from_its_first_day(self):

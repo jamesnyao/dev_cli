@@ -1215,7 +1215,8 @@ class TestShellWorkspace(unittest.TestCase):
         tool = self.home / 'dev_cli'
         (tool / 'shell').mkdir(parents=True)
         for name in ('dev', 'dev.py', 'configuration.py', 'checkouts.py', 'diff_view.py', 'environments.py', 'terminal.py',
-                     'team_commands.py', 'team_dispatch.py', 'team.py', 'team_watchdog.py', 'app_bridge.py', 'dev_config.json',
+                     'team_commands.py', 'team_dispatch.py', 'team_user.py',
+                     'team.py', 'team_watchdog.py', 'app_bridge.py', 'dev_config.json',
                      'shell/zsh.sh', 'shell/context.sh'):
             shutil.copy2(Path(__file__).parent / name, tool / name)
         (tool / 'dev').write_text(
@@ -6062,7 +6063,7 @@ class TestPushReview(unittest.TestCase):
         text = dev._push_review_markdown(7, '[PR 7 Fix](https://x)', {
             'sourceRefName': 'refs/heads/feat', 'targetRefName': 'refs/heads/main', 'isDraft': False}, 'repo', state)
         self.assertIn('| State | published |', text)
-        self.assertEqual(text.splitlines()[0], f"- [ ] James approves: push to PR 7, pin {state['base'][:10]}.."
+        self.assertEqual(text.splitlines()[0], f"- [ ] User approves: push to PR 7, pin {state['base'][:10]}.."
                                                f"{state['tree'][:10]}, commit after review (uncommitted changes)")
         self.assertIn('````diff\n', text)
         self.assertIn('+two', text)

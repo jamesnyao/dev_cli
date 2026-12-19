@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 
 import team_downtime
+import team_user
 import work_check
 import work_join
 
@@ -86,18 +87,18 @@ def goals(work_path):
             + (f" ({', '.join(missing)})" if missing else '') + (f', {unread} WIPs unknown' if unread else ''))
 
 
-def waiting_on_james(work_path, now):
-    """Active WIPs waiting on James, and the one waiting longest."""
+def waiting_on_user(work_path, now):
+    """Active WIPs waiting on the user, and the one waiting longest."""
     waits = []
     for entry, header, _ in team_downtime.active_wips(work_path):
-        if header and header.get('State') == 'waiting' and header.get('Waiting on', '').startswith('James'):
+        if header and header.get('State') == 'waiting' and header.get('Waiting on', '').startswith(team_user.name()):
             waits.append((work_check._waiting_since(header['Waiting on']), entry))  # pylint: disable=protected-access
     if not waits:
-        return 'waiting on James none'
+        return f'waiting on {team_user.name()} none'
     since, entry = min(waits)
     hours = int((now.astimezone().replace(tzinfo=None) - since).total_seconds() // 3600)
     age = f'{hours // 24}d{hours % 24:02}h' if hours >= 24 else f'{hours}h'
-    return f'waiting on James {len(waits)}, oldest {entry} {age}'
+    return f'waiting on {team_user.name()} {len(waits)}, oldest {entry} {age}'
 
 
 def shipped(work_path, today):
@@ -151,7 +152,7 @@ def collect(work_lists, logs, expand, fix_squad_reader=None, now=None):
                ('manualAsks', lambda: manual_asks(logs['manualAsks']))]
     lines = [_safe(name, read) for name, read in metrics if name in logs]
     if work:
-        lines += [_safe('goals', lambda: goals(work[0])), _safe('waiting', lambda: waiting_on_james(work[0], now)),
+        lines += [_safe('goals', lambda: goals(work[0])), _safe('waiting', lambda: waiting_on_user(work[0], now)),
                   _safe('shipped', lambda: shipped(work[0], today))]
         if fix_squad_reader:
             lines.append(_safe('fix-squad', lambda: fix_squad(fix_squad_reader, work[0])))

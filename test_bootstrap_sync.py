@@ -66,6 +66,7 @@ class BootstrapFixture(unittest.TestCase):
             'app_bridge.py': (source_path.parent / 'app_bridge.py').read_text(encoding='utf-8'),
             'team.py': (source_path.parent / 'team.py').read_text(encoding='utf-8'),
             'team_commands.py': (source_path.parent / 'team_commands.py').read_text(encoding='utf-8'),
+            'team_user.py': (source_path.parent / 'team_user.py').read_text(encoding='utf-8'),
             'team_dispatch.py': (source_path.parent / 'team_dispatch.py').read_text(encoding='utf-8'),
             'team_downtime.py': (source_path.parent / 'team_downtime.py').read_text(encoding='utf-8'),
             'team_tick.py': (source_path.parent / 'team_tick.py').read_text(encoding='utf-8'),
