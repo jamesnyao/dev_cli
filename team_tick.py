@@ -30,12 +30,6 @@ HOURLY = 'hourly'
 # The Copilot runtime names the session whose tool shell runs a command.
 RUNNER_ENV = 'COPILOT_AGENT_SESSION_ID'
 KEEPALIVE = 'keepalive'  # the caller when the keepalive's scheduled run runs the tick (ai.teamTick keepalive)
-PROXY = re.compile(r'^Proxy: (on|off)\b', re.MULTILINE)
-PROXY_GAP = timedelta(minutes=5)
-# Every proxy call ends after this long with no message from User through his relay (User, 12-16 17:10).
-PROXY_QUIET = timedelta(minutes=10)
-# Printed on every run, never held for the hour: while proxy mode is on, User is owed an update every 5 minutes.
-UNHELD = ('proxy:',)
 USER = 'user '  # tick.json key prefix for a User thread already flagged: "user <pr>:<thread>"
 FINAL = 'final '  # tick.json key prefix for a stalled final-look handoff already flagged
 STALL_FINAL = timedelta(minutes=30)
@@ -118,64 +112,6 @@ def presence(member, row, channels, root, now, idle, acted=None):  # pylint: dis
         return f"presence: User idle {_quiet(now, last, 'all day')}: set {member} to autopilot"
     how = 'acted on a PR' if acted and last == acted else 'wrote'
     return f'presence: User back ({how} {last.astimezone():%H:%M}): set {member} interactive and greet him'
-
-
-def last_send(path, targets):
-    """When the session last sent a message to one of the `targets` session IDs, or None."""
-    last = None
-    try:
-        with path.open(encoding='utf-8', errors='replace') as stream:
-            for line in stream:
-                if '"tool.execution_start"' not in line or not any(target in line for target in targets):
-                    continue
-                try:
-                    event = json.loads(line)
-                    data = event['data']
-                    arguments = data.get('arguments') or {}
-                    target = str(arguments.get('session_id') or arguments.get('target') or '')
-                    if (data.get('toolName') in ('send_session_message', 'send_message')
-                            and any(session in target for session in targets)):
-                        last = team.event_time(event['timestamp'])
-                except (ValueError, KeyError, TypeError, AttributeError):
-                    continue
-    except OSError:
-        return None
-    return last
-
-
-def last_relayed(path, channels):
-    """When a `channels` session (his relay) last relayed User's words into this session: her messages not headed with
-    her name, or None."""
-    newest = None
-    for event in team_watchdog.session_events(path, 'user.message'):
-        data = event.get('data') or {}
-        name = channels.get(str(data.get('source') or '').removeprefix('agent-'))
-        if name and not str(data.get('content', '')).startswith(f'{name}:'):
-            newest = max(newest or team.event_time(event['timestamp']), team.event_time(event['timestamp']))
-    return newest
-
-
-def proxy_line(state, member, row, channels, root, now):  # pylint: disable=too-many-arguments
-    """While the state file's `Proxy:` line says on, a line when `member` last wrote to a `channels` session (his
-    relay, named by her roster name) 5 or more minutes ago, or never in her current session."""
-    try:
-        match = PROXY.search(Path(state).read_text(encoding='utf-8-sig'))
-    except OSError as error:
-        return f'proxy: unknown: could not read {state}: {error.strerror}'
-    if not match or match[1] != 'on':
-        return None
-    relay = ' or '.join(sorted(set(channels.values())))
-    heard = last_relayed(root / row['id'] / 'events.jsonl', channels)
-    if heard is None or now - heard >= PROXY_QUIET:
-        return (f"proxy: User quiet {_quiet(now, heard, 'all session')} through {relay}, so the call has ended (every "
-                'call ends after 10 quiet minutes): set Proxy: off in state.md')
-    last = last_send(root / row['id'] / 'events.jsonl', list(channels))
-    if last is None:
-        return f'proxy: on, and {member} has sent User nothing through {relay} in this session; send him an update'
-    if now - last < PROXY_GAP:
-        return None
-    return (f'proxy: on, and {member} last wrote to User through {relay} {_quiet(now, last)} ago; send him an '
-            'update (at least every 5m)')
 
 
 def runner_problem(members, found, caller, keepalive=False):
@@ -487,7 +423,7 @@ def hourly_line(lists, dev, now):
 
 
 def hourly_lines(hourly, now):
-    """The tick's fallback for User's hourly update: send it itself when none was recorded in the last 65 minutes
+    """The tick's fallback for User's hourly update: send it itself when none was recorded in the last 45 minutes
     and the team isn't at EOD. `hourly()` returns the `team_hourly.Hourly` that drafts and sends it."""
     try:
         updater = hourly()
@@ -532,7 +468,7 @@ def fresh(lines, now, path, sticky=()):
         seen = {}
     keys = {line: DURATION.sub('#', line) for line in lines}
     shown = [line for line in lines
-             if line.startswith(UNHELD) or keys[line] not in seen or now - seen[keys[line]] >= REPEAT]
+             if keys[line] not in seen or now - seen[keys[line]] >= REPEAT]
     record = {keys[line]: (now if line in shown else seen[keys[line]]).isoformat() for line in lines}
     record.update({key: stamp.isoformat() for key, stamp in seen.items()
                    if key in sticky and key not in record and now - stamp < REPEAT})

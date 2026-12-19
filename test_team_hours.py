@@ -23,6 +23,7 @@ def local(*parts):
 
 
 FRIDAY, SATURDAY, MONDAY = (2026, 12, 18), (2026, 12, 19), (2026, 12, 21)
+TAKEN = team_hours._taken  # pylint: disable=protected-access  # the keepalive tests patch it
 
 
 class TestHours(unittest.TestCase):
@@ -66,15 +67,29 @@ class TestHours(unittest.TestCase):
 
 
 class TestSend(unittest.TestCase):
-    def test_every_keepalive_message_goes_through_the_watchdog_send_helper(self):
-        for name in ('team_watchdog.py', 'team_hours.py'):
-            tree = ast.parse((Path(__file__).parent / name).read_text(encoding='utf-8'))
+    def test_every_code_sender_opens_with_a_code_opening(self):
+        # Each call site that sends a session message, and the opening that keeps it from counting as User: the
+        # keepalive's helper ("Watchdog:"), a reload ("This is for"), a roster probe ("Roster probe:"), and the
+        # approval box's watcher ("Watchdog:"). The hourly sends through its `send` parameter and refuses text
+        # without its opening. `ai app send` is run by a person, so its message is that person's.
+        allowed = {('team_watchdog.py', 'send'), ('team.py', 'kickoff'), ('team.py', 'probe'),
+                   ('team_box.py', 'notify'), ('app_bridge.py', 'main')}
+        found = set()
+        for path in Path(__file__).parent.glob('*.py'):
+            if path.name.startswith('test_'):
+                continue
+            tree = ast.parse(path.read_text(encoding='utf-8'))
             for function in ast.walk(tree):
-                if not isinstance(function, ast.FunctionDef):
-                    continue
-                for node in ast.walk(function):
-                    if isinstance(node, ast.Attribute) and node.attr == 'send_message':
-                        self.assertEqual((name, function.name), ('team_watchdog.py', 'send'))
+                if isinstance(function, ast.FunctionDef):
+                    for node in ast.iter_child_nodes(function):
+                        for call in ast.walk(node):
+                            if (isinstance(call, ast.Call) and isinstance(call.func, (ast.Attribute, ast.Name))
+                                    and getattr(call.func, 'attr', getattr(call.func, 'id', None)) == 'send_message'
+                                    and not any(isinstance(inner, ast.FunctionDef) and call in ast.walk(inner)
+                                                for inner in ast.walk(node) if inner is not node)):
+                                found.add((path.name, function.name))
+        self.assertEqual(found, allowed)
+        self.assertTrue(team.RELOAD_LEAD.startswith(team_watchdog.CODE_OPENINGS[2]))
 
     def test_the_helper_opens_every_message_with_watchdog(self):
         with patch.object(team_watchdog.app_bridge, 'send_message') as send:
@@ -95,7 +110,7 @@ class TestInFlight(unittest.TestCase):
                 _wip('b', 'Gamma', 'policy (checks) since 2026-12-18 17:40',
                      'run 202; any run of 300 after 2026-12-18 18:00'),
                 _wip('c', 'Delta', 'rollout (wheel and its vbump) since 2026-12-18 17:40'),
-                _wip('d', 'Delta', 'User since 2026-12-18 17:40', 'run 7; build 9'),
+                _wip('d', 'Delta', 'User since 2026-12-18 17:40', 'run 7; build 9; any run of 4 after 2026-12-18 24:00'),
                 _wip('e', 'Echo', 'User since 2026-12-18 17:40'), ('f', None, 'unreadable: bad')]
         with patch.object(team_hours.team_downtime, 'active_wips', return_value=wips):
             runs, missing = team_hours.in_flight({'work.txt': 'work'})
@@ -105,7 +120,15 @@ class TestInFlight(unittest.TestCase):
         self.assertEqual(runs[2]['after'], local(*FRIDAY, 18, 0))
         self.assertEqual(missing, ["c (Delta) waits on rollout with no In flight field: add its run, or the keepalive "
                                    "can't watch it overnight", "d (Delta): can't read In flight item 'build 9'",
+                                   "d (Delta): can't read In flight item 'any run of 4 after 2026-12-18 24:00'",
                                    "f: can't read its WIP (unreadable: bad)"])
+
+    def test_a_nested_rollout_wait_takes_its_headed_ancestors_in_flight_field(self):
+        wips = [_wip('parent', 'Alfa', 'User since 2026-12-18 17:40', 'run 5'),
+                ('child', {'Owner': 'Alfa', 'State': 'waiting', 'Waiting on': 'rollout (x) since 2026-12-18 17:40'},
+                 'Nested under parent\n')]
+        with patch.object(team_hours.team_downtime, 'active_wips', return_value=wips):
+            self.assertEqual(team_hours.in_flight({'work.txt': 'work'})[1], [])
 
     def test_a_failed_run_is_a_wake_line_and_an_unreadable_one_fails_closed(self):
         dev = SimpleNamespace(_ado_request=Mock())
@@ -197,37 +220,56 @@ class TestKeepalive(unittest.TestCase):
         self.run_at(*FRIDAY, 17, 32)
         self.assertEqual(self.sent, [('L1', 'User active at 5:30 PM: on hours again.')])
 
-    def test_a_gap_starting_just_after_a_check_is_nudged_once_within_six_minutes(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (root / 'L1').mkdir()
-        state = root / 'state.md'
-        state.write_text('# Team state\n\nProxy: on\n', encoding='utf-8')
-        self.keepalive.options['state'] = str(state)
-        self.enterContext(patch.object(team, 'session_root', return_value=root))
-        self.enterContext(patch.object(team, 'newest_sessions', return_value={'lead': {'id': 'L1'},
-                                                                              'cloud': {'id': 'P1'}}))
+    def hourly(self):
+        sent = []
 
-        def talk(*parts):
-            events = [{'type': 'user.message', 'timestamp': local(*parts).isoformat(),
-                       'data': {'source': 'agent-P1', 'content': 'how is it going'}},
-                      {'type': 'tool.execution_start', 'timestamp': (local(*parts) + timedelta(seconds=30)).isoformat(),
-                       'data': {'toolName': 'send_session_message', 'arguments': {'session_id': 'P1'}}}]
-            with (root / 'L1' / 'events.jsonl').open('a', encoding='utf-8') as stream:
-                stream.writelines(json.dumps(event) + '\n' for event in events)
+        def send(now, text, path=None):
+            Path(path).write_text(json.dumps({'sent': now.isoformat()}), encoding='utf-8')
+            sent.append((now, text))
+            return True, 'sent'
+        updater = Mock(check=Mock(return_value=''), send=Mock(side_effect=send))
+        self.keepalive.hourly = lambda: updater
+        self.enterContext(patch.object(team, 'newest_sessions', return_value={
+            member: row for member, row in ROWS.items()}))
+        return updater, sent
 
-        talk(*FRIDAY, 18, 0)
-        nudged = []
-        for minute in range(1, 8):
-            self.sent.clear()
-            self.assertEqual(self.keepalive.nudge(local(*FRIDAY, 18, minute)), 0)
-            nudged += [(minute, text) for _, text in self.sent]
-        self.assertEqual(nudged, [(6, 'proxy mode: on, and Lead last wrote to User through proxy 5m ago; send him '
-                                      'an update (at least every 5m)')])
-        talk(*FRIDAY, 18, 7)
-        self.keepalive.nudge(local(*FRIDAY, 18, 8))
-        self.sent.clear()
-        self.keepalive.nudge(local(*FRIDAY, 18, 13))
-        self.assertEqual(len(self.sent), 1)
+    def test_while_user_is_active_new_update_lines_go_out_at_most_every_five_minutes(self):
+        updater, sent = self.hourly()
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(team_hours.update(lambda: updater, '  PR 5 merged ', local(*FRIDAY, 18, 1)), 0)
+        self.user.return_value = local(*FRIDAY, 18, 0)
+        self.keepalive.status(local(*FRIDAY, 18, 2))
+        self.assertEqual(sent, [(local(*FRIDAY, 18, 2), "Here's where the team stands at 6:02 PM.\n\n"
+                                                        '- 6:01 PM: PR 5 merged\n')])
+        with redirect_stdout(io.StringIO()):
+            team_hours.update(lambda: updater, 'Batch deploy started', local(*FRIDAY, 18, 3))
+        self.keepalive.status(local(*FRIDAY, 18, 6))
+        self.assertEqual(len(sent), 1)
+        self.keepalive.status(local(*FRIDAY, 18, 7))
+        self.assertEqual(sent[-1][1], "Here's where the team stands at 6:07 PM.\n\n- 6:03 PM: Batch deploy started\n")
+        self.keepalive.status(local(*FRIDAY, 18, 12))
+        self.assertEqual(len(sent), 2)
+
+    def test_updates_alone_never_keep_user_active(self):
+        updater, sent = self.hourly()
+        with redirect_stdout(io.StringIO()):
+            team_hours.update(lambda: updater, 'PR 5 merged', local(*FRIDAY, 18, 1))
+        self.user.return_value = None
+        self.keepalive.status(local(*FRIDAY, 18, 2))
+        self.user.return_value = local(*FRIDAY, 17, 50)
+        self.keepalive.status(local(*FRIDAY, 18, 2))
+        self.assertEqual(sent, [])
+
+    def test_an_update_line_the_lint_flags_is_not_recorded(self):
+        updater = Mock(check=Mock(return_value='line 1: jargon'))
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(team_hours.update(lambda: updater, 'PR 5 LGTM', local(*FRIDAY, 18, 1)), 1)
+        self.assertIn('not recorded', out.getvalue())
+        self.assertEqual(team_hours.updates(), [])
+        with self.assertRaises(ValueError):
+            team_hours.update(lambda: updater, '  ')
+
+    def test_the_full_check_runs_once_four_and_a_half_minutes_have_passed(self):
         team_watchdog.mark_checked(local(*FRIDAY, 18, 10))
         self.assertFalse(self.keepalive.full_due(local(*FRIDAY, 18, 14)))
         self.assertTrue(self.keepalive.full_due(local(*FRIDAY, 18, 14, 30)))
@@ -243,6 +285,66 @@ class TestKeepalive(unittest.TestCase):
                              ({'lead': ['p1'], 'runner': [], 'cloud': ['ship']}, {'runner'}))
         self.keepalive.scope = 'queue'
         self.assertEqual(self.keepalive.scoped(jobs), (jobs, ()))
+
+    def test_a_wake_that_fails_reaches_proxy_and_is_tried_again(self):
+        self.run_at(*FRIDAY, 17, 0)
+        self.flight.return_value = ([{'entry': 'a'}], [])
+        self.poll.return_value = "a (Alfa): can't see run 101: 401 at 17:05"
+        self.keepalive.send = lambda github, session, text: (self.sent.append((session, text))
+                                                             or subprocess.CompletedProcess([], 1 if session == 'L1'
+                                                                                            else 0))
+        self.run_at(*FRIDAY, 17, 5)
+        self.assertEqual([session for session, _ in self.sent], ['L1', 'P1'])
+        self.assertIn("couldn't reach the lead: a (Alfa): can't see run 101", self.sent[1][1])
+        self.keepalive.send = lambda github, session, text: (self.sent.append((session, text))
+                                                             or subprocess.CompletedProcess([], 0))
+        self.poll.return_value = "a (Alfa): can't see run 101: 401 at 17:10"
+        self.run_at(*FRIDAY, 17, 10)
+        self.assertEqual([session for session, _ in self.sent], ['L1'])
+        self.poll.return_value = "a (Alfa): can't see run 101: 503 at 17:15"
+        self.run_at(*FRIDAY, 17, 15)
+        self.assertEqual(self.sent, [])
+
+    def test_held_lines_stay_until_the_morning_send_reaches_the_runner(self):
+        self.tick.return_value = (['idle with no job: delta'], None)
+        self.run_at(*FRIDAY, 17, 0)
+        self.tick.return_value = ([], None)
+        self.keepalive.send = lambda github, session, text: (self.sent.append((session, text))
+                                                             or subprocess.CompletedProcess([], 1))
+        self.run_at(*MONDAY, 8, 0)
+        self.keepalive.send = lambda github, session, text: (self.sent.append((session, text))
+                                                             or subprocess.CompletedProcess([], 0))
+        self.run_at(*MONDAY, 8, 5)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn('idle with no job: delta', self.sent[0][1])
+        self.run_at(*MONDAY, 8, 10)
+        self.assertEqual(self.sent, [])
+
+    def test_a_failing_run_tells_the_lead_once_and_proxy_off_hours(self):
+        self.enterContext(patch.object(team, 'newest_sessions', return_value=ROWS))
+        self.keepalive._save({'on': False})  # pylint: disable=protected-access
+
+        def broken():
+            raise ValueError("time data '2026-12-18 24:00'")
+        with redirect_stdout(io.StringIO()):
+            self.assertFalse(self.keepalive.guarded(broken, local(*FRIDAY, 20, 0)))
+            self.assertFalse(self.keepalive.guarded(broken, local(*FRIDAY, 20, 5)))
+        self.assertEqual([session for session, _ in self.sent], ['L1', 'P1'])
+        self.assertTrue(self.keepalive.guarded(lambda: None))
+        self.assertFalse((self.folder / 'failed.txt').exists())
+
+    def test_a_wake_counts_as_taken_only_once_a_turn_ends_after_it(self):
+        path = self.folder / 'events.jsonl'
+        at = local(*FRIDAY, 17, 0)
+        events = [{'type': 'assistant.turn_end', 'timestamp': (at - timedelta(minutes=1)).isoformat()},
+                  {'type': 'user.message', 'timestamp': (at + timedelta(seconds=5)).isoformat(),
+                   'data': {'content': 'Watchdog: off hours:'}}]
+        path.write_text(''.join(json.dumps(event) + '\n' for event in events), encoding='utf-8')
+        self.assertFalse(TAKEN(path, at))
+        with path.open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps({'type': 'assistant.turn_end', 'timestamp': (at + timedelta(minutes=1))
+                                     .isoformat()}) + '\n')
+        self.assertTrue(TAKEN(path, at))
 
     def test_a_dry_run_prints_what_the_start_of_off_hours_would_send_and_changes_nothing(self):
         self.tick.return_value = (['stalled: delta idle 61m with a'], None)

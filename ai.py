@@ -609,6 +609,9 @@ def run_chat(config, arguments, workspace, dev):
                                   _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
                                   config.get('workLists'), dev.expand_config_path, arguments[2:], dev,
                                   metrics=_team_metrics(config, dev), hourly=_hourly(config, dev))
+        if arguments[:2] == ['team', 'update']:
+            import team_hours  # pylint: disable=import-outside-toplevel
+            return team_hours.update(_hourly(config, dev), ' '.join(arguments[2:]))
         if arguments[:2] == ['team', 'hours']:
             import team_hours  # pylint: disable=import-outside-toplevel
             return team_hours.main(_keepalive(config, dev, workspace, always=True), arguments[2:])

@@ -316,45 +316,9 @@ class TestTick(unittest.TestCase):
                                              NOW - timedelta(minutes=31)))
 
 
-class TestProxyLine(unittest.TestCase):
+class TestHold(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (self.root / 'lead').mkdir()
-        self.state = self.root / 'state.md'
-
-    def sent(self, *minutes_ago, target='cloud-1', tool='send_session_message', heard=2):
-        events = [{'type': 'tool.execution_start', 'timestamp': (NOW - timedelta(minutes=ago)).isoformat(),
-                   'data': {'toolName': tool, 'arguments': {'session_id': target, 'message': 'update'}}}
-                  for ago in minutes_ago]
-        events += [{'type': 'user.message', 'timestamp': (NOW - timedelta(minutes=heard)).isoformat(),
-                    'data': {'source': 'agent-cloud-1', 'content': 'how is it going'}}] if heard is not None else []
-        (self.root / 'lead' / 'events.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events),
-                                                        encoding='utf-8')
-
-    def line(self, state='# Team state\n\nProxy: on\n'):
-        self.state.write_text(state, encoding='utf-8')
-        return team_tick.proxy_line(self.state, 'Lead', {'id': 'lead'}, {'cloud-1': 'relay'}, self.root, NOW)
-
-    def test_while_proxy_mode_is_on_a_silent_five_minutes_nudges_the_lead(self):
-        self.sent(30, 6)
-        self.assertEqual(self.line(), 'proxy: on, and Lead last wrote to User through relay 6m ago; send him an '
-                                      'update (at least every 5m)')
-        self.sent(12, 4)
-        self.assertIsNone(self.line())
-        self.sent(4, target='someone-else')
-        self.assertIn('has sent User nothing through relay', self.line())
-        self.sent(30)
-        self.assertIsNone(self.line('Proxy: off\n'))
-        self.assertIsNone(self.line('# no proxy line\n'))
-
-    def test_a_call_ends_after_ten_minutes_without_a_message_from_user_through_cloud(self):
-        self.sent(1, heard=11)
-        self.assertEqual(self.line(), 'proxy: User quiet 11m through relay, so the call has ended (every call ends '
-                                      'after 10 quiet minutes): set Proxy: off in state.md')
-        self.sent(1, heard=None)
-        self.assertIn('User quiet all session', self.line())
-        self.sent(1, heard=9)
-        self.assertIsNone(self.line())
 
     def test_a_jobless_line_stays_held_across_a_busy_turn_until_its_hour_or_a_job(self):
         path = self.root / 'tick.json'
@@ -370,14 +334,6 @@ class TestProxyLine(unittest.TestCase):
         self.assertEqual(run(idle, 61), idle)
         self.assertEqual(run([], 66, keep=set()), [])
         self.assertEqual(run(idle, 72), idle)
-
-    def test_a_proxy_line_prints_on_every_run_while_other_lines_are_held(self):
-        path = self.root / 'tick.json'
-        lines = ['idle with no job: delta', 'proxy: on, and Lead last wrote to User through Cloud 11m ago; x']
-        _, record = team_tick.fresh(lines, NOW, path)
-        path.write_text(json.dumps(record), encoding='utf-8')
-        later = [lines[0], lines[1].replace('11m', '16m')]
-        self.assertEqual(team_tick.fresh(later, NOW + timedelta(minutes=5), path)[0], [later[1]])
 
 
 class TestHourlyLine(unittest.TestCase):

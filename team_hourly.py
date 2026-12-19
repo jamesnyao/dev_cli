@@ -5,7 +5,7 @@ ledger's `Done` entries; a merge is reported as merged, never as rolled out), a 
 team log, User's to-do (`ai team order todo`), and the P0-P2 items in the work list. `Hourly.send` lints it with the
 brief lint (`ai.briefLint`), sends it to proxy's chat through the app, tries once more after 30 seconds, and records
 the send. When the full draft fails the lint it sends a short summary instead, so an update always goes out. The
-scheduled tick calls `Hourly.send` itself on any run where `due` finds no update recorded in the last 65 minutes,
+scheduled tick calls `Hourly.send` itself on any run where `due` finds no update recorded in the last 45 minutes,
 unless the state file says the team is at EOD.
 """
 
@@ -24,7 +24,7 @@ import team_order
 import team_watchdog
 import work_check
 
-DUE = timedelta(minutes=65)
+DUE = timedelta(minutes=45)  # User, December 18 18:17: "Make it forty five minutes and standardize that"
 RETRY_AFTER = 30
 ITEM = re.compile(r'^\(([0-2])\) (.+?) - id: [\w-]+ - owner: (\S+)')
 ANY_ITEM = re.compile(r'^\(\d+\) ')
