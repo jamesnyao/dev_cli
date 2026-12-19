@@ -1,4 +1,4 @@
-"""The team's improvement metrics, for `ai team stats` and the scheduled tick's hourly line.
+"""The team's improvement metrics, for `ai stats team` and the work monitor's hourly line.
 
 From dated logs (`ai.teamLogs`): corrections per day, handbacks per member per day, and manual asks per change.
 From the work list and its WIPs: goal coverage of active P0 to P2 efforts and items shipped per day by their Impact

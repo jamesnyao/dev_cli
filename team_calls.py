@@ -1,4 +1,4 @@
-"""The group-call check: compares the relay guard's call log with what proxy posted to James's chat.
+"""`ai proxy-monitor`: compares the relay guard's call log with what proxy posted to James's chat.
 
 On a call, a teammate speaking to another sends proxy one message and the identical text straight to each addressee,
 headed "🟧 P to 🟨 C, 17:42:" (James, December 18 18:34-18:54: "ensure the um the legitimacy of the group chat um and
@@ -9,7 +9,8 @@ or posted altered, each group message she posted that no teammate logged, and ea
 sending session's member. Entries younger than two minutes wait for the next run; checked ones are pruned.
 """
 
-from datetime import datetime, timedelta
+import argparse
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -19,6 +20,7 @@ import subprocess
 import time
 
 import app_bridge
+import team_commands
 
 SETTLE = timedelta(minutes=2)
 # Older entries may have left the 100 messages the app prints, so they are dropped unchecked, with a line.
@@ -169,3 +171,39 @@ def mismatches(github, proxy_session, now, log=None, settings=app_bridge.setting
     _write(seen_file, json.dumps(sorted(seen & {_key(post) for post in shown})))
     checking.unlink(missing_ok=True)
     return lines
+
+
+def proxy_chat(roster):
+    """The cloud member's pinned chat in the `ai.team` roster, which posts to James's chat, or None."""
+    return next((spec['session'] for spec in (roster or {}).values()
+                 if isinstance(spec, dict) and spec.get('location') == 'cloud' and spec.get('session')), None)
+
+
+def main(config, arguments, github=None, now=None):
+    """`ai proxy-monitor run|status`. `run`, the scheduled pass the heartbeat makes every 5 minutes, prints a line per
+    mismatch and prunes what it checked; `status` counts what waits, read-only."""
+    parser = argparse.ArgumentParser(prog='ai proxy-monitor',
+                                     description='Checks that what James saw on a call matches what was sent.')
+    actions = parser.add_subparsers(dest='action', required=True)
+    actions.add_parser('run', help='The scheduled pass: report each mismatch and prune what it checked (the '
+                                   'heartbeat runs it)')
+    actions.add_parser('status', help='Count the logged sends waiting for a check, recording nothing')
+    args = parser.parse_args(list(arguments))
+    now = now or datetime.now(timezone.utc)
+    log = log_path()
+    if args.action == 'status':
+        waiting = _entries(log, log.with_name(log.name + '.checking'), log.with_name(log.name + '.pending'))
+        settling = sum(1 for entry in waiting if now - entry['at'] < SETTLE)
+        print(f'{len(waiting)} logged send(s) waiting for a check, {settling} still settling (under '
+              f'{int(SETTLE.total_seconds() // 60)} minutes old)')
+        return 0
+    refused = team_commands.refuse_session('proxy-monitor')
+    if refused:
+        raise ValueError(refused)
+    session = proxy_chat((config.get('ai') or {}).get('team'))
+    if not session:
+        raise ValueError('proxy-monitor needs a cloud member with a pinned session in ai.team')
+    lines = mismatches(github or app_bridge.github_command(), session, now)
+    for line in lines:
+        print(line)
+    return 1 if lines else 0

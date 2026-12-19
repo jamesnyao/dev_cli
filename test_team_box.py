@@ -1,4 +1,4 @@
-"""ai team box: a ticked box is James's approval only on an unchanged doc that no tool wrote since arming."""
+"""ai pop: a ticked box is James's approval only on an unchanged doc that no tool wrote since arming."""
 
 from datetime import datetime
 import json
@@ -90,7 +90,7 @@ class TestTeamBox(unittest.TestCase):
         steps = iter([lambda: None, lambda: self.tick(at='2026-12-17T20:05:00Z')])
         line = team_box.watch('1', sent.append, self.record, self.sessions, sleep=lambda _: next(steps)())
         self.assertIn('box 1 APPROVED by James: push to PR 7', line)
-        self.assertEqual(sent, [f'Watchdog: {line}'])
+        self.assertEqual(sent, [f'{team_box.NOTE}{line}'])
         self.assertIsNone(team_box.watch('1', sent.append, self.record, self.sessions, sleep=lambda _: None))
         # A tool's rewrite the watcher saw voids a later tick, though the last write time alone would pass.
         number, _ = team_box.arm(self.source, self.root / 'files', self.record, self.sessions)

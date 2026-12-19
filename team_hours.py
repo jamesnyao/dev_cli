@@ -1,9 +1,9 @@
 """Off hours (James, December 18 18:02: "keep the most important bits of this working ... I would like the
 opportunity to engage with y'all at a minutes notice"). `hours` says whether the team is on James's clock. The
-keepalive's scheduled `check --repair` then runs the tick as plain code (`Keepalive.run`): on hours it messages the
-tick's runner only when the tick prints something; off hours it holds the tick's lines for the morning message and
-messages the lead only for a wake line. Every message goes through `team_watchdog.send`, so it opens with
-"Watchdog:": code, never James, never an approval."""
+session heartbeat's scheduled run then runs the work monitor as plain code (`Heartbeat.run`): on hours it messages
+the lead only when the monitor prints something; off hours it holds the monitor's lines for the morning message and
+messages the lead only for a wake line. Every message goes through `team_watchdog.send`, so it opens with its
+service's name: code, never James, never an approval."""
 
 import argparse
 from datetime import datetime, time, timedelta, timezone
@@ -28,7 +28,7 @@ import work_check
 START, END = time(8), time(17)  # James, December 18 18:26: "change it to eight a.m. instead of nine am"
 IDLE = timedelta(minutes=60)  # 18:04: "end of day is ... like an hour after I go idle"
 GAP = timedelta(minutes=15)
-# With the keepalive, its task runs every minute for the status updates, and the full check (repairs and the tick)
+# With the heartbeat, its task runs every minute for the status updates, and the full run (repairs and the monitors)
 # once this much has passed since the last; the slack keeps a run that starts a little early from skipping a cycle.
 FULL = timedelta(minutes=4, seconds=30)
 STUCK = timedelta(minutes=10)
@@ -109,7 +109,7 @@ def in_flight(lists):
                 parent = None if field else team_downtime.NESTED_UNDER.search(_wip_text(path, parent[1]))
             if wait and not field:
                 missing.append(f'{entry} ({owner}) waits on {wait[1]} with no In flight field: add its run, or the '
-                               "keepalive can't watch it overnight")
+                               "heartbeat can't watch it overnight")
     return runs, missing
 
 
@@ -169,7 +169,7 @@ def _taken(path, since):
         at = team.event_time(event['timestamp'])
         if event['type'] == 'user.message':
             content = str((event.get('data') or {}).get('content', ''))
-            if arrived is None and content.startswith(team_watchdog.PREFIX) and at >= since:
+            if arrived is None and content.startswith(team_watchdog.CODE_OPENINGS) and at >= since:
                 arrived = at
         elif arrived is not None and at > arrived:
             return True
@@ -181,9 +181,9 @@ def _failed_repairs(since):
     return [fields for when, fields in team_watchdog.repairs() if when > since and 'failed' in fields[4]]
 
 
-class Keepalive:  # pylint: disable=too-many-instance-attributes
-    """The keepalive's tick run, from `ai.teamTick`: `presence` is the lead it wakes, `via` the relay that reaches
-    James, the roster's `scheduled` member the tick's runner, and `offHoursScope` what teammates work on off hours."""
+class Heartbeat:  # pylint: disable=too-many-instance-attributes
+    """The session heartbeat's monitor run, from `ai.teamTick`: `presence` is the lead it wakes, `via` the relay that
+    reaches James, and `offHoursScope` what teammates work on off hours."""
 
     def __init__(self, config, dev, agents, metrics=None, hourly=None, send=team_watchdog.send):  # pylint: disable=too-many-arguments
         ai = config.get('ai', {})
@@ -197,7 +197,7 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
         self.proxies = [spec['session'] for name in self.options.get('via', [])
                         if (spec := self.members.get(name, {})).get('location') == 'cloud' and spec.get('session')]
         self.scope = self.options.get('offHoursScope', 'p1-in-flight')
-        # ai.teamTimers: the timed checks (`team_timers`), and `watch`, who hears that the keepalive itself failed
+        # ai.teamTimers: the timed checks (`team_timers`), and `watch`, who hears that the heartbeat itself failed
         # (James, December 18 19:30: "When I said own, that includes checking they are running").
         self.timers = ai.get('teamTimers') or {}
         self.watchers = self.timers.get('watch') or [self.lead]
@@ -211,7 +211,7 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
         team_timers.save_state('hours.json', state)
 
     def guarded(self, step, now=None):
-        """Run a keepalive step (`run` or `status`); on any error, print it and tell the lead once per failing stretch,
+        """Run a heartbeat step (`run` or `status`); on any error, print it and tell the lead once per failing stretch,
         and proxy too off hours, so a broken run never silences the night (S-KA-1). True when it ran."""
         # One record per step: a status step that succeeds every minute never clears a failing run's (S-KA-7).
         name = re.sub(r'\W+', '', step.__name__) or 'step'
@@ -219,10 +219,10 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
         try:
             step()
         except Exception as error:  # pylint: disable=broad-exception-caught
-            print(f'keepalive run failed: {error!r}')
+            print(f'heartbeat run failed: {error!r}')
             if not record.exists():
                 github = app_bridge.github_command()
-                text = f'keepalive run failed at {team_hourly.clock(now)}: {error!r}'
+                text = f'heartbeat run failed at {team_hourly.clock(now)}: {error!r}'
                 rows = team.newest_sessions(github, self.watchers, self.members)
                 results = [self.send(github, rows[name]['id'], text).returncode == 0  # every watcher, no short cut
                            for name in self.watchers if rows.get(name)]
@@ -255,9 +255,9 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
 
     def status(self, now=None):
         """Every minute, while James is active (`james_activity` within 10 minutes): send him the lines written with
-        `ai team update` since the last send, at most every 5 minutes, through his relay with the hourly's lint and
-        send path, opening like the hourly. No new lines: one short "No changes since" line, so a quiet cycle still
-        shows he missed nothing (James, December 18 21:43). Returns 1 when a send failed."""
+        `ai status-update add` since the last send, at most every 5 minutes, through his relay with the hourly's lint
+        and send path, opening like the hourly. No new lines: one short "No changes since" line, so a quiet cycle
+        still shows he missed nothing (James, December 18 21:43). Returns 1 when a send failed."""
         now = now or datetime.now(timezone.utc)
         github, via = app_bridge.github_command(), self.options.get('via', [])
         rows = {member: row for member, row in team.newest_sessions(github, list(self.members), self.members).items()
@@ -294,8 +294,8 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
         return [wip for path, kind in self.lists.items() if kind == 'work' for wip in team_downtime.active_wips(path)]
 
     def run(self, now=None, dry=False):  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
-        """One keepalive run: the tick, then this run's messages. `dry` prints each message instead of sending it,
-        treats now as the start of off hours, and changes no state. Returns 1 when a send failed."""
+        """One heartbeat run: the work monitor, then this run's messages. `dry` prints each message instead of sending
+        it, treats now as the start of off hours, and changes no state. Returns 1 when a send failed."""
         now = now or datetime.now(timezone.utc)
         github, state = app_bridge.github_command(), {} if dry else self.saved()
         found = team.live_survey(self.members, github, self.agents)
@@ -306,7 +306,7 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
         james = james_activity(rows.values(), channels, team.session_root())
         on, reason = (False, 'dry run: the start of off hours') if dry else hours(now, james, eod)
         lines, acted = team_tick.run(self.roster, self.options, self.agents, self.work_lists,
-                                     self.dev.expand_config_path, new=not dry, caller=team_tick.KEEPALIVE,
+                                     self.dev.expand_config_path, new=not dry, caller=team_tick.HEARTBEAT,
                                      dev=self.dev, metrics=self.metrics, hourly=self.hourly if on else None,
                                      found=found)
         if acted and not dry:
@@ -316,16 +316,16 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
         if was is False and state.get('lastRun'):
             last = datetime.fromisoformat(state['lastRun'])
             if now - last > GAP:
-                state.setdefault('held', []).append(f'keepalive gap: no run from {team_hourly.clock(last)} to '
+                state.setdefault('held', []).append(f'heartbeat gap: no run from {team_hourly.clock(last)} to '
                                                     f'{team_hourly.clock(now)}')
 
-        def deliver(member, text, session=None):
+        def deliver(member, text, session=None, opening=team_watchdog.WORK):
             nonlocal failed
             session = session or (rows.get(member) or {}).get('id')
             if dry:
-                print(f"would send {member or 'proxy'}: {team_watchdog.PREFIX} {text}")
+                print(f"would send {member or 'proxy'}: {opening} {text}")
                 return True
-            sent = bool(session) and self.send(github, session, text).returncode == 0
+            sent = bool(session) and self.send(github, session, text, opening).returncode == 0
             failed |= not sent
             return sent
 
@@ -345,8 +345,11 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
             if was is False and reason.startswith('James'):
                 wake(f'{reason}: on hours again.')
             state = {'on': True, 'reason': reason, **({'held': state['held']} if 'held' in state else {})}
-            if lines or calls:
-                deliver(self.lead, f'tick at {team_hourly.clock(now)}:\n' + '\n'.join(lines + calls))
+            if lines:
+                deliver(self.lead, f'at {team_hourly.clock(now)}:\n' + '\n'.join(lines))
+            if calls:
+                deliver(self.lead, f'at {team_hourly.clock(now)}:\n' + '\n'.join(calls),
+                        opening=team_watchdog.PROXY_MONITOR)
             for member, text in team_timers.checks(self.timers, self.lists, self.dev, now) if self.timers else ():
                 deliver(member, text)
         else:
@@ -395,8 +398,8 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
         return 1 if failed else 0
 
 
-UPDATE_USAGE = ('usage: ai team update "<text>": one plain line for James, sent within 5 minutes while he is active, '
-                'such as ai team update "PR 123 merged"')
+UPDATE_USAGE = ('usage: ai status-update add "<text>": one plain line for James, sent within 5 minutes while he is '
+                'active, such as ai status-update add "PR 123 merged"')
 
 
 def updates_path():
@@ -404,7 +407,7 @@ def updates_path():
 
 
 def updates():
-    """(time, text) for each line `ai team update` recorded; an unreadable line is skipped."""
+    """(time, text) for each line `ai status-update add` recorded; an unreadable line is skipped."""
     found = []
     try:
         lines = updates_path().read_text(encoding='utf-8').splitlines()
@@ -420,9 +423,10 @@ def updates():
 
 
 def update(hourly, text, now=None, lead=None):
-    """`ai team update "<text>"`: one line for James, in plain words, when something lands, is decided or blocks
-    (18:14-18:17). It must pass the hourly's brief lint, and is recorded stamped from the clock; the keepalive sends
-    it while he is active. With `lead` (a callable giving the lead's live session ID), only that session may record."""
+    """`ai status-update add "<text>"`: one line for James, in plain words, when something lands, is decided or
+    blocks (18:14-18:17). It must pass the hourly's brief lint, and is recorded stamped from the clock; the heartbeat
+    sends it while he is active. With `lead` (a callable giving the lead's live session ID), only that session may
+    record."""
     now, text = now or datetime.now(timezone.utc), ' '.join(text.split())
     if text in ('-h', '--help'):
         print(UPDATE_USAGE)
@@ -432,7 +436,7 @@ def update(hourly, text, now=None, lead=None):
         raise ValueError('only the lead records status lines for James; send her your news instead')
     if not text or text.startswith('-'):
         # An option-like line is a mistyped command, never news for James.
-        raise ValueError(f'ai team update records one line for James; {UPDATE_USAGE}')
+        raise ValueError(f'ai status-update add records one line for James; {UPDATE_USAGE}')
     findings = hourly().check(f'- {text}\n')
     if findings:
         print(f'not recorded: the brief lint flags it:\n{findings}')
@@ -445,24 +449,62 @@ def update(hourly, text, now=None, lead=None):
     return 0
 
 
-def main(keepalive, arguments):
-    """`ai team hours`: whether the team is on or off hours, why, what teammates work on off hours, and the in-flight
-    list; `--dry-run` prints what a keepalive run at the start of off hours would send, sending nothing."""
-    parser = argparse.ArgumentParser(prog='ai team hours', description='On or off hours, and the in-flight list.')
-    parser.add_argument('--dry-run', action='store_true',
-                        help='Print what the keepalive would send at the start of off hours; send nothing')
+def status_update(arguments, hourly, lead=None, lint=None, now=None):
+    """`ai status-update add|list|send|lint`: the lines in James's 5- and 45-minute updates. `hourly()` gives the
+    `team_hourly.Hourly` that drafts and sends them, `lead()` the lead's live session (only it adds), and
+    `lint(file)` runs the brief lint."""
+    parser = argparse.ArgumentParser(prog='ai status-update', description="The lines in James's 5- and 45-minute "
+                                                                          'updates.')
+    actions = parser.add_subparsers(dest='action', required=True)
+    adding = actions.add_parser('add', help='Record one plain line for James, sent within 5 minutes while he is '
+                                            "active (the lead's session only)")
+    adding.add_argument('text', nargs='+', help='The line, in plain words')
+    actions.add_parser('list', help="Print today's lines, whether each went out, and the 45-minute draft")
+    sending = actions.add_parser('send', help='Send the 45-minute status now, linted and recorded')
+    sending.add_argument('--file', metavar='FILE', help="Send this text instead of the draft; it opens like the "
+                                                        "draft, with the time")
+    linting = actions.add_parser('lint', help='Check a brief for James against his rules')
+    linting.add_argument('file', nargs='?', help='The brief as UTF-8 text; stdin without it')
     args = parser.parse_args(list(arguments))
-    if args.dry_run:
-        return keepalive.run(dry=True)
-    state = keepalive.saved()
+    now = now or datetime.now(timezone.utc)
+    if args.action == 'add':
+        return update(hourly, ' '.join(args.text), now, lead)
+    if args.action == 'lint':
+        return lint(args.file)
+    if args.action == 'send':
+        text = Path(args.file).read_text(encoding='utf-8-sig') if args.file else None
+        sent, detail = hourly().send(now, text)
+        print(detail)
+        return 0 if sent else 1
+    last = team_hourly.last_sent(team_watchdog.state_dir() / 'update-sent.json')
+    today = [(at, text) for at, text in updates() if at.astimezone().date() == now.astimezone().date()]
+    for at, text in today:
+        print(f"{team_hourly.clock(at)}  {'sent' if last and at <= last else 'queued'}  {text}")
+    if not today:
+        print('no lines today')
+    print('\n45-minute draft:\n' + hourly().draft(now), end='')
+    return 0
+
+
+def main(heartbeat, arguments):
+    """`ai off-hours status|dry-run`: whether the team is on or off hours, why, what teammates work on off hours, and
+    the in-flight list; `dry-run` prints what a heartbeat run at the start of off hours would send, sending nothing."""
+    parser = argparse.ArgumentParser(prog='ai off-hours', description="Whether it's off hours, and why.")
+    actions = parser.add_subparsers(dest='action', required=True)
+    actions.add_parser('status', help='On or off hours and why, the off-hours scope, and the in-flight list')
+    actions.add_parser('dry-run', help='Print what the heartbeat would send at the start of off hours; send nothing')
+    args = parser.parse_args(list(arguments))
+    if args.action == 'dry-run':
+        return heartbeat.run(dry=True)
+    state = heartbeat.saved()
     if state:
-        print(f"{'on' if state.get('on') else 'off'} hours ({state.get('reason')}), as of the keepalive's run at "
+        print(f"{'on' if state.get('on') else 'off'} hours ({state.get('reason')}), as of the heartbeat's run at "
               f"{team_hourly.clock(datetime.fromisoformat(state['lastRun']))}")
     else:
-        print('hours unknown: the keepalive has not run with off hours yet')
-    print(f"off hours, teammates work on {SCOPES.get(keepalive.scope, keepalive.scope)} "
-          f'(ai.teamTick offHoursScope {keepalive.scope})')
-    runs, missing = in_flight(keepalive.lists)
+        print('hours unknown: the heartbeat has not run with off hours yet')
+    print(f"off hours, teammates work on {SCOPES.get(heartbeat.scope, heartbeat.scope)} "
+          f'(ai.teamTick offHoursScope {heartbeat.scope})')
+    runs, missing = in_flight(heartbeat.lists)
     for item in runs:
         what = f"run {item['run']}" if 'run' in item else (f"any run of {item['definition']} after "
                                                           f"{team_hourly.clock(item['after'])}")

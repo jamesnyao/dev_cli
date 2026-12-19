@@ -1,4 +1,4 @@
-"""Tests for off hours: the on/off-hours clock, the in-flight list, and the keepalive's tick run."""
+"""Tests for off hours: the on/off-hours clock, the in-flight list, and the heartbeat's work-monitor run."""
 
 import ast
 from contextlib import redirect_stdout
@@ -23,7 +23,7 @@ def local(*parts):
 
 
 FRIDAY, SATURDAY, MONDAY = (2026, 12, 18), (2026, 12, 19), (2026, 12, 21)
-TAKEN = team_hours._taken  # pylint: disable=protected-access  # the keepalive tests patch it
+TAKEN = team_hours._taken  # pylint: disable=protected-access  # the heartbeat tests patch it
 
 
 class TestHours(unittest.TestCase):
@@ -69,8 +69,8 @@ class TestHours(unittest.TestCase):
 class TestSend(unittest.TestCase):
     def test_every_code_sender_opens_with_a_code_opening(self):
         # Each call site that sends a session message, and the opening that keeps it from counting as James: the
-        # keepalive's helper ("Watchdog:"), a reload ("This is for"), a roster probe ("Roster probe:"), and the
-        # approval box's watcher ("Watchdog:"). The hourly sends through its `send` parameter and refuses text
+        # services' helper (each service's name), a reload ("This is for"), a roster probe ("Roster probe:"), and the
+        # approval box's watcher ("pop:"). The hourly sends through its `send` parameter and refuses text
         # without its opening. `ai app send` is run by a person, so its message is that person's.
         allowed = {('team_watchdog.py', 'send'), ('team.py', 'kickoff'), ('team.py', 'probe'),
                    ('team_box.py', 'notify'), ('app_bridge.py', 'main')}
@@ -92,12 +92,13 @@ class TestSend(unittest.TestCase):
         self.assertTrue(team_watchdog.NOT_JAMES.match(team.RELOAD_LEAD.format(name='proxy')))
         self.assertIsNone(team_watchdog.NOT_JAMES.match('This is for Alfa: ship it'))
 
-    def test_the_helper_opens_every_message_with_watchdog(self):
+    def test_the_helper_opens_every_message_with_its_services_name(self):
         with patch.object(team_watchdog.app_bridge, 'send_message') as send:
             team_watchdog.send('github', 's1', 'run 5 failed')
+            team_watchdog.send('github', 's1', 'run 5 failed', team_watchdog.WORK)
             team_watchdog.send('github', 's1', 'Watchdog: already marked')
         self.assertEqual([call.args[2] for call in send.call_args_list],
-                         ['Watchdog: run 5 failed', 'Watchdog: already marked'])
+                         ['session-heartbeat: run 5 failed', 'work-monitor: run 5 failed', 'Watchdog: already marked'])
 
 
 def _wip(entry, owner, wait, flight=None):
@@ -119,7 +120,7 @@ class TestInFlight(unittest.TestCase):
                          [('a', 101, None, True), ('b', 202, None, False), ('b', None, 300, False),
                           ('d', 7, None, False)])
         self.assertEqual(runs[2]['after'], local(*FRIDAY, 18, 0))
-        self.assertEqual(missing, ["c (Delta) waits on rollout with no In flight field: add its run, or the keepalive "
+        self.assertEqual(missing, ["c (Delta) waits on rollout with no In flight field: add its run, or the heartbeat "
                                    "can't watch it overnight", "d (Delta): can't read In flight item 'build 9'",
                                    "d (Delta): can't read In flight item 'any run of 4 after 2026-12-18 24:00'",
                                    "f: can't read its WIP (unreadable: bad)"])
@@ -154,7 +155,7 @@ class TestInFlight(unittest.TestCase):
 ROWS = {'lead': {'id': 'L1'}, 'runner': {'id': 'V1'}, 'cloud': {'id': 'P1'}}
 
 
-class TestKeepalive(unittest.TestCase):
+class TestHeartbeat(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(team_watchdog, 'state_dir', return_value=self.folder))
@@ -176,18 +177,18 @@ class TestKeepalive(unittest.TestCase):
         self.calls = self.enterContext(patch.object(team_hours.team_calls, 'mismatches', return_value=[]))
         self.sent = []
         config = {'ai': {'teamTick': {'state': 's.md', 'presence': 'lead', 'via': ['cloud'], 'keepalive': True}}}
-        self.keepalive = team_hours.Keepalive(config, SimpleNamespace(expand_config_path=str), [],
-                                              send=lambda github, session, text: self.sent.append((session, text))
+        self.heartbeat = team_hours.Heartbeat(config, SimpleNamespace(expand_config_path=str), [],
+                                              send=lambda github, session, text, opening=None: self.sent.append((session, text))
                                               or subprocess.CompletedProcess([], 0))
 
     def run_at(self, *parts):
         self.sent.clear()
-        return self.keepalive.run(local(*parts))
+        return self.heartbeat.run(local(*parts))
 
     def test_off_hours_wakes_the_lead_only_for_wake_lines_and_holds_the_rest_for_the_morning(self):
         self.tick.return_value = (['idle with no job: delta', 'hourly: downtime worst: a'], None)
         self.run_at(*FRIDAY, 16, 55)
-        self.assertEqual(self.sent, [('L1', 'tick at 4:55 PM:\nidle with no job: delta\nhourly: downtime worst: a')])
+        self.assertEqual(self.sent, [('L1', 'at 4:55 PM:\nidle with no job: delta\nhourly: downtime worst: a')])
         self.flight.return_value = ([{'entry': 'a'}], ['d (Delta) waits on rollout with no run or definition ID'])
         self.run_at(*FRIDAY, 17, 0)
         self.assertEqual(self.sent, [('L1', 'off hours:\n- d (Delta) waits on rollout with no run or definition ID')])
@@ -205,9 +206,9 @@ class TestKeepalive(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.tick.return_value = ([], None)
         self.run_at(*MONDAY, 8, 0)
-        self.assertEqual(self.sent, [('L1', 'held off hours:\n- idle with no job: delta\n- keepalive gap: no run from '
-                                            '5:16 PM to 6:00 PM\n- keepalive gap: no run from 6:00 PM to 8:00 AM')])
-        self.assertEqual(self.keepalive.saved()['on'], True)
+        self.assertEqual(self.sent, [('L1', 'held off hours:\n- idle with no job: delta\n- heartbeat gap: no run from '
+                                            '5:16 PM to 6:00 PM\n- heartbeat gap: no run from 6:00 PM to 8:00 AM')])
+        self.assertEqual(self.heartbeat.saved()['on'], True)
 
     def test_a_lead_who_took_the_wake_is_not_escalated_and_james_back_wakes_her(self):
         self.run_at(*FRIDAY, 17, 0)
@@ -230,7 +231,7 @@ class TestKeepalive(unittest.TestCase):
             sent.append((now, text))
             return True, 'sent'
         updater = Mock(check=Mock(return_value=''), send=Mock(side_effect=send))
-        self.keepalive.hourly = lambda: updater
+        self.heartbeat.hourly = lambda: updater
         self.enterContext(patch.object(team, 'newest_sessions', return_value={
             member: row for member, row in ROWS.items()}))
         return updater, sent
@@ -240,19 +241,19 @@ class TestKeepalive(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(team_hours.update(lambda: updater, '  PR 5 merged ', local(*FRIDAY, 18, 1)), 0)
         self.james.return_value = local(*FRIDAY, 18, 0)
-        self.keepalive.status(local(*FRIDAY, 18, 2))
+        self.heartbeat.status(local(*FRIDAY, 18, 2))
         self.assertEqual(sent, [(local(*FRIDAY, 18, 2), "Here's where the team stands at 6:02 PM.\n\n"
                                                         '- 6:01 PM: PR 5 merged\n')])
         with redirect_stdout(io.StringIO()):
             team_hours.update(lambda: updater, 'Batch deploy started', local(*FRIDAY, 18, 3))
-        self.keepalive.status(local(*FRIDAY, 18, 6))
+        self.heartbeat.status(local(*FRIDAY, 18, 6))
         self.assertEqual(len(sent), 1)
-        self.keepalive.status(local(*FRIDAY, 18, 7))
+        self.heartbeat.status(local(*FRIDAY, 18, 7))
         self.assertEqual(sent[-1][1], "Here's where the team stands at 6:07 PM.\n\n- 6:03 PM: Batch deploy started\n")
         self.james.return_value = local(*FRIDAY, 18, 10)
-        self.keepalive.status(local(*FRIDAY, 18, 11))
+        self.heartbeat.status(local(*FRIDAY, 18, 11))
         self.assertEqual(len(sent), 2)
-        self.keepalive.status(local(*FRIDAY, 18, 12))
+        self.heartbeat.status(local(*FRIDAY, 18, 12))
         self.assertEqual(sent[-1], (local(*FRIDAY, 18, 12),
                                     "Here's where the team stands at 6:12 PM. No changes since 6:07 PM.\n"))
         self.assertNotIn('No changes', sent[0][1] + sent[1][1])
@@ -260,7 +261,7 @@ class TestKeepalive(unittest.TestCase):
     def test_a_quiet_first_cycle_says_no_changes_since_ten_minutes_ago(self):
         _, sent = self.hourly()
         self.james.return_value = local(*FRIDAY, 18, 0)
-        self.keepalive.status(local(*FRIDAY, 18, 2))
+        self.heartbeat.status(local(*FRIDAY, 18, 2))
         self.assertEqual(sent, [(local(*FRIDAY, 18, 2),
                                  "Here's where the team stands at 6:02 PM. No changes since 5:52 PM.\n")])
 
@@ -278,14 +279,27 @@ class TestKeepalive(unittest.TestCase):
                                                lead=lambda: 'L1'), 0)
         self.assertEqual([text for _, text in team_hours.updates()], ['PR 5 merged'])
 
+    def test_status_update_list_shows_todays_lines_sent_or_queued_and_the_draft(self):
+        team_hours.updates_path().write_text(''.join(
+            json.dumps({'at': local(*day, 18, minute).isoformat(), 'text': text}) + '\n'
+            for day, minute, text in ((MONDAY, 1, 'not today'), (FRIDAY, 1, 'PR 5 merged'), (FRIDAY, 6, 'Deploy started'))),
+            encoding='utf-8')
+        (self.folder / 'update-sent.json').write_text(json.dumps({'sent': local(*FRIDAY, 18, 5).isoformat()}),
+                                                      encoding='utf-8')
+        hourly = Mock(draft=Mock(return_value='6:10 PM draft\n'))
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(team_hours.status_update(['list'], lambda: hourly, now=local(*FRIDAY, 18, 10)), 0)
+        self.assertEqual(out.getvalue(), '6:01 PM  sent  PR 5 merged\n6:06 PM  queued  Deploy started\n\n'
+                                         '45-minute draft:\n6:10 PM draft\n')
+
     def test_updates_alone_never_keep_james_active(self):
         updater, sent = self.hourly()
         with redirect_stdout(io.StringIO()):
             team_hours.update(lambda: updater, 'PR 5 merged', local(*FRIDAY, 18, 1))
         self.james.return_value = None
-        self.keepalive.status(local(*FRIDAY, 18, 2))
+        self.heartbeat.status(local(*FRIDAY, 18, 2))
         self.james.return_value = local(*FRIDAY, 17, 50)
-        self.keepalive.status(local(*FRIDAY, 18, 2))
+        self.heartbeat.status(local(*FRIDAY, 18, 2))
         self.assertEqual(sent, [])
 
     def test_an_update_line_the_lint_flags_is_not_recorded(self):
@@ -300,37 +314,37 @@ class TestKeepalive(unittest.TestCase):
         for text in ('-h', '--help'):
             with redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(team_hours.update(lambda: updater, text), 0)
-            self.assertIn('usage: ai team update', out.getvalue())
+            self.assertIn('usage: ai status-update add', out.getvalue())
         self.assertEqual(team_hours.updates(), [])
 
     def test_the_full_check_runs_once_four_and_a_half_minutes_have_passed(self):
         team_watchdog.mark_checked(local(*FRIDAY, 18, 10))
-        self.assertFalse(self.keepalive.full_due(local(*FRIDAY, 18, 14)))
-        self.assertTrue(self.keepalive.full_due(local(*FRIDAY, 18, 14, 30)))
+        self.assertFalse(self.heartbeat.full_due(local(*FRIDAY, 18, 14)))
+        self.assertTrue(self.heartbeat.full_due(local(*FRIDAY, 18, 14, 30)))
 
     def test_off_hours_scope_keeps_only_p0_p1_and_in_flight_work_and_leaves_the_rest_asleep(self):
         jobs = {'lead': ['p1'], 'runner': ['p3'], 'cloud': ['ship']}
-        self.assertEqual(self.keepalive.scoped(jobs), (jobs, ()))
-        self.keepalive._save({'on': False})  # pylint: disable=protected-access
+        self.assertEqual(self.heartbeat.scoped(jobs), (jobs, ()))
+        self.heartbeat._save({'on': False})  # pylint: disable=protected-access
         wips = [('p1', {'Priority': 'P1'}, ''), ('p3', {'Priority': 'P3'}, ''), ('ship', {'Priority': 'P3'}, '')]
         self.flight.return_value = ([{'entry': 'ship'}], [])
         with patch.object(team_hours.team_downtime, 'active_wips', return_value=wips):
-            self.assertEqual(self.keepalive.scoped(jobs),
+            self.assertEqual(self.heartbeat.scoped(jobs),
                              ({'lead': ['p1'], 'runner': [], 'cloud': ['ship']}, {'runner'}))
-        self.keepalive.scope = 'queue'
-        self.assertEqual(self.keepalive.scoped(jobs), (jobs, ()))
+        self.heartbeat.scope = 'queue'
+        self.assertEqual(self.heartbeat.scoped(jobs), (jobs, ()))
 
     def test_a_wake_that_fails_reaches_proxy_and_is_tried_again(self):
         self.run_at(*FRIDAY, 17, 0)
         self.flight.return_value = ([{'entry': 'a'}], [])
         self.poll.return_value = "a (Alfa): can't see run 101: 401 at 17:05"
-        self.keepalive.send = lambda github, session, text: (self.sent.append((session, text))
+        self.heartbeat.send = lambda github, session, text, opening=None: (self.sent.append((session, text))
                                                              or subprocess.CompletedProcess([], 1 if session == 'L1'
                                                                                             else 0))
         self.run_at(*FRIDAY, 17, 5)
         self.assertEqual([session for session, _ in self.sent], ['L1', 'P1'])
         self.assertIn("couldn't reach the lead: a (Alfa): can't see run 101", self.sent[1][1])
-        self.keepalive.send = lambda github, session, text: (self.sent.append((session, text))
+        self.heartbeat.send = lambda github, session, text, opening=None: (self.sent.append((session, text))
                                                              or subprocess.CompletedProcess([], 0))
         self.poll.return_value = "a (Alfa): can't see run 101: 401 at 17:10"
         self.run_at(*FRIDAY, 17, 10)
@@ -343,10 +357,10 @@ class TestKeepalive(unittest.TestCase):
         self.tick.return_value = (['idle with no job: delta'], None)
         self.run_at(*FRIDAY, 17, 0)
         self.tick.return_value = ([], None)
-        self.keepalive.send = lambda github, session, text: (self.sent.append((session, text))
+        self.heartbeat.send = lambda github, session, text, opening=None: (self.sent.append((session, text))
                                                              or subprocess.CompletedProcess([], 1))
         self.run_at(*MONDAY, 8, 0)
-        self.keepalive.send = lambda github, session, text: (self.sent.append((session, text))
+        self.heartbeat.send = lambda github, session, text, opening=None: (self.sent.append((session, text))
                                                              or subprocess.CompletedProcess([], 0))
         self.run_at(*MONDAY, 8, 5)
         self.assertEqual(len(self.sent), 1)
@@ -356,21 +370,21 @@ class TestKeepalive(unittest.TestCase):
 
     def test_a_failing_run_tells_the_lead_once_and_proxy_off_hours(self):
         self.enterContext(patch.object(team, 'newest_sessions', return_value=ROWS))
-        self.keepalive._save({'on': False})  # pylint: disable=protected-access
+        self.heartbeat._save({'on': False})  # pylint: disable=protected-access
         failing = [True]
 
         def broken():
             if failing[0]:
                 raise ValueError("time data '2026-12-18 24:00'")
         with redirect_stdout(io.StringIO()):
-            self.assertFalse(self.keepalive.guarded(broken, local(*FRIDAY, 20, 0)))
-            self.assertFalse(self.keepalive.guarded(broken, local(*FRIDAY, 20, 5)))
+            self.assertFalse(self.heartbeat.guarded(broken, local(*FRIDAY, 20, 0)))
+            self.assertFalse(self.heartbeat.guarded(broken, local(*FRIDAY, 20, 5)))
             # a passing status step every minute never clears the failing run's record (S-KA-7)
-            self.assertTrue(self.keepalive.guarded(lambda: None, local(*FRIDAY, 20, 6)))
-            self.assertFalse(self.keepalive.guarded(broken, local(*FRIDAY, 20, 10)))
+            self.assertTrue(self.heartbeat.guarded(lambda: None, local(*FRIDAY, 20, 6)))
+            self.assertFalse(self.heartbeat.guarded(broken, local(*FRIDAY, 20, 10)))
         self.assertEqual([session for session, _ in self.sent], ['L1', 'P1'])
         failing[0] = False
-        self.assertTrue(self.keepalive.guarded(broken, local(*FRIDAY, 20, 15)))
+        self.assertTrue(self.heartbeat.guarded(broken, local(*FRIDAY, 20, 15)))
         self.assertFalse((self.folder / 'failed-broken.txt').exists())
 
     def test_a_wake_counts_as_taken_only_once_a_turn_ends_after_it(self):
@@ -390,11 +404,11 @@ class TestKeepalive(unittest.TestCase):
         self.tick.return_value = (['stalled: delta idle 61m with a'], None)
         self.flight.return_value = ([{'entry': 'a'}], ['d (Delta) waits on rollout with no run or definition ID'])
         with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(self.keepalive.run(local(*FRIDAY, 12, 0), dry=True), 0)
+            self.assertEqual(self.heartbeat.run(local(*FRIDAY, 12, 0), dry=True), 0)
         self.assertEqual(self.sent, [])
         self.assertFalse((self.folder / 'hours.json').exists())
         self.assertFalse(self.tick.call_args.kwargs['new'])
-        self.assertEqual(out.getvalue(), 'would send lead: Watchdog: off hours:\n- d (Delta) waits on rollout with no run or '
+        self.assertEqual(out.getvalue(), 'would send lead: work-monitor: off hours:\n- d (Delta) waits on rollout with no run or '
                                          'definition ID\nwould hold for the morning: 1 line(s)\n  stalled: delta idle '
                                          '61m with a\n')
 

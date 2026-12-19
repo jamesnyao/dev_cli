@@ -1,9 +1,9 @@
-"""`ai team tick`: the deterministic part of the team's 5-minute check. It reads the team's state and prints one line
+"""`ai work-monitor`: the deterministic part of the team's 5-minute check. It reads the team's state and prints one line
 per item that needs action, so nothing is printed when all is well, including a `james:` line for each open thread
-James opened on an open PR an active WIP lists. With `--new`, for the scheduled caller, it holds back a line it printed
-within the last hour, so an unchanged item wakes no one again until it is an hour old, flags each James thread once
-(again only if it is resolved and reopened), and always prints one `hourly:` line on its first run in each clock hour,
-so its caller wakes at least hourly; its one write is that hold record."""
+James opened on an open PR an active WIP lists. `status` prints them for anyone. `run`, the scheduled pass, holds
+back a line it printed within the last hour, so an unchanged item wakes no one again until it is an hour old, flags
+each James thread once (again only if it is resolved and reopened), and always prints one `hourly:` line on its first
+run in each clock hour, so its caller wakes at least hourly; its one write is that hold record."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -18,7 +18,7 @@ import pr_descriptions
 import team
 import team_downtime
 import team_box
-import team_hourly  # imported here, not when the hourly is due, so a tick that spans an install never mixes versions
+import team_hourly  # imported here, not when the hourly is due, so a run that spans an install never mixes versions
 import team_order
 import team_watchdog
 import work_check
@@ -29,7 +29,7 @@ STALL = timedelta(hours=1)
 HOURLY = 'hourly'
 # The Copilot runtime names the session whose tool shell runs a command.
 RUNNER_ENV = 'COPILOT_AGENT_SESSION_ID'
-KEEPALIVE = 'keepalive'  # the caller when the keepalive's scheduled run runs the tick (ai.teamTick keepalive)
+HEARTBEAT = 'session-heartbeat'  # the caller when the heartbeat runs the work monitor (ai.teamTick keepalive)
 JAMES = 'james '  # tick.json key prefix for a James thread already flagged: "james <pr>:<thread>"
 FINAL = 'final '  # tick.json key prefix for a stalled final-look handoff already flagged
 STALL_FINAL = timedelta(minutes=30)
@@ -44,7 +44,7 @@ ASK_ENTRY = re.compile(r'\bid: ([\w.-]+)')  # an ask's work entry, as work.txt n
 
 
 def _check_lines(found):
-    """`ai team check`'s problems and each member's live activity, from `team.survey`."""
+    """`ai teammate check`'s problems and each member's live activity, from `team.survey`."""
     problems = [f"check: {found['note']}"] if found['note'] else []
     for member, entry in found['members'].items():
         if not entry['row']:
@@ -115,20 +115,20 @@ def presence(member, row, channels, root, now, idle, acted=None):  # pylint: dis
 
 
 def runner_problem(members, found, caller, keepalive=False):
-    """Why `caller` may not run the scheduled tick, or None. Only the scheduled member's live session consumes the
-    hold record, so a host left running after a cutover can't take its lines or its hourly line; with `keepalive`,
-    only the keepalive's own run does."""
+    """Why `caller` may not run the work monitor's scheduled pass, or None. Only the scheduled member's live session
+    consumes the hold record, so a host left running after a cutover can't take its lines or its hourly line; with
+    `keepalive` (ai.teamTick), only the session heartbeat's own run does."""
     if keepalive:
-        return None if caller == KEEPALIVE else (f"the keepalive runs the scheduled tick (ai.teamTick keepalive); "
-                                                 f"stop the 5-minute automation in session {caller or 'unknown'}")
-    if caller == KEEPALIVE:
-        return 'the keepalive runs the tick only with ai.teamTick keepalive'
+        return None if caller == HEARTBEAT else ('the session heartbeat runs the work monitor (ai.teamTick keepalive); '
+                                                 f"use ai work-monitor status here (caller {caller or 'unknown'})")
+    if caller == HEARTBEAT:
+        return 'the session heartbeat runs the work monitor only with ai.teamTick keepalive'
     runners = [member for member, spec in members.items() if spec.get('scheduled')]
     if len(runners) != 1:
-        return f'{len(runners)} roster members are scheduled; exactly one runs the tick'
+        return f'{len(runners)} roster members are scheduled; exactly one runs the work monitor'
     row = (found['members'].get(runners[0]) or {}).get('row')
     if not row:
-        return f'{runners[0]} has no live session to run the tick'
+        return f'{runners[0]} has no live session to run the work monitor'
     if caller != row['id']:
         return (f"session {caller or 'unknown'} is not {runners[0]}'s live session {row['id']}"
                 + ('' if caller else f' ({RUNNER_ENV} is unset)'))
@@ -407,7 +407,7 @@ def handoff_lines(lists, dev, now):
 
 
 def hourly_line(lists, dev, now):
-    """The `hourly:` line: the three tasks `ai team downtime` finds idle longest, or why it could not measure them."""
+    """The `hourly:` line: the three tasks `ai stats downtime` finds idle longest, or why it could not measure them."""
     paths = [path for path, kind in lists.items() if kind == 'work']
     if not paths:
         return 'hourly: downtime unknown: no work list'
@@ -423,8 +423,8 @@ def hourly_line(lists, dev, now):
 
 
 def hourly_lines(hourly, now):
-    """The tick's fallback for James's hourly update: send it itself when none was recorded in the last 45 minutes
-    and the team isn't at EOD. `hourly()` returns the `team_hourly.Hourly` that drafts and sends it."""
+    """The work monitor's fallback for James's hourly update: send it itself when none was recorded in the last 45
+    minutes and the team isn't at EOD. `hourly()` returns the `team_hourly.Hourly` that drafts and sends it."""
     try:
         updater = hourly()
         if not team_hourly.due(now) or updater.at_eod():
@@ -432,7 +432,7 @@ def hourly_lines(hourly, now):
         sent, detail = updater.send(now)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         return [f'hourly update: NOT sent: {error}']
-    return [f"hourly update: {'sent by the tick' if sent else 'NOT sent'}: {detail}"]
+    return [f"hourly update: {'sent by the work monitor' if sent else 'NOT sent'}: {detail}"]
 
 
 def _hour(moment):
@@ -440,7 +440,7 @@ def _hour(moment):
 
 
 def _saved(path):
-    """The record the last scheduled tick saved, empty when it can't be read."""
+    """The record the last scheduled run saved, empty when it can't be read."""
     try:
         record = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
@@ -449,7 +449,7 @@ def _saved(path):
 
 
 def _last_hourly(saved):
-    """When the scheduled tick last printed its hourly line, None when the record has none."""
+    """When the scheduled run last printed its hourly line, None when the record has none."""
     try:
         return datetime.fromisoformat(saved[HOURLY])
     except (ValueError, TypeError, KeyError):
@@ -481,20 +481,21 @@ def remember(record, path):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(record, indent=2), encoding='utf-8')
     except OSError as error:
-        return f'tick: could not record what it printed ({error.strerror}); the next tick repeats these lines'
+        return f'work-monitor: could not record what it printed ({error.strerror}); the next run repeats these lines'
     return None
 
 
 def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, metrics=None, hourly=None):  # pylint: disable=too-many-arguments
-    """Run `ai team tick` from the `ai.team` roster and `ai.teamTick` options; exit 1 when it printed anything. `dev`
-    reads the PRs behind the James thread lines and the scheduled run's hourly downtime line."""
-    parser = argparse.ArgumentParser(prog='ai team tick', description='One line per team item that needs action.')
-    parser.add_argument('--new', action='store_true', help='Hold back lines printed within the last hour, print '
-                                                            'the hourly line once per clock hour, and record what it '
-                                                            'prints (for the scheduled check)')
+    """Run `ai work-monitor run|status` from the `ai.team` roster and `ai.teamTick` options; exit 1 when it printed
+    anything. `dev` reads the PRs behind the James thread lines and the scheduled run's hourly downtime line."""
+    parser = argparse.ArgumentParser(prog='ai work-monitor', description='One line per team item that needs action.')
+    actions = parser.add_subparsers(dest='action', required=True)
+    actions.add_parser('run', help='The scheduled pass: hold back lines printed within the last hour, print the hourly '
+                                   'line once per clock hour, and record what it prints (the heartbeat runs it)')
+    actions.add_parser('status', help='Print every line that needs action now, recording nothing')
     args = parser.parse_args(list(arguments))
-    lines, _ = run(roster, options, agents, work_lists, expand, args.new, os.environ.get(RUNNER_ENV), dev, metrics,
-                   hourly)
+    lines, _ = run(roster, options, agents, work_lists, expand, args.action == 'run', os.environ.get(RUNNER_ENV),
+                   dev, metrics, hourly)
     for line in lines:
         print(line)
     return 1 if lines else 0
@@ -514,7 +515,7 @@ def valid_options(options, members):
 
 def run(roster, options, agents, work_lists, expand, new=False, caller=None, dev=None, metrics=None,  # pylint: disable=too-many-arguments,too-many-locals
         hourly=None, found=None):
-    """(the tick's lines, James's newest James-only PR action or None). With `new`, the scheduled run: only its
+    """(the work monitor's lines, James's newest James-only PR action or None). With `new`, the scheduled run: only its
     `caller` (`runner_problem`) consumes the hold record; `found` is a `team.live_survey` the caller already has."""
     members = team.members(roster, agents, list(team.roster(roster)))
     valid_options(options, members)
@@ -529,7 +530,7 @@ def run(roster, options, agents, work_lists, expand, new=False, caller=None, dev
             problem = f'could not verify the runner: {error}'
         if problem:
             team_watchdog.log_refusal(now, caller, problem)
-            return [f'tick: refused, nothing consumed: {problem}'], None
+            return [f'work-monitor: refused, nothing consumed: {problem}'], None
     idle = timedelta(minutes=options.get('idleMinutes', 30))
     dev = team_downtime.ReadOnce(dev)
     threads, unread, unknown, acted = james_lines(lists, dev, now - idle)

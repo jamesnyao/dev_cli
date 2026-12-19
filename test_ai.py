@@ -1,6 +1,8 @@
 """Network-free tests for AI provider setup and the bundled skills link."""
 
+from contextlib import redirect_stderr
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -895,12 +897,20 @@ class TestChatCommand(unittest.TestCase):
         config = {'ai': {'provider': 'ghcopilot', 'teamTables': ['team.md'], 'teamGreeting': {'message': 'hi'},
                          'teamTick': {'state': 's.md'}}, 'workLists': ['work.txt']}
         with patch.object(ai.team, 'main', return_value=0) as team_main:
-            self.assertEqual(ai.run_chat(config, ['team', 'specs'], str(Path.cwd()), dev), 0)
-        self.assertEqual(team_main.call_args.args[4:], (['work.txt'], dev.expand_config_path, ['team.md'],
-                                                             {'message': 'hi'}, dev.OVERRIDE_CONFIG_FILE))
+            self.assertEqual(ai.run_chat(config, ['teammate', 'list'], str(Path.cwd()), dev), 0)
+        self.assertEqual(team_main.call_args.args[:3], ('teammate', {}, ['list']))
+        self.assertEqual(team_main.call_args.args[5:], (['work.txt'], dev.expand_config_path, ['team.md'],
+                                                        {'message': 'hi'}, dev.OVERRIDE_CONFIG_FILE))
         with patch('team_tick.main', return_value=0) as tick_main:
-            self.assertEqual(ai.run_chat(config, ['team', 'tick'], str(Path.cwd()), dev), 0)
+            self.assertEqual(ai.run_chat(config, ['work-monitor', 'status'], str(Path.cwd()), dev), 0)
         self.assertEqual(tick_main.call_args.args[1], {'state': 's.md'})
+
+    def test_an_old_team_command_runs_its_new_name_with_a_notice_on_stderr(self):
+        with patch.object(ai.team, 'main', return_value=0) as team_main, redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(ai.run_chat({'ai': {}}, ['team', 'set-session', 'alice-agent', 's1'], str(Path.cwd()), dev),
+                             0)
+        self.assertEqual(team_main.call_args.args[:3], ('teammate', {}, ['set', 'alice-agent', 's1']))
+        self.assertEqual(err.getvalue(), 'renamed: use ai teammate set\n')
 
     def test_public_name_exemptions_are_a_list_of_roster_ids(self):
         self.assertEqual(ai.provider_name({'ai': {'publicNameExempt': ['harbor']}}), 'ghcopilot')

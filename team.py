@@ -13,6 +13,7 @@ import subprocess
 import time
 
 import app_bridge
+import team_commands
 import team_watchdog
 
 MEMBER_FIELDS = ('contextTier', 'kickoff')
@@ -263,7 +264,8 @@ def greet(team, greeting, github):
         if activity and activity != 'idle':
             print(f"skipped  {member}  {row['id']}  {activity}")
             continue
-        sent = row is not None and team_watchdog.send(github, row['id'], greeting['message']).returncode == 0
+        sent = row is not None and team_watchdog.send(github, row['id'], greeting['message'],
+                                                      team_watchdog.TEAMMATE).returncode == 0
         print(f"{'asked' if sent else 'missed'}  {member}  {row['id'] if row else 'no session'}")
         missed += not sent
     return 1 if missed else 0
@@ -305,7 +307,7 @@ def session_root():
 
 
 def ack_dir():
-    """Where `ai team ack` records, one file per member, the agent file each member read and confirmed."""
+    """Where `ai teammate ack` records, one file per member, the agent file each member read and confirmed."""
     return Path.home() / '.dev_temp' / 'dev_cli' / 'team-acks'
 
 
@@ -326,7 +328,7 @@ def _acked(member):
 
 def _profile_drift(member, agents):
     """A drift line until the member has acknowledged her current agent file: an app session keeps the agent file
-    it started with, so she re-reads a changed one in full, confirms it, and records `ai team ack`."""
+    it started with, so she re-reads a changed one in full, confirms it, and records `ai teammate ack`."""
     path = agent_file(member, agents)
     if not path:
         return []
@@ -334,7 +336,7 @@ def _profile_drift(member, agents):
     if record and record['content'] == _content_id(path):
         return []
     since = f"changed since her ack at {record['at'][:16]}" if record else 'not acknowledged'
-    return [f'agent file {since} (read it in full, confirm it, then `ai team ack {member}`)']
+    return [f'agent file {since} (read it in full, confirm it, then `ai teammate ack {member}`)']
 
 
 def kickoff(member, team, agents, github, send=None, reload=False):
@@ -418,7 +420,7 @@ def set_session(path, member, session, github, canonical=None, reply=None):  # p
             raise ValueError(f'Chat {session} did not answer the probe in session {reply}; the roster is unchanged.')
     spec.update(location='cloud', session=session)
     Path(path).write_text(json.dumps(config, indent=2, ensure_ascii=False) + '\n', encoding='utf-8', newline='\n')
-    replaced = f'; it replaces {previous}, which `ai team check --archive-stale` retires once this publishes' \
+    replaced = f'; it replaces {previous}, which `ai teammate check --archive-stale` retires once this publishes' \
         if previous and previous != session else ''
     print(f'{member} now runs as cloud chat {session} ({path}){replaced}; publish the roster change.')
     return 0
@@ -542,7 +544,7 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
     """Print each member's live app session and its drift from the roster; return 1 when anything is off.
 
     `github session list` decides which sessions exist; the app's database adds the settings it does not print, and
-    each member's `ai team ack` record says whether she acknowledged her current agent file in `agents`, and
+    each member's `ai teammate ack` record says whether she acknowledged her current agent file in `agents`, and
     `rows_by_file` holds the team tables, whose rows must match her spec.
     With `archive_stale`, archive members' stale sessions that `_archivable` allows; the rest are only reported.
     With `repair`, start the app when it does not answer, and resume or wake members through `team_watchdog`, naming
@@ -606,8 +608,8 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
 
 
 def wake(team, agents, escalate, jobs):
-    """`ai team wake`: run the watchdog's repair now and print only what it logged (resumes, wakes naming each
-    member's work, a stale tick's nudge), or that nothing needed it. Returns 1 when a member still
+    """`ai teammate wake`: run the heartbeat's repair now and print only what it logged (resumes, wakes naming each
+    member's work, a stale work monitor's nudge), or that nothing needed it. Returns 1 when a member still
     needs attention."""
     if HOST == 'vscode':
         print('wake: the VS Code host has no command line to resume or message a session')
@@ -625,7 +627,7 @@ def wake(team, agents, escalate, jobs):
 
 
 def _runner(team):
-    """The member whose automation runs the scheduled tick, if one is."""
+    """The member whose automation runs the scheduled work monitor, if one is."""
     return next((member for member, spec in team.items() if spec.get('scheduled')), None)
 
 
@@ -780,7 +782,7 @@ def stats(team, root, since=None, now=None, owners=None, unread=(), health=None)
     if unread:
         print(f"job ? : could not read {', '.join(str(path) for path in unread)}")
     if idle_without_job:
-        print(f"idle in turn history with no job in flight (confirm live with ai team check): "
+        print(f"idle in turn history with no job in flight (confirm live with ai teammate check): "
               f"{', '.join(idle_without_job)}")
     return 0
 
@@ -832,16 +834,10 @@ def cost(team, root, since=None, now=None):
     return 0
 
 
-def brief(lint, arguments, dev):
-    """`ai team brief --check [file]`: run the brief lint `ai.briefLint` names, a node script, on a brief for James
+def brief(lint, file, dev):
+    """`ai status-update lint [file]`: run the brief lint `ai.briefLint` names, a node script, on a brief for James
     (the file, or stdin). The script prints each finding and exits 1 when there is any. A lint that can't run exits
     2 and says why, never a pass."""
-    parser = argparse.ArgumentParser(prog='ai team brief', description='Check a brief for James against his rules.')
-    parser.add_argument('--check', action='store_true', help='Lint the brief (the only action)')
-    parser.add_argument('file', nargs='?', help='The brief as UTF-8 text; stdin without it')
-    args = parser.parse_args(arguments)
-    if not args.check:
-        parser.error('the only action is --check')
     script, node = Path(dev.expand_config_path(lint)) if lint else None, shutil.which('node')
     problem = None
     if not script:
@@ -853,75 +849,84 @@ def brief(lint, arguments, dev):
     if problem:
         dev.emit_error(f"can't run the brief lint: {problem}")
         return 2
-    status = subprocess.run([node, str(script), *([args.file] if args.file else [])], check=False).returncode
+    status = subprocess.run([node, str(script), *([file] if file else [])], check=False).returncode
     if status == 0:
         dev.emit_ok('The brief follows the rules the lint checks')
     return status
 
 
-def main(options, arguments, workspace, agents, work_lists=None, expand=None, team_tables=None,  # pylint: disable=too-many-arguments
-         greeting=None, config_file=None, metrics=None, keepalive=None):
-    """Run `ai team specs|check|stats|ack|presence|greet|kickoff|set-session|copilot-keepalive` (`ai team tick` is
-    team_tick.main); `config_file` is the roster's
-    file, for set-session; `agents` are the agent directories in Copilot's
-    precedence order,
-    `work_lists` is the `workLists` config, for owner fields in stats, and `team_tables` the `ai.teamTables` files
-    that check compares; `expand` resolves both's paths. `keepalive` (`team_hours.Keepalive`, with ai.teamTick
-    keepalive) runs the tick after each `check --repair`, which then also repairs at EOD, as off hours."""
-    parser = argparse.ArgumentParser(prog='ai team', description='The team roster and its Copilot app sessions.')
+DESCRIPTIONS = {'teammate': "Teammates' Copilot app sessions: list, check, start, reload, and wake them.",
+                'stats': 'Team health: activity, spend, and waiting time.',
+                'session-heartbeat': 'Keeps every session alive and runs the monitors, as a scheduled task.'}
+
+
+def main(command, options, arguments, workspace, agents, work_lists=None, expand=None,  # pylint: disable=too-many-arguments,too-many-locals,too-many-statements
+         team_tables=None, greeting=None, config_file=None, metrics=None, heartbeat=None, downtime=None):
+    """Run `ai teammate`, `ai stats` or `ai session-heartbeat` (`command`). `config_file` is the roster's file, for
+    `teammate set`; `agents` are the agent directories in Copilot's precedence order; `work_lists` is the `workLists`
+    config, for owner fields in stats, and `team_tables` the `ai.teamTables` files that check compares; `expand`
+    resolves both's paths. `heartbeat` (`team_hours.Heartbeat`, with ai.teamTick keepalive) runs the work monitor
+    after each heartbeat run, which then also repairs at EOD, as off hours. `downtime()` runs `ai stats downtime`."""
+    parser = argparse.ArgumentParser(prog=f'ai {command}', description=DESCRIPTIONS[command])
     actions = parser.add_subparsers(dest='action', required=True)
-    specs = actions.add_parser('specs', help="Print each member's launch spec")
-    specs.add_argument('--json', action='store_true', help='Print JSON, for creating Copilot app sessions')
-    checking = actions.add_parser('check', help="Compare each member's GitHub Copilot app session with the roster")
-    checking.add_argument('--archive-stale', action='store_true',
-                          help="Archive members' extra app sessions that are not running")
-    checking.add_argument('--repair', action='store_true',
-                          help='Start the app if it is down; resume offline sessions and wake interrupted idle '
-                               'members')
-    checking.add_argument('--escalate', metavar='MEMBER',
-                          help='With --repair, the member told when a member stays interrupted after two wakes')
-    measuring = actions.add_parser('stats', help="Each member's busy and idle time, from her sessions' turn events")
-    measuring.add_argument('--since', help='Window start: a duration such as 2h or 1d, or an ISO time '
-                                            "(default: today, from the team's first turn)")
-    measuring.add_argument('--health', action='store_true',
-                           help="Print one paste-ready health line: utilization, idle with no job, and the metrics")
-    costing = actions.add_parser('cost', help="Each member's model calls, premium units, and AI credits, from her "
-                                              "sessions' usage records")
-    costing.add_argument('--since', help='Window start: a duration such as 2h or 1d, or an ISO time (default: today)')
-    acking = actions.add_parser('ack', help='Record that a member read and confirmed her current agent file')
-    acking.add_argument('member', help="The member's roster ID")
-    present = actions.add_parser('presence', help="Report whether James is present from his newest message to a "
-                                                  "member; optionally keep her session's mode with it")
-    present.add_argument('member', help='The member whose session mode follows his presence')
-    present.add_argument('--via', action='append', default=[], metavar='MEMBER',
-                         help='Another member whose session he also writes to (repeatable)')
-    present.add_argument('--idle', type=int, default=30, metavar='MINUTES', help='Minutes without a message that '
-                                                                             'mean away (default 30)')
-    switching = present.add_mutually_exclusive_group()
-    switching.add_argument('--switch', action='store_true',
-                           help='Set autopilot once he is idle, and interactive once he writes again')
-    switching.add_argument('--away', action='store_true', help='Set autopilot now, after he says he is away')
-    actions.add_parser('greet', help="Send ai.teamGreeting's message to every idle member but its except list")
-    waking = actions.add_parser('wake', help="Run the watchdog's repair now: keep proxy's chat alive, resume offline "
-                                             'sessions and wake interrupted ones, naming their work')
-    waking.add_argument('--escalate', metavar='MEMBER', help='The member told when a member stays interrupted')
-    starting = actions.add_parser('kickoff', help="Print and copy a cloud member's first message: her profile and "
-                                                  'kickoff, for her new app chat')
-    starting.add_argument('member', help="The member's roster ID")
-    pinning = actions.add_parser('set-session', help='Pin a cloud member to her app chat by ID')
-    pinning.add_argument('member', help="The member's roster ID")
-    pinning.add_argument('session', help='Her app chat ID, from `github session list`')
-    pinning.add_argument('--config', required=True, help="A worktree's dev_config.json to edit (not the installed one)")
-    pinning.add_argument('--probe', metavar='SESSION', help='Pin only after the chat answers a probe in this idle '
-                                                            'session (not your own)')
-    starting.add_argument('--send', metavar='CHAT', help='Send it to this app chat instead of printing it')
-    starting.add_argument('--reload', action='store_true',
-                          help='Her updated profile with a note to read it and confirm, printed or sent to --send '
-                               '(whoever relays to her), never to her chat by default')
-    watching = actions.add_parser('copilot-keepalive', help='Install, remove, or show the scheduled `check --repair` '
-                                                            'run that keeps the Copilot app and team sessions up')
-    watching.add_argument('task', choices=['install', 'uninstall', 'status'])
-    watching.add_argument('--escalate', metavar='MEMBER', help='Passed to the scheduled check --repair')
+    if command == 'teammate':
+        specs = actions.add_parser('list', help="Print each teammate's launch spec")
+        specs.add_argument('--json', action='store_true', help='Print JSON, for creating Copilot app sessions')
+        checking = actions.add_parser('check', help="Compare each teammate's Copilot app session with the roster")
+        checking.add_argument('--archive-stale', action='store_true',
+                              help="Archive teammates' extra app sessions that are not running")
+        starting = actions.add_parser('kickoff', help="Print and copy a cloud teammate's first message: her profile "
+                                                      'and kickoff, for her new app chat')
+        starting.add_argument('member', help="The teammate's roster ID")
+        starting.add_argument('--send', metavar='CHAT', help='Send it to this app chat instead of printing it')
+        starting.add_argument('--reload', action='store_true',
+                              help='Her updated profile with a note to read it and confirm, printed or sent to --send '
+                                   '(whoever relays to her), never to her chat by default')
+        pinning = actions.add_parser('set', help='Pin a cloud teammate to her app chat by ID')
+        pinning.add_argument('member', help="The teammate's roster ID")
+        pinning.add_argument('session', help='Her app chat ID, from `github session list`')
+        pinning.add_argument('--config', required=True,
+                             help="A worktree's dev_config.json to edit (not the installed one)")
+        pinning.add_argument('--probe', metavar='SESSION', help='Pin only after the chat answers a probe in this idle '
+                                                                'session (not your own)')
+        acking = actions.add_parser('ack', help='Record that a teammate read and confirmed her current agent file')
+        acking.add_argument('member', help="The teammate's roster ID")
+        present = actions.add_parser('presence', help="Report whether James is present from his newest message to a "
+                                                      "teammate; optionally keep her session's mode with it")
+        present.add_argument('member', help='The teammate whose session mode follows his presence')
+        present.add_argument('--via', action='append', default=[], metavar='MEMBER',
+                             help='Another teammate whose session he also writes to (repeatable)')
+        present.add_argument('--idle', type=int, default=30, metavar='MINUTES', help='Minutes without a message '
+                                                                                 'that mean away (default 30)')
+        switching = present.add_mutually_exclusive_group()
+        switching.add_argument('--switch', action='store_true',
+                               help='Set autopilot once he is idle, and interactive once he writes again')
+        switching.add_argument('--away', action='store_true', help='Set autopilot now, after he says he is away')
+        actions.add_parser('greet', help="Send ai.teamGreeting's message to every idle teammate but its except list")
+        waking = actions.add_parser('wake', help="Run the heartbeat's repair now: resume offline sessions and wake "
+                                                 'interrupted ones, naming their work')
+        waking.add_argument('--escalate', metavar='MEMBER', help='The teammate told when one stays interrupted')
+    elif command == 'stats':
+        measuring = actions.add_parser('team', help="Each teammate's busy and idle time, from her sessions' turns")
+        measuring.add_argument('--since', help='Window start: a duration such as 2h or 1d, or an ISO time '
+                                                "(default: today, from the team's first turn)")
+        measuring.add_argument('--health', action='store_true', help='Print one paste-ready health line: '
+                                                                     'utilization, idle with no job, and the metrics')
+        costing = actions.add_parser('cost', help="Each teammate's model calls, premium units, and AI credits, from "
+                                                  "her sessions' usage records")
+        costing.add_argument('--since', help='Window start: a duration such as 2h or 1d, or an ISO time '
+                                             '(default: today)')
+        actions.add_parser('downtime', help="Each active task's time without progress and what it waits on, worst "
+                                            'first')
+    else:
+        actions.add_parser('run', help='The scheduled pass: start the app if it is down, resume offline sessions, '
+                                       'wake interrupted idle teammates, and run the monitors')
+        for verb, text in (('status', 'Show the scheduled task and when a run last finished'),
+                           ('install', 'Install the scheduled task'), ('uninstall', 'Remove the scheduled task')):
+            actions.add_parser(verb, help=text)
+        for name in ('run', 'install'):
+            actions.choices[name].add_argument('--escalate', metavar='MEMBER',
+                                               help='The teammate told when one stays interrupted after two wakes')
     args = parser.parse_args(arguments)
     team = members(options, agents, list(roster(options)))
     if getattr(args, 'escalate', None) and args.escalate not in team:
@@ -942,18 +947,21 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
         return team_watchdog.presence(github, args.member, sessions[args.member], channels, session_root(),
                                       datetime.now(timezone.utc), timedelta(minutes=args.idle), action, on_back,
                                       tagged(team, args.member))
-    if args.action in ('kickoff', 'set-session') and args.member not in team:
+    if args.action in ('kickoff', 'set') and args.member not in team:
         raise ValueError(f"Unknown team member {args.member}; choose from {', '.join(team)}.")
     if args.action == 'kickoff':
         return kickoff(args.member, team, agents, app_bridge.github_command(), args.send, args.reload)
-    if args.action == 'set-session':
+    if args.action == 'set':
         return set_session(args.config, args.member, args.session, app_bridge.github_command(), config_file,
                            args.probe)
     if args.action == 'greet':
         return greet(team, greeting, app_bridge.github_command())
-    if args.action == 'copilot-keepalive':
-        # With the keepalive, the task runs every minute for the status updates; the full check stays 5-minutely.
-        return team_watchdog.watchdog(args.task, workspace, args.escalate, 1 if keepalive else 5)
+    if command == 'session-heartbeat' and args.action != 'run':
+        # With the heartbeat's work monitor, the task runs every minute for the status updates; the full run stays
+        # 5-minutely.
+        return team_watchdog.watchdog(args.action, workspace, getattr(args, 'escalate', None), 1 if heartbeat else 5)
+    if args.action == 'downtime':
+        return downtime()
     if args.action == 'wake':
         if not team_watchdog.running(work_lists, expand):
             print('wake: paused: the team ledger does not say State: running')
@@ -963,28 +971,32 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
         if args.member not in team:
             raise ValueError(f"Unknown team member {args.member}; choose from {', '.join(team)}.")
         return ack(args.member, agents)
-    if args.action == 'check':
-        if args.repair and keepalive and not keepalive.full_due():
-            return 0 if keepalive.guarded(keepalive.status) else 1
+    if args.action in ('check', 'run'):
+        args.repair = args.action == 'run'
+        refused = args.repair and team_commands.refuse_session('session-heartbeat')
+        if refused:
+            raise ValueError(refused)
+        if args.repair and heartbeat and not heartbeat.full_due():
+            return 0 if heartbeat.guarded(heartbeat.status) else 1
         state = team_watchdog.ledger_state(work_lists, expand)
-        repair = args.repair and (state == 'running' or bool(keepalive) and state == 'EOD')
+        repair = args.repair and (state == 'running' or bool(heartbeat) and state == 'EOD')
         if args.repair and not repair:
             print(f"repairs paused: the team ledger says State: {state or 'nothing'}")
         jobs, asleep = (_jobs(team, work_lists, expand), ()) if repair else (None, ())
-        if repair and keepalive:
-            jobs, asleep = keepalive.scoped(jobs)
-        status = check(team, args.archive_stale, workspace, agents,
-                       tables(team_tables, expand) if team_tables is not None else None, repair, args.escalate,
-                       jobs, asleep)
-        # With the keepalive, a run counts as a finished check only once its tick ran, so a failing run shows as a
-        # stale keepalive in `copilot-keepalive status` (S-KA-1).
-        ran = not (repair and keepalive) or keepalive.guarded(keepalive.run)
+        if repair and heartbeat:
+            jobs, asleep = heartbeat.scoped(jobs)
+        status = check(team, getattr(args, 'archive_stale', False), workspace, agents,
+                       tables(team_tables, expand) if team_tables is not None else None, repair,
+                       getattr(args, 'escalate', None), jobs, asleep)
+        # With the heartbeat, a run counts as finished only once its work monitor ran, so a failing run shows as a
+        # stale heartbeat in `ai session-heartbeat status` (S-KA-1).
+        ran = not (repair and heartbeat) or heartbeat.guarded(heartbeat.run)
         if args.repair and ran:
             team_watchdog.mark_checked(datetime.now(timezone.utc))
-        if args.repair and keepalive and not keepalive.guarded(keepalive.status):
+        if args.repair and heartbeat and not heartbeat.guarded(heartbeat.status):
             status = 1
         return status if ran else 1
-    if args.action == 'stats':
+    if args.action == 'team':
         now = datetime.now(timezone.utc)
         root = session_root()
         import work_check  # pylint: disable=import-outside-toplevel

@@ -1,6 +1,8 @@
 """Network-free tests for the group-call check."""
 
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -41,6 +43,15 @@ class TestTeamCalls(unittest.TestCase):
     def check(self):
         return team_calls.mismatches('github', PROXY, NOW, log=self.log,
                                      settings=lambda sessions: {s: {'agent': self.agents.get(s)} for s in sessions})
+
+    def test_status_counts_what_waits_and_consumes_nothing(self):
+        self.entry(5)
+        self.entry(1, text='🟧 P to all, 19:29: still settling')
+        before = self.log.read_text(encoding='utf-8')
+        with patch.object(team_calls, 'log_path', return_value=self.log), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(team_calls.main({}, ['status'], now=NOW), 0)
+        self.assertEqual(out.getvalue(), '2 logged send(s) waiting for a check, 1 still settling (under 2 minutes old)\n')
+        self.assertEqual(self.log.read_text(encoding='utf-8'), before)
 
     def test_a_posted_message_matches_and_is_pruned_while_a_young_one_waits(self):
         self.check()

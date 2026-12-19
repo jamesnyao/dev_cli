@@ -1,4 +1,4 @@
-"""`ai team box`: James's approval box, the first line of a review doc that he ticks in the editor canvas.
+"""`ai pop`: James's approval box, the first line of a review doc that he ticks in the editor canvas.
 
 `dev pr push-review` starts its doc with `- [ ] James approves: <action>`. `arm` copies the doc into the calling
 session's files, where the editor canvas opens it, records the copy's SHA-256 and the size of every local session
@@ -42,7 +42,7 @@ SLACK = timedelta(seconds=2)  # between a log's timestamps and the file system's
 FINAL = ('changed', 'touched', 'used', 'superseded')
 WATCH_FOR = timedelta(hours=24)
 PASSKEY_FOR = timedelta(minutes=60)  # how long a box's passkey challenge lasts
-NOTE = 'Watchdog: '  # the watchdog's prefix, so the lead's presence check never reads the message as James's
+NOTE = 'pop: '  # the service's opening, so a presence check never reads the message as James's
 
 
 def _sha(data):
@@ -353,9 +353,9 @@ def _commit():
 
 
 def main(arguments, page=None):
-    """Run `ai team box arm|check|verify|list|key`; `page` is the configured approval page (`ai.approvalPage`), the
+    """Run `ai pop arm|check|verify|list|key`; `page` is the configured approval page (`ai.approvalPage`), the
     only one whose keys approve."""
-    parser = argparse.ArgumentParser(prog='ai team box', description="James's approval box on review docs.")
+    parser = argparse.ArgumentParser(prog='ai pop', description="James's approval box on review docs.")
     actions = parser.add_subparsers(dest='action', required=True)
     arming = actions.add_parser('arm', help="Copy a doc into this session's files and watch its box")
     arming.add_argument('doc')
@@ -436,7 +436,7 @@ def main(arguments, page=None):
             for number, box in _read().items():
                 print(f"box {number} {box['state']}: {box['action']} ({box['doc']})")
     except (OSError, ValueError) as error:
-        print(f'ai team box {args.action}: {error}')
+        print(f'ai pop {args.action}: {error}')
         return 1
     return 0
 

@@ -40,7 +40,8 @@ class TestTeam(unittest.TestCase):
 
     def main(self, *arguments, roster=None):
         with redirect_stdout(io.StringIO()) as out:
-            status = team.main(roster or ROSTER, list(arguments), '/work', [self.agents / 'missing', self.agents])
+            status = team.main('teammate', roster or ROSTER, list(arguments), '/work',
+                               [self.agents / 'missing', self.agents])
         return status, out.getvalue()
 
     def test_roster_needs_exactly_the_text_member_fields(self):
@@ -66,10 +67,10 @@ class TestTeam(unittest.TestCase):
 
     def test_every_member_needs_an_agent_file(self):
         with self.assertRaisesRegex(ValueError, 'Team member zed needs an agent file'):
-            self.main('specs', roster={**ROSTER, 'zed': BETA})
+            self.main('list', roster={**ROSTER, 'zed': BETA})
 
     def test_specs_take_name_model_and_effort_from_the_agent_front_matter(self):
-        status, out = self.main('specs', '--json')
+        status, out = self.main('list', '--json')
         files = {member: str(self.agents / f'{member}.agent.md') for member in ('alfa', 'beta')}
         first = {member: f'First read your agent file in full ({path}) and follow it. ' for member, path in files.items()}
         self.assertEqual((status, json.loads(out)), (0, [
@@ -79,23 +80,23 @@ class TestTeam(unittest.TestCase):
             {'id': 'beta', 'name': 'Beta', 'title': 'Researcher', 'sessionName': 'Researcher (B)',
              'agent': 'Researcher - Beta', 'model': None, 'reasoningEffort': None, **BETA,
              'agentFile': files['beta'], 'kickoff': first['beta'] + BETA['kickoff']}]))
-        self.assertEqual(self.main('specs')[1].splitlines()[1], 'beta  Researcher - Beta  -  -  default')
+        self.assertEqual(self.main('list')[1].splitlines()[1], 'beta  Researcher - Beta  -  -  default')
 
     def test_an_agent_named_like_its_session_takes_her_first_name_from_its_id_or_the_roster(self):
         (self.agents / 'alfa.agent.md').write_text('---\nname: Infra Engineer (A)\n---\n', encoding='utf-8')
         (self.agents / 'beta.agent.md').write_text('---\nname: jamyao-relay\n---\n', encoding='utf-8')
-        specs = json.loads(self.main('specs', '--json', roster={'alfa': ALFA, 'beta': {**BETA, 'name': 'relay'}})[1])
+        specs = json.loads(self.main('list', '--json', roster={'alfa': ALFA, 'beta': {**BETA, 'name': 'relay'}})[1])
         self.assertEqual([(spec['name'], spec['title'], spec['sessionName'], spec['agent']) for spec in specs], [
             ('Alfa', 'Infra Engineer', 'Infra Engineer (A)', 'Infra Engineer (A)'),
             ('relay', 'jamyao-relay', 'jamyao-relay', 'jamyao-relay')])
         with self.assertRaisesRegex(ValueError, 'ai.team must map'):
-            self.main('specs', roster={'alfa': {**ALFA, 'name': ''}})
+            self.main('list', roster={'alfa': {**ALFA, 'name': ''}})
 
     def test_only_stats_reads_work_lists_so_a_malformed_config_cannot_break_specs(self):
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(team.main(ROSTER, ['specs'], '/work', [self.agents], ['work.txt'], str), 0)
+            self.assertEqual(team.main('teammate', ROSTER, ['list'], '/work', [self.agents], ['work.txt'], str), 0)
         with self.assertRaisesRegex(ValueError, 'workLists must map'):
-            team.main(ROSTER, ['stats'], '/work', [self.agents], ['work.txt'], str)
+            team.main('stats', ROSTER, ['team'], '/work', [self.agents], ['work.txt'], str)
 
 
 class TestTeamCheck(unittest.TestCase):
@@ -142,7 +143,7 @@ class TestTeamCheck(unittest.TestCase):
 
     def check(self, *flags, roster=ROSTER):
         with redirect_stdout(io.StringIO()) as out:
-            status = team.main(roster, ['check', *flags], '/work', [self.agents])
+            status = team.main('teammate', roster, ['check', *flags], '/work', [self.agents])
         return status, out.getvalue().splitlines()
 
     def test_on_the_vscode_host_each_member_is_her_titled_session_with_its_approval(self):
@@ -321,7 +322,7 @@ class TestTeamCheck(unittest.TestCase):
         self.assertEqual(len(drift(self.check()[1])), 1)
         self.assertIn('changed since her ack', drift(self.check()[1])[0])
         with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(team.main(ROSTER, ['ack', 'alfa'], '/work', [self.agents]), 0)
+            self.assertEqual(team.main('teammate', ROSTER, ['ack', 'alfa'], '/work', [self.agents]), 0)
         self.assertIn('alfa acknowledged alfa.agent.md', out.getvalue())
         self.assertEqual(drift(self.check()[1]), [])
         # A missing or unreadable ack is never taken as acknowledged.
@@ -333,14 +334,14 @@ class TestTeamCheck(unittest.TestCase):
                     record.write_text(text, encoding='utf-8')
                 self.assertIn('not acknowledged', drift(self.check()[1])[0])
         with self.assertRaisesRegex(ValueError, 'Unknown team member zed'):
-            team.main(ROSTER, ['ack', 'zed'], '/work', [self.agents])
+            team.main('teammate', ROSTER, ['ack', 'zed'], '/work', [self.agents])
         with self.assertRaisesRegex(ValueError, 'Team member alfa has no agent file alfa.agent.md'):
             team.ack('alfa', [self.agents / 'missing'])
 
     def test_presence_refuses_a_malformed_greeting_before_touching_any_session(self):
         with patch.object(team.app_bridge, 'github_command') as github, \
                 self.assertRaisesRegex(ValueError, 'ai.teamGreeting must be'):
-            team.main(ROSTER, ['presence', 'alfa', '--via', 'beta', '--switch'], '/work', [self.agents],
+            team.main('teammate', ROSTER, ['presence', 'alfa', '--via', 'beta', '--switch'], '/work', [self.agents],
                       greeting={'message': ' '})
         github.assert_not_called()
 
@@ -352,25 +353,25 @@ class TestTeamCheck(unittest.TestCase):
         card.write_text('| Name | Title | Session |\n|---|---|---|\n| Alexandra | Infra Engineer | Infra (A) |\n',
                         encoding='utf-8')
         with redirect_stdout(io.StringIO()) as out:
-            team.main(ROSTER, ['check'], '/work', [self.agents], None, str, [str(registry), str(card)])
+            team.main('teammate', ROSTER, ['check'], '/work', [self.agents], None, str, [str(registry), str(card)])
         self.assertEqual([line.strip() for line in out.getvalue().splitlines() if '.md:' in line], [
             "team.md: title 'Infra' (want 'Infra Engineer')",
             'card.md: no row for her'])
         card.write_text('| Name | Title | Session |\n|---|---|---|\n| Alfa | Infra Engineer | Infra (A) |\n',
                         encoding='utf-8')
         with redirect_stdout(io.StringIO()) as out:
-            team.main(ROSTER, ['check'], '/work', [self.agents], None, str, [str(card)])
+            team.main('teammate', ROSTER, ['check'], '/work', [self.agents], None, str, [str(card)])
         self.assertIn("card.md: session 'Infra (A)' (want 'Infra Engineer (A)')", out.getvalue())
         card.write_text('| Name | Title | Session | Color |\n|---|---|---|---|\n'
                         '| Alfa | Infra Engineer | Infra Engineer (A) | \U0001F7E6 |\n', encoding='utf-8')
         with redirect_stdout(io.StringIO()) as out:
-            team.main({**ROSTER, 'alfa': {**ALFA, 'color': '\U0001F7E5'}}, ['check'], '/work', [self.agents], None, str,
+            team.main('teammate', {**ROSTER, 'alfa': {**ALFA, 'color': '\U0001F7E5'}}, ['check'], '/work', [self.agents], None, str,
                       [str(card)])
         self.assertIn("card.md: color '\U0001F7E6' (want '\U0001F7E5')", out.getvalue())
         with self.assertRaisesRegex(ValueError, 'ai.teamTables file .*missing.md does not exist'):
-            team.main(ROSTER, ['check'], '/work', [self.agents], None, str, [str(self.acks / 'missing.md')])
+            team.main('teammate', ROSTER, ['check'], '/work', [self.agents], None, str, [str(self.acks / 'missing.md')])
         with self.assertRaisesRegex(ValueError, 'ai.teamTables must be a list'):
-            team.main(ROSTER, ['check'], '/work', [self.agents], None, str, 'team.md')
+            team.main('teammate', ROSTER, ['check'], '/work', [self.agents], None, str, 'team.md')
 
     def test_a_session_started_under_an_old_agent_name_drifts_until_recreated(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -575,7 +576,7 @@ class TestTeamStats(unittest.TestCase):
         self.assertTrue(lines['alfa'].endswith('idle now 50m job no'))
         self.assertTrue(lines['beta'].endswith('job yes'))
         self.assertEqual(lines['idle'], 'idle in turn history with no job in flight '
-                         '(confirm live with ai team check): alfa')
+                         '(confirm live with ai teammate check): alfa')
         # A scheduled member, woken by her automation, or an on-call one, waiting for someone, is never flagged.
         for flag in ('scheduled', 'onCall'):
             exempt = {**self.TEAM, 'alfa': {**self.TEAM['alfa'], flag: True}}
@@ -606,9 +607,9 @@ class TestTeamBrief(unittest.TestCase):
         with patch.object(team.shutil, 'which', return_value='node'), \
                 patch.object(team.subprocess, 'run', side_effect=[SimpleNamespace(returncode=1),
                                                                   SimpleNamespace(returncode=0)]) as run:
-            self.assertEqual(team.brief(str(script), ['--check', 'brief.md'], dev), 1)
+            self.assertEqual(team.brief(str(script), 'brief.md', dev), 1)
             dev.emit_ok.assert_not_called()
-            self.assertEqual(team.brief(str(script), ['--check'], dev), 0)
+            self.assertEqual(team.brief(str(script), None, dev), 0)
         self.assertEqual([call.args[0] for call in run.call_args_list],
                          [['node', str(script), 'brief.md'], ['node', str(script)]])
         dev.emit_ok.assert_called_once()
@@ -617,7 +618,7 @@ class TestTeamBrief(unittest.TestCase):
                                 (str(script), None, 'node is not on PATH')):
             with self.subTest(why), patch.object(team.shutil, 'which', return_value=node), \
                     patch.object(team.subprocess, 'run') as run:
-                self.assertEqual(team.brief(lint, ['--check'], dev), 2)
+                self.assertEqual(team.brief(lint, None, dev), 2)
                 run.assert_not_called()
                 self.assertRegex(dev.emit_error.call_args.args[0], f"^can't run the brief lint: .*{why}")
 

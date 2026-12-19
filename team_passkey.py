@@ -1,4 +1,4 @@
-"""Passkey approvals for `ai team box`: registered phone keys, and the signed approval of one box.
+"""Passkey approvals for `ai pop`: registered phone keys, and the signed approval of one box.
 
 A phone registers a passkey on a static approval page and shows a key code and a short fingerprint. `key add` stores
 the key only when the fingerprint typed at the PC matches the code's, and only after checking the registration: the

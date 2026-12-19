@@ -1,4 +1,4 @@
-"""`ai team order`: the lead's ranked queue for James, the `## Review order` section of the team state file.
+"""`ai blocked`: the lead's ranked queue for James, the `## Review order` section of the team state file.
 
 Only the section's numbered `N. ` item lines and its `Done by James:` line are read and written; every other line
 stays as written. Items are numbered from 0 (FIRST) after each change, whichever item left; `move` reorders item
@@ -265,7 +265,7 @@ def todo(section, link, top=3, read_pr=None, hold=None, presence=None, marks=Non
     for number, text in shown:
         spot = place(text)
         if spot is None:
-            problems.append(f'item {number} has no place; run ai team order where {number} pc|browser|decide')
+            problems.append(f'item {number} has no place; run ai blocked where {number} pc|browser|decide')
         groups.setdefault(spot, []).append((number, TAG.sub('', text, count=1)))
     lines, noted = [], set()
     for heading, (spot, rows) in enumerate(groups.items(), 1):
@@ -339,7 +339,7 @@ def check(section, work_path, read_pr):
     abandoned (or couldn't read)."""
     text = '\n'.join(line for line in section if not line.startswith(WITHDRAWN))
     mentioned = set(PR_ID.findall(text))
-    found = [f'order: item {number} has no place; run ai team order where {number} pc|browser|decide'
+    found = [f'order: item {number} has no place; run ai blocked where {number} pc|browser|decide'
              for _, number, item in items(section) if place(item) is None]
     owners = {}
     for entry, header, body in team_downtime.active_wips(work_path) if work_path else ():
@@ -408,7 +408,7 @@ def _work_path(work_lists, expand):
 
 
 def lines_for_tick(state, lists, dev):
-    """`check`'s lines for the tick's hourly pass; one unknown line when the state file can't be read."""
+    """`check`'s lines for the work monitor's hourly pass; one unknown line when the state file can't be read."""
     try:
         with open(state, encoding='utf-8-sig') as stream:
             _, section, _ = _split(stream.read())
@@ -419,9 +419,9 @@ def lines_for_tick(state, lists, dev):
 
 
 def main(options, work_lists, expand, arguments, dev, roster=None):  # pylint: disable=too-many-arguments
-    """Run `ai team order list|add|where|move|done|drop|todo|check` on the `ai.teamTick` state file. Items print
+    """Run `ai blocked list|add|where|move|done|drop|todo|check` on the `ai.teamTick` state file. Items print
     after their owner's marker from the `ai.team` roster."""
-    parser = argparse.ArgumentParser(prog='ai team order', description="James's ranked Review order in the state file.")
+    parser = argparse.ArgumentParser(prog='ai blocked', description="James's ranked Review order in the state file.")
     actions = parser.add_subparsers(dest='action')
     actions.add_parser('list', help='Print the numbered items')
     adding = actions.add_parser('add', help='Insert an item and renumber')
@@ -450,7 +450,7 @@ def main(options, work_lists, expand, arguments, dev, roster=None):  # pylint: d
     actions.add_parser('check', help='Flag WIPs waiting on James that the order misses, and items whose PR closed')
     args = parser.parse_args(list(arguments))
     if not isinstance(options, dict) or not isinstance(options.get('state'), str):
-        raise ValueError('ai team order needs ai.teamTick.state, the team state file.')
+        raise ValueError('ai blocked needs ai.teamTick.state, the team state file.')
     path = expand(options['state'])
     with open(path, encoding='utf-8-sig', newline='') as stream:
         text = stream.read()
@@ -467,7 +467,7 @@ def main(options, work_lists, expand, arguments, dev, roster=None):  # pylint: d
         for line in lines:
             print(line)
         for problem in problems:
-            print(f'ai team order todo: {problem}', file=sys.stderr)
+            print(f'ai blocked todo: {problem}', file=sys.stderr)
         return 1 if problems else 0
     if action == 'check':
         found = check(section, _work_path(work_lists, expand), _pr_reader(dev))
@@ -479,7 +479,7 @@ def main(options, work_lists, expand, arguments, dev, roster=None):  # pylint: d
         try:
             text = gated(args.text, args.gate, args.why, args.authority)
         except ValueError as error:
-            print(f'ai team order add: {error}', file=sys.stderr)
+            print(f'ai blocked add: {error}', file=sys.stderr)
             return 2
         section = add(section, f'[{PLACES[args.where][0]}] {text}' if args.where else text, args.at)
     elif action == 'where':
