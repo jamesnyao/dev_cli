@@ -594,8 +594,9 @@ from the clock, after the brief lint passes, in `updates.jsonl` beside
 the repair log. While he is active (his last activity, as for off hours, within
 10 minutes), the lines recorded since the last send go to the cloud member's
 chat at most every 5 minutes, opening "Here's where the team stands at" and the
-time, through the hourly update's lint and send path; with no new lines,
-nothing is sent. The full hourly update goes out every 45 minutes on hours.
+time, through the hourly update's lint and send path; with no new lines, one
+short line goes instead, "No changes since" the last send's time. The full
+hourly update goes out every 45 minutes on hours.
 
 ### Timed checks
 
