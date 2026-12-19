@@ -1,0 +1,131 @@
+"""Network-free tests for the group-call check."""
+
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import team_calls
+
+PROXY = 'proxy-session'
+PAT = 'pat-session'
+CORA = 'cora-session'
+NOW = datetime(2026, 12, 19, 3, 30, tzinfo=timezone.utc)
+TEXT = '🟧 P to 🟨 C, 19:20: Thanks for carrying the iOS evidence.'
+
+
+def clock(minutes_ago):
+    return f'{(NOW - timedelta(minutes=minutes_ago)).astimezone():%I:%M %p}'.lstrip('0')
+
+
+class TestTeamCalls(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
+        self.log = self.folder / 'calls.jsonl'
+        self.posts = []
+        self.agents = {PAT: 'pat', CORA: 'cora'}
+        run = self.enterContext(patch.object(team_calls.subprocess, 'run'))
+        run.side_effect = lambda command, **_: subprocess.CompletedProcess(command, 0, json.dumps(
+            {'transcript': '(Showing the last 4 of 100 messages.)\n\n' + ''.join(
+                f'User:\nhi\n\nAssistant:\n*reply* {mark} *{at}*\n\n{body}\n\n' for mark, at, body in self.posts)}), '')
+
+    def entry(self, minutes_ago, text=TEXT, to=PROXY, sender=PAT, speaker='P'):
+        at = (NOW - timedelta(minutes=minutes_ago)).isoformat().replace('+00:00', 'Z')
+        with self.log.open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps({'at': at, 'from': sender, 'speaker': speaker, 'to': [to],
+                                     'sha256': team_calls.fingerprint(text)}) + '\n')
+
+    def check(self):
+        return team_calls.mismatches('github', PROXY, NOW, log=self.log,
+                                     settings=lambda sessions: {s: {'agent': self.agents.get(s)} for s in sessions})
+
+    def test_a_posted_message_matches_and_is_pruned_while_a_young_one_waits(self):
+        self.check()
+        self.entry(5)
+        self.entry(5, to=CORA)
+        self.entry(1, text='🟧 P to all, 19:29: still settling')
+        self.posts = [('🟧 P', clock(5), TEXT)]
+        self.assertEqual(self.check(), [])
+        self.assertEqual(len((self.folder / 'calls.jsonl.pending').read_text(encoding='utf-8').splitlines()), 1)
+        self.assertEqual(self.check(), [])
+
+    def test_a_message_proxy_never_posted_is_missing(self):
+        self.check()
+        self.entry(5)
+        self.assertEqual(self.check(), [f"call: P's {(NOW - timedelta(minutes=5)).astimezone():%H:%M} message never "
+                                        "reached User's chat"])
+
+    def test_a_post_with_different_words_is_altered_not_missing_and_extra(self):
+        self.check()
+        self.entry(5)
+        self.posts = [('🟧 P', clock(4), TEXT.replace('iOS', 'Android'))]
+        [line] = self.check()
+        self.assertIn('reached User\'s chat with different text', line)
+
+    def test_an_unlogged_group_post_is_extra_once_and_history_is_seeded_silently(self):
+        self.posts = [('🟥 L', clock(30), '🟥 L to 🟧 P, 19:00: from before the guard')]
+        self.assertEqual(self.check(), [])
+        self.posts.append(('🟥 L', clock(4), '🟥 L to 🟧 P, 19:26: never logged'))
+        self.posts.append(('🟥 L', clock(3), 'A headerless reply to User is not group chat.'))
+        self.assertEqual(self.check(), [f'call: proxy posted a group message from L at '
+                                        f'{(NOW - timedelta(minutes=4)).astimezone():%H:%M} that no teammate logged '
+                                        'sending her'])
+        self.assertEqual(self.check(), [])
+
+    def test_a_header_naming_someone_else_is_flagged(self):
+        self.check()
+        self.entry(5, sender=CORA)
+        self.posts = [('🟧 P', clock(5), TEXT)]
+        self.assertEqual(self.check(), [f'call: a message headed P came from session {CORA}, which runs cora'])
+
+    def test_two_replies_in_one_message_are_read_apart(self):
+        self.check()
+        self.entry(5)
+        self.entry(5, text='🟥 L to 🟧 P, 19:25: second', sender='lola-session', speaker='L')
+        self.agents['lola-session'] = 'lola'
+        self.posts = [('🟧 P', clock(5), f'{TEXT}\n\n*reply* 🟥 L *{clock(5)}*\n\n🟥 L to 🟧 P, 19:25: second')]
+        self.assertEqual(self.check(), [])
+
+    def test_a_line_the_guard_appends_during_a_check_is_kept_for_the_next(self):
+        self.check()
+        self.entry(5)
+        self.posts = [('🟧 P', clock(5), TEXT)]
+
+        def appending(sessions):
+            self.entry(4, text='🟧 P to all, 19:26: appended mid-check')
+            return {session: {'agent': 'pat'} for session in sessions}
+
+        self.assertEqual(team_calls.mismatches('github', PROXY, NOW, log=self.log, settings=appending), [])
+        self.assertEqual(self.check(), [f"call: P's {(NOW - timedelta(minutes=4)).astimezone():%H:%M} message never "
+                                        "reached User's chat"])
+
+    def test_a_run_that_stopped_early_is_checked_again_without_false_alarms(self):
+        self.check()
+        self.entry(5)
+        self.posts = [('🟧 P', clock(5), TEXT)]
+
+        def failing(_sessions):
+            raise ValueError('app database busy')
+
+        with self.assertRaises(ValueError):
+            team_calls.mismatches('github', PROXY, NOW, log=self.log, settings=failing)
+        self.assertEqual(self.check(), [])
+        self.assertEqual(self.check(), [])
+
+    def test_nothing_it_keeps_or_prints_holds_message_text(self):
+        self.check()
+        self.entry(5)
+        self.entry(5, text=TEXT.replace('iOS', 'iPadOS'))
+        self.posts = [('🟧 P', clock(5), TEXT), ('🟥 L', clock(4), '🟥 L to 🟧 P, 19:26: secret words')]
+        output = '\n'.join(self.check())
+        stored = ''.join(path.read_text(encoding='utf-8') for path in self.folder.iterdir())
+        for text in (output, stored):
+            self.assertNotIn('iOS', text)
+            self.assertNotIn('secret', text)
+
+
+if __name__ == '__main__':
+    unittest.main()
