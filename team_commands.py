@@ -5,6 +5,7 @@ name is its Windows task and the opening of its messages. The old `ai team ...` 
 `renamed:` line on stderr, through `RENAMED_UNTIL`.
 """
 
+from collections.abc import Iterable, Sequence
 from datetime import date
 import os
 
@@ -42,7 +43,7 @@ NAMES = {name for name, _, _ in TREE}
 
 # Each old `ai team <verb>` and the new command and verb it runs; `check --repair`, `tick --new`, `hours --dry-run`,
 # `brief --check` and `report --hourly [--send]` are decided by their flags in `translate`.
-OLD = {
+OLD: dict[str, tuple[str, str | None]] = {
     'specs': ('teammate', 'list'), 'check': ('teammate', 'check'), 'kickoff': ('teammate', 'kickoff'),
     'set-session': ('teammate', 'set'), 'ack': ('teammate', 'ack'), 'presence': ('teammate', 'presence'),
     'greet': ('teammate', 'greet'), 'wake': ('teammate', 'wake'),
@@ -54,7 +55,7 @@ OLD = {
 }
 
 
-def help_text():
+def help_text() -> str:
     """The tree, with each command's verbs and purpose, as `ai -h` prints it above Copilot's own help."""
     width = max(len(name) for name, _, _ in TREE) + 2
     lines = ['Team commands (`ai <command> -h` for each):', '', 'ai']
@@ -63,11 +64,11 @@ def help_text():
     return '\n'.join(lines + ['', 'Everything else goes to Copilot:', ''])
 
 
-def _without(arguments, *flags):
+def _without(arguments: Iterable[str], *flags: str) -> list[str]:
     return [argument for argument in arguments if argument not in flags]
 
 
-def translate(arguments, today=None):
+def translate(arguments: Sequence[str], today: date | None = None) -> tuple[list[str], str]:
     """(the new `ai` arguments, the `renamed:` notice) for an old `ai team ...` command line. After `RENAMED_UNTIL`,
     or for a verb that never existed, a ValueError names the new command instead."""
     old = list(arguments[1:])
@@ -97,7 +98,7 @@ def translate(arguments, today=None):
     return new, f'renamed: use ai {named}'
 
 
-def dev_team(arguments):
+def dev_team(arguments: Sequence[str]) -> list[str]:
     """The `ai` arguments for `dev team <arguments>`: a new command's line passes through, and anything else is an old
     `ai team` line. `stats` is both, so it is the new command only with one of its own verbs."""
     name, rest = (arguments[0], arguments[1:]) if arguments else (None, [])
@@ -105,7 +106,7 @@ def dev_team(arguments):
     return list(arguments) if new else ['team', *arguments]
 
 
-def refuse_session(command):
+def refuse_session(command: str) -> str | None:
     """Why a `run` may not go ahead here, or None. Each service's `run` is its scheduled, consuming pass: only the
     heartbeat or its task runs it, so a call from an agent session's shell is refused, and `status` is for anyone."""
     session = os.environ.get(SESSION_ENV)

@@ -8,6 +8,7 @@ previous environment exported, so switching never accumulates state.
 
 import os
 import re
+from typing import Callable, TypedDict
 
 from configuration import expand_config_path
 
@@ -15,11 +16,19 @@ SHELLS = ('pwsh', 'bash', 'zsh')
 _NAME = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 
 
-def _expand(value, workspace):
+class Resolved(TypedDict):
+    """A validated environment entry: concrete PATH entries, variables (None unsets one), and an optional cwd."""
+    path: list[str]
+    env: dict[str, str | None]
+    cwd: str | None
+
+
+def _expand(value: str, workspace: str | os.PathLike[str]) -> str:
     previous = os.environ.get('DEV')
     os.environ['DEV'] = str(workspace)
     try:
-        return expand_config_path(value)
+        expanded: str = expand_config_path(value)
+        return expanded
     finally:
         if previous is None:
             os.environ.pop('DEV', None)
@@ -27,18 +36,18 @@ def _expand(value, workspace):
             os.environ['DEV'] = previous
 
 
-def _path(value, workspace):
+def _path(value: str, workspace: str | os.PathLike[str]) -> str:
     return os.path.normpath(_expand(value, workspace))
 
 
-def resolve(environment, workspace):
+def resolve(environment: object, workspace: str | os.PathLike[str]) -> Resolved:
     """Expand an environment entry into concrete PATH entries, variables, and cwd."""
     if not isinstance(environment, dict):
         raise ValueError('environment must be an object')
     paths = environment.get('path', [])
     if isinstance(paths, str) or not all(isinstance(p, str) for p in paths):
         raise ValueError('"path" must be a list of strings')
-    variables = {}
+    variables: dict[str, str | None] = {}
     for name, value in (environment.get('env') or {}).items():
         if not _NAME.match(name) or name in ('PATH', 'DEV_BASE_PATH', 'DEV_SET_VARS', 'DEV_ENV'):
             raise ValueError(f'invalid variable name {name!r}')
@@ -59,7 +68,7 @@ def resolve(environment, workspace):
     }
 
 
-def posix_path(value):
+def posix_path(value: str) -> str:
     """Git Bash on Windows uses /c/dir paths with ':' separators."""
     match = re.match(r'^([A-Za-z]):[\\/]?(.*)$', value)
     if not match:
@@ -68,15 +77,15 @@ def posix_path(value):
     return f'/{match.group(1).lower()}/{rest}'.rstrip('/') or '/'
 
 
-def pwsh_quote(value):
+def pwsh_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def sh_quote(value):
+def sh_quote(value: str) -> str:
     return "'" + value.replace("'", "'\\''") + "'"
 
 
-def render(name, resolved, shell, windows=None):
+def render(name: str, resolved: Resolved, shell: str, windows: bool | None = None) -> str:
     """Return shell code that applies ``resolved`` in the calling shell."""
     if windows is None:
         windows = os.name == 'nt'
@@ -103,7 +112,7 @@ def render(name, resolved, shell, windows=None):
         return '\n'.join(lines) + '\n'
     if shell not in SHELLS:
         raise ValueError(f'unsupported shell {shell!r}')
-    convert = posix_path if windows else (lambda value: value)
+    convert: Callable[[str], str] = posix_path if windows else (lambda value: value)
     lines = [
         'if [ -z "${DEV_BASE_PATH:-}" ]; then export DEV_BASE_PATH="$PATH"; fi',
         'for dev_set_var in $(printf "%s" "${DEV_SET_VARS:-}"); do unset "$dev_set_var"; done; unset dev_set_var',
