@@ -1,11 +1,12 @@
-"""The admin's timed checks as plain code, run by the keepalive on hours: PR discovery and the tooling sync every hour,
-waiting rollouts and stale files once a day, and the weekday replay wake once a day between 8:00 AM and 5:00 PM. Each
-yields messages only for findings, and a check that can't run is itself a finding. `ai team keepalive-watch` is the
-second watcher: a scheduled task that tells the lead once when the keepalive's last finished check is over 15 minutes
-old.
+"""The work monitor's timed checks as plain code, run by the session heartbeat on hours: PR discovery and the tooling
+sync every hour, waiting rollouts and stale files once a day, and the weekday replay wake once a day between 8:00 AM
+and 5:00 PM. Each yields messages only for findings, and a check that can't run is itself a finding. `ai
+session-heartbeat-pager` is the second watcher: a scheduled task that pages its watchers once when the heartbeat's
+last finished run is over 15 minutes old.
 
 Configured by `ai.teamTimers`: `lead` (findings), `replay` (the replay wake), `tooling` (sync failures; default
-the lead) and `stale` (the stale-file recipients; default the lead), each a roster member ID.
+the lead), `stale` (the stale-file recipients; default the lead), and `watch` (who the pager pages; default the
+lead), each a roster member ID.
 """
 
 import argparse
@@ -20,12 +21,15 @@ import tempfile
 
 import app_bridge
 import team
+import team_commands
 import team_downtime
 import team_hourly
 import team_watchdog
 import work_check
 
-TASK = 'dev_cli keepalive watch'
+TASK = 'session-heartbeat-pager'
+LEGACY_TASKS = ('dev_cli keepalive watch',)  # the task's name before the rename; install and uninstall remove it
+PAGED = 'pager.json'  # the stale stretch the pager last paged for, apart from timers.json (separate processes)
 HOURLY = timedelta(hours=1)
 REPLAY_AT, REPLAY_END = time(8), time(17)  # on hours only (User, December 18 17:45 and 18:26)
 STALE = timedelta(minutes=15)
@@ -157,7 +161,7 @@ def _stale(recipients):
 
 def checks(options, lists, dev, now):  # pylint: disable=unused-argument
     """Each due timed check's messages as (roster member ID, text), only for findings; `timers.json` in the
-    keepalive's state folder records when each last ran, and its last findings to compare against."""
+    heartbeat's state folder records when each last ran, and its last findings to compare against."""
     options = options or {}
     lead = options.get('lead')
     if not lead:
@@ -185,38 +189,48 @@ def checks(options, lists, dev, now):  # pylint: disable=unused-argument
                 stale = options.get('stale', [lead])
                 messages += _stale([stale] if isinstance(stale, str) else stale)
         except Exception as error:  # pylint: disable=broad-exception-caught
-            # Any check that fails, even on a corrupt timers.json, is a finding, never an escape from the keepalive.
+            # Any check that fails, even on a corrupt timers.json, is a finding, never an escape from the heartbeat.
             messages.append((lead, f'{name} check failed: {error!r}'))
     save_state('timers.json', state)
     return messages
 
 
 def watch(now):
-    """The second watcher's alert when the keepalive's last finished check is over `STALE` old (or never), once per
-    stale stretch; None while it's fresh."""
-    last, state = team_watchdog.last_checked(), load_state('keepalive-watch.json')
+    """The pager's alert when the heartbeat's last finished run is over `STALE` old (or never), once per stale
+    stretch; None while it's fresh."""
+    last, state = team_watchdog.last_checked(), load_state(PAGED)
     if last and now - last <= STALE:
         if state:
-            save_state('keepalive-watch.json', {})
+            save_state(PAGED, {})
         return None
     stretch = last.isoformat() if last else 'never'
     if state.get('alerted') == stretch:
         return None
-    save_state('keepalive-watch.json', {'alerted': stretch})
+    save_state(PAGED, {'alerted': stretch})
     if not last:
-        return 'keepalive watch: the keepalive has no finished check on record; run `ai team copilot-keepalive status`.'
-    return (f"keepalive watch: the keepalive's last finished check was at {team_hourly.clock(last)}, "
-            f'{int((now - last).total_seconds() // 60)} minutes ago; run `ai team copilot-keepalive status`.')
+        return 'the heartbeat has no finished run on record; run `ai session-heartbeat status`.'
+    return (f"the heartbeat's last finished run was at {team_hourly.clock(last)}, "
+            f'{int((now - last).total_seconds() // 60)} minutes ago; run `ai session-heartbeat status`.')
 
 
 def main(config, arguments):
-    """`ai team keepalive-watch install|uninstall|run`: the second watcher's scheduled task, every 5 minutes."""
-    parser = argparse.ArgumentParser(prog='ai team keepalive-watch',
-                                     description="Alert the lead when the keepalive's checks stop finishing.")
-    parser.add_argument('action', choices=('install', 'uninstall', 'run'))
+    """`ai session-heartbeat-pager run|status|install|uninstall`: the second watcher and its scheduled task, every 5
+    minutes."""
+    parser = argparse.ArgumentParser(prog='ai session-heartbeat-pager',
+                                     description='Pages its watchers if the session heartbeat stops.')
+    actions = parser.add_subparsers(dest='action', required=True)
+    for verb, text in (('run', 'The scheduled pass: page the watchers once if the heartbeat has stopped'),
+                       ('status', "Show the pager's task, the heartbeat's last finished run, and any page sent"),
+                       ('install', 'Install the scheduled task'), ('uninstall', 'Remove the scheduled task')):
+        actions.add_parser(verb, help=text)
     action = parser.parse_args(list(arguments)).action
     ai = config.get('ai') or {}
+    if action == 'status':
+        return _status(datetime.now(timezone.utc))
     if action == 'run':
+        refused = team_commands.refuse_session('session-heartbeat-pager')
+        if refused:
+            raise ValueError(refused)
         alert = watch(datetime.now(timezone.utc))
         if not alert:
             return 0
@@ -225,30 +239,55 @@ def main(config, arguments):
         # running"); without it, the lead.
         watchers = [name for name in timers.get('watch') or [timers.get('lead')] if name]
         rows = [row for row in team.newest_sessions(github, watchers, ai.get('team') or {}).values() if row]
-        results = [team_watchdog.send(github, row['id'], alert).returncode == 0 for row in rows]  # every watcher
+        results = [team_watchdog.send(github, row['id'], alert, team_watchdog.PAGER).returncode == 0  # every watcher
+                   for row in rows]
         if any(results):
             return 0
-        save_state('keepalive-watch.json', {})  # unsent, so the next run alerts again
+        save_state(PAGED, {})  # unsent, so the next run alerts again
         print(f'{alert} (not sent: no session for the watchers)' if not rows else f'{alert} (send failed)')
         return 1
     if not team_watchdog.WINDOWS:
-        raise ValueError('ai team keepalive-watch uses Windows Task Scheduler; elsewhere, schedule '
-                         '`ai team keepalive-watch run` with cron.')
+        raise ValueError('ai session-heartbeat-pager install uses Windows Task Scheduler; elsewhere, schedule '
+                         '`ai session-heartbeat-pager run` with cron.')
+    left = ()
     if action == 'uninstall':
         result = team_watchdog._schtasks('/Delete', '/TN', TASK, '/F')  # pylint: disable=protected-access
+        left = team_watchdog._remove_legacy(LEGACY_TASKS)  # pylint: disable=protected-access
     else:
         missing = [name for name in team_watchdog.CONTEXT if not os.environ.get(name)]
         if missing:
-            raise ValueError(f"Install the keepalive watch from a dev shell; {', '.join(missing)} is not set.")
+            raise ValueError(f"Install the pager from a dev shell; {', '.join(missing)} is not set.")
         python = Path(sys.executable)
         command = python.with_name('pythonw.exe') if python.with_name('pythonw.exe').is_file() else python
         context = ' '.join(f'--env "{name}={os.environ[name].rstrip(chr(92))}"' for name in team_watchdog.CONTEXT)
-        arguments = f'"{Path(team_watchdog.__file__).resolve()}" {context} ai team keepalive-watch run'
+        arguments = f'"{Path(team_watchdog.__file__).resolve()}" {context} ai session-heartbeat-pager run'
         user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}".lstrip('\\')
         with tempfile.TemporaryDirectory() as folder:
             definition = Path(folder) / 'task.xml'
             definition.write_text(team_watchdog._task_xml(str(command), arguments, os.environ['DEV'], user,  # pylint: disable=protected-access
                                                           every=5), encoding='utf-16')
             result = team_watchdog._schtasks('/Create', '/TN', TASK, '/XML', str(definition), '/F')  # pylint: disable=protected-access
+        if result.returncode == 0:
+            left = team_watchdog._remove_legacy(LEGACY_TASKS)  # pylint: disable=protected-access
     print((result.stdout or result.stderr).strip())
-    return result.returncode
+    return result.returncode or (1 if left else 0)
+
+
+def _status(now):
+    """One line: the pager's task and its state, the heartbeat's last finished run, and whether this stale stretch
+    was paged; exit 0 only when the task is enabled and the heartbeat finished a run within `STALE`, so a watcher that
+    reads only the exit status still hears a stopped heartbeat."""
+    if team_watchdog.WINDOWS:
+        query = team_watchdog._schtasks('/Query', '/TN', TASK, '/V', '/FO', 'LIST')  # pylint: disable=protected-access
+        state = 'not installed' if query.returncode else next(
+            (line.partition(':')[2].strip() for line in query.stdout.splitlines()
+             if line.partition(':')[0].strip() == 'Scheduled Task State'), '?')
+    else:
+        state = 'no Windows task (schedule `ai session-heartbeat-pager run` with cron)'
+    last = team_watchdog.last_checked()
+    stale = not last or now - last > STALE
+    age = (f'{int((now - last).total_seconds() // 60)}m ago' if last else 'never') + (' (stale)' if stale else '')
+    paged = load_state(PAGED).get('alerted')
+    print(f"{TASK}: {state}; the heartbeat's last finished run {age}; " +
+          ('paged for this stale stretch' if paged else 'nothing paged'))
+    return 0 if state == 'Enabled' and not stale else 1

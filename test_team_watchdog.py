@@ -14,6 +14,7 @@ import unittest.mock
 from unittest.mock import patch
 
 import team
+import team_commands
 import team_watchdog
 
 NOW = datetime(2026, 12, 14, 22, 0, tzinfo=timezone.utc)
@@ -49,7 +50,7 @@ class TestRepair(unittest.TestCase):
             self.repair(primaries, minutes)
         sent = [call.args[1:] for call in self.send.call_args_list]
         self.assertEqual([session for session, _ in sent], ['z1', 'z1', 'l1'])
-        self.assertEqual(sent[0][1], team_watchdog.WAKE)
+        self.assertEqual(sent[0][1], f'{team_watchdog.HEARTBEAT} {team_watchdog.WAKE}')
         self.assertIn('gamma is still interrupted and idle after 2 wakes (session z1)', sent[2][1])
         # Recovery clears her state, and so does a new session for her: either starts the wakes over.
         self.repair({**primaries, 'gamma': row('z1', 'busy')}, 130)
@@ -62,7 +63,8 @@ class TestRepair(unittest.TestCase):
             team_watchdog.repair('github', {'gamma': row('z1', 'idle', True), 'theta': row('r1', 'idle', True)},
                                  'delta', NOW, (), {'gamma': ['mac-cap', 'friction-1217'], 'theta': []})
         self.assertEqual([call.args[2] for call in self.send.call_args_list],
-                         [f'{team_watchdog.WAKE} Your active work: mac-cap, friction-1217.', team_watchdog.WAKE])
+                         [f'{team_watchdog.HEARTBEAT} {team_watchdog.WAKE} Your active work: mac-cap, friction-1217.',
+                          f'{team_watchdog.HEARTBEAT} {team_watchdog.WAKE}'])
 
     def test_the_tick_runner_is_nudged_once_per_15_minutes_while_her_tick_is_stale(self):
         tick = self.folder / 'tick.json'
@@ -104,7 +106,7 @@ class TestRepair(unittest.TestCase):
                                  NOW, (), {'gamma': ['mac-cap'], 'theta': []})
         self.assertEqual([call.args[1] for call in self.resume.call_args_list], ['z1', 'r1'])
         self.assertEqual([call.args[1:] for call in self.send.call_args_list],
-                         [('z1', f'{team_watchdog.RESUMED} Your active work: mac-cap.')])
+                         [('z1', f'{team_watchdog.HEARTBEAT} {team_watchdog.RESUMED} Your active work: mac-cap.')])
 
     def test_a_held_member_is_never_messaged_and_goes_straight_to_the_escalation(self):
         primaries = {'gamma': row('z1', 'idle', True), 'delta': row('l1', 'busy')}
@@ -192,8 +194,9 @@ class TestRepair(unittest.TestCase):
         self.assertFalse(team_watchdog.running({str(self.folder / 'missing.txt'): 'ledger'}, str))
         self.assertFalse(team_watchdog.running(None, str))
         with patch.object(team_watchdog, 'running', return_value=False), \
-                patch.object(team, 'check', return_value=0) as check, redirect_stdout(io.StringIO()) as out:
-            team.main({}, ['check', '--repair'], '/work', [], lists, str)
+                patch.object(team, 'check', return_value=0) as check, patch.dict(team_watchdog.os.environ, {team_commands.SESSION_ENV: ''}), \
+                redirect_stdout(io.StringIO()) as out:
+            team.main('session-heartbeat', {}, ['run'], '/work', [], lists, str)
         self.assertFalse(check.call_args.args[5])
         self.assertIn('repairs paused', out.getvalue())
 
@@ -308,7 +311,7 @@ class TestGreet(unittest.TestCase):
     def test_each_idle_member_but_the_excepted_gets_the_message_at_her_newest_session(self):
         status, lines = self.greet(self.GREETING)
         self.assertEqual(status, 1)
-        self.assertEqual([call.args[1:] for call in self.send.call_args_list], [('a-new', 'Watchdog: ' + self.GREETING['message'])])
+        self.assertEqual([call.args[1:] for call in self.send.call_args_list], [('a-new', f"{team_watchdog.TEAMMATE} {self.GREETING['message']}")])
         self.assertEqual(lines, ['asked  ann  a-new', 'skipped  bea  b1  busy', 'missed  cy  no session'])
 
     def test_a_malformed_greeting_is_refused_before_sending(self):
@@ -320,7 +323,7 @@ class TestGreet(unittest.TestCase):
 
 class TestScheduledTask(unittest.TestCase):
     def setUp(self):
-        self.calls, self.legacy, self.create = [], True, 0
+        self.calls, self.legacy, self.create, self.stuck = [], True, 0, False
         self.enterContext(patch.object(team_watchdog, 'WINDOWS', True))
         self.enterContext(patch.object(team_watchdog.subprocess, 'run', side_effect=self.schtasks))
 
@@ -328,7 +331,8 @@ class TestScheduledTask(unittest.TestCase):
         self.calls.append(command)
         if '/XML' in command:
             self.xml = Path(command[command.index('/XML') + 1]).read_text(encoding='utf-16')
-        code = self.create if '/Create' in command else int(team_watchdog.LEGACY_TASK in command and not self.legacy)
+        legacy = any(name in command for name in team_watchdog.LEGACY_TASKS)
+        code = self.create if '/Create' in command else int(legacy and (not self.legacy or self.stuck and '/Delete' in command))
         return subprocess.CompletedProcess(command, code, 'SUCCESS', '')
 
     def watchdog(self, *arguments):
@@ -342,7 +346,7 @@ class TestScheduledTask(unittest.TestCase):
         for part in ('<LogonTrigger>', '<Interval>PT5M</Interval>', '<MultipleInstancesPolicy>IgnoreNew',
                      '<WakeToRun>true</WakeToRun>',
                      'team_watchdog.py&quot; --env &quot;DEV=D:\\work&quot; --env &quot;DEVCONFIG=box&quot; '
-                     'ai team check --repair --escalate delta', '<WorkingDirectory>D:\\work</WorkingDirectory>'):
+                     'ai session-heartbeat run --escalate delta', '<WorkingDirectory>D:\\work</WorkingDirectory>'):
             self.assertIn(part, self.xml)
 
     def test_install_removes_the_old_task_name_only_after_the_new_task_is_registered(self):
@@ -351,12 +355,19 @@ class TestScheduledTask(unittest.TestCase):
             with patch.dict(team_watchdog.os.environ, {'DEV': 'D:\\work', 'DEVCONFIG': 'box'}):
                 self.watchdog('install', 'D:\\work')
             return [(call[1], call[3]) for call in self.calls]
-        new, old = team_watchdog.TASK, team_watchdog.LEGACY_TASK
-        self.assertEqual(install(), [('/Create', new), ('/Query', old), ('/Delete', old)])
+        new, (old, older) = team_watchdog.TASK, team_watchdog.LEGACY_TASKS
+        self.assertEqual(install(), [('/Create', new), ('/Query', old), ('/Delete', old), ('/Query', older),
+                                     ('/Delete', older)])
         self.legacy = False
-        self.assertEqual(install(), [('/Create', new), ('/Query', old)])
+        self.assertEqual(install(), [('/Create', new), ('/Query', old), ('/Query', older)])
         self.legacy, self.create = True, 1
         self.assertEqual(install(), [('/Create', new)])
+        # A legacy task that won't delete would run beside the new one, so install fails and names it.
+        self.create, self.stuck = 0, True
+        with patch.dict(team_watchdog.os.environ, {'DEV': 'D:\\work', 'DEVCONFIG': 'box'}), \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(team_watchdog.watchdog('install', 'D:\\work'), 1)
+        self.assertIn(f'still registered: "{old}"', out.getvalue())
 
     def test_power_lines_flag_a_pending_restart_a_task_that_cannot_wake_and_an_unreadable_key(self):
         keys = {team_watchdog.RESTART_KEYS[0]: None, team_watchdog.RESTART_KEYS[1]: FileNotFoundError()}
@@ -394,10 +405,10 @@ class TestScheduledTask(unittest.TestCase):
         with patch.dict(team_watchdog.os.environ, {}, clear=True), patch.object(sys, 'argv', []), \
                 patch.object(team_watchdog, '_console_less', return_value=False), \
                 patch.object(team_watchdog.runpy, 'run_path') as run:
-            team_watchdog.scheduled(['--env', 'DEV=D:\\work', '--env', 'DEVCONFIG=box', 'ai', 'team', 'check',
-                                     '--repair'])
+            team_watchdog.scheduled(['--env', 'DEV=D:\\work', '--env', 'DEVCONFIG=box', 'ai', 'session-heartbeat',
+                                     'run'])
             self.assertEqual((os.environ['DEV'], os.environ['DEVCONFIG']), ('D:\\work', 'box'))
-            self.assertEqual(sys.argv[1:], ['ai', 'team', 'check', '--repair'])
+            self.assertEqual(sys.argv[1:], ['ai', 'session-heartbeat', 'run'])
         self.assertTrue(run.call_args.args[0].endswith('dev.py'))
         self.assertEqual(run.call_args.kwargs, {'run_name': '__main__'})
 
@@ -408,12 +419,12 @@ class TestScheduledTask(unittest.TestCase):
                 patch.object(team_watchdog, '_console_less', return_value=True), \
                 patch.object(team_watchdog.subprocess, 'run', return_value=subprocess.CompletedProcess([], 3)) as rerun, \
                 patch.object(team_watchdog.runpy, 'run_path') as run, self.assertRaises(SystemExit) as stopped:
-            team_watchdog.scheduled(['ai', 'team', 'check', '--repair'])
+            team_watchdog.scheduled(['ai', 'session-heartbeat', 'run'])
         self.assertEqual(stopped.exception.code, 3)
         run.assert_not_called()
         command = rerun.call_args.args[0]
         self.assertEqual((Path(command[0]).name.casefold(), command[2:]),
-                         ('python.exe', ['ai', 'team', 'check', '--repair']))
+                         ('python.exe', ['ai', 'session-heartbeat', 'run']))
         self.assertEqual(rerun.call_args.kwargs['creationflags'], subprocess.CREATE_NO_WINDOW)
         self.assertEqual(rerun.call_args.kwargs['env'][team_watchdog.HIDDEN], '1')
 
@@ -426,7 +437,7 @@ class TestScheduledTask(unittest.TestCase):
         self.watchdog('uninstall', 'D:\\work')
         self.assertEqual([(call[1], call[3]) for call in self.calls],
                          [('/Query', team_watchdog.TASK), ('/Delete', team_watchdog.TASK),
-                          ('/Query', team_watchdog.LEGACY_TASK), ('/Delete', team_watchdog.LEGACY_TASK)])
+                          *[(verb, name) for name in team_watchdog.LEGACY_TASKS for verb in ('/Query', '/Delete')]])
 
     def test_status_is_healthy_only_when_enabled_and_a_check_finished_recently(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -451,12 +462,12 @@ class TestScheduledTask(unittest.TestCase):
     def test_a_scheduled_check_stamps_its_completion_even_with_drift(self):
         with patch.object(team, 'check', return_value=1), \
                 patch.object(team_watchdog, 'running', return_value=True), \
-                patch.object(team_watchdog, 'mark_checked') as mark:
-            self.assertEqual(team.main({}, ['check', '--repair'], '/work', [], [], str), 1)
+                patch.object(team_watchdog, 'mark_checked') as mark, patch.dict(team_watchdog.os.environ, {team_commands.SESSION_ENV: ''}):
+            self.assertEqual(team.main('session-heartbeat', {}, ['run'], '/work', [], [], str), 1)
             mark.assert_called_once()
         with patch.object(team, 'check', side_effect=RuntimeError('crash')), \
-                patch.object(team_watchdog, 'mark_checked') as mark, self.assertRaises(RuntimeError):
-            team.main({}, ['check', '--repair'], '/work', [], [], str)
+                patch.object(team_watchdog, 'mark_checked') as mark, patch.dict(team_watchdog.os.environ, {team_commands.SESSION_ENV: ''}), self.assertRaises(RuntimeError):
+            team.main('session-heartbeat', {}, ['run'], '/work', [], [], str)
         mark.assert_not_called()
 
     def test_only_windows_has_a_scheduled_task(self):

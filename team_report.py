@@ -1,4 +1,4 @@
-"""`ai team report`: a faithful EOD report draft from the dated team logs and the state file, for the lead to edit.
+"""`ai summary-report`: a faithful EOD report draft from the dated team logs and the state file, for the lead to edit.
 
 It reads every `<yyyy-mm-dd>-log.md` after the newest `<yyyy-mm-dd>.md` report (or from `--since`) and sorts each
 `- HH:MM ...` entry, verbatim, by how it starts: Shipped; Decision, Decided, or Team change; User's own lines; Health;
@@ -154,29 +154,16 @@ def draft(paths, state_text, names, done=None, shipped=None, metrics=None):  # p
     return '\n'.join(out) + '\n'
 
 
-def main(roster, options, agents, expand, arguments=(), work_lists=None, metrics=None, hourly=None):  # pylint: disable=too-many-arguments,too-many-locals
-    """Run `ai team report` from the `ai.team` roster and `ai.teamReport` (`{"logs": folder, "state": file}`, with an
+def main(roster, options, agents, expand, arguments=(), work_lists=None, metrics=None):  # pylint: disable=too-many-arguments,too-many-locals
+    """Run `ai summary-report` from the `ai.team` roster and `ai.teamReport` (`{"logs": folder, "state": file}`, with an
     optional `"repos": [paths]`), the `workLists`, and `metrics(now)`, the team's metric lines."""
-    parser = argparse.ArgumentParser(prog='ai team report',
-                                     description='Write an EOD report draft from the dated team logs.')
-    parser.add_argument('--since', metavar='YYYY-MM-DD',
-                        help='First log day to include (default: the day after the newest report)')
-    parser.add_argument('--out', metavar='FILE', help='Output file (default: <logs>/<today>.md)')
-    parser.add_argument('--hourly', action='store_true', help="Print User's hourly update instead (team_hourly)")
-    parser.add_argument('--send', action='store_true', help='With --hourly: lint it, send it to proxy, and record it')
-    parser.add_argument('--file', metavar='FILE', help='With --hourly --send: send this text instead of the draft')
+    parser = argparse.ArgumentParser(prog='ai summary-report', description='Drafts the end-of-day report.')
+    actions = parser.add_subparsers(dest='action', required=True)
+    drafting = actions.add_parser('draft', help='Write an EOD report draft from the dated team logs')
+    drafting.add_argument('--since', metavar='YYYY-MM-DD',
+                          help='First log day to include (default: the day after the newest report)')
+    drafting.add_argument('--out', metavar='FILE', help='Output file (default: <logs>/<today>.md)')
     args = parser.parse_args(list(arguments))
-    if args.hourly:
-        if not hourly:
-            raise ValueError('the hourly update needs the dev configuration')
-        updater, now = hourly(), datetime.now(timezone.utc)
-        text = Path(args.file).read_text(encoding='utf-8-sig') if args.file else None
-        if not args.send:
-            print(text or updater.draft(now), end='')
-            return 0
-        sent, detail = updater.send(now, text)
-        print(detail)
-        return 0 if sent else 1
     repos = options.get('repos', []) if isinstance(options, dict) else None
     if not (isinstance(options, dict) and {'logs', 'state'} <= set(options) <= {'logs', 'state', 'repos'}
             and isinstance(options['logs'], str) and isinstance(options['state'], str)

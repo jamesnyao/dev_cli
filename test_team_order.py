@@ -112,7 +112,7 @@ class TestTeamOrder(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'no item 9'):
             self.run_order('move', '9', '--to', '0')
         self.run_order('add', 'Untagged.', '--gate', 'importance')
-        self.assertIn('order: item 5 has no place; run ai team order where 5 pc|browser|decide',
+        self.assertIn('order: item 5 has no place; run ai blocked where 5 pc|browser|decide',
                       self.run_order('check')[1].splitlines())
 
     def test_an_item_naming_one_teammate_starts_with_her_marker_and_others_with_none(self):
@@ -341,8 +341,8 @@ class TestPublishGate(unittest.TestCase):
                                '   - Item 3: Publish [17913646](https://x/17913646) re-container-insights.',
                                '3 more items in the order.'])
         self.assertEqual(err, [
-            'ai team order todo: item 0 held: PR 17886617 has merge conflicts',
-            'ai team order todo: item 1 held: PR 17941879 is at head da4b9a7895, not 9be0bcfedc from its last Ready '
+            'ai blocked todo: item 0 held: PR 17886617 has merge conflicts',
+            'ai blocked todo: item 1 held: PR 17941879 is at head da4b9a7895, not 9be0bcfedc from its last Ready '
             'for User line'])
 
     def test_expired_or_running_checks_a_missing_receipt_or_an_unknown_pr_hold_the_item(self):
@@ -364,12 +364,12 @@ class TestPublishGate(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertEqual(out, ['6 more items in the order.'])
         self.assertEqual(err, [
-            'ai team order todo: item 0 held: PR 17927155 has checks needing a run: Integration Pump Validation',
-            'ai team order todo: item 1 held: PR 17907725 has checks running: Integration Pump Validation',
-            'ai team order todo: item 2 held: PR 17933248 has no Ready for User line in its WIP',
-            'ai team order todo: item 3 held: PR 17935552 is unknown: could not read PR 17935552 (HTTP 503)',
-            'ai team order todo: item 4 held: PR 17914383 is unknown: no active WIP links it',
-            'ai team order todo: item 5 held: PR 17936830 is already published'])
+            'ai blocked todo: item 0 held: PR 17927155 has checks needing a run: Integration Pump Validation',
+            'ai blocked todo: item 1 held: PR 17907725 has checks running: Integration Pump Validation',
+            'ai blocked todo: item 2 held: PR 17933248 has no Ready for User line in its WIP',
+            'ai blocked todo: item 3 held: PR 17935552 is unknown: could not read PR 17935552 (HTTP 503)',
+            'ai blocked todo: item 4 held: PR 17914383 is unknown: no active WIP links it',
+            'ai blocked todo: item 5 held: PR 17936830 is already published'])
         self.assertEqual(team_order.publish_hold(None, None)(17927155),
                          'is unknown: no work list is configured to find its WIP')
 

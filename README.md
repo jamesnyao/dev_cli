@@ -230,604 +230,824 @@ ai app log <name|id> [--last N]     # recent messages, such as a reply
 
 A team member's agent ID or first name from the `ai.team` roster reaches the
 session running her agent, never one found by its name, since session names
-are User's labels: `ai app send alfa` reaches the session running `alfa` and
+are User's labels: `ai app send alice-agent` reaches the session running
+`alice-agent` and
 fails, naming a session ID as the fix, when none or several do. Other names
 match a session's name or a chat's title, ignoring case; without an exact
 match, a "Title - Name" label also matches its Name. An unknown or ambiguous
 name fails and lists the available ones. The app retitles chats on its own,
 so use the ID in scripts.
 
-### Team roster
+### Team commands
+
+The team commands run a roster of Copilot agents, each in her own GitHub
+Copilot app session, and the services that keep those sessions working. `ai
+-h` prints the commands above Copilot's own help, and `ai <command> -h` prints
+each command's:
+
+```text
+ai
+  session-heartbeat        run | status | install | uninstall
+      keeps every session alive and sends your status updates each minute;
+      runs the monitors every 5 minutes
+  session-heartbeat-pager  run | status | install | uninstall
+      pages its watchers if the heartbeat stops
+  work-monitor             run | status
+      checks work and teammates every 5 minutes: idle teammates, your list,
+      PRs, rollouts, stale files
+  proxy-monitor            run | status
+      checks that what you saw on a call matches what was sent
+  off-hours                status | dry-run
+      says whether it's off hours, and why
+  blocked                  list | todo | add | where | move | done | drop
+                           | check
+      your list of everything waiting on you
+  pop                      list | arm | watch | check | verify
+                           | key (add | list | revoke)
+      approve pushes from your phone with your passkey
+  status-update            list | add | send | lint
+      the lines in your 5- and 45-minute updates
+  summary-report           draft
+      drafts the end-of-day report
+  teammate                 list | check | kickoff | set | ack | presence
+                           | greet | wake
+      runs teammates' sessions: start, check, reload, wake
+  stats                    team | cost | downtime
+      team health: activity, spend, waiting time
+  app                      list | send | log
+      message any app session
+```
+
+Each service is named for what it watches, then its role. The same name is
+its Windows scheduled task and the opening of every message it sends, such as
+`work-monitor:`, so the reader knows which service spoke. A service message is
+code: it never counts as the user's own message anywhere presence is read, and
+never approves anything, even when it quotes the user. Status updates, which
+open with "Here's where the team stands at", count as code too, as do messages
+that open with `Watchdog:`, sent before the rename.
+
+A service's `run` is its scheduled pass, which consumes state, such as the
+record of lines already reported. Only the heartbeat or a scheduled task runs
+it: `run` refuses when `COPILOT_AGENT_SESSION_ID` is set, as the Copilot
+runtime sets it in every session's tool shells, and names `status`, which
+reads the same state and changes nothing.
+
+#### Renamed commands
+
+The `ai team` commands were renamed. Until 2026-12-25 each old form still
+works and prints `renamed: use ai <new>` on stderr; after that it fails and
+names the new command.
+
+| Old                              | New                          |
+| -------------------------------- | ---------------------------- |
+| `ai team specs`                  | `ai teammate list`           |
+| `ai team check`                  | `ai teammate check`          |
+| `ai team kickoff`                | `ai teammate kickoff`        |
+| `ai team set-session`            | `ai teammate set`            |
+| `ai team ack`                    | `ai teammate ack`            |
+| `ai team presence`               | `ai teammate presence`       |
+| `ai team greet`                  | `ai teammate greet`          |
+| `ai team wake`                   | `ai teammate wake`           |
+| `ai team check --repair`         | `ai session-heartbeat run`   |
+| `ai team copilot-keepalive`      | `ai session-heartbeat`       |
+| `ai team keepalive-watch`        | `ai session-heartbeat-pager` |
+| `ai team tick`                   | `ai work-monitor status`     |
+| `ai team tick --new`             | `ai work-monitor run`        |
+| `ai team hours`                  | `ai off-hours status`        |
+| `ai team hours --dry-run`        | `ai off-hours dry-run`       |
+| `ai team order`                  | `ai blocked`                 |
+| `ai team box`                    | `ai pop`                     |
+| `ai team update`                 | `ai status-update add`       |
+| `ai team report --hourly`        | `ai status-update list`      |
+| `ai team report --hourly --send` | `ai status-update send`      |
+| `ai team brief --check`          | `ai status-update lint`      |
+| `ai team report`                 | `ai summary-report draft`    |
+| `ai team stats`                  | `ai stats team`              |
+| `ai team cost`                   | `ai stats cost`              |
+| `ai team downtime`               | `ai stats downtime`          |
+
+Installing either scheduled task under its new name removes the task's former
+names ("dev_cli Copilot app keepalive" and "dev_cli team watchdog" for the
+heartbeat, "dev_cli keepalive watch" for the pager), once the new task is
+registered, so it moves with no gap.
+
+#### Setup
 
 `ai.team` maps each team member's agent ID (her `.agent.md` file name) to the
 launch settings her agent file cannot hold: her context tier and first prompt.
 Her display name, model, and reasoning effort come from the agent file's front
-matter (`name`, `model`, `reasoning-effort`), found in
-Copilot's order: `~/.copilot/agents`, the default profile, then the workspace.
-Both fields are required text. Optional `"scheduled": true` marks a member whose
-app session must keep an active automation, such as a recurring check, and
-optional `"onCall": true` a member who waits for someone between messages, such
-as a remote relay. A local member's session keeps remote control off unless
-optional `"remoteControl": true` turns it on. Optional `mode` (`interactive`, `plan`, or `autopilot`) is the
-session mode her app session must keep. Optional `color`, one emoji such as a
-color square, is her identity marker: `ai team check`, `stats`, `cost`, and
-`presence` show it before her ID, and a team table with a Color column must
-match it. Optional `"location": "cloud"` (default
-`local`) means her app chat runs on a cloud host, reachable while this computer is
-off, so it needs no remote control. A cloud host can't load the agent files on this
-computer, so a cloud member's chat runs no custom agent: `"session"` names it by ID
-(`ai team set-session` writes both; it refuses an archived chat, refuses while a
-stored automation or workflow prompt still names the chat it replaces, names that
-chat for `check --archive-stale` to retire, and with `--probe <session>` pins only
-after the chat sends a nonce back to that idle session, never your own), `ai team kickoff` prints her agent file's body
-followed by her roster kickoff, with each `{session:<member>}` replaced by that
-member's live session ID, for her chat's first message, and check skips her agent
-and context tier. `ai team kickoff <member> --reload` prints her updated profile,
-opening with a line that it's for her and not for User and ending with a note to
-read it in full and confirm, for a profile changed since her
-kickoff; `--send` delivers it to whoever relays to her, since a cloud member
-takes messages only from people and no command sends to her chat by itself:
+matter (`name`, `model`, `reasoning-effort`), found in Copilot's order:
+`~/.copilot/agents`, the default profile, then the workspace. Both fields are
+required text.
 
 ```jsonc
 "ai": {
   "team": {
-    "alfa": {"contextTier": "long_context", "kickoff": "Hi Alfa, ..."}
+    "alice-agent": {"contextTier": "long_context", "kickoff": "Hi Alice, ..."}
   }
 }
 ```
 
-Roster IDs stay out of public text. `dev pr create` (including its source branch
-and the commit subject it uses as a default title), `dev pr desc`, and `dev pr comments --post`
-or `--reply` refuse text that names a roster member, and `dev test` fails when
-dev_cli's tracked files, its branch name, or unpublished commit messages do.
-Names match case-insensitively as whole names, including in identifiers such as
-`alfa_id`. Optional `ai.publicNameExempt` lists roster IDs that are ordinary
-words, such as `["cloud"]`, and skips them.
+Optional fields:
 
-`dev pr create` and `dev pr desc` also refuse a description that breaks an exact
-rule: an em or en dash, bold, an emoji, a work-item link or ID (`AB#<id>`,
-`#<6+ digits>`, or a work-item URL; the native link is enough), local validation
-("Local validation", a "Tests:" bullet, "<n> passed", or a lint score), more
-than one `Test run:`, `Motivating build:` or `Parent:` line, a version chain in
-prose (`!<id> (<x.y.z>)`), or a `Test run:` that is one of
-the PR's own policy runs (a policy evaluation's build, or a build triggered by the
-PR's merge ref). They warn above 250 words, not counting link lines, on a PR
-URL where `!<id>` belongs, when the prose names more than one PR, and on a
-plan in the prose ("I'll" or "I will"), which belongs in the WIP. `dev pr desc --check [--id <PR_ID>] ["<text>"]` reports
-the same for the live description, or the given text, without writing, and also
-applies the names rule. They and `dev pr create` also warn, never refuse, on a
-title that joins changes after its `[Area]` tag (a comma or " and ") or runs past
-72 characters. `dev pr desc --title "<title>"` sets the title, alone or with a
-new description. A roll, a PR that moves a pinned repository's `ref:` in
-pipeline YAML files that `pr.rolls` configures, lists every PR between the old
-and new ref in one fenced block; `dev pr roll --id <PR_ID>` prints that block
-(one `<id> - <title>` line per PR, in merge order, reading the title of a true
-merge from ADO), and `dev pr desc` warns when a roll's description misses one.
-Each `pr.rolls` entry is `{"repository": "<repo>", "files": ["<path>", ...],
-"pins": "<project>/<repo>"}`. Each description the tooling writes is recorded as a
-fingerprint of what ADO stored, with the PR's title beside it, in
+- `"scheduled": true`: her app session must keep an active automation, such as
+  a recurring check.
+- `"onCall": true`: she waits for someone between messages, such as a remote
+  relay.
+- `"remoteControl": true`: a local member's session keeps remote control on
+  (it is off otherwise).
+- `mode` (`interactive`, `plan`, or `autopilot`): the session mode her app
+  session must keep.
+- `color`, one emoji such as a color square: her identity marker.
+  `ai teammate check`, `ai stats team`, `ai stats cost`, and `ai teammate
+  presence` show it before her ID, and a team table with a Color column must
+  match it.
+- `"location": "cloud"` (default `local`): her app chat runs on a cloud host,
+  reachable while this computer is off, so it needs no remote control. A cloud
+  host can't load this computer's agent files, so a cloud member's chat runs
+  no custom agent, and `"session"` names it by ID (see `ai teammate set`).
+
+The other settings under `ai`, and the commands that read them:
+
+- `teamTables`: team tables to compare with the roster (`teammate check`).
+- `teamHost`: `app` (the default) or `vscode` (`teammate check`, the
+  heartbeat, and the work monitor).
+- `teamGreeting`: the greeting (`teammate greet` and `teammate presence`).
+- `teamTick`: the state file, the lead, the relay, and the heartbeat's
+  switches (the work monitor, the heartbeat, `off-hours`, and `blocked`).
+- `teamTimers`: the timed checks and who hears of them (the heartbeat and the
+  pager).
+- `briefLint`: the brief lint (`status-update`).
+- `teamReport`: the dated logs (`summary-report`).
+- `teamLogs`: the improvement logs (`stats team`).
+- `approvalPage`: the passkey approval page (`pop`).
+- `publicNameExempt`: roster IDs that are ordinary words (the public names
+  check).
+
+The top-level `workLists` names the work lists whose owner fields say who has
+a job.
+
+Roster IDs stay out of public text. `dev pr create` (including its source
+branch and the commit subject it uses as a default title), `dev pr desc`, and
+`dev pr comments --post` or `--reply` refuse text that names a roster member,
+and `dev test` fails when dev_cli's tracked files, its branch name, or
+unpublished commit messages do. Names match case-insensitively as whole names,
+including in identifiers such as `alice_agent_id`. Optional
+`ai.publicNameExempt` lists roster IDs that are ordinary words, such as
+`["cloud"]`, and skips them.
+
+`dev pr create` and `dev pr desc` also refuse a description that breaks an
+exact rule: an em or en dash, bold, an emoji, a work-item link or ID
+(`AB#<id>`, `#<6+ digits>`, or a work-item URL; the native link is enough),
+local validation ("Local validation", a "Tests:" bullet, "<n> passed", or a
+lint score), more than one `Test run:`, `Motivating build:` or `Parent:` line,
+a version chain in prose (`!<id> (<x.y.z>)`), or a `Test run:` that is one of
+the PR's own policy runs (a policy evaluation's build, or a build triggered by
+the PR's merge ref). They warn above 250 words, not counting link lines, on a
+PR URL where `!<id>` belongs, when the prose names more than one PR, and on a
+plan in the prose ("I'll" or "I will"), which belongs in the WIP. `dev pr desc
+--check [--id <PR_ID>] ["<text>"]` reports the same for the live description,
+or the given text, without writing, and also applies the names rule. They and
+`dev pr create` also warn, never refuse, on a title that joins changes after
+its `[Area]` tag (a comma or " and ") or runs past 72 characters. `dev pr desc
+--title "<title>"` sets the title, alone or with a new description. A roll, a
+PR that moves a pinned repository's `ref:` in pipeline YAML files that
+`pr.rolls` configures, lists every PR between the old and new ref in one
+fenced block; `dev pr roll --id <PR_ID>` prints that block (one
+`<id> - <title>` line per PR, in merge order, reading the title of a true
+merge from ADO), and `dev pr desc` warns when a roll's description misses one. Each
+`pr.rolls` entry is `{"repository": "<repo>", "files": ["<path>", ...],
+"pins": "<project>/<repo>"}`. Each description the tooling writes is recorded
+as a fingerprint of what ADO stored, with the PR's title beside it, in
 `~/.dev_temp/dev_cli/pr-descriptions.json`. After an edit made outside the
-tooling is reviewed, `dev pr desc --id <PR_ID> --reviewed <fingerprint>` records
-the live description or title that fingerprint names (the start of it, at least
-8 characters, as the team's check prints it) as the tooling's own, so only later
-edits are flagged; it refuses, recording nothing, when the live text no longer
-matches, since it changed after the review.
+tooling is reviewed, `dev pr desc --id <PR_ID> --reviewed <fingerprint>`
+records the live description or title that fingerprint names (the start of
+it, at least 8 characters, as the work monitor prints it) as the tooling's
+own, so only later edits are flagged; it refuses, recording nothing, when the
+live text no longer matches, since it changed after the review.
+
+#### teammate
 
 ```shell
-ai team specs [--json]             # each member's spec; JSON adds her "id", "title", and "sessionName"
-ai team check [--archive-stale]    # app sessions versus the roster
-ai team stats [--since 2h|<time>]  # busy and idle time per member, then the improvement metrics
-ai team report [--since <date>]    # an EOD report draft from the dated team logs
-ai team report --hourly [--send [--file <text>]]  # the hourly update; --send lints, sends and records it
-ai team order [list|add|where|move|done|drop|todo|check] # the state file's Review order for User
-ai team box [arm <doc>|check|verify <N> --pin <pin>|--assertion <code>|list|key ...]  # approval box
-ai team ack <member>               # record that she read and confirmed her current agent file
-ai team kickoff <member> [--reload] [--send <chat>]  # a cloud member's first message or updated profile
-ai team set-session <member> <id> --config <worktree dev_config.json> [--probe <session>]  # pin her chat by ID
-ai team check --repair [--escalate <member>]   # also restart what is down (see below)
-ai team wake [--escalate <member>]  # the same repair now, printing only what it did
-ai team copilot-keepalive install|uninstall|status [--escalate <member>]
-ai team presence <member> [--via <member>] [--idle 30] [--switch | --away]
-ai team greet                      # send ai.teamGreeting's message to every idle member but its except list
-ai team brief --check [file]       # lint a brief for the user with ai.briefLint (stdin without a file)
-ai team tick                       # one line per item that needs action now; silent when all is well
-ai team hours [--dry-run]          # on or off hours, why, and runs in flight
-ai team update "<text>"            # one line for the user, sent while he is active
-ai team keepalive-watch install|uninstall|run  # alert the lead when the keepalive's checks stop finishing
-ai team downtime                   # each active task's time without progress and what it waits on, worst first
+ai teammate list [--json]          # each member's spec
+ai teammate check [--archive-stale]  # app sessions versus the roster
+ai teammate kickoff <member> [--reload] [--send <chat>]
+ai teammate set <member> <id> --config <dev_config.json> [--probe <session>]
+ai teammate ack <member>           # she read and confirmed her agent file
+ai teammate presence <member> [--via <member>] [--idle 30]
+                                   [--switch | --away]
+ai teammate greet                  # ai.teamGreeting's message to idle members
+ai teammate wake [--escalate <member>]  # the heartbeat's repair, now
 ```
 
-`ai team specs` prints the combined spec (`-` for an unpinned
-model or effort); its `--json` output suits creating app sessions, where
-`sessionName`, `agent`, `model`, `reasoningEffort`, `contextTier`, and `kickoff`
-fill a session's name, agent, model, reasoning effort, context tier, and first
-prompt. The agent file's `name` is her session name: "Title (initial)", such as
-"Tooling Engineer (A)", or any other label, such as "user-relay". Her first
-name is her agent ID capitalized, or the roster's optional `name`, such as
-`"name": "relay"`. An agent file still named "Title - Name" gives both, and her
-session name is then "Title (initial)".
-Pass the effort
-explicitly there: the app does not apply an agent's `reasoning-effort`.
+`ai teammate list` prints the combined spec (`-` for an unpinned model or
+effort); its `--json` output, which adds each member's `id`, `title`, and
+`sessionName`, suits creating app sessions, where `sessionName`, `agent`,
+`model`, `reasoningEffort`, `contextTier`, and `kickoff` fill a session's name,
+agent, model, reasoning effort, context tier, and first prompt. Pass the
+effort explicitly there: the app does not apply an agent's
+`reasoning-effort`. The agent file's `name` is her session name: "Title
+(initial)", such as "Tooling Engineer (A)", or any other label, such as
+"relay". Her first name is her agent ID capitalized, or the roster's optional
+`name`, such as `"name": "relay"`. An agent file still named "Title - Name"
+gives both, and her session name is then "Title (initial)".
 
-`ai team check` compares each member's GitHub Copilot app session with her
-spec, one line per member, for scheduled checks. Each line shows the session's full ID, which
-messaging tools such as `send_message` (`ahp-session:/<id>`) need:
+`ai teammate check` compares each member's GitHub Copilot app session with her
+spec, one line per member, for scheduled checks. Each line shows the session's
+full ID, which messaging tools such as `send_message` (`ahp-session:/<id>`)
+need:
 
 ```text
-beta  drift  2f3ebf89-0c4d-4e3a-9a1b-5d6e7f8a9b0c  busy  <model>  xhigh  long_context  auto-approve on  remote on  schedule -  Research - Beta
-  remote control on (want off)                         # each drift, under its member
-gamma  missing
-stale  <id>  idle  Gamma                               # her older, extra session
-extra  <id>  idle  Scratch chat                        # not a roster member's
+bob-agent  drift  2f3ebf89-0c4d-4e3a-9a1b-5d6e7f8a9b0c  busy  <model>  xhigh
+  remote control on (want off)          # each drift, under its member
+alice-agent  missing
+stale  <id>  idle  Alice                # her older, extra session
+extra  <id>  idle  Scratch chat         # not a roster member's
 ```
 
-The app's `github session list` decides which sessions exist, and `github
-session status` gives their activity (`busy`, `idle`, or `waiting` for input).
-The `github` command does not print a session's agent, model, reasoning effort,
-context tier, auto-approval, remote control, or automations, so those come from a copy of the app's `~/.copilot/data.db`; the
-original is never opened, and an unreadable copy fails the command. A session
-belongs to a member only when it runs her agent; its name is User's label, so
-it never decides ownership, but her agent file's `name` must match it. Her session is a busy or
-waiting one, else the newest; it drifts when its agent, model, effort,
-context tier, or `mode` differs from her spec, its last agent selection (from
-its `events.jsonl`) bound another agent ID (a resumed session reloads its agent
-file by ID, so a renamed `name` needs no new session; a host that logs no ID is
-compared by display name), her agent file's `name` differs from the session's
-name, it runs locally or on a
-cloud host against her `location`, its remote control (`/remote`, local members only) is
-on while her spec doesn't set `remoteControl: true` (or off while it does), its
-auto-approval is off, a `scheduled` member has no unpaused automation, or she
-has not acknowledged her current agent
-file with `ai team ack`: an app session keeps the agent file it started with, so
-she re-reads a changed one in full, confirms it, and acks it. Each ack records a
-short ID of the file's exact text in `~/.dev_temp/dev_cli/team-acks/<member>.json`;
-a missing or unreadable ack counts as not acknowledged. Other members' automations are reported, not
-compared. The exit status is 1 when anything is missing, drifted, stale, or
-extra. `--archive-stale` archives a stale session only when the app reports it
-idle, its automations are known and none is active (archiving deletes them), and
-it is a folder session in the workspace root that no other session created or
-coordinates; missing data never allows it, since archiving removes a session's worktree; it prints `archived`
-for each, and reports every other stale or extra session unchanged.
+A full line goes on with the context tier, auto-approval, remote control,
+schedule, and the session's name. The app's `github session list` decides
+which sessions exist, and `github session status` gives their activity
+(`busy`, `idle`, or `waiting` for input). The `github` command does not print
+a session's agent, model, reasoning effort, context tier, auto-approval,
+remote control, or automations, so those come from a copy of the app's
+`~/.copilot/data.db`; the original is never opened, and an unreadable copy
+fails the command. A session belongs to a member only when it runs her agent;
+its name is the user's label, so it never decides ownership, but her agent
+file's `name` must match it. Her session is a busy or waiting one, else the
+newest. It drifts when:
 
-With `ai.teamHost: "vscode"` (the default is `"app"`), `ai team check`,
-`ai team tick`, and `--repair` read the VS Code agent host instead of the app.
-`code agent ps --json --all` lists the sessions, and a member's session is the
-one unarchived session titled with her session name. Its state (`busy`, `idle`,
-or `input-needed`), mode, and tool approval come from a copy of its stored
-settings, and its approval drifts unless it is `autoApprove`; an unreadable copy
-reports the settings as unknown. The host exposes no model, effort, context
-tier, remote control, or automations, so those print `?` and are not compared.
-A cloud member runs elsewhere and is left out. `--repair` restarts nothing on
-this host: it still checks credentials and power, but there is no command line
-to resume or wake a session.
+- its agent, model, effort, context tier, or `mode` differs from her spec;
+- its last agent selection (from its `events.jsonl`) bound another agent ID
+  (a resumed session reloads its agent file by ID, so a renamed `name` needs
+  no new session; a host that logs no ID is compared by display name);
+- her agent file's `name` differs from the session's name;
+- it runs locally or on a cloud host against her `location`;
+- its remote control (`/remote`, local members only) is on while her spec
+  doesn't set `remoteControl: true`, or off while it does;
+- its auto-approval is off, or a `scheduled` member has no unpaused
+  automation;
+- or she has not acknowledged her current agent file with `ai teammate ack`.
 
-A VS Code custom agent is attached per turn: a person's message in the chat uses
-the chat's selected agent, an automation run uses its `sessionTemplate.agent`,
-and a message from another session (`send_message`) runs with none. So each
-kickoff starts by reading the member's agent file, and an automation names her
-file by its URI in `~/.copilot/agents`, where VS Code registers custom agents
-(for example `file:///c%3A/Users/<user>/.copilot/agents/<member>.agent.md`); a
-URI anywhere else attaches nothing.
+An app session keeps the agent file it started with, so she re-reads a
+changed one in full, confirms it, and acks it. Each ack records a short ID of
+the file's exact text in `~/.dev_temp/dev_cli/team-acks/<member>.json`; a
+missing or unreadable ack counts as not acknowledged. Other members'
+automations are reported, not compared. The exit status is 1 when anything is
+missing, drifted, stale, or extra. Every check also lists the last day's
+repairs as `repaired` lines, a `power:` line for a pending update restart or a
+task that cannot wake, and a `runner:` line while a work-monitor run was
+refused in the last hour.
+
+`--archive-stale` archives a stale session only when the app reports it idle,
+its automations are known and none is active (archiving deletes them), and it
+is a folder session in the workspace root that no other session created or
+coordinates. Missing data never allows it, since archiving removes a
+session's worktree. It prints `archived` for each, and reports every other
+stale or extra session unchanged.
 
 Optional `ai.teamTables` lists markdown files, such as a registry and an
 at-a-glance card, whose tables with Name and Title columns describe the team.
-`ai team check` finds each member's row there by its Id cell, else her first
-name, and reports drift when the row is missing or its Name, Title, or Session
-cell disagrees with her agent file's name, title, or session name.
+`ai teammate check` finds each member's row there by its Id cell, else her
+first name, and reports drift when the row is missing or its Name, Title, or
+Session cell disagrees with her agent file's name, title, or session name.
 
-`ai team check --repair` also restarts what a scheduled run can see is down.
-It repairs only while the team ledger's `State:` line says `running` (or `EOD`,
-with `ai.teamTick` `keepalive`, since EOD is then off hours), so a deliberate
-stop is never undone. When the app does not answer on two runs
-in a row, it starts `github` detached, minimized, and without focus, and stops
-there. A member whose session is offline gets `github session resume`, and so
-does a cloud member whose host connection isn't `available`, such as a remote
-host stopped while idle; she gets no message. A member
-whose last turn was interrupted for a recorded reason other than a user's Stop,
-and who sits idle, gets a wake message naming her active entries from the work
-lists' owner fields, such as after an app restart (a cloud member gets none and goes straight
-to the escalation). A resumed member with active entries gets a message naming
-them too; a resumed cloud member gets none. When the scheduled `ai team tick --new` hasn't
-run for 15 minutes, the roster's `scheduled` member is messaged to run it, at
-most once per 15 minutes, so an automation that stops firing is noticed. `ai team wake`
-runs the same repair at once and prints only what it did, or `nothing to wake`.
-Each resume or wake happens at most once
-per 30 minutes per member, except that a resume that failed (its host still
-down) is tried again on the next run; after two wakes that did not take, `--escalate`'s
-member gets one message naming her. It also checks that `az` can mint an Azure
-DevOps token and that `gh` is signed in, logging a failing credential at most
-once per 30 minutes. A failed turn is not visible from the app's
-command line, so the team's own scheduled checks cover that. Each repair is
-appended to `~/.dev_temp/dev_cli/team-watchdog/repairs.log`, and every
-`ai team check` lists the last day's as `repaired` lines. `ai team
-copilot-keepalive install` registers the Windows scheduled task "dev_cli
-Copilot app keepalive", run windowless through `pythonw` every 5 minutes and at
-logon (every minute with `ai.teamTick` `keepalive`; see Off hours), that runs
-`ai team check --repair`. Once it is registered, install
-removes the task's former name, "dev_cli team watchdog", so reinstalling
-migrates it with no gap. The task may wake the PC from standby, since a
-Windows Update restart leaves it idle at the lock screen with nothing running;
-every `ai team check` prints a `power:` line for a pending update restart or a
-task that cannot wake. Waking also needs the power plan to allow wake timers on
-the current power source (`powercfg /q SCHEME_CURRENT SUB_SLEEP RTCWAKE`), which
-many plans disable on battery. A scheduled
-run gets none of a dev shell's environment, so install records the shell's
-`DEV` and `DEVCONFIG` (and refuses without them) and the task replays them;
-its output goes to `scheduled.log` in the same folder. `uninstall` removes it
-and `status` shows it.
+With `ai.teamHost: "vscode"` (the default is `"app"`), `ai teammate check`,
+the work monitor, and the heartbeat's repair read the VS Code agent host
+instead of the app. `code agent ps --json --all` lists the sessions, and a
+member's session is the one unarchived session titled with her session name.
+Its state (`busy`, `idle`, or `input-needed`), mode, and tool approval come
+from a copy of its stored settings, and its approval drifts unless it is
+`autoApprove`; an unreadable copy reports the settings as unknown. The host
+exposes no model, effort, context tier, remote control, or automations, so
+those print `?` and are not compared. A cloud member runs elsewhere and is
+left out. The repair restarts nothing on this host: it still checks
+credentials and power, but there is no command line to resume or wake a
+session.
 
-`ai team presence delta --via lambda` reports whether User is present: his
-newest message in her session and the `--via` sessions is a `user.message`
-with no `source` (teammates' messages carry `agent-...`, automation wakes
-`system`, and the watchdog's wakes are skipped). Older than `--idle` minutes
-means away. It changes nothing unless asked: `--switch` sets her session to
-autopilot once he is idle and back to interactive once he writes after that,
-and `--away` sets autopilot now, after he says he is away, holding it until he
-writes again. Each mode change is logged with the repairs.
+A VS Code custom agent is attached per turn: a person's message in the chat
+uses the chat's selected agent, an automation run uses its
+`sessionTemplate.agent`, and a message from another session (`send_message`)
+runs with none. So each kickoff starts by reading the member's agent file, and
+an automation names her file by its URI in `~/.copilot/agents`, where VS Code
+registers custom agents (for example
+`file:///c%3A/Users/<user>/.copilot/agents/<member>.agent.md`); a URI anywhere
+else attaches nothing.
+
+`ai teammate kickoff <member>` prints a cloud member's agent file body
+followed by her roster kickoff, with each `{session:<member>}` replaced by
+that member's live session ID, for her chat's first message; `ai teammate
+check` skips her agent and context tier. `--reload` prints her updated profile
+instead, opening with a line that it's for her and not for the user and
+ending with a note to read it in full and confirm, for a profile changed since
+her kickoff. `--send <chat>` delivers it to whoever relays to her, since a
+cloud member takes messages only from people and no command sends to her chat
+by itself.
+
+`ai teammate set <member> <id> --config <file>` pins a cloud member to her
+chat, writing `location` and `session` to that worktree's `dev_config.json`
+(not the installed one). It refuses an archived chat, refuses while a stored
+automation or workflow prompt still names the chat it replaces, names that
+chat for `check --archive-stale` to retire, and with `--probe <session>` pins
+only after the chat sends a nonce back to that idle session, never your own.
+
+`ai teammate presence alice-agent --via bob-agent` reports whether the user is
+present: his newest message in her session and the `--via` sessions is a
+`user.message` with no `source` (teammates' messages carry `agent-...`,
+automation wakes `system`, and service messages are skipped). Older than
+`--idle` minutes means away. It changes nothing unless asked: `--switch` sets
+her session to autopilot once he is idle and back to interactive once he
+writes after that, and `--away` sets autopilot now, after he says he is away,
+holding it until he writes again. Each mode change is logged with the
+repairs. A message from the user is a return only when it is newer than the
+member's last switch to autopilot, so the message that sent her away never
+reads as one. A user-only action on a PR an active WIP lists counts as
+presence too: publishing it, setting or cancelling auto-complete, or
+completing it, from the PR's system threads, including PRs closed within the
+idle window. A completion while auto-complete is on is ADO's, under his name,
+so it doesn't count.
 
 Optional `ai.teamGreeting` is `{"message": "...", "except": ["<member>"]}`.
-`ai team greet` sends that message to every idle roster member not in `except`
-or on a cloud host,
-at the newest session running her agent, and prints `asked`, `skipped` (busy, so
-not interrupted) or `missed` per member (exit 1 when any was missed). `ai team presence --switch` runs it once
-when it switches the member back to interactive.
+`ai teammate greet` sends that message, opening `teammate:`, to every idle
+roster member not in `except` or on a cloud host, at the newest session
+running her agent, and prints `asked`, `skipped` (busy, so not interrupted)
+or `missed` per member (exit 1 when any was missed). `ai teammate presence
+--switch` runs it once when it switches the member back to interactive.
 
-Optional `ai.briefLint` is the path of a node script that lints a brief written
-for the user (`$DEV` and `~` expand). `ai team brief --check [file]` runs it on
-the file, or on stdin: the script prints each finding and exits 1 when there is
-any, and the command reports a clean brief. When the path is unset or missing, or
-node isn't on PATH, it exits 2 with "can't run the brief lint", never a pass.
+`ai teammate wake [--escalate <member>]` runs the heartbeat's repair at once
+(see `session-heartbeat`) and prints only what it did, or `nothing to wake`.
 
-`ai team tick` is the read-only core of a scheduled team check: it prints one line
-per item that needs action and nothing otherwise, exiting 1 when it printed any.
-With `--new`, for the scheduled caller, it holds back a line it printed within
-the last hour (minutes in the line don't count as a change), so an unchanged item
-wakes no one again until it is an hour old, and a cleared item prints at once if
-it returns; its hold record is the one file it writes. Lines are `check:` (a member's drift, missing session, or stale session),
-`work:` (a `dev work check` finding), `idle with no job:` (an idle member, not
-`scheduled` or `onCall`, who owns no active entry), `stalled:` (an idle member
-who owns active entries and has had no turn for an hour), `ask:` (an open ask whose
-owner is idle), `presence:` (the member's mode no longer follows User), and
-`user:` (an open thread User opened on an open PR that an active WIP lists,
-named with the WIP's owner; `unknown` when a PR can't be read, naming the
-failure: the HTTP status and ADO's TF code, or the network error), and `final look:`
-(an active WIP whose Review coverage section's last "Handed to ... for ... final
-look" line is over 30 minutes old, or has no readable time, with no later
-`Ready for User:` line), and `policy done:` (a WIP waiting on `policy` whose
-open PRs' checks have all passed: every blocking build or status-check policy
-approved and not expired, and each PR status context's latest status, such as an
-aggregate policy service's, succeeded on the newest push; and a draft in a WIP
-in review that passed with no handoff or `Ready for User:` line for its head,
-which `--new` prints once per head), and `desc edited by User:` (an open PR an
-active WIP lists whose live description no longer matches the tooling's last
-write to it; the team writes under his account, so that edit is his; printed
-once per edit, with the `dev pr desc --reviewed` command that records it once
-reviewed), and `title edited by User:` the same for a title recorded with
-a write. With `--new`,
-each User thread and each stalled handoff prints once while it stays open, and
-again if it is resolved and reopened or handed off anew, and it also prints one `hourly:` line on its first run in each clock hour,
-even when nothing changed, so its caller wakes at least hourly: the three tasks
-`ai team downtime` finds idle longest, and how many it couldn't measure. On any
-`--new` run where no hourly update was recorded in the last 45 minutes and the
-state file doesn't say `State: EOD`, it sends the update itself (`ai team report
---hourly --send`) and prints an `hourly update:` line saying whether it went. Within
-one run each ADO read happens once and is shared by every line; a read that
-fails is retried once after 3 seconds, and its outcome is kept for the run. It needs
-`ai.teamTick`: `{"state": "<path>", "presence": "<member>", "via": ["<member>"],
-"idleMinutes": 30}`, and optionally `"keepalive": true` and `"offHoursScope":
-"p1-in-flight"` or `"queue"` (see Off hours). `state` is a Markdown file
-whose `## User's asks` section lists asks as `- [open] Owner: text`, where
-Owner is a roster first name. A
-message from User is a return only when it is newer than the member's last
-switch to autopilot, so the message that sent her away never reads as one.
-A User-only action on a PR an active WIP lists counts as presence too:
-publishing it, setting or cancelling auto-complete, or completing it, from the
-PR's system threads, including PRs closed within the idle window. A completion
-while auto-complete is on is ADO's, under his name, so it doesn't count.
-The tick's job view leaves out entries whose WIP header says `State: waiting`,
-and ledger In Progress entries with a `- Waiting on:` detail line:
-a member whose items all wait on someone else is idle with no job, not
-stalled, and a stall line names only her workable items.
+#### session-heartbeat
 
-An `idle with no job` line stays held for its hour even when the member takes a
-turn in between (a review or a reply) and goes idle again; only gaining a job
-clears it, so a new no-job notice is immediate.
+```shell
+ai session-heartbeat install [--escalate <member>]  # the scheduled task
+ai session-heartbeat status        # the task, and when a run last finished
+ai session-heartbeat uninstall
+ai session-heartbeat run [--escalate <member>]  # the task's scheduled pass
+```
 
-Only one host may run the scheduled tick. With `--new`, the tick first reads
-the calling session from `COPILOT_AGENT_SESSION_ID`, which the Copilot runtime
-sets in each session's tool shells, and checks it against the live session of
-the one roster member marked `scheduled`. Any other caller, an unset variable,
-or a survey that fails prints `tick: refused, nothing consumed: ...` and exits 1
-without reading or writing the hold record, so a host left running after a
-cutover can't take the lines or the hourly line. Each refusal is logged, and
-`ai team check` prints a `runner:` line while one happened in the last hour.
-With `ai.teamTick` `keepalive`, only the keepalive's own run consumes it, and
-every session's `--new` is refused.
+`ai session-heartbeat install` registers the Windows scheduled task
+"session-heartbeat", run windowless through `pythonw` every 5 minutes and at
+logon (every minute with `ai.teamTick` `keepalive`), that runs `ai
+session-heartbeat run`. The task may wake the PC from standby, since a
+Windows Update restart leaves it idle at the lock screen with nothing
+running. Waking also needs the power plan to allow wake timers on the current
+power source (`powercfg /q SCHEME_CURRENT SUB_SLEEP RTCWAKE`), which many
+plans disable on battery. A scheduled run gets none of a dev shell's
+environment, so install records the shell's `DEV` and `DEVCONFIG` (and
+refuses without them) and the task replays them; its output goes to
+`scheduled.log` beside the repair log. `status` is healthy only while the
+task is enabled and a run finished recently.
 
-### Off hours
+Each run restarts what it can see is down. It repairs only while the team
+ledger's `State:` line says `running` (or `EOD`, with `ai.teamTick`
+`keepalive`, since EOD is then off hours), so a deliberate stop is never
+undone.
 
-With `ai.teamTick` `"keepalive": true`, each `ai team check --repair` run (the
-keepalive task) also runs the tick itself, as plain code, so no session spends
-a turn on a quiet check. On hours it messages the roster's `scheduled` member
-only when the tick prints something. Off hours it holds the tick's lines for
-the morning and messages the `presence` member (the lead) only for a wake line.
-Every message it sends opens with `Watchdog:`; such messages, and status
-updates that open with "Here's where the team stands at", never count as the
-user's own message anywhere presence is read.
+- When the app does not answer on two runs in a row, it starts `github`
+  detached, minimized, and without focus, and stops there.
+- A member whose session is offline gets `github session resume`, and so does
+  a cloud member whose host connection isn't `available`, such as a remote
+  host stopped while idle; she gets no message.
+- A member whose last turn was interrupted for a recorded reason other than a
+  user's Stop, and who sits idle, gets a wake message naming her active
+  entries from the work lists' owner fields, such as after an app restart (a
+  cloud member gets none and goes straight to the escalation). A resumed
+  member with active entries gets a message naming them too; a resumed cloud
+  member gets none.
+- When the scheduled `ai work-monitor run` hasn't run for 15 minutes, the
+  roster's `scheduled` member is messaged to run it, at most once per 15
+  minutes, so an automation that stops firing is noticed.
+- It checks that `az` can mint an Azure DevOps token and that `gh` is signed
+  in, logging a failing credential at most once per 30 minutes.
 
-Working days, Monday to Friday, are on hours from 8:00 AM until the later of
-5:00 PM and 60 minutes after the user's last activity; weekends are off hours,
-and so is the ledger's `State: EOD`. His activity is his newest message in any
-roster member's session (his relay's messages count), or a user-only action on
-a team PR; within 60 minutes of it, it is on hours at any time.
+Each resume or wake happens at most once per 30 minutes per member, except
+that a resume that failed (its host still down) is tried again on the next
+run; after two wakes that did not take, `--escalate`'s member gets one
+message naming her. A failed turn is not visible from the app's command line,
+so the team's own scheduled checks cover that. Each repair is appended to
+`~/.dev_temp/dev_cli/team-watchdog/repairs.log`, the folder that holds every
+service's state.
 
-Off hours, the in-flight list comes from each WIP header's optional `In
-flight:` field: `run <id>` (in the default ADO project), or `any run of
-<definition> after <yyyy-mm-dd HH:MM>`, several separated by semicolons. The first
-off-hours run wakes the lead with each WIP that waits on `rollout (...)` or
-`policy (...)` with no such field, each item it can't parse, and each WIP it
-can't read. Every run polls the list and wakes
-her once per line for a run that fails (`failed`, `canceled`, or
-`partiallySucceeded`) or that it can't read, for a pending Windows restart
-while anything is in flight, and for a repair that failed (a failing credential
-only while anything is in flight). A failing run whose wait mentions Prod, a
-lead who can't be repaired, and a wake she hasn't taken within 10 minutes also
-go to each `via` member's pinned chat, for the user. The hourly update pauses.
-The first on-hours run, at 8:00 AM or on his return, sends the `scheduled`
-member everything held, including any gap over 15 minutes between runs, and
-wakes the lead when his return caused it.
-
-Off hours, `offHoursScope` `p1-in-flight` (the default) keeps each member's
-repair wakes to her P0 and P1 entries and runs in flight; a member with neither
-is resumed but not woken. `queue` leaves her whole queue. `ai team hours` prints
-the keepalive's last on or off reading and why, the scope, and the in-flight
-list; `--dry-run` prints what a run at the start of off hours would send and
-hold, sending nothing and writing no state. The state is `hours.json` beside the
-repair log.
-
-With `ai.teamTick` `keepalive`, `copilot-keepalive install` registers the task
-to run every minute, and each run does the full check (repairs and the tick)
-only once 4.5 minutes have passed since the last one finished. Every run sends
-status updates: `ai team update "<text>"` (run from the `presence` member's
-own session; `-h` prints help) records one plain line for the user, stamped
-from the clock, after the brief lint passes, in `updates.jsonl` beside
-the repair log. While he is active (his last activity, as for off hours, within
-10 minutes), the lines recorded since the last send go to the cloud member's
-chat at most every 5 minutes, opening "Here's where the team stands at" and the
-time, through the hourly update's lint and send path; with no new lines, one
-short line goes instead, "No changes since" the last send's time. The full
-hourly update goes out every 45 minutes on hours.
-
-### Timed checks
+With `ai.teamTick` `"keepalive": true`, the heartbeat also runs the monitors
+itself, as plain code, so no session spends a turn on a quiet check. The task
+runs every minute, and each run does the full pass (repairs and the monitors)
+only once 4.5 minutes have passed since the last one finished. On hours it
+sends the lead (`ai.teamTick` `presence`) the work monitor's lines, when it
+prints any, and the group-call mismatches; each timed check's findings go to
+the member it names. Off hours it holds the work monitor's lines for the
+morning and messages the lead only for a wake line (see `off-hours`). Every
+run also sends the status updates (see `status-update`). A run that fails
+tells `ai.teamTimers` `watch` (default the lead) once per failing stretch,
+and the relay too off hours, so a broken run never silences the night.
 
 `team_timers.checks` runs the admin's scheduled checks as plain code for the
-keepalive's on-hours runs, and sends only findings: PR discovery (`dev work check
---live`'s total, its change, and each new finding to the lead, and each WIP
-owner her own) and the tooling sync (`dev repo sync --tooling`'s output, once
-per distinct failure) every hour; once a day, waiting rollouts (each that
-started, ended, or has waited 7 days or more) and stale files (`dev wt stale`'s
-counts and ask items, dry run, when anything isn't a keep); and the replay wake,
-once each weekday between 8:00 AM and 5:00 PM. A check that can't run is
-itself a finding. Configure it with `ai.teamTimers`: `{"lead": "<member>", "replay":
-"<member>", "tooling": "<member>", "stale": ["<member>"], "watch":
-["<member>"]}`, where `tooling` and `stale` default to the lead; its state is
-`timers.json` beside the repair log. With `keepalive`, the keepalive's on-hours
-run sends these after the tick's lines, and the tick's lines and the group-call
-check's mismatches go to the lead.
+heartbeat's on-hours runs, and sends only findings: PR discovery (`dev work
+check --live`'s total, its change, and each new finding to the lead, and each
+WIP owner her own) and the tooling sync (`dev repo sync --tooling`'s output,
+once per distinct failure) every hour; once a day, waiting rollouts (each that
+started, ended, or has waited 7 days or more) and stale files (`dev wt
+stale`'s counts and ask items, dry run, when anything isn't a keep); and the
+replay wake, once each weekday between 8:00 AM and 5:00 PM. A check that
+can't run is itself a finding. Configure it with `ai.teamTimers`: `{"lead":
+"<member>", "replay": "<member>", "tooling": "<member>", "stale":
+["<member>"], "watch": ["<member>"]}`, where `tooling` and `stale` default to
+the lead; its state is `timers.json` beside the repair log.
 
-`ai team keepalive-watch install|uninstall|run` is the second watcher: a
-scheduled task, every 5 minutes, that messages `watch` (default the lead; a
-failing keepalive run tells `watch` too) once per stale stretch
-when the keepalive's last finished check is over 15 minutes old (or missing), and
-again on its next run if that send failed.
+#### session-heartbeat-pager
 
-`ai team downtime` measures productivity as each task's downtime. A task is a WIP
-beside the `work` list in State active, waiting, or review; its progress is the
-newest push or comment on the ADO PRs its "Work items and PRs" section links, and
-its newest PR decides. A PR waits on `policy` while a blocking build runs or a
-status check is pending, on its owner while a human thread has no reply, a
-blocking build waits to be queued (no run behind it, or its pass expired, as
-`dev pr policy` reads `needsRun`), or a check failed; once it is published, on
-`User` while a thread he opened is open or his vote is requested, else on
-`reviewers` (code owners). A draft with green checks waits, per the WIP's Review
-coverage section for that PR (the one whose heading names it, or the only one), on
-`User` once a `Ready for User: ... head <sha>` line names its current head, on
-`final look` once every cell passes and a "Handed to ... for ... final look" line
-is there, and otherwise on `review`.
-User is the PR's creator; a comment with the `Code-review-bot:` prefix is a
-teammate's, not his. The header's
-`Waiting on` field takes precedence, as does a nested WIP's single column-0
-`- Waiting on: <who> since <yyyy-mm-dd HH:MM>` line (it has no header; `dev work
-check` validates the line), and an `upstream (<event>)` wait counts as
-`external`. Rows run worst first, then the tasks it couldn't measure (`?`: an
-unreadable WIP or PR, or no PR section), then the idle time summed by what it
-waits on; it exits 1 when any task is `?`.
+`ai session-heartbeat-pager install|status|uninstall|run` is the second
+watcher: a scheduled task, "session-heartbeat-pager", every 5 minutes, that
+messages `ai.teamTimers` `watch` (default the lead; a failing heartbeat run
+tells `watch` too) once per stale stretch when the heartbeat's last finished
+run is over 15 minutes old (or missing), and again on its next run if that
+send failed. `status` prints the task's state, the heartbeat's last finished
+run, and whether this stretch was paged, and exits 1 unless the task is
+enabled and that run finished within 15 minutes, so a watcher that reads only
+the exit status still hears a stopped heartbeat. Its state is `pager.json`
+beside the repair log.
 
-`ai team order` keeps the `## Review order` section of the `ai.teamTick` state
-file: `list` prints its numbered items; `add "<text>" --gate GATE [--why
-"<line>"] [--at N] [--where PLACE]` inserts one. An item comes to User only
-through a gate, which `add` records at its end as `(gate: GATE)`: `publish`,
-`complete`, `push-to-published`, `prod-or-security`, `new-deliverable`,
+#### work-monitor
+
+`ai work-monitor status` is the read-only core of a scheduled team check: it
+prints one line per item that needs action and nothing otherwise, exiting 1
+when it printed any. Lines are:
+
+- `check:` a member's drift, missing session, or stale session.
+- `work:` a `dev work check` finding.
+- `idle with no job:` an idle member, not `scheduled` or `onCall`, who owns no
+  active entry.
+- `stalled:` an idle member who owns active entries and has had no turn for an
+  hour.
+- `ask:` an open ask whose owner is idle.
+- `presence:` the member's mode no longer follows the user.
+- `user:` an open thread the user opened on an open PR that an active WIP
+  lists, named with the WIP's owner; `unknown` when a PR can't be read,
+  naming the failure: the HTTP status and ADO's TF code, or the network error.
+- `final look:` an active WIP whose Review coverage section's last "Handed to
+  ... for ... final look" line is over 30 minutes old, or has no readable
+  time, with no later `Ready for User:` line.
+- `policy done:` a WIP waiting on `policy` whose open PRs' checks have all
+  passed: every blocking build or status-check policy approved and not
+  expired, and each PR status context's latest status, such as an aggregate
+  policy service's, succeeded on the newest push; and a draft in a WIP in
+  review that passed with no handoff or `Ready for User:` line for its head,
+  which `run` prints once per head.
+- `desc edited by User:` an open PR an active WIP lists whose live
+  description no longer matches the tooling's last write to it; the team
+  writes under the user's account, so that edit is his. It prints once per
+  edit, with the `dev pr desc --reviewed` command that records it once
+  reviewed. `title edited by User:` is the same for a title recorded with a
+  write.
+- `order:` the `ai blocked check` findings, on the hourly pass.
+
+The job view leaves out entries whose WIP header says `State: waiting`, and
+ledger In Progress entries with a `- Waiting on:` detail line: a member whose
+items all wait on someone else is idle with no job, not stalled, and a stall
+line names only her workable items.
+
+`ai work-monitor run` is the scheduled pass. It holds back a line it printed
+within the last hour (minutes in the line don't count as a change), so an
+unchanged item wakes no one again until it is an hour old, and a cleared item
+prints at once if it returns; its hold record, `tick.json`, is the one file it
+writes. Each user thread and each stalled handoff prints once while it stays
+open, and again if it is resolved and reopened or handed off anew. An `idle
+with no job` line stays held for its hour even when the member takes a turn
+in between (a review or a reply) and goes idle again; only gaining a job
+clears it, so a new no-job notice is immediate. Its first run in each clock
+hour prints one `hourly:` line, even when nothing changed, so its caller wakes
+at least hourly: the three tasks `ai stats downtime` finds idle longest, and
+how many it couldn't measure, then the metrics (see `stats`). On any run where
+no hourly update was recorded in the last 45 minutes and the state file
+doesn't say `State: EOD`, it sends the update itself (`ai status-update send`)
+and prints an `hourly update:` line saying whether it went. Within one run
+each ADO read happens once and is shared by every line; a read that fails is
+retried once after 3 seconds, and its outcome is kept for the run.
+
+It needs `ai.teamTick`: `{"state": "<path>", "presence": "<member>", "via":
+["<member>"], "idleMinutes": 30}`, and optionally `"keepalive": true` (see
+`session-heartbeat`) and `"offHoursScope": "p1-in-flight"` or `"queue"` (see
+`off-hours`). `presence` is the lead and `via` the relay that reaches the
+user. `state` is a Markdown file whose `## User's asks` section lists asks
+as `- [open] Owner: text`, where Owner is a roster first name.
+
+Only one host may make the scheduled run. `run` first reads the calling
+session from `COPILOT_AGENT_SESSION_ID` and checks it against the live session
+of the one roster member marked `scheduled`. Any other caller, an unset
+variable, or a survey that fails prints `work-monitor: refused, nothing
+consumed: ...` and exits 1 without reading or writing the hold record, so a
+host left running after a cutover can't take the lines or the hourly line.
+Each refusal is logged, and `ai teammate check` prints a `runner:` line while
+one happened in the last hour. With `ai.teamTick` `keepalive`, only the
+heartbeat's own run consumes it, and every session's `run` is refused.
+
+#### proxy-monitor
+
+On a call, a teammate speaking to another sends the relay one message and the
+identical text straight to each addressee, headed like `P to C, 17:42:`. The
+relay guard appends a fingerprint of each headed send to `calls.jsonl` in the
+state folder: when, the sending session, the speaker its header names, the
+target session, and a SHA-256 of the text, never the text. `ai proxy-monitor
+run`, which the heartbeat runs every 5 minutes, reads the relay's chat (the
+roster's pinned cloud member) and reports, without text, each logged message
+it never posted or posted altered, each group message it posted that no
+teammate logged, and each header whose speaker isn't the sending session's
+member. Entries younger than two minutes wait for the next run; checked ones
+are pruned. `ai proxy-monitor status` counts the logged sends waiting for a
+check, recording nothing.
+
+#### off-hours
+
+Working days, Monday to Friday, are on hours from 8:00 AM until the later of
+5:00 PM and 60 minutes after the user's last activity; weekends are off
+hours, and so is the ledger's `State: EOD`. His activity is his newest
+message in any roster member's session (his relay's messages count), or a
+user-only action on a team PR; within 60 minutes of it, it is on hours at any
+time.
+
+Off hours, the in-flight list comes from each WIP header's optional `In
+flight:` field: `run <id>` (in the default ADO project), or
+`any run of <definition> after <yyyy-mm-dd HH:MM>`, several separated by
+semicolons. The
+first off-hours run wakes the lead with each WIP that waits on `rollout (...)`
+or `policy (...)` with no such field, each item it can't parse, and each WIP
+it can't read. Every run polls the list and wakes her once per line for a run
+that fails (`failed`, `canceled`, or `partiallySucceeded`) or that it can't
+read, for a pending Windows restart while anything is in flight, and for a
+repair that failed (a failing credential only while anything is in flight). A
+failing run whose wait mentions Prod, a lead who can't be repaired, and a wake
+she hasn't taken within 10 minutes also go to each `via` member's pinned chat,
+for the user. The hourly update pauses. The first on-hours run, at 8:00 AM or
+on his return, sends the lead everything held, including any gap over 15
+minutes between runs, and wakes the lead when his return caused it.
+
+Off hours, `offHoursScope` `p1-in-flight` (the default) keeps each member's
+repair wakes to her P0 and P1 entries and runs in flight; a member with
+neither is resumed but not woken. `queue` leaves her whole queue.
+
+`ai off-hours status` prints the heartbeat's last on or off reading and why,
+the scope, and the in-flight list. `ai off-hours dry-run` prints what a run at
+the start of off hours would send and hold, sending nothing and writing no
+state. The state is `hours.json` beside the repair log.
+
+#### status-update
+
+```shell
+ai status-update add "<text>"      # one line for the user (the lead only)
+ai status-update list              # today's lines, sent or queued, and the draft
+ai status-update send [--file <text>]  # the 45-minute update, now
+ai status-update lint [file]       # lint a brief (stdin without a file)
+```
+
+`ai status-update add "<text>"`, run from the lead's own session, records one
+plain line for the user, stamped from the clock, after the brief lint passes,
+in `updates.jsonl` beside the repair log. While he is active (his last
+activity, as for off hours, within 10 minutes), the heartbeat sends the lines
+recorded since the last send to the relay's chat at most every 5 minutes,
+opening "Here's where the team stands at" and the time, through the hourly
+update's lint and send path; with no new lines, one short line goes instead,
+"No changes since" the last send's time, so a quiet cycle still shows
+nothing was missed. The full update goes out every 45 minutes on hours.
+
+`ai status-update list` prints today's lines, each marked `sent` or `queued`,
+then the 45-minute draft: what landed since the last recorded update (or the
+last hour), as each team ledger `Done MM-DD HH:MM (owner)` entry stamped since
+then and each of the signed-in user's PRs completed since then that no Done
+entry names, reported as merged, never as rolled out; a pointer to any newer
+entries in today's team log (by place in the log, so a stamp that ran ahead
+never counts as new); the user's to-do from `ai blocked todo`; and each P0-P2
+item in the work list's In Progress section with its owner and latest status,
+PR IDs linked.
+
+`ai status-update send` lints the draft with `ai.briefLint`, sends it to the
+chat `ai.team.cloud.session` names, tries once more after 30 seconds if that
+fails, and records the send; a draft the lint flags goes out as a one-line
+summary of the counts instead. `--file` sends that text, refused if the lint
+flags it or it doesn't open like the draft (`Here's where the team stands at`
+and the 12-hour time, such as `5:53 PM`): a message sent through the app's
+command line carries no sender, so the relaying chat tells the update apart
+by that opening.
+
+Optional `ai.briefLint` is the path of a node script that lints a brief
+written for the user (`$DEV` and `~` expand). `ai status-update lint [file]`
+runs it on the file, or on stdin: the script prints each finding and exits 1
+when there is any, and the command reports a clean brief. When the path is
+unset or missing, or node isn't on PATH, it exits 2 with "can't run the brief
+lint", never a pass.
+
+#### summary-report
+
+`ai summary-report draft [--since YYYY-MM-DD] [--out FILE]` writes an EOD
+report draft for the lead to edit, from `ai.teamReport`: `{"logs":
+"<folder>", "state": "<file>"}`. It reads every `<yyyy-mm-dd>-log.md` in the
+folder after the newest `<yyyy-mm-dd>.md` report (or from `--since`) and sorts
+each `- HH:MM` entry, verbatim and with its indented lines, by how it starts:
+`Shipped`; `Decision`, `Decided`, or `Team change`; `User`; `Health`; a
+roster member's first name; or Unsorted, so no entry is dropped. Health lines
+also give a one-line utilization trend, and the state file's `## Review order`
+and `## User's asks: done` sections are copied as they are. From the first
+log's day it also adds, verbatim: each ledger `Done MM-DD HH:MM (owner): ...`
+line, after its item's ID, and each dated line under a work list's Done
+heading (from `workLists`); with `"repos": ["<path>", ...]` in
+`ai.teamReport`, each commit on their `origin/main`, oldest first and linked
+when the origin is on GitHub; and the team's metrics as they stand now. It
+writes `<folder>/<today>.md`, or `--out`, and never overwrites an existing
+file.
+
+#### blocked
+
+`ai blocked` keeps the `## Review order` section of the `ai.teamTick` state
+file, the user's list of everything waiting on him. `list` prints its
+numbered items; `add "<text>" --gate GATE [--why "<line>"] [--at N] [--where
+PLACE]` inserts one. An item comes to the user only through a gate, which
+`add` records at its end as `(gate: GATE)`: `publish`, `complete`,
+`push-to-published`, `prod-or-security`, `new-deliverable`,
 `pipeline-outside-grant`, `importance`, or `user-decision`, which also needs
-`--why`, the line saying why only he can decide it, and `--authority`: User's
+`--why`, the line saying why only he can decide it, and `--authority`: his
 own request, quoted, or the rule that makes it his call (a named rule,
-`AGENTS.md`, the preferences, a skill, or a `PA-` decision). The lead judges the
-authority; the command only checks that one is named. Without a known gate, `add`
-changes nothing, prints the list, and exits 2. `move N --to M` gives item N rank M, shifting the items between
-across the same item lines; `done N` moves one to the `Done by User:` line with
-the time, and `drop N --reason "<why>"` withdraws one he didn't do to the
-`Withdrawn:` line with the time and reason, which `check` doesn't count as naming
-anything. Each renumbers the items from 0 and leaves every other line
-as written. An item starts with the tag of where User acts on it, `[PC]`,
-`[browser]` or `[decide]` (`where N pc|browser|decide` sets it). `todo [--top N]`
-prints his to-do from the top N items (default 3) by rank: one numbered heading
-per place, in the order of each place's first item; under it each item's PRs, one
-`dev pr link` line each, then the item's text with its PR IDs linked; and a last
-line counting the items not shown. An item asking User to publish a PR (gate
-`publish`, or text starting "Publish") is held back, and the next item takes its
-slot, until the PR's live head is one a `Ready for User: ..., head <sha>` line in
-its active WIP names, it is still a draft, its merge status is `succeeded`, and
-every blocking build and status check passed with the pass still accepted (not
-running, needing a run, expired, or failed). A PR no active WIP links, or one it
-can't read, is held as unknown. Each held item is named on stderr with why. Under
-each shown item, a `Proof of presence needed` line names any of its PRs whose
-blocking Proof of Presence policy hasn't passed for its head or can't be read, once
-per PR, since only User can attest it; it reads it as `dev pr policy` does. It
-exits 1, naming the item on stderr, when
-an item is held, a shown item has no tag, or a PR can't be resolved. `check` flags each untagged item,
-each active WIP waiting on User that the section never names (by WIP ID or a
-listed PR) or a PR its `User waits:` line names, each item naming a PR whose
-active WIP neither waits on User nor names it in `User waits:` (so the tick
-won't nudge an owner whose item sits with User), each item naming an active PR
-whose merge status isn't `succeeded` (such as merge conflicts; `todo` reports it
-too, except on a push item, which is how a conflict gets fixed, so a PR User can't
-merge never reaches his to-do), and each item naming a
-PR that is completed, abandoned, or unreadable;
-the scheduled tick adds these `order:` lines on its hourly pass.
+`AGENTS.md`, the preferences, a skill, or a `PA-` decision). The lead judges
+the authority; the command only checks that one is named. Without a known
+gate, `add` changes nothing, prints the list, and exits 2.
 
-`ai team box` turns a ticked checkbox into a recorded approval. A review doc
-whose first line is `- [ ] User approves: <action>` (as `dev pr push-review`
-writes it) is armed with `arm <doc>`, run in the session that opens it: it copies
-the doc to that session's `files\pr-reviews\` (or `--to DIR`), where the editor
-canvas opens it, records the copy's SHA-256 and the size of every session log
-under `~/.copilot/session-state`, and starts a hidden watcher (`watch <N>
---notify <session>`, logging to `~/.dev_temp/dev_cli/approval-box-<N>.log`)
-that messages the arming session, or `--notify`'s, within seconds of a save.
-It polls the copy's write time each second, records every write it sees, and on
-a write sends the box's verdict once, prefixed `Watchdog: `. It ends when it
-sends one, when another check settles the box, or after 24 hours. The
-scheduled tick reports each box too, once it changes: `APPROVED by User` when
-the line reads `[x]`, the copy with the line set back to `[ ]` has the recorded
-SHA-256, and no log written since arming shows a tool call that wrote it;
-`changed` or `touched` (naming the tool, session and time) when either fails,
-which voids the box; and `unknown` when a log is gone, shrank, or can't be read,
-never an approval. A write is an `edit` or `create` of the copy's path, a canvas
-action on a canvas opened over the copy, or any other call naming the copy's
-file, other than a read, search or message, that was running when the copy was
-written (its last write, or one the watcher saw). A call that only mentions the
-file at another time is not a write, and a shell write that never names it
-can't be seen. `verify <N> --pin <pin>` re-checks the box and
-spends it once on the push it names; `check` prints what every live box reads as
-now, and `list` the recorded states.
+`move N --to M` gives item N rank M, shifting the items between across the
+same item lines; `done N` moves one to the `Done by User:` line with the
+time, and `drop N --reason "<why>"` withdraws one he didn't do to the
+`Withdrawn:` line with the time and reason, which `check` doesn't count as
+naming anything. Each renumbers the items from 0 and leaves every other line
+as written. An item starts with the tag of where the user acts on it, `[PC]`,
+`[browser]` or `[decide]` (`where N pc|browser|decide` sets it).
 
-`ai team box key` registers the phone passkeys that will approve a box away from
-the PC. A static approval page creates an ES256 platform passkey on the phone,
-with user verification required, and shows a key code and a short fingerprint.
-`key add <label> --code <code> --fingerprint <typed> [--page <page URL>]` stores
-the key only when the fingerprint typed at the PC matches the code's, and only
-after checking the registration: its client data names `webauthn.create` and
-exactly `https://<page host>`, without framing (`crossOrigin` or `topOrigin`); its
-authenticator data carries the host's RP ID hash, user presence and
-verification, and the same credential and key; and the key is P-256. A label
-and a passkey register once. Set `ai.approvalPage` in `dev_config.json` to the
-page's URL to allow that page only: `--page` then defaults to it, and only its
-keys approve. `key list` prints each key with its fingerprint,
-host and state, and `key revoke <label>` stops it approving anything. Keys are
-kept in `approval-keys.json` beside the config `DEVCONFIG` names, so every
-change shows in its history. These commands need the `cryptography` package
-(`python -m pip install cryptography`); nothing else in `dev` does.
+`todo [--top N]` prints his to-do from the top N items (default 3) by rank:
+one numbered heading per place, in the order of each place's first item;
+under it each item's PRs, one `dev pr link` line each, then the item's text
+with its PR IDs linked; and a last line counting the items not shown. An item
+asking the user to publish a PR (gate `publish`, or text starting "Publish")
+is held back, and the next item takes its slot, until the PR's live head is
+one a `Ready for User: ..., head <sha>` line in its active WIP names, it is
+still a draft, its merge status is `succeeded`, and every blocking build and
+status check passed with the pass still accepted (not running, needing a run,
+expired, or failed). A PR no active WIP links, or one it can't read, is held
+as unknown. Each held item is named on stderr with why. Under each shown
+item, a `Proof of presence needed` line names any of its PRs whose blocking
+Proof of Presence policy hasn't passed for its head or can't be read, once
+per PR, since only the user can attest it; it reads it as `dev pr policy`
+does. It exits 1, naming the item on stderr, when an item is held, a shown
+item has no tag, or a PR can't be resolved.
+
+`check` flags each untagged item; each active WIP waiting on the user that
+the section never names (by WIP ID or a listed PR) or a PR its `User waits:`
+line names; each item naming a PR whose active WIP neither waits on the user
+nor names it in `User waits:` (so the work monitor won't nudge an owner
+whose item sits with him); each item naming an active PR whose merge status
+isn't `succeeded` (such as merge conflicts; `todo` reports it too, except on
+a push item, which is how a conflict gets fixed, so a PR the user can't merge
+never reaches his to-do); and each item naming a PR that is completed,
+abandoned, or unreadable. The work monitor adds these `order:` lines on its
+hourly pass.
+
+#### pop
+
+`ai pop` turns a ticked checkbox into a recorded approval. A review doc whose
+first line is `- [ ] User approves: <action>` (as `dev pr push-review` writes
+it) is armed with `arm <doc>`, run in the session that opens it: it copies
+the doc to that session's `files\pr-reviews\` (or `--to DIR`), where the
+editor canvas opens it, records the copy's SHA-256 and the size of every
+session log under `~/.copilot/session-state`, and starts a hidden watcher
+(`watch <N> --notify <session>`, logging to
+`~/.dev_temp/dev_cli/approval-box-<N>.log`) that messages the arming session,
+or `--notify`'s, within seconds of a save. It polls the copy's write time
+each second, records every write it sees, and on a write sends the box's
+verdict once, opening `pop:`. It ends when it sends one, when another check
+settles the box, or after 24 hours.
+
+The work monitor reports each box too, once it changes: `APPROVED by User`
+when the line reads `[x]`, the copy with the line set back to `[ ]` has the
+recorded SHA-256, and no log written since arming shows a tool call that
+wrote it; `changed` or `touched` (naming the tool, session and time) when
+either fails, which voids the box; and `unknown` when a log is gone, shrank,
+or can't be read, never an approval. A write is an `edit` or `create` of the
+copy's path, a canvas action on a canvas opened over the copy, or any other
+call naming the copy's file, other than a read, search or message, that was
+running when the copy was written (its last write, or one the watcher saw). A
+call that only mentions the file at another time is not a write, and a shell
+write that never names it can't be seen. `verify <N> --pin <pin>` re-checks
+the box and spends it once on the push it names; `check` prints what every
+live box reads as now, and `list` the recorded states.
+
+`ai pop key` registers the phone passkeys that will approve a box away from
+the PC. A static approval page creates an ES256 platform passkey on the
+phone, with user verification required, and shows a key code and a short
+fingerprint.
+`key add <label> --code <code> --fingerprint <typed> [--page <page URL>]`
+stores the key only when the fingerprint typed at the PC matches
+the code's, and only after checking the registration: its client data names
+`webauthn.create` and exactly `https://<page host>`, without framing
+(`crossOrigin` or `topOrigin`); its authenticator data carries the host's RP
+ID hash, user presence and verification, and the same credential and key; and
+the key is P-256. A label and a passkey register once. Set `ai.approvalPage`
+in `dev_config.json` to the page's URL to allow that page only: `--page` then
+defaults to it, and only its keys approve. `key list` prints each key with
+its fingerprint, host and state, and `key revoke <label>` stops it approving
+anything. Keys are kept in `approval-keys.json` beside the config `DEVCONFIG`
+names, so every change shows in its history. These commands need the
+`cryptography` package (`python -m pip install cryptography`); nothing else
+in `dev` does.
 
 With `ai.approvalPage` set and a key registered for it, `arm` also prints a
-passkey approval link: the page with the box's canonical text in its fragment,
-which never reaches a server. The text is facts only, one printable-ASCII line
-each: `dev-box-approval/v1`, the box number, its action and pin, a fresh 128-bit
-nonce, and an expiry 60 minutes after arming.
-The page shows that text exactly and signs SHA-256 of it with the phone's
-passkey, and the approval code it shows goes to `verify <N> --assertion <code>`.
-That checks, in order: the code's fields; a registered, unrevoked credential; the
-ES256 signature over the authenticator data and the hash of the raw client data,
-before parsing it; the client data as strict JSON, `webauthn.get`, the exact
-origin, and no framing; its challenge against the box's text, recomputed from the
-box's record; and the authenticator data's RP ID hash, user presence and
-verification, and exact length. The box must be open and unexpired, and only a
-push box from `dev pr push-review` whose short pin matches its full pin is
-approved this way; every other box, Prod, PME and security among them, stays at
-the PC. A box is approved once, keyed on its number and nonce, and every attempt
-is recorded on it. The push then spends
+passkey approval link: the page with the box's canonical text in its
+fragment, which never reaches a server. The text is facts only, one
+printable-ASCII line each: `dev-box-approval/v1`, the box number, its action
+and pin, a fresh 128-bit nonce, and an expiry 60 minutes after arming. The
+page shows that text exactly and signs SHA-256 of it with the phone's
+passkey, and the approval code it shows goes to
+`verify <N> --assertion <code>`. That checks, in order: the code's fields;
+a registered, unrevoked credential; the ES256 signature over the
+authenticator data and the hash of the raw client data, before parsing it;
+the client data as strict JSON, `webauthn.get`, the exact origin, and no
+framing; its challenge against the box's text, recomputed from the box's
+record; and the authenticator data's RP ID hash, user presence and
+verification, and exact length. The box must be
+open and unexpired, and only a push box from `dev pr push-review` whose short
+pin matches its full pin is approved this way; every other box, Prod, PME and
+security among them, stays at the PC. A box is approved once, keyed on its
+number and nonce, and every attempt is recorded on it. The push then spends
 it with `verify <N> --pin <pin>` as usual.
 
-`ai team report [--since YYYY-MM-DD] [--out FILE]` writes an EOD report draft
-for the lead to edit, from `ai.teamReport`: `{"logs": "<folder>", "state":
-"<file>"}`. It reads every `<yyyy-mm-dd>-log.md` in the folder after the newest
-`<yyyy-mm-dd>.md` report (or from `--since`) and sorts each `- HH:MM` entry,
-verbatim and with its indented lines, by how it starts: `Shipped`; `Decision`,
-`Decided`, or `Team change`; `User`; `Health`; a roster member's first name;
-or Unsorted, so no entry is dropped. Health lines also give a one-line
-utilization trend, and the state file's `## Review order` and `## User's asks:
-done` sections are copied as they are. From the first log's day it also adds,
-verbatim: each ledger `Done MM-DD HH:MM (owner): ...` line, after its item's ID,
-and each dated line under a work list's Done heading (from `workLists`); with
-`"repos": ["<path>", ...]` in `ai.teamReport`, each commit on their
-`origin/main`, oldest first and linked when the origin is on GitHub; and the
-team's metrics as they stand now. It writes `<folder>/<today>.md`, or
-`--out`, and never overwrites an existing file.
+#### stats
 
-`ai team report --hourly` prints the hourly update for the user instead: what
-landed since the last recorded update (or the last hour), as each team ledger
-`Done MM-DD HH:MM (owner)` entry stamped since then and each of the signed-in
-user's PRs completed since then that no Done entry names, reported as merged,
-never as rolled out; a pointer to any newer entries in today's team log (by
-place in the log, so a stamp that ran ahead never counts as new); the user's
-to-do from `ai team order todo`; and each P0-P2 item in the work list's In
-Progress section with its owner and latest status, PR IDs linked. `--send`
-lints it with `ai.briefLint`, sends it to the chat `ai.team.cloud.session`
-names, tries once more after 30 seconds if that fails, and records the send; a
-draft the lint flags goes out as a one-line
-summary of the counts instead, and `--file` sends that text, refused if the lint
-flags it or it doesn't open like the draft (`Here's where the team stands at`
-and the 12-hour time, such as `5:53 PM`): a message sent through the app's command line carries no sender, so the
-relaying chat tells the update apart by that opening.
-
-`ai team cost [--since 2h]` reports each member's model use in the window (default
-today) from her sessions' `session.usage_record` events, most AI credits first:
-calls, premium units (each record's `cost`), AI credits (`totalNanoAiu`), average
-prompt tokens per call, and the models used. A record without a cost counts as
-unpriced, never as free.
-
-`ai team stats [--since 2h | --since 2026-01-31T09:00]` reports, per member and
-for the team, busy and idle time, utilization, the longest idle gap, the number
-of idle gaps over 10 minutes, and how long she has been idle now. The default
-window is today, from the team's first turn to now; a member whose first session
-began later counts from then (shown as `from HH:MM`), so time before she existed
-isn't idle. Busy time is the union of a
+`ai stats team [--since 2h | --since 2026-01-31T09:00] [--health]` reports,
+per member and for the team, busy and idle time, utilization, the longest
+idle gap, the number of idle gaps over 10 minutes, and how long she has been
+idle now. The default window is today, from the team's first turn to now; a
+member whose first session began later counts from then (shown as `from
+HH:MM`), so time before she existed isn't idle. Busy time is the union of a
 member's turns (`assistant.turn_start` to `assistant.turn_end`, tool calls
 included) across every session in `~/.copilot/session-state` (or
-`$COPILOT_HOME`) whose selected agent is hers, so history needs no sampling. It
-sees only this machine's sessions, counts waiting on async shells or background
-agents between turns as idle, and ends a turn the file never closed at the
-file's last write. With `workLists` configured, each line also shows whether
-the member owns an active entry (`job yes` or `job no`, from the `- owner:`
-fields `dev work check` enforces, or `job ?` when a list could not be read, which
-a `job ?` line names), and a last line names the members idle in turn history
-with no job, to confirm live with `ai team check`. It leaves out `scheduled` and
-`onCall` members, who wait for their automation or for someone.
+`$COPILOT_HOME`) whose selected agent is hers, so history needs no sampling.
+It sees only this machine's sessions, counts waiting on async shells or
+background agents between turns as idle, and ends a turn the file never
+closed at the file's last write. With `workLists` configured, each line also
+shows whether the member owns an active entry (`job yes` or `job no`, from
+the `- owner:` fields `dev work check` enforces, or `job ?` when a list could
+not be read, which a `job ?` line names), and a last line names the members
+idle in turn history with no job, to confirm live with `ai teammate check`.
+It leaves out `scheduled` and `onCall` members, who wait for their automation
+or for someone.
 
 Then `metrics` lines report the team's improvement measures, each from its
-source, and the scheduled tick adds them as one `hourly: metrics:` line after
+source, and the work monitor adds them as one `hourly: metrics:` line after
 the downtime line. Optional `ai.teamLogs` maps `corrections`, `handbacks`, and
-`manualAsks` to dated Markdown logs: a `## yyyy-mm-dd` heading per day with one
-`- ` line per event.
+`manualAsks` to dated Markdown logs: a `## yyyy-mm-dd` heading per day with
+one `- ` line per event.
 
 - Corrections: today's and yesterday's counts, leaving out lines marked
   `(self-caught)`, and `not halved` once today's passes half of yesterday's.
-- Handbacks (`- <Name> HH:MM: ...`): today's count per member, naming those at 3
-  or more.
+- Handbacks (`- <Name> HH:MM: ...`): today's count per member, naming those at
+  3 or more.
 - Manual asks (`- HH:MM <change>: ...`): changes asked about more than once in
   the whole log.
 - Goals: among active P0 to P2 WIPs, those with a `Goal (<who>): <text>` line,
   those whose text starts with `unconfirmed`, and those missing one, by ID.
 - Shipped: today's and yesterday's Done lines by the Impact's evidence kind:
-  `unproven`, `none`, or `modeled` by prefix, otherwise `observed` when it has a
-  number.
+  `unproven`, `none`, or `modeled` by prefix, otherwise `observed` when it has
+  a number.
 - Fix-squad: with `workBoard`, the open fix-squad and unknown-origin PRs that
   `dev work check --live` counts, and its verdict.
-
-- Waiting on User: active WIPs whose header waits on User, and the oldest.
+- Waiting on User: active WIPs whose header waits on the user, and the
+  oldest.
 
 A source that can't be read shows `unknown`, never zero; one that isn't
-configured is left out. `ai team stats --health` prints all of it as one
-paste-ready line instead of the table: `Health (HH:MM stats): utilization N%
-(each member, highest first); idle with no job ...;` then the metrics.
+configured is left out. `--health` prints all of it as one paste-ready line
+instead of the table: `Health (HH:MM stats): utilization N% (each member,
+highest first); idle with no job ...;` then the metrics.
+
+`ai stats cost [--since 2h]` reports each member's model use in the window
+(default today) from her sessions' `session.usage_record` events, most AI
+credits first: calls, premium units (each record's `cost`), AI credits
+(`totalNanoAiu`), average prompt tokens per call, and the models used. A
+record without a cost counts as unpriced, never as free.
+
+`ai stats downtime` measures productivity as each task's downtime. A task is
+a WIP beside the `work` list in State active, waiting, or review; its progress
+is the newest push or comment on the ADO PRs its "Work items and PRs" section
+links, and its newest PR decides. A PR waits on `policy` while a blocking
+build runs or a status check is pending, on its owner while a human thread
+has no reply, a blocking build waits to be queued (no run behind it, or its
+pass expired, as `dev pr policy` reads `needsRun`), or a check failed; once it
+is published, on `User` while a thread he opened is open or his vote is
+requested, else on `reviewers` (code owners). A draft with green checks
+waits, per the WIP's Review coverage section for that PR (the one whose
+heading names it, or the only one), on `User` once a `Ready for User: ...
+head <sha>` line names its current head, on `final look` once every cell
+passes and a "Handed to ... for ... final look" line is there, and otherwise
+on `review`. The user is the PR's creator; a comment with the
+`Code-review-bot:` prefix is a teammate's, not his. The header's `Waiting on`
+field takes precedence, as does a nested WIP's single column-0 `- Waiting on:
+<who> since <yyyy-mm-dd HH:MM>` line (it has no header; `dev work check`
+validates the line), and an `upstream (<event>)` wait counts as `external`.
+Rows run worst first, then the tasks it couldn't measure (`?`: an unreadable
+WIP or PR, or no PR section), then the idle time summed by what it waits on;
+it exits 1 when any task is `?`.
 
 ### AI profiles
 
@@ -1139,7 +1359,7 @@ PR's worktree (or `--repo`), to `--out` or `<pr.reviewDir>/<id>-push.md`: the PR
 link and state, the published tip it fast-forwards, the outgoing commits, the
 inventory (`git diff --stat`), the full diff, and a pin, `<published
 tip>..<reviewed tree>`. Its first line is an unticked approval box naming the
-PR, the pin and the commit (see `ai team box`). The tree is what the worktree would commit with every
+PR, the pin and the commit (see `ai pop`). The tree is what the worktree would commit with every
 change added, untracked files included, so a reviewer sees uncommitted work
 too. It refuses when the worktree isn't on the PR's source branch of the PR's
 repository. When HEAD no longer contains the published tip, the push rewrites
@@ -1308,7 +1528,7 @@ other work goes on while some of its PRs sit with User adds
 `- User waits: <PR ID>, <PR ID> since <yyyy-mm-dd HH:MM>`.
 An optional `- In flight: run <id>` or
 `- In flight: any run of <definition> after <yyyy-mm-dd HH:MM>` (several
-separated by semicolons) names the pipeline runs the off-hours keepalive polls;
+separated by semicolons) names the pipeline runs the off-hours heartbeat polls;
 `dev work sync` never projects it into `work.txt`.
 A ledger entry under In Progress can carry the
 same text as an indented `- Waiting on:` detail line, checked when present.
@@ -1613,7 +1833,7 @@ Install pylint with `python -m pip install pylint`, then run `dev test`.
 This discovers all `test_*.py` suites, runs each test class in its own process
 (up to eight at a time), lints the production Python modules, including
 Windows Terminal integration, and checks dev_cli's public text for roster names
-(see Team roster). Failed classes print their full output, and the
+(see Team commands). Failed classes print their full output, and the
 final summary counts passed, failed, and skipped cases. Use `dev test --serial`
 for single-process unittest discovery when debugging. On Windows, `dev test --wsl`
 also runs the unit suite in WSL on a temporary copy of the working tree (tracked
@@ -1628,11 +1848,11 @@ untracked fixture directories to the repository root.
 
 [MIT license](LICENSE).
 
-## Team commands
+## dev team
 
 `dev team` detects Codex from `CODEX_THREAD_ID` and GitHub Copilot from
 `COPILOT_AGENT_SESSION_ID`. If both are set, select the app explicitly.
-Use `dev team --app ghcopilot` for the existing `ai team` commands. Outside
+Use `dev team --app ghcopilot` for the team's `ai` commands. Outside
 a session shared commands default to Copilot. Select Codex explicitly in scripts.
 
 ```text

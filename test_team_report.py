@@ -118,14 +118,14 @@ class TestTeamReport(unittest.TestCase):
         out = self.root / 'draft.md'
         with patch.object(team_report.team, 'members', return_value={'ada': {'name': 'Ada'}}), \
                 patch.object(team_report.team, 'roster', return_value=['ada']), redirect_stdout(io.StringIO()):
-            self.assertEqual(team_report.main({}, options, [], str, ['--out', str(out)]), 0)
+            self.assertEqual(team_report.main({}, options, [], str, ['draft', '--out', str(out)]), 0)
             before = out.read_text(encoding='utf-8')
-            self.assertEqual(team_report.main({}, options, [], str, ['--out', str(out)]), 1)
+            self.assertEqual(team_report.main({}, options, [], str, ['draft', '--out', str(out)]), 1)
         self.assertEqual(out.read_text(encoding='utf-8'), before)
         with self.assertRaisesRegex(ValueError, 'ai.teamReport'):
-            team_report.main({}, {'logs': str(self.root)}, [], str, [])
+            team_report.main({}, {'logs': str(self.root)}, [], str, ['draft'])
         with self.assertRaisesRegex(ValueError, 'ai.teamReport'):
-            team_report.main({}, {**options, 'repos': 'one'}, [], str, [])
+            team_report.main({}, {**options, 'repos': 'one'}, [], str, ['draft'])
 
 
 if __name__ == '__main__':

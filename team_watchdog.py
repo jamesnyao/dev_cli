@@ -1,6 +1,6 @@
-"""The team watchdog: `ai team check --repair` restarts what a scheduled run can see is down, and
-`ai team copilot-keepalive` keeps that run in Windows Task Scheduler as the "Copilot app keepalive" task. Each
-repair is logged where `ai team check` reports it.
+"""The session heartbeat: `ai session-heartbeat run` restarts what a scheduled run can see is down, and
+`ai session-heartbeat install` keeps that run in Windows Task Scheduler as the "session-heartbeat" task. Each repair
+is logged where `ai teammate check` reports it.
 
 A scheduled run sees three failures: the app is not running, a member's session is offline, and a member whose last
 turn was interrupted, by anything but a user's Stop, sitting idle. It repairs only while the team ledger says
@@ -26,19 +26,29 @@ import app_bridge
 GAP = timedelta(minutes=30)
 WAKE_LIMIT = 2
 RECENT = timedelta(hours=24)
-TASK = 'dev_cli Copilot app keepalive'
-LEGACY_TASK = 'dev_cli team watchdog'  # the task's name before 12-15; install and uninstall remove it
-PREFIX = 'Watchdog:'  # every keepalive message opens with it (`send`): code, never User, never an approval
-# Messages code sends that never count as User: the keepalive's and greetings (`send`), the status updates sent to his
-# relay, and a roster probe; and a profile reload (`ai team kickoff --reload`), by `NOT_USER`.
-CODE_OPENINGS = (PREFIX, "Here's where the team stands at", 'Roster probe:')
+TASK = 'session-heartbeat'
+# The task's earlier names; install and uninstall remove them, so nothing runs twice.
+LEGACY_TASKS = ('dev_cli Copilot app keepalive', 'dev_cli team watchdog')
+# Each service's messages open with its name, as its command and task are named (User, December 18 20:04), so they
+# are code: never User's words and never an approval, even when they quote him.
+HEARTBEAT, PAGER, WORK, PROXY_MONITOR, POP = ('session-heartbeat:', 'session-heartbeat-pager:', 'work-monitor:',
+                                              'proxy-monitor:', 'pop:')
+TEAMMATE = 'teammate:'  # `ai teammate greet`
+# Every service message before the rename opened with this; it stays code for good, since User's activity is read
+# from session history.
+LEGACY_OPENING = 'Watchdog:'
+HOURLY_OPENING = "Here's where the team stands at"  # the status updates sent to his relay
+# Messages code sends that never count as User; a profile reload (`ai teammate kickoff --reload`) is matched by
+# `NOT_USER`.
+CODE_OPENINGS = (HEARTBEAT, PAGER, WORK, PROXY_MONITOR, POP, TEAMMATE, LEGACY_OPENING, HOURLY_OPENING,
+                 'Roster probe:')
 NOT_USER = re.compile(r"This is for [^:\n]+, not for User:")
-WAKE = 'Watchdog: your last turn was interrupted and you are idle; resume your queue where you left off.'
-RESUMED = 'Watchdog: your session was offline and is back; resume your queue where you left off.'
-# The tick's scheduled runner is nudged when its last run is this old: its automation runs it every 5 minutes.
+WAKE = 'your last turn was interrupted and you are idle; resume your queue where you left off.'
+RESUMED = 'your session was offline and is back; resume your queue where you left off.'
+# The work monitor's scheduled runner is nudged when its last run is this old; it runs every 5 minutes.
 TICK_STALE = timedelta(minutes=15)
-TICK_NUDGE = ('Watchdog: `ai team tick --new` last ran at {}; run your scheduled check now, and tell the lead if '
-              'your automation stopped firing.')
+TICK_NUDGE = ('`ai work-monitor run` last ran at {}; run your scheduled check now, and tell the lead if your '
+              'automation stopped firing.')
 SW_SHOWMINNOACTIVE = 7
 WINDOWS = os.name == 'nt'
 HIDDEN = 'DEV_CLI_HIDDEN_CONSOLE'  # set on the scheduled run's hidden-console rerun
@@ -60,7 +70,7 @@ def _log(now, member, action, session, result):
 
 
 def log_refusal(now, session, reason):
-    """Record a scheduled tick that a session other than the runner's tried to run."""
+    """Record a scheduled work-monitor run that a session other than the runner's tried to make."""
     folder = state_dir()
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / 'tick-refused.log').open('a', encoding='utf-8') as stream:
@@ -68,7 +78,8 @@ def log_refusal(now, session, reason):
 
 
 def refusals(now):
-    """A `runner:` line when a scheduled tick was refused in the last hour: a second host is still running it."""
+    """A `runner:` line when a scheduled work-monitor run was refused in the last hour: a second host is still running
+    it."""
     try:
         lines = (state_dir() / 'tick-refused.log').read_text(encoding='utf-8').splitlines()
     except OSError:
@@ -84,7 +95,7 @@ def refusals(now):
     if not found:
         return []
     latest = datetime.fromisoformat(found[-1][0]).astimezone()
-    return [f'runner: {len(found)} scheduled tick(s) refused in the last hour, latest {latest:%H:%M} from '
+    return [f'runner: {len(found)} scheduled work-monitor run(s) refused in the last hour, latest {latest:%H:%M} from '
             f'session {found[-1][1]}: {found[-1][2]}; stop that host']
 
 
@@ -185,10 +196,11 @@ def _save(state):
     (folder / 'state.json').write_text(json.dumps(state, indent=2), encoding='utf-8')
 
 
-def send(github, session, text):
-    """Send `text` to a session as the keepalive: every keepalive message goes through here and opens with
-    "Watchdog:", so it is code: it never counts as User and never approves anything, even when it quotes him."""
-    return app_bridge.send_message(github, session, text if text.startswith(PREFIX) else f'{PREFIX} {text}')
+def send(github, session, text, opening=HEARTBEAT):
+    """Send `text` to a session as a service: every service message goes through here and opens with its service's
+    name (`opening`, one of `CODE_OPENINGS`), so it is code: it never counts as User and never approves anything,
+    even when it quotes him."""
+    return app_bridge.send_message(github, session, text if text.startswith(CODE_OPENINGS) else f'{opening} {text}')
 
 
 def _due(entry, key, now):
@@ -202,9 +214,9 @@ def repair(github, primaries, escalate, now, held=(), jobs=None, runner=None, as
     """Resume each member's offline session, and a `held` (cloud) member's whose host connection isn't `available`,
     such as a remote host stopped while idle; wake an interrupted idle one whose recorded interruption reason is
     not a user's Stop (a missing reason is never woken), each at most once per GAP; the wake names her active work
-    from `jobs` (member to entry IDs), when it lists any, and a resumed member with work gets one too. The tick's
-    scheduled `runner` is nudged when its last run is TICK_STALE old. An `asleep` member (off hours, with no work in
-    scope) is resumed but never woken or escalated.
+    from `jobs` (member to entry IDs), when it lists any, and a resumed member with work gets one too. The work
+    monitor's scheduled `runner` is nudged when its last run is TICK_STALE old. An `asleep` member (off hours, with no
+    work in scope) is resumed but never woken or escalated.
     After WAKE_LIMIT wakes that did not take, message the `escalate` member's session once. A `held` member takes
     messages only from people, so she is never woken and goes straight to the escalation. Returns how many members
     still need attention. `primaries` maps each member to her session's row, with its `status`."""
@@ -244,7 +256,7 @@ def repair(github, primaries, escalate, now, held=(), jobs=None, runner=None, as
             entry.update(wakes=wakes + 1, wakeAt=now.isoformat())
         elif _due(entry, 'wakeAt', now) and not entry.get('escalated'):
             target = primaries.get(escalate) if escalate != member else None
-            text = f'Watchdog: {member} is still interrupted and idle after {wakes} wakes (session {row["id"]}).'
+            text = f'{member} is still interrupted and idle after {wakes} wakes (session {row["id"]}).'
             sent = bool(target) and send(github, target['id'], text).returncode == 0
             _log(now, member, 'escalate', row['id'], f"{escalate or 'nobody'} {'ok' if sent else 'failed'}")
             entry['escalated'] = True
@@ -256,9 +268,9 @@ def repair(github, primaries, escalate, now, held=(), jobs=None, runner=None, as
 
 
 def _nudge_tick(github, runner, session, state, now):
-    """Message the tick's runner when its last scheduled run (tick.json's write time) is TICK_STALE old, at most once
-    per TICK_STALE, so an automation that stops firing is noticed; 1 while the tick is stale. No tick.json, as before
-    any scheduled run, is not stale."""
+    """Message the work monitor's runner when its last scheduled run (tick.json's write time) is TICK_STALE old, at
+    most once per TICK_STALE, so an automation that stops firing is noticed; 1 while the monitor is stale. No
+    tick.json, as before any scheduled run, is not stale."""
     try:
         ran = datetime.fromtimestamp((state_dir() / 'tick.json').stat().st_mtime, timezone.utc)
     except OSError:
@@ -446,7 +458,7 @@ RESTART_KEYS = (r'SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto U
 
 
 def power_lines():
-    """`power:` lines for what can stop unattended runs on Windows: a pending update restart, or a keepalive task
+    """`power:` lines for what can stop unattended runs on Windows: a pending update restart, or a heartbeat task
     that cannot wake the PC from standby. A key or task it cannot read is reported as unknown, never as fine."""
     if not WINDOWS:
         return []
@@ -467,7 +479,7 @@ def power_lines():
         lines.append(f'power: unknown whether {TASK} can wake the PC ({(task.stderr or task.stdout).strip()})')
     elif task.returncode == 0 and '<WakeToRun>true</WakeToRun>' not in task.stdout:
         lines.append(f'power: {TASK} cannot wake the PC from standby; reinstall it with '
-                     '`ai team copilot-keepalive install`')
+                     '`ai session-heartbeat install`')
     return lines
 
 
@@ -507,26 +519,27 @@ def _status(result, now):
 
 
 def watchdog(action, workspace, escalate=None, every=5):
-    """Install, uninstall, or show the scheduled task that runs `ai team check --repair` every `every` minutes and
-    at logon, windowless through pythonw. Install records the installing shell's `CONTEXT`, which the task replays
+    """Install, uninstall, or show the scheduled task that runs `ai session-heartbeat run` every `every` minutes
+    and at logon, windowless through pythonw. Install records the installing shell's `CONTEXT`, which the task replays
     through `scheduled`, since a scheduled run gets none of a dev shell's environment."""
     if not WINDOWS:
-        raise ValueError('ai team copilot-keepalive uses Windows Task Scheduler; elsewhere, schedule '
-                         '`ai team check --repair` with cron.')
+        raise ValueError('ai session-heartbeat install uses Windows Task Scheduler; elsewhere, schedule '
+                         '`ai session-heartbeat run` with cron.')
     if action == 'status':
         return _status(_schtasks('/Query', '/TN', TASK, '/V', '/FO', 'LIST'), datetime.now(timezone.utc))
+    left = ()
     if action == 'uninstall':
         result = _schtasks('/Delete', '/TN', TASK, '/F')
-        _remove_legacy()
+        left = _remove_legacy()
     else:
         python = Path(sys.executable)
         command = python.with_name('pythonw.exe') if python.with_name('pythonw.exe').is_file() else python
         missing = [name for name in CONTEXT if not os.environ.get(name)]
         if missing:
-            raise ValueError(f"Install the keepalive from a dev shell; {', '.join(missing)} is not set.")
+            raise ValueError(f"Install the heartbeat from a dev shell; {', '.join(missing)} is not set.")
         # A trailing backslash would escape the closing quote in Windows argv parsing.
         context = ' '.join(f'--env "{name}={os.environ[name].rstrip(chr(92))}"' for name in CONTEXT)
-        arguments = (f'"{Path(__file__).resolve()}" {context} ai team check --repair'
+        arguments = (f'"{Path(__file__).resolve()}" {context} ai session-heartbeat run'
                      + (f' --escalate {escalate}' if escalate else ''))
         user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}".lstrip('\\')
         with tempfile.TemporaryDirectory() as folder:
@@ -534,17 +547,25 @@ def watchdog(action, workspace, escalate=None, every=5):
             definition.write_text(_task_xml(str(command), arguments, workspace, user, every), encoding='utf-16')
             result = _schtasks('/Create', '/TN', TASK, '/XML', str(definition), '/F')
         if result.returncode == 0:
-            _remove_legacy()
+            left = _remove_legacy()
     print((result.stdout or result.stderr).strip())
-    return result.returncode
+    return result.returncode or (1 if left else 0)
 
 
-def _remove_legacy():
-    """Delete the task under its old name, if it is still registered, only after the new one exists, so the check never
-    lapses and never runs twice."""
-    if _schtasks('/Query', '/TN', LEGACY_TASK).returncode == 0:
-        removed = _schtasks('/Delete', '/TN', LEGACY_TASK, '/F')
-        print((removed.stdout or removed.stderr).strip())
+def _remove_legacy(names=LEGACY_TASKS):
+    """Delete the task under each old name still registered, only after the new one exists, so the heartbeat never
+    lapses; the names that are still registered, each named on stdout, since it would run beside the new task."""
+    left = []
+    for name in names:
+        if _schtasks('/Query', '/TN', name).returncode == 0:
+            removed = _schtasks('/Delete', '/TN', name, '/F')
+            print((removed.stdout or removed.stderr).strip())
+            if removed.returncode:
+                left.append(name)
+                print(f'still registered: "{name}", which would run beside the new task; delete it with '
+                      f'schtasks /Delete /TN "{name}" /F')
+    return left
+
 
 def _console_less():
     """Whether this Windows process has no console, as under pythonw: each console child would then open its own

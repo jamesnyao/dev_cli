@@ -1,4 +1,4 @@
-"""`ai team downtime`: how long each active task has gone without progress, and what it waits on now.
+"""`ai stats downtime`: how long each active task has gone without progress, and what it waits on now.
 
 A task is a WIP in State active, waiting, or review, with the ADO PRs its "Work items and PRs" section links; it moved
 when any of them moved, so its newest PR decides. A PR's progress is a push or a comment (`last_progress`). A PR waits
@@ -150,10 +150,10 @@ def user_action(pr, threads):
 
 
 class ReadOnce:  # pylint: disable=too-few-public-methods
-    """`dev` for one run whose ADO reads (GETs) each happen once, since a tick's readers read many of the same PRs. A
-    read that fails or returns nothing is tried once more after RETRY_DELAY, since a single read fails now and then
-    and reads fine minutes later; its outcome, failure included, is kept for the run, so other readers don't wait on
-    it again."""
+    """`dev` for one run whose ADO reads (GETs) each happen once, since a work-monitor run's readers read many of the
+    same PRs. A read that fails or returns nothing is tried once more after RETRY_DELAY, since a single read fails now
+    and then and reads fine minutes later; its outcome, failure included, is kept for the run, so other readers don't
+    wait on it again."""
 
     KEPT = ('_ado_request', '_fetch_pr_policy_evaluations')
 
@@ -449,7 +449,7 @@ def report(rows):
 
 
 def main(work_lists, expand, dev):
-    """Run `ai team downtime` over the configured work list; exit 1 when a task could not be read."""
+    """Run `ai stats downtime` over the configured work list; exit 1 when a task could not be read."""
     paths = [path for path, kind in work_check.configured(work_lists or {}, expand).items() if kind == 'work']
     if not paths:
         raise ValueError('workLists has no work list to measure.')

@@ -345,7 +345,7 @@ synchronization, AI installation, or authentication as an automated test fixture
 
 `dev team` detects Codex from `CODEX_THREAD_ID` and GitHub Copilot from
 `COPILOT_AGENT_SESSION_ID`. If both are set, select the app explicitly.
-Use `dev team --app ghcopilot` for the existing `ai team` commands. Outside
+Use `dev team --app ghcopilot` for the team's `ai` commands. Outside
 a session shared commands default to Copilot. Select Codex explicitly in scripts.
 
 ```text

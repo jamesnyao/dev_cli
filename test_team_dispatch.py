@@ -82,6 +82,9 @@ class TeamTests(unittest.TestCase):
             for action in ('specs', 'check', 'stats', 'ack', 'presence', 'greet', 'watchdog'):
                 self.assertEqual(self.invoke(action)[0], 27)
                 self.assertEqual(chat.call_args.args[1], ['team', action])
+            for line in (['stats', 'cost'], ['teammate', 'list'], ['work-monitor', 'status']):
+                self.assertEqual(self.invoke(*line)[0], 27)
+                self.assertEqual(chat.call_args.args[1], line)
             with patch.dict(os.environ, COPILOT_AGENT_SESSION_ID='agent'):
                 self.assertEqual(self.invoke('check', '--repair')[0], 27)
                 self.assertEqual(chat.call_args.args[1], ['team', 'check', '--repair'])

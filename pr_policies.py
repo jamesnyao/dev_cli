@@ -1,4 +1,4 @@
-"""Azure DevOps PR policy evaluation rules shared by `dev pr policy` and `ai team downtime`."""
+"""Azure DevOps PR policy evaluation rules shared by `dev pr policy` and `ai stats downtime`."""
 
 # 1ES Proof of Presence: a blocking policy only the PR's author can satisfy, by a fresh MFA on the PR's Overview.
 PRESENCE = 'Proof Of Presence'

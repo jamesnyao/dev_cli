@@ -1,4 +1,4 @@
-"""Tests for `ai team downtime`: each active task's time without progress and what it waits on."""
+"""Tests for `ai stats downtime`: each active task's time without progress and what it waits on."""
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path

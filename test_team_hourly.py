@@ -122,7 +122,7 @@ class HourlyTests(unittest.TestCase):
         self.hourly.at_eod = lambda: False
         with patch.object(self.hourly, 'send', return_value=(True, 'sent to proxy at 18:00')) as send:
             self.assertEqual(team_tick.hourly_lines(lambda: self.hourly, NOW),
-                             ['hourly update: sent by the tick: sent to proxy at 18:00'])
+                             ['hourly update: sent by the work monitor: sent to proxy at 18:00'])
             self.record.write_text(json.dumps({'sent': NOW.isoformat()}), encoding='utf-8')
             self.assertEqual(team_tick.hourly_lines(lambda: self.hourly, NOW + timedelta(minutes=30)), [])
             self.hourly.at_eod = lambda: True

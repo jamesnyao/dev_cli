@@ -2,10 +2,10 @@
 
 `Hourly.draft` builds it from what landed since the last update (the team's PRs merged since then, and the team
 ledger's `Done` entries; a merge is reported as merged, never as rolled out), a pointer to any newer entries in today's
-team log, User's to-do (`ai team order todo`), and the P0-P2 items in the work list. `Hourly.send` lints it with the
+team log, User's to-do (`ai blocked todo`), and the P0-P2 items in the work list. `Hourly.send` lints it with the
 brief lint (`ai.briefLint`), sends it to proxy's chat through the app, tries once more after 30 seconds, and records
 the send. When the full draft fails the lint it sends a short summary instead, so an update always goes out. The
-scheduled tick calls `Hourly.send` itself on any run where `due` finds no update recorded in the last 45 minutes,
+work monitor calls `Hourly.send` itself on any run where `due` finds no update recorded in the last 45 minutes,
 unless the state file says the team is at EOD.
 """
 
@@ -37,7 +37,7 @@ AT_EOD = re.compile(r'^State: EOD\b', re.MULTILINE)
 MARKED = re.compile(r'^(\s*- )\S+ (?=Item |Done |Merged:|P\d)')
 # Every hourly opens with this: a message sent through the app's command line carries no sender, so the chat that
 # relays to the user tells the update from the user's own words by it.
-OPENING = team_watchdog.CODE_OPENINGS[1]
+OPENING = team_watchdog.HOURLY_OPENING
 
 
 def record_path():

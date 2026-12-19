@@ -15,6 +15,7 @@ import checkouts
 from configuration import load_jsonc
 import app_bridge
 import team
+import team_commands
 
 
 MODE_FLAGS = {'--mode', '--autopilot', '--plan'}
@@ -270,13 +271,55 @@ def _team_metrics(config, dev):
     return collect
 
 
-def _keepalive(config, dev, workspace, always=False):
-    """`team_hours.Keepalive` when ai.teamTick has keepalive set (or `always`, for `ai team hours`); else None."""
+def _heartbeat(config, dev, workspace, always=False):
+    """`team_hours.Heartbeat` when ai.teamTick has keepalive set (or `always`, for `ai off-hours` and
+    `ai status-update`); else None."""
     if not (always or ((config.get('ai') or {}).get('teamTick') or {}).get('keepalive')):
         return None
     import team_hours  # pylint: disable=import-outside-toplevel
-    return team_hours.Keepalive(config, dev, _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
+    return team_hours.Heartbeat(config, dev, _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
                                 _team_metrics(config, dev), _hourly(config, dev))
+
+
+def _team_command(config, arguments, workspace, dev):  # pylint: disable=too-many-return-statements
+    """Run one of the team's commands, `ai <command> ...`, as `team_commands.TREE` lists them."""
+    name, rest, ai = arguments[0], arguments[1:], config.get('ai', {})
+    agents, expand, work_lists = _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace), \
+        dev.expand_config_path, config.get('workLists')
+    if name == 'app':
+        return app_bridge.main(rest, dev, team.aliases(ai.get('team', {}), agents))
+    if name in ('teammate', 'stats', 'session-heartbeat'):
+        import team_downtime  # pylint: disable=import-outside-toplevel
+        return team.main(name, ai.get('team', {}), rest, workspace, agents, work_lists, expand,
+                         ai.get('teamTables'), ai.get('teamGreeting'), dev.OVERRIDE_CONFIG_FILE,
+                         metrics=_team_metrics(config, dev), heartbeat=_heartbeat(config, dev, workspace),
+                         downtime=lambda: team_downtime.main(work_lists, expand, dev))
+    if name == 'session-heartbeat-pager':
+        import team_timers  # pylint: disable=import-outside-toplevel
+        return team_timers.main(config, rest)
+    if name == 'work-monitor':
+        import team_tick  # pylint: disable=import-outside-toplevel
+        return team_tick.main(ai.get('team', {}), ai.get('teamTick'), agents, work_lists, expand, rest, dev,
+                              metrics=_team_metrics(config, dev), hourly=_hourly(config, dev))
+    if name == 'proxy-monitor':
+        import team_calls  # pylint: disable=import-outside-toplevel
+        return team_calls.main(config, rest)
+    if name in ('off-hours', 'status-update'):
+        import team_hours  # pylint: disable=import-outside-toplevel
+        if name == 'off-hours':
+            return team_hours.main(_heartbeat(config, dev, workspace, always=True), rest)
+        return team_hours.status_update(rest, _hourly(config, dev),
+                                        lead=lambda: _heartbeat(config, dev, workspace, always=True).lead_session(),
+                                        lint=lambda file: team.brief(ai.get('briefLint'), file, dev))
+    if name == 'blocked':
+        import team_order  # pylint: disable=import-outside-toplevel
+        return team_order.main(ai.get('teamTick'), work_lists, expand, rest, dev, ai.get('team'))
+    if name == 'pop':
+        import team_box  # pylint: disable=import-outside-toplevel
+        return team_box.main(rest, ai.get('approvalPage'))
+    import team_report  # pylint: disable=import-outside-toplevel
+    return team_report.main(ai.get('team', {}), ai.get('teamReport'), agents, expand, rest, work_lists,
+                            _team_metrics(config, dev))
 
 
 def _hourly(config, dev):
@@ -582,49 +625,13 @@ def run_chat(config, arguments, workspace, dev):
         if not workspace.is_dir():
             raise ValueError(f"Workspace root does not exist or is not a directory: {workspace}")
         profiles = _profiles(config.get('ai', {}))
-        if arguments[:1] == ['app']:
-            return app_bridge.main(list(arguments[1:]), dev, team.aliases(
-                config.get('ai', {}).get('team', {}), _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace)))
-        if arguments[:2] == ['team', 'downtime']:
-            import team_downtime  # pylint: disable=import-outside-toplevel
-            return team_downtime.main(config.get('workLists'), dev.expand_config_path, dev)
-        if arguments[:2] == ['team', 'report']:
-            import team_report  # pylint: disable=import-outside-toplevel
-            return team_report.main(config.get('ai', {}).get('team', {}), config.get('ai', {}).get('teamReport'),
-                                    _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
-                                    dev.expand_config_path, arguments[2:], config.get('workLists'),
-                                    _team_metrics(config, dev), _hourly(config, dev))
-        if arguments[:2] == ['team', 'box']:
-            import team_box  # pylint: disable=import-outside-toplevel
-            return team_box.main(arguments[2:], config.get('ai', {}).get('approvalPage'))
-        if arguments[:2] == ['team', 'brief']:
-            return team.brief(config.get('ai', {}).get('briefLint'), arguments[2:], dev)
-        if arguments[:2] == ['team', 'order']:
-            import team_order  # pylint: disable=import-outside-toplevel
-            return team_order.main(config.get('ai', {}).get('teamTick'), config.get('workLists'),
-                                   dev.expand_config_path, arguments[2:], dev, config.get('ai', {}).get('team'))
-        if arguments[:2] == ['team', 'tick']:
-            import team_tick  # pylint: disable=import-outside-toplevel
-            return team_tick.main(config.get('ai', {}).get('team', {}), config.get('ai', {}).get('teamTick'),
-                                  _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
-                                  config.get('workLists'), dev.expand_config_path, arguments[2:], dev,
-                                  metrics=_team_metrics(config, dev), hourly=_hourly(config, dev))
-        if arguments[:2] == ['team', 'keepalive-watch']:
-            import team_timers  # pylint: disable=import-outside-toplevel
-            return team_timers.main(config, arguments[2:])
-        if arguments[:2] == ['team', 'update']:
-            import team_hours  # pylint: disable=import-outside-toplevel
-            return team_hours.update(_hourly(config, dev), ' '.join(arguments[2:]),
-                                     lead=_keepalive(config, dev, workspace, always=True).lead_session)
-        if arguments[:2] == ['team', 'hours']:
-            import team_hours  # pylint: disable=import-outside-toplevel
-            return team_hours.main(_keepalive(config, dev, workspace, always=True), arguments[2:])
         if arguments[:1] == ['team']:
-            return team.main(config.get('ai', {}).get('team', {}), list(arguments[1:]), workspace,
-                             _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
-                             config.get('workLists'), dev.expand_config_path, config.get('ai', {}).get('teamTables'),
-                             config.get('ai', {}).get('teamGreeting'), dev.OVERRIDE_CONFIG_FILE,
-                             metrics=_team_metrics(config, dev), keepalive=_keepalive(config, dev, workspace))
+            arguments, notice = team_commands.translate(list(arguments))
+            print(notice, file=sys.stderr, flush=True)
+        if arguments[:1] in (['-h'], ['--help']):
+            print(team_commands.help_text(), flush=True)  # before Copilot's own help, which it runs next
+        elif arguments[:1] and arguments[0] in team_commands.NAMES:
+            return _team_command(config, list(arguments), workspace, dev)
         if arguments[:1] == ['--add-env']:
             return add_profile(config, list(arguments), dev)
         requested, arguments = _profile_argument(list(arguments), profiles)

@@ -1,4 +1,4 @@
-"""Tests for `ai team tick`: read-only action lines from the team check, work lists, asks, and presence."""
+"""Tests for `ai work-monitor`: read-only action lines from the team check, work lists, asks, and presence."""
 
 from datetime import datetime, timedelta, timezone
 import json
@@ -553,15 +553,15 @@ class TestMain(unittest.TestCase):
         _Clock.moment = NOW.astimezone().replace(minute=50)
 
     def run_tick(self, *arguments):
+        verb = ['run'] if '--new' in arguments else ['status']  # the scheduled pass, or the read-only one
         with redirect_stdout(io.StringIO()) as out:
-            status = team_tick.main({'delta': {}}, {'state': 's.md', 'presence': 'delta'}, [], {}, str,
-                                    arguments)
+            status = team_tick.main({'delta': {}}, {'state': 's.md', 'presence': 'delta'}, [], {}, str, verb)
         return status, out.getvalue()
 
     def test_only_the_scheduled_members_live_session_consumes_the_scheduled_tick(self):
         with patch.dict(team_tick.os.environ, {team_tick.RUNNER_ENV: 'old-host'}):
             status, out = self.run_tick('--new')
-        self.assertEqual((status, out), (1, "tick: refused, nothing consumed: session old-host is not delta's live "
+        self.assertEqual((status, out), (1, "work-monitor: refused, nothing consumed: session old-host is not delta's live "
                                             'session run-1\n'))
         self.assertFalse((self.folder / 'tick.json').exists())
         self.assertEqual(self.run_tick('--new'), (1, 'check: delta: drift\nhourly: downtime worst: a\n'))
@@ -570,22 +570,22 @@ class TestMain(unittest.TestCase):
         self.assertEqual(self.run_tick('--new'), (0, ''))
         lines = team_tick.team_watchdog.refusals(_Clock.moment)
         self.assertEqual(len(lines), 1)
-        self.assertIn('2 scheduled tick(s) refused in the last hour', lines[0])
+        self.assertIn('2 scheduled work-monitor run(s) refused in the last hour', lines[0])
         self.assertIn('from session old-host', lines[0])
         with patch.dict(team_tick.os.environ, {}, clear=True):
             self.assertIn('(COPILOT_AGENT_SESSION_ID is unset)', self.run_tick('--new')[1])
         self.assertEqual(self.run_tick(), (1, 'check: delta: drift\n'))
 
-    def test_with_the_keepalive_only_its_run_consumes_the_scheduled_tick(self):
+    def test_with_the_heartbeat_only_its_run_consumes_the_scheduled_pass(self):
         self.assertIn('only with ai.teamTick keepalive', team_tick.run(
-            {'delta': {}}, {'state': 's.md', 'presence': 'delta'}, [], {}, str, True, team_tick.KEEPALIVE)[0][0])
+            {'delta': {}}, {'state': 's.md', 'presence': 'delta'}, [], {}, str, True, team_tick.HEARTBEAT)[0][0])
         options = {'state': 's.md', 'presence': 'delta', 'keepalive': True}
         with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(team_tick.main({'delta': {}}, options, [], {}, str, ['--new']), 1)
-        self.assertIn('the keepalive runs the scheduled tick (ai.teamTick keepalive); stop the 5-minute automation in '
-                      'session run-1', out.getvalue())
+            self.assertEqual(team_tick.main({'delta': {}}, options, [], {}, str, ['run']), 1)
+        self.assertIn('the session heartbeat runs the work monitor (ai.teamTick keepalive); use ai work-monitor '
+                      'status here (caller run-1)', out.getvalue())
         self.assertFalse((self.folder / 'tick.json').exists())
-        self.assertEqual(team_tick.run({'delta': {}}, options, [], {}, str, True, team_tick.KEEPALIVE)[0],
+        self.assertEqual(team_tick.run({'delta': {}}, options, [], {}, str, True, team_tick.HEARTBEAT)[0],
                          ['check: delta: drift', 'hourly: downtime worst: a'])
         self.assertTrue((self.folder / 'tick.json').exists())
 
@@ -628,7 +628,7 @@ class TestMain(unittest.TestCase):
 
     def test_the_hourly_metrics_line_follows_the_downtime_line(self):
         with redirect_stdout(io.StringIO()) as out:
-            team_tick.main({'delta': {}}, {'state': 's.md', 'presence': 'delta'}, [], {}, str, ['--new'],
+            team_tick.main({'delta': {}}, {'state': 's.md', 'presence': 'delta'}, [], {}, str, ['run'],
                            metrics=lambda now: ['corrections 12-16 3', 'goals P1-P2 2: 2 confirmed'])
         self.assertEqual(out.getvalue(), 'check: delta: drift\nhourly: downtime worst: a\n'
                                          'hourly: metrics: corrections 12-16 3; goals P1-P2 2: 2 confirmed\n')

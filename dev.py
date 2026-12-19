@@ -34,6 +34,7 @@ from functools import partial
 from pathlib import Path
 
 import ai
+import team_commands
 import team_dispatch
 import checkouts
 import configuration
@@ -6013,8 +6014,9 @@ def _dispatch():
     team_parser = subparsers.add_parser('team', allow_abbrev=False, help='Run a team command for the active app')
     team_parser.add_argument('--app', choices=('codex', 'ghcopilot'), help='Override session detection')
     team_parser.add_argument('team_args', nargs=argparse.REMAINDER,
-                             help='specs, check, stats, ack, presence, greet, copilot-keepalive. '
-                                  'Codex also has roster, queue, status and watchdog.')
+                             help='A team command, as `ai -h` lists them (teammate, stats, session-heartbeat, '
+                                  'work-monitor, ...); the old `ai team` names work until 2026-12-25. Codex also '
+                                  'has roster, queue, status and watchdog.')
 
     ai_parser = subparsers.add_parser('ai', help='Launch the configured AI with full permissions in interactive mode')
     ai_parser.add_argument('ai_args', nargs=argparse.REMAINDER,
@@ -6078,7 +6080,7 @@ def _dispatch():
         except (ValueError, OSError) as error:
             emit_error(str(error))
             return 1
-        args.ai_args = ['team', *args.team_args]
+        args.ai_args = team_commands.dev_team(args.team_args)
 
     if args.command in ('ai', 'team'):
         arguments = args.ai_args[1:] if args.ai_args[:1] == ['--'] else args.ai_args
