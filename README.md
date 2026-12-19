@@ -333,6 +333,7 @@ ai team brief --check [file]       # lint a brief for the user with ai.briefLint
 ai team tick                       # one line per item that needs action now; silent when all is well
 ai team hours [--dry-run]          # on or off hours, why, and runs in flight
 ai team update "<text>"            # one line for the user, sent while he is active
+ai team keepalive-watch install|uninstall|run  # alert the lead when the keepalive's checks stop finishing
 ai team downtime                   # each active task's time without progress and what it waits on, worst first
 ```
 
@@ -594,6 +595,29 @@ the repair log. While he is active (his last activity, as for off hours, within
 chat at most every 5 minutes, opening "Here's where the team stands at" and the
 time, through the hourly update's lint and send path; with no new lines,
 nothing is sent. The full hourly update goes out every 45 minutes on hours.
+
+### Timed checks
+
+`team_timers.checks` runs the admin's scheduled checks as plain code for the
+keepalive's on-hours runs, and sends only findings: PR discovery (`dev work check
+--live`'s total, its change, and each new finding to the lead, and each WIP
+owner her own) and the tooling sync (`dev repo sync --tooling`'s output, once
+per distinct failure) every hour; once a day, waiting rollouts (each that
+started, ended, or has waited 7 days or more) and stale files (`dev wt stale`'s
+counts and ask items, dry run, when anything isn't a keep); and the replay wake,
+once each weekday at or after 8:00 AM. A check that can't run is itself a
+finding. Configure it with `ai.teamTimers`: `{"lead": "<member>", "replay":
+"<member>", "tooling": "<member>", "stale": ["<member>"], "watch":
+["<member>"]}`, where `tooling` and `stale` default to the lead; its state is
+`timers.json` beside the repair log. With `keepalive`, the keepalive's on-hours
+run sends these after the tick's lines, and the tick's lines and the group-call
+check's mismatches go to the lead.
+
+`ai team keepalive-watch install|uninstall|run` is the second watcher: a
+scheduled task, every 5 minutes, that messages `watch` (default the lead; a
+failing keepalive run tells `watch` too) once per stale stretch
+when the keepalive's last finished check is over 15 minutes old (or missing), and
+again on its next run if that send failed.
 
 `ai team downtime` measures productivity as each task's downtime. A task is a WIP
 beside the `work` list in State active, waiting, or review; its progress is the
