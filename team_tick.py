@@ -29,6 +29,7 @@ STALL = timedelta(hours=1)
 HOURLY = 'hourly'
 # The Copilot runtime names the session whose tool shell runs a command.
 RUNNER_ENV = 'COPILOT_AGENT_SESSION_ID'
+KEEPALIVE = 'keepalive'  # the caller when the keepalive's scheduled run runs the tick (ai.teamTick keepalive)
 PROXY = re.compile(r'^Proxy: (on|off)\b', re.MULTILINE)
 PROXY_GAP = timedelta(minutes=5)
 # Every proxy call ends after this long with no message from James through his relay (James, 12-16 17:10).
@@ -177,9 +178,15 @@ def proxy_line(state, member, row, channels, root, now):  # pylint: disable=too-
             'update (at least every 5m)')
 
 
-def runner_problem(members, found, caller):
+def runner_problem(members, found, caller, keepalive=False):
     """Why `caller` may not run the scheduled tick, or None. Only the scheduled member's live session consumes the
-    hold record, so a host left running after a cutover can't take its lines or its hourly line."""
+    hold record, so a host left running after a cutover can't take its lines or its hourly line; with `keepalive`,
+    only the keepalive's own run does."""
+    if keepalive:
+        return None if caller == KEEPALIVE else (f"the keepalive runs the scheduled tick (ai.teamTick keepalive); "
+                                                 f"stop the 5-minute automation in session {caller or 'unknown'}")
+    if caller == KEEPALIVE:
+        return 'the keepalive runs the tick only with ai.teamTick keepalive'
     runners = [member for member, spec in members.items() if spec.get('scheduled')]
     if len(runners) != 1:
         return f'{len(runners)} roster members are scheduled; exactly one runs the tick'
@@ -236,9 +243,6 @@ def tick(members, options, agents, lists, github, now, found=None, acted=None): 
         channels = {rows[name]['id']: members[name]['name'] for name in options.get('via', []) if rows.get(name)}
         lines.append(presence(options['presence'], row, channels, team.session_root(), now,
                               timedelta(minutes=options.get('idleMinutes', 30)), acted))
-        if channels:
-            lines.append(proxy_line(options['state'], members[options['presence']]['name'], row, channels,
-                                    team.session_root(), now))
     return [line for line in lines if line]
 
 
@@ -545,7 +549,7 @@ def remember(record, path):
     return None
 
 
-def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, metrics=None, hourly=None):  # pylint: disable=too-many-arguments,too-many-locals
+def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, metrics=None, hourly=None):  # pylint: disable=too-many-arguments
     """Run `ai team tick` from the `ai.team` roster and `ai.teamTick` options; exit 1 when it printed anything. `dev`
     reads the PRs behind the James thread lines and the scheduled run's hourly downtime line."""
     parser = argparse.ArgumentParser(prog='ai team tick', description='One line per team item that needs action.')
@@ -553,27 +557,43 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, me
                                                             'the hourly line once per clock hour, and record what it '
                                                             'prints (for the scheduled check)')
     args = parser.parse_args(list(arguments))
-    members = team.members(roster, agents, list(team.roster(roster)))
-    if not (isinstance(options, dict) and set(options) <= {'state', 'presence', 'via', 'idleMinutes'}
+    lines, _ = run(roster, options, agents, work_lists, expand, args.new, os.environ.get(RUNNER_ENV), dev, metrics,
+                   hourly)
+    for line in lines:
+        print(line)
+    return 1 if lines else 0
+
+
+def valid_options(options, members):
+    """Raise unless `ai.teamTick` is valid for the roster's `members`."""
+    if not (isinstance(options, dict)
+            and set(options) <= {'state', 'presence', 'via', 'idleMinutes', 'keepalive', 'offHoursScope'}
             and isinstance(options.get('state'), str) and options.get('presence') in members
             and isinstance(options.get('via', []), list) and set(options.get('via', [])) <= set(members)
-            and isinstance(options.get('idleMinutes', 30), int)):
+            and isinstance(options.get('idleMinutes', 30), int) and isinstance(options.get('keepalive', False), bool)
+            and options.get('offHoursScope', 'p1-in-flight') in ('p1-in-flight', 'queue')):
         raise ValueError('ai.teamTick must be {"state": path, "presence": member, "via": [members], '
-                         '"idleMinutes": minutes}.')
+                         '"idleMinutes": minutes, "keepalive": true|false, "offHoursScope": "p1-in-flight"|"queue"}.')
+
+
+def run(roster, options, agents, work_lists, expand, new=False, caller=None, dev=None, metrics=None,  # pylint: disable=too-many-arguments,too-many-locals
+        hourly=None, found=None):
+    """(the tick's lines, James's newest James-only PR action or None). With `new`, the scheduled run: only its
+    `caller` (`runner_problem`) consumes the hold record; `found` is a `team.live_survey` the caller already has."""
+    members = team.members(roster, agents, list(team.roster(roster)))
+    valid_options(options, members)
     now = datetime.now(timezone.utc)
     lists = work_check.configured(work_lists or {}, expand)
-    github, found = app_bridge.github_command(), None
-    if args.new:
-        caller = os.environ.get(RUNNER_ENV)
+    github = app_bridge.github_command()
+    if new:
         try:
-            found = team.live_survey(members, github, agents)
-            problem = runner_problem(members, found, caller)
+            found = found or team.live_survey(members, github, agents)
+            problem = runner_problem(members, found, caller, options.get('keepalive', False))
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             problem = f'could not verify the runner: {error}'
         if problem:
-            print(f'tick: refused, nothing consumed: {problem}')
             team_watchdog.log_refusal(now, caller, problem)
-            return 1
+            return [f'tick: refused, nothing consumed: {problem}'], None
     idle = timedelta(minutes=options.get('idleMinutes', 30))
     dev = team_downtime.ReadOnce(dev)
     threads, unread, unknown, acted = james_lines(lists, dev, now - idle)
@@ -584,7 +604,7 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, me
     descs = desc_lines(lists, dev)
     lines += unknown + missing + policies
     record, path = None, team_watchdog.state_dir() / 'tick.json'
-    if args.new:
+    if new:
         saved = _saved(path)
         last = _last_hourly(saved)
         owners = workable(lists)
@@ -612,9 +632,5 @@ def main(roster, options, agents, work_lists, expand, arguments=(), dev=None, me
             lines += hourly_lines(hourly, now)
     else:
         lines += [*threads.values(), *finals.values(), *handoffs.values(), *passed.values(), *descs.values()]
-    for line in lines:
-        print(line)
     failed = record is not None and remember(record, path)
-    if failed:
-        print(failed)
-    return 1 if lines or failed else 0
+    return lines + ([failed] if failed else []), acted

@@ -620,6 +620,19 @@ class TestMain(unittest.TestCase):
             self.assertIn('(COPILOT_AGENT_SESSION_ID is unset)', self.run_tick('--new')[1])
         self.assertEqual(self.run_tick(), (1, 'check: delta: drift\n'))
 
+    def test_with_the_keepalive_only_its_run_consumes_the_scheduled_tick(self):
+        self.assertIn('only with ai.teamTick keepalive', team_tick.run(
+            {'delta': {}}, {'state': 's.md', 'presence': 'delta'}, [], {}, str, True, team_tick.KEEPALIVE)[0][0])
+        options = {'state': 's.md', 'presence': 'delta', 'keepalive': True}
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(team_tick.main({'delta': {}}, options, [], {}, str, ['--new']), 1)
+        self.assertIn('the keepalive runs the scheduled tick (ai.teamTick keepalive); stop the 5-minute automation in '
+                      'session run-1', out.getvalue())
+        self.assertFalse((self.folder / 'tick.json').exists())
+        self.assertEqual(team_tick.run({'delta': {}}, options, [], {}, str, True, team_tick.KEEPALIVE)[0],
+                         ['check: delta: drift', 'hourly: downtime worst: a'])
+        self.assertTrue((self.folder / 'tick.json').exists())
+
     def test_a_missing_handoff_flags_once_per_head_and_again_after_it_clears(self):
         self.handoffs.return_value = ({'5:abc': 'handoff: !5 ...'}, [])
         self.assertIn('handoff: !5 ...', self.run_tick('--new')[1])

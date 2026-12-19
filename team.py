@@ -537,7 +537,8 @@ def survey(team, rows, github, agents=(), rows_by_file=None):
     return {'note': note, 'members': found, 'extras': extras}
 
 
-def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=False, escalate=None, jobs=None):  # pylint: disable=too-many-arguments
+def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=False, escalate=None, jobs=None,  # pylint: disable=too-many-arguments
+          asleep=()):
     """Print each member's live app session and its drift from the roster; return 1 when anything is off.
 
     `github session list` decides which sessions exist; the app's database adds the settings it does not print, and
@@ -545,7 +546,7 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
     `rows_by_file` holds the team tables, whose rows must match her spec.
     With `archive_stale`, archive members' stale sessions that `_archivable` allows; the rest are only reported.
     With `repair`, start the app when it does not answer, and resume or wake members through `team_watchdog`, naming
-    each woken member's active work from `jobs`.
+    each woken member's active work from `jobs`; an `asleep` member is resumed but not woken.
     The last day of repairs is always listed.
     """
     github, now = app_bridge.github_command(), datetime.now(timezone.utc)
@@ -593,7 +594,8 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
         # The VS Code host has no command line to resume or wake a session, so only the app's are repaired.
         if HOST != 'vscode':
             held = {member for member, spec in team.items() if spec.get('location') == 'cloud'}
-            problems += team_watchdog.repair(github, primaries, escalate, now, held, jobs, runner=_runner(team))
+            problems += team_watchdog.repair(github, primaries, escalate, now, held, jobs, runner=_runner(team),
+                                             asleep=asleep)
         problems += team_watchdog.credentials(now)
     for line in team_watchdog.recent(now):
         print(line)
@@ -858,13 +860,14 @@ def brief(lint, arguments, dev):
 
 
 def main(options, arguments, workspace, agents, work_lists=None, expand=None, team_tables=None,  # pylint: disable=too-many-arguments
-         greeting=None, config_file=None, metrics=None):
+         greeting=None, config_file=None, metrics=None, keepalive=None):
     """Run `ai team specs|check|stats|ack|presence|greet|kickoff|set-session|copilot-keepalive` (`ai team tick` is
     team_tick.main); `config_file` is the roster's
     file, for set-session; `agents` are the agent directories in Copilot's
     precedence order,
     `work_lists` is the `workLists` config, for owner fields in stats, and `team_tables` the `ai.teamTables` files
-    that check compares; `expand` resolves both's paths."""
+    that check compares; `expand` resolves both's paths. `keepalive` (`team_hours.Keepalive`, with ai.teamTick
+    keepalive) runs the tick after each `check --repair`, which then also repairs at EOD, as off hours."""
     parser = argparse.ArgumentParser(prog='ai team', description='The team roster and its Copilot app sessions.')
     actions = parser.add_subparsers(dest='action', required=True)
     specs = actions.add_parser('specs', help="Print each member's launch spec")
@@ -949,7 +952,8 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
     if args.action == 'greet':
         return greet(team, greeting, app_bridge.github_command())
     if args.action == 'copilot-keepalive':
-        return team_watchdog.watchdog(args.task, workspace, args.escalate)
+        # With the keepalive, the task runs every minute for its proxy-mode nudge; the full check stays 5-minutely.
+        return team_watchdog.watchdog(args.task, workspace, args.escalate, 1 if keepalive else 5)
     if args.action == 'wake':
         if not team_watchdog.running(work_lists, expand):
             print('wake: paused: the team ledger does not say State: running')
@@ -960,14 +964,24 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
             raise ValueError(f"Unknown team member {args.member}; choose from {', '.join(team)}.")
         return ack(args.member, agents)
     if args.action == 'check':
-        repair = args.repair and team_watchdog.running(work_lists, expand)
+        if args.repair and keepalive and not keepalive.full_due():
+            return keepalive.nudge()
+        state = team_watchdog.ledger_state(work_lists, expand)
+        repair = args.repair and (state == 'running' or bool(keepalive) and state == 'EOD')
         if args.repair and not repair:
-            print('repairs paused: the team ledger does not say State: running')
+            print(f"repairs paused: the team ledger says State: {state or 'nothing'}")
+        jobs, asleep = (_jobs(team, work_lists, expand), ()) if repair else (None, ())
+        if repair and keepalive:
+            jobs, asleep = keepalive.scoped(jobs)
         status = check(team, args.archive_stale, workspace, agents,
                        tables(team_tables, expand) if team_tables is not None else None, repair, args.escalate,
-                       _jobs(team, work_lists, expand) if repair else None)
+                       jobs, asleep)
         if args.repair:
             team_watchdog.mark_checked(datetime.now(timezone.utc))
+        if repair and keepalive:
+            status = keepalive.run() or status
+        if args.repair and keepalive:
+            status = keepalive.nudge() or status
         return status
     if args.action == 'stats':
         now = datetime.now(timezone.utc)
