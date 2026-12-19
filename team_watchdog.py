@@ -43,6 +43,10 @@ HOURLY_OPENING = "Here's where the team stands at"  # the status updates sent to
 CODE_OPENINGS = (HEARTBEAT, PAGER, WORK, PROXY_MONITOR, POP, TEAMMATE, LEGACY_OPENING, HOURLY_OPENING,
                  'Roster probe:')
 NOT_USER = re.compile(r"This is for [^:\n]+, not for User:")
+# A line of User's that his relay forwards, with the time he wrote it, anywhere in her message: "User to 🟥 L, 21:24:"
+# on a call, or in relay mode "User, 21:18:" and "User, 21:18, to me:"; or "User to L: ..." opening a line on a call,
+# which she sends as he writes.
+RELAYED = re.compile(r'User(?: to [^\n:]{1,40}?)?, (\d{1,2}):(\d{2})(?:, to me)?:|^User to [^\n:,]{1,40}:', re.M)
 WAKE = 'your last turn was interrupted and you are idle; resume your queue where you left off.'
 RESUMED = 'your session was offline and is back; resume your queue where you left off.'
 # The work monitor's scheduled runner is nudged when its last run is this old; it runs every 5 minutes.
@@ -345,19 +349,38 @@ def last_user_message(path, relays=None):
     messages carry an `agent-...` source and automation wakes a `system` one; code's messages (`CODE_OPENINGS`) are
     skipped.
     `relays` maps a relaying member's session ID to her header: her messages carry User's words, so they count
-    unless they start with that header, which marks her own notes."""
+    when they arrive. Lines of his she forwards (`RELAYED`) count at the time each was written instead, so a late
+    batch never extends his activity: in a message that opens with her header, her own note, which otherwise doesn't
+    count, or with "FYI", a batch of lines someone missed, which otherwise is his own words."""
     newest = None
     for event in session_events(path, 'user.message'):
         data = event.get('data') or {}
         source, content = data.get('source') or '', str(data.get('content', ''))
         header = (relays or {}).get(source.removeprefix('agent-')) if source.startswith('agent-') else None
-        if header is not None:
-            if content.startswith(header):
+        arrived = datetime.fromisoformat(event['timestamp'].replace('Z', '+00:00'))
+        if header is not None and content.startswith((header, 'FYI')):
+            relayed = _relayed(content, arrived)
+            if relayed:
+                arrived = max(relayed)
+            elif content.startswith(header):
                 continue
-        elif source or content.startswith(CODE_OPENINGS) or NOT_USER.match(content):
+        elif header is None and (source or content.startswith(CODE_OPENINGS) or NOT_USER.match(content)):
             continue
-        newest = max(newest or event['timestamp'], event['timestamp'])
-    return datetime.fromisoformat(newest.replace('Z', '+00:00')) if newest else None
+        newest = max(newest or arrived, arrived)
+    return newest
+
+
+def _relayed(content, arrived):
+    """When each line of User's in a relay's message was written: its own time stamp, on the day it arrived (the day
+    before when that time is later), or `arrived` for an unstamped call line."""
+    local, times = arrived.astimezone(), []
+    for match in RELAYED.finditer(content):
+        if not match[1]:
+            times.append(arrived)
+            continue
+        at = local.replace(hour=int(match[1]) % 24, minute=int(match[2]) % 60, second=0, microsecond=0)
+        times.append((at - timedelta(days=1) if at > local + timedelta(minutes=1) else at).astimezone(timezone.utc))
+    return times
 
 
 def away_since(path):
