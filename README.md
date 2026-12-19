@@ -332,6 +332,7 @@ ai team greet                      # send ai.teamGreeting's message to every idl
 ai team brief --check [file]       # lint a brief for the user with ai.briefLint (stdin without a file)
 ai team tick                       # one line per item that needs action now; silent when all is well
 ai team hours [--dry-run]          # on or off hours, why, and runs in flight
+ai team update "<text>"            # one line for the user, sent while he is active
 ai team downtime                   # each active task's time without progress and what it waits on, worst first
 ```
 
@@ -506,7 +507,7 @@ each James thread and each stalled handoff prints once while it stays open, and
 again if it is resolved and reopened or handed off anew, and it also prints one `hourly:` line on its first run in each clock hour,
 even when nothing changed, so its caller wakes at least hourly: the three tasks
 `ai team downtime` finds idle longest, and how many it couldn't measure. On any
-`--new` run where no hourly update was recorded in the last 65 minutes and the
+`--new` run where no hourly update was recorded in the last 45 minutes and the
 state file doesn't say `State: EOD`, it sends the update itself (`ai team report
 --hourly --send`) and prints an `hourly update:` line saying whether it went. Within
 one run each ADO read happens once and is shared by every line; a read that
@@ -585,16 +586,14 @@ repair log.
 
 With `ai.teamTick` `keepalive`, `copilot-keepalive install` registers the task
 to run every minute, and each run does the full check (repairs and the tick)
-only once 4.5 minutes have passed since the last one finished. Every run checks
-proxy mode: while the state file has a `Proxy: on` line, it messages the
-`presence` member once per gap when she last sent a `via` session a message 5
-or more minutes ago (or never, in her current session), since in proxy mode
-James is owed an update at least every 5 minutes. `Proxy: off`, or no such
-line, turns it off. Every call ends after 10 minutes with no message from James
-through a `via` session (one not headed with its member's name), so once that
-passes the message says the call has ended and to set `Proxy: off` instead.
-The gap's record, `nudge.json` beside the repair log, clears when she sends
-one.
+only once 4.5 minutes have passed since the last one finished. Every run sends
+status updates: `ai team update "<text>"` records one plain line for the user,
+stamped from the clock, after the brief lint passes, in `updates.jsonl` beside
+the repair log. While he is active (his last activity, as for off hours, within
+10 minutes), the lines recorded since the last send go to the cloud member's
+chat at most every 5 minutes, opening "Here's where the team stands at" and the
+time, through the hourly update's lint and send path; with no new lines,
+nothing is sent. The full hourly update goes out every 45 minutes on hours.
 
 `ai team downtime` measures productivity as each task's downtime. A task is a WIP
 beside the `work` list in State active, waiting, or review; its progress is the

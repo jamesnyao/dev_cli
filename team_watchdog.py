@@ -28,8 +28,9 @@ RECENT = timedelta(hours=24)
 TASK = 'dev_cli Copilot app keepalive'
 LEGACY_TASK = 'dev_cli team watchdog'  # the task's name before 12-15; install and uninstall remove it
 PREFIX = 'Watchdog:'  # every keepalive message opens with it (`send`): code, never James, never an approval
-# Messages code sends that never count as James: the keepalive's, and the status updates sent to his relay.
-CODE_OPENINGS = (PREFIX, "Here's where the team stands at")
+# Messages code sends that never count as James: the keepalive's and greetings (`send`), the status updates sent to his
+# relay, a profile reload (`ai team kickoff --reload`), and a roster probe.
+CODE_OPENINGS = (PREFIX, "Here's where the team stands at", 'This is for ', 'Roster probe:')
 WAKE = 'Watchdog: your last turn was interrupted and you are idle; resume your queue where you left off.'
 RESUMED = 'Watchdog: your session was offline and is back; resume your queue where you left off.'
 # The tick's scheduled runner is nudged when its last run is this old: its automation runs it every 5 minutes.

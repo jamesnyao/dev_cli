@@ -96,8 +96,8 @@ class HourlyTests(unittest.TestCase):
     def test_a_send_is_recorded_and_retried_once(self):
         self.assertEqual(self.send([0])[0], (True, 'sent to proxy at ' + f'{NOW.astimezone():%H:%M}'))
         self.assertEqual(team_hourly.last_sent(self.record), NOW)
-        self.assertFalse(team_hourly.due(NOW + timedelta(minutes=64), self.record))
-        self.assertTrue(team_hourly.due(NOW + timedelta(minutes=65), self.record))
+        self.assertFalse(team_hourly.due(NOW + timedelta(minutes=44), self.record))
+        self.assertTrue(team_hourly.due(NOW + timedelta(minutes=45), self.record))
         self.record.unlink()
         (ok, detail), sent = self.send([1, 0])
         self.assertTrue(ok and 'on the retry' in detail and len(sent) == 2)

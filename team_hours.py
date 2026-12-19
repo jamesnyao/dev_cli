@@ -8,6 +8,7 @@ messages the lead only for a wake line. Every message goes through `team_watchdo
 import argparse
 from datetime import datetime, time, timedelta, timezone
 import json
+from pathlib import Path
 import re
 import types
 import urllib.parse
@@ -23,7 +24,7 @@ import work_check
 START, END = time(8), time(17)  # James, December 18 18:26: "change it to eight a.m. instead of nine am"
 IDLE = timedelta(minutes=60)  # 18:04: "end of day is ... like an hour after I go idle"
 GAP = timedelta(minutes=15)
-# With the keepalive, its task runs every minute for the proxy-mode nudge, and the full check (repairs and the tick)
+# With the keepalive, its task runs every minute for the status updates, and the full check (repairs and the tick)
 # once this much has passed since the last; the slack keeps a run that starts a little early from skipping a cycle.
 FULL = timedelta(minutes=4, seconds=30)
 STUCK = timedelta(minutes=10)
@@ -32,7 +33,9 @@ WAIT = re.compile(r'^(rollout|policy) \((.*)\) since ')
 # One item of a WIP header's `In flight:` field; several are joined by "; ".
 IN_FLIGHT = re.compile(r'run (\d+)|any run of (\d+) after (\d{4}-\d{2}-\d{2} \d{2}:\d{2})')
 FAILED = ('failed', 'canceled', 'partiallySucceeded')
-CURRENT = ('hourly', 'presence:', 'proxy:')  # tick lines about the moment, not news for the morning
+CURRENT = ('hourly', 'presence:')  # tick lines about the moment, not news for the morning
+ACTIVE = timedelta(minutes=10)  # James, December 18 18:14: "if I'm actively chatting with you"
+EVERY = timedelta(minutes=5)  # 18:17: "So when I'm active every five minutes, when I'm not every forty five minutes"
 API = '7.1'
 
 
@@ -71,7 +74,9 @@ def in_flight(lists):
     for path, kind in lists.items():
         if kind != 'work':
             continue
-        for entry, header, text in team_downtime.active_wips(path):
+        wips = list(team_downtime.active_wips(path))
+        fields = {entry: (header or {}).get('In flight', '') for entry, header, _ in wips}
+        for entry, header, text in wips:
             if header is None:
                 missing.append(f'{entry}: can\'t read its WIP ({text})')
                 continue
@@ -86,12 +91,30 @@ def in_flight(lists):
                 elif match[1]:
                     runs.append({**base, 'run': int(match[1])})
                 else:
-                    runs.append({**base, 'definition': int(match[2]),
-                                 'after': datetime.strptime(match[3], '%Y-%m-%d %H:%M').astimezone()})
+                    try:
+                        after = datetime.strptime(match[3], '%Y-%m-%d %H:%M').astimezone()
+                    except ValueError:
+                        missing.append(f"{entry} ({owner}): can't read In flight item {item!r}")
+                        continue
+                    runs.append({**base, 'definition': int(match[2]), 'after': after})
+            parent = team_downtime.NESTED_UNDER.search(text or '')
+            seen = {entry}
+            while wait and not field and parent and parent[1] not in seen:
+                # A nested WIP has no header; its headed ancestor carries the field (S-IF-2).
+                seen.add(parent[1])
+                field = fields.get(parent[1], '')
+                parent = None if field else team_downtime.NESTED_UNDER.search(_wip_text(path, parent[1]))
             if wait and not field:
                 missing.append(f'{entry} ({owner}) waits on {wait[1]} with no In flight field: add its run, or the '
                                "keepalive can't watch it overnight")
     return runs, missing
+
+
+def _wip_text(work_path, entry):
+    try:
+        return (Path(work_path).parent / 'wip' / f'wip-{entry}.md').read_text(encoding='utf-8-sig')
+    except OSError:
+        return ''
 
 
 def _project_url(item, dev):
@@ -129,11 +152,23 @@ def poll(item, dev):
     return None
 
 
+def _key(line):
+    """A wake line's identity: a can't-see line is the run it names, not its error text, which can change each poll."""
+    where, sep, rest = line.partition(": can't see ")
+    return where + sep + rest.split(':')[0] if sep else line
+
+
 def _taken(path, since):
-    """Whether the session has taken a "Watchdog:" message (its user.message event) at or after `since`."""
-    for event in team_watchdog.session_events(path, 'user.message'):
-        content = str((event.get('data') or {}).get('content', ''))
-        if content.startswith(team_watchdog.PREFIX) and team.event_time(event['timestamp']) >= since:
+    """Whether the session has taken a "Watchdog:" message sent at or after `since`: it arrived (its user.message) and
+    a turn ended after it (S-KA-4)."""
+    arrived = None
+    for event in team_watchdog.session_events(path, 'user.message', 'assistant.turn_end'):
+        at = team.event_time(event['timestamp'])
+        if event['type'] == 'user.message':
+            content = str((event.get('data') or {}).get('content', ''))
+            if arrived is None and content.startswith(team_watchdog.PREFIX) and at >= since:
+                arrived = at
+        elif arrived is not None and at > arrived:
             return True
     return False
 
@@ -174,34 +209,56 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
         folder.mkdir(parents=True, exist_ok=True)
         (folder / 'hours.json').write_text(json.dumps(state, indent=2), encoding='utf-8')
 
+    def guarded(self, step, now=None):
+        """Run a keepalive step (`run` or `status`); on any error, print it and tell the lead once per failing stretch,
+        and proxy too off hours, so a broken run never silences the night (S-KA-1). True when it ran."""
+        now, record = now or datetime.now(timezone.utc), team_watchdog.state_dir() / 'failed.txt'
+        try:
+            step()
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            print(f'keepalive run failed: {error!r}')
+            if not record.exists():
+                github = app_bridge.github_command()
+                text = f'keepalive run failed at {team_hourly.clock(now)}: {error!r}'
+                rows = team.newest_sessions(github, [self.lead], self.members)
+                told = bool(rows.get(self.lead)) and self.send(github, rows[self.lead]['id'], text).returncode == 0
+                for session in self.proxies if not self.saved().get('on', True) or not told else ():
+                    told = self.send(github, session, f'for James, off hours:\n- {text}').returncode == 0 or told
+                if told:
+                    record.parent.mkdir(parents=True, exist_ok=True)
+                    record.write_text(now.isoformat(), encoding='utf-8')
+            return False
+        record.unlink(missing_ok=True)
+        return True
+
     def full_due(self, now=None):
         """Whether this minute's run is also the full check: none finished within `FULL`."""
         last = team_watchdog.last_checked()
         return last is None or (now or datetime.now(timezone.utc)) - last >= FULL
 
-    def nudge(self, now=None):
-        """Every minute, while the state file's `Proxy:` line is on: message the lead once per gap when
-        `team_tick.proxy_line` says James is owed an update or the call has ended (James, December 18 18:43-18:44:
-        "why was it late?"). The gap closes when the line clears. Returns 1 when the send failed."""
+    def status(self, now=None):
+        """Every minute, while James is active (`james_activity` within 10 minutes): send him the lines written with
+        `ai team update` since the last send, at most every 5 minutes, through his relay with the hourly's lint and
+        send path, opening like the hourly. No new lines, nothing sent. Returns 1 when a send failed."""
         now = now or datetime.now(timezone.utc)
         github, via = app_bridge.github_command(), self.options.get('via', [])
-        rows = team.newest_sessions(github, [self.lead, *via], self.members)
-        row, record = rows.get(self.lead), team_watchdog.state_dir() / 'nudge.json'
-        if not row:
-            return 0
+        rows = {member: row for member, row in team.newest_sessions(github, list(self.members), self.members).items()
+                if row}
         channels = {rows[name]['id']: self.members[name]['name'] for name in via if rows.get(name)}
-        line = team_tick.proxy_line(self.dev.expand_config_path(self.options['state']),
-                                    self.members[self.lead]['name'], row, channels, team.session_root(), now)
-        if not line:
-            record.unlink(missing_ok=True)
+        james = james_activity(rows.values(), channels, team.session_root())
+        record = team_watchdog.state_dir() / 'update-sent.json'
+        last = team_hourly.last_sent(record)
+        if not james or now - james >= ACTIVE or (last and now - last < EVERY) or not self.hourly:
             return 0
-        if record.exists():
+        lines = [entry for entry in updates() if entry[0] > (last or now - ACTIVE)]
+        if not lines:
             return 0
-        if self.send(github, row['id'], 'proxy mode: ' + line.removeprefix('proxy: ')).returncode:
-            return 1
-        record.parent.mkdir(parents=True, exist_ok=True)
-        record.write_text(now.isoformat(), encoding='utf-8')
-        return 0
+        text = '\n'.join([f'{team_hourly.OPENING} {team_hourly.clock(now)}.', '',
+                          *(f'- {team_hourly.clock(at)}: {line}' for at, line in lines)]) + '\n'
+        sent, detail = self.hourly().send(now, text, path=record)
+        if not sent:
+            print(f'status update: {detail}')
+        return 0 if sent else 1
 
     def scoped(self, jobs):
         """(jobs, asleep) for the repair: off hours with the p1-in-flight scope, each member's jobs are only her P0
@@ -253,25 +310,27 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
             return sent
 
         def wake(text):
-            if deliver(self.lead, text):
-                state['leadWake'] = {'at': now.isoformat(), 'text': text}
+            if not deliver(self.lead, text):
+                return False
+            state['leadWake'] = {'at': now.isoformat(), 'text': text}
+            return True
 
         if on:
-            if was is False:
-                held = state.get('held', [])
-                if held:
-                    deliver(self.runner, 'held off hours:\n' + '\n'.join(f'- {line}' for line in held))
-                if reason.startswith('James'):
-                    wake(f'{reason}: on hours again.')
-            state = {'on': True, 'reason': reason}
+            held = state.get('held', [])
+            if held and not deliver(self.runner, 'held off hours:\n' + '\n'.join(f'- {line}' for line in held)):
+                state['held'] = held  # kept until it reaches her
+            else:
+                state.pop('held', None)
+            if was is False and reason.startswith('James'):
+                wake(f'{reason}: on hours again.')
+            state = {'on': True, 'reason': reason, **({'held': state['held']} if 'held' in state else {})}
             if lines:
                 deliver(self.runner, f'tick at {team_hourly.clock(now)}:\n' + '\n'.join(lines))
         else:
             runs, missing = in_flight(self.lists)
             woken = state.get('woken', {})
             new = []
-            if was is not False:
-                new += missing
+            new += missing  # every off run: a field mistyped at 11 PM still wakes the lead, once (S-KA-6)
             polled = [line for item in runs if (line := poll(item, self.dev))]
             new += polled
             if runs:
@@ -280,30 +339,76 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
             # A credential that fails matters overnight only while it blinds the in-flight polls.
             new += [f"can't repair {member}: {action} {session} {result}"
                     for _, member, action, session, result in repairs if member != 'credentials' or runs]
-            fresh = [line for line in new if line not in woken]
-            if fresh:
-                wake('off hours:\n' + '\n'.join(f'- {line}' for line in fresh))
-                woken.update({line: now.isoformat() for line in fresh})
+            fresh = [line for line in new if _key(line) not in woken]
             urgent = [line for line in fresh if '(Prod)' in line and 'can\'t see' not in line]
-            urgent += [line for line in fresh for member in [self.lead]
-                       if line.startswith(f"can't repair {member}:")]
+            urgent += [line for line in fresh if line.startswith(f"can't repair {self.lead}:")]
+            if fresh and wake('off hours:\n' + '\n'.join(f'- {line}' for line in fresh)):
+                woken.update({_key(line): now.isoformat() for line in fresh})
+            elif fresh:
+                # A wake that didn't reach the lead is the stuck-lead case: James hears it now, and the lead's wake is
+                # tried again next run (S-KA-2).
+                urgent += [f"couldn't reach the lead: {line}" for line in fresh
+                           if f"couldn't reach the lead: {line}" not in state.get('told', {})]
             stuck = state.get('leadWake')
             if stuck and not stuck.get('escalated') and now - datetime.fromisoformat(stuck['at']) >= STUCK:
                 path = team.session_root() / (rows.get(self.lead) or {}).get('id', '-') / 'events.jsonl'
                 if not _taken(path, datetime.fromisoformat(stuck['at'])):
                     urgent.append(f"the lead hasn't taken this in 10 minutes: {stuck['text']}")
                 stuck['escalated'] = True
-            for session in self.proxies if urgent else ():
-                deliver(None, 'for James, off hours:\n' + '\n'.join(f'- {line}' for line in urgent), session)
+            told = state.get('told', {})
+            urgent = [line for line in urgent if line not in told]
+            sent = [deliver(None, 'for James, off hours:\n' + '\n'.join(f'- {line}' for line in urgent), session)
+                    for session in self.proxies] if urgent else []
+            if any(sent):
+                told.update({line: now.isoformat() for line in urgent})
             held = state.get('held', [])
             held += [line for line in lines if not line.startswith(CURRENT) and line not in held]
-            state.update(on=False, reason=reason, woken=woken, held=held)
+            state.update(on=False, reason=reason, woken=woken, held=held, told=told)
             if dry:
                 print(f"would hold for the morning: {len(held)} line(s)" + ''.join(f'\n  {line}' for line in held))
         state['lastRun'] = now.isoformat()
         if not dry:
             self._save(state)
         return 1 if failed else 0
+
+
+def updates_path():
+    return team_watchdog.state_dir() / 'updates.jsonl'
+
+
+def updates():
+    """(time, text) for each line `ai team update` recorded; an unreadable line is skipped."""
+    found = []
+    try:
+        lines = updates_path().read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+            found.append((datetime.fromisoformat(entry['at']), str(entry['text'])))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return found
+
+
+def update(hourly, text, now=None):
+    """`ai team update "<text>"`: one line for James, in plain words, when something lands, is decided or blocks
+    (18:14-18:17). It must pass the hourly's brief lint, and is recorded stamped from the clock; the keepalive sends
+    it while he is active."""
+    now, text = now or datetime.now(timezone.utc), ' '.join(text.split())
+    if not text:
+        raise ValueError('ai team update needs the line, such as ai team update "PR 123 merged"')
+    findings = hourly().check(f'- {text}\n')
+    if findings:
+        print(f'not recorded: the brief lint flags it:\n{findings}')
+        return 1
+    path = updates_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a', encoding='utf-8') as stream:
+        stream.write(json.dumps({'at': now.isoformat(timespec='seconds'), 'text': text}) + '\n')
+    print(f'recorded at {team_hourly.clock(now)}; it goes to James within 5 minutes while he is active')
+    return 0
 
 
 def main(keepalive, arguments):

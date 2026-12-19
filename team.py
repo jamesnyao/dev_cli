@@ -263,7 +263,7 @@ def greet(team, greeting, github):
         if activity and activity != 'idle':
             print(f"skipped  {member}  {row['id']}  {activity}")
             continue
-        sent = row is not None and app_bridge.send_message(github, row['id'], greeting['message']).returncode == 0
+        sent = row is not None and team_watchdog.send(github, row['id'], greeting['message']).returncode == 0
         print(f"{'asked' if sent else 'missed'}  {member}  {row['id'] if row else 'no session'}")
         missed += not sent
     return 1 if missed else 0
@@ -952,7 +952,7 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
     if args.action == 'greet':
         return greet(team, greeting, app_bridge.github_command())
     if args.action == 'copilot-keepalive':
-        # With the keepalive, the task runs every minute for its proxy-mode nudge; the full check stays 5-minutely.
+        # With the keepalive, the task runs every minute for the status updates; the full check stays 5-minutely.
         return team_watchdog.watchdog(args.task, workspace, args.escalate, 1 if keepalive else 5)
     if args.action == 'wake':
         if not team_watchdog.running(work_lists, expand):
@@ -965,7 +965,7 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
         return ack(args.member, agents)
     if args.action == 'check':
         if args.repair and keepalive and not keepalive.full_due():
-            return keepalive.nudge()
+            return 0 if keepalive.guarded(keepalive.status) else 1
         state = team_watchdog.ledger_state(work_lists, expand)
         repair = args.repair and (state == 'running' or bool(keepalive) and state == 'EOD')
         if args.repair and not repair:
@@ -976,13 +976,14 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None, te
         status = check(team, args.archive_stale, workspace, agents,
                        tables(team_tables, expand) if team_tables is not None else None, repair, args.escalate,
                        jobs, asleep)
-        if args.repair:
+        # With the keepalive, a run counts as a finished check only once its tick ran, so a failing run shows as a
+        # stale keepalive in `copilot-keepalive status` (S-KA-1).
+        ran = not (repair and keepalive) or keepalive.guarded(keepalive.run)
+        if args.repair and ran:
             team_watchdog.mark_checked(datetime.now(timezone.utc))
-        if repair and keepalive:
-            status = keepalive.run() or status
-        if args.repair and keepalive:
-            status = keepalive.nudge() or status
-        return status
+        if args.repair and keepalive and not keepalive.guarded(keepalive.status):
+            status = 1
+        return status if ran else 1
     if args.action == 'stats':
         now = datetime.now(timezone.utc)
         root = session_root()

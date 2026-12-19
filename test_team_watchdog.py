@@ -308,7 +308,7 @@ class TestGreet(unittest.TestCase):
     def test_each_idle_member_but_the_excepted_gets_the_message_at_her_newest_session(self):
         status, lines = self.greet(self.GREETING)
         self.assertEqual(status, 1)
-        self.assertEqual([call.args[1:] for call in self.send.call_args_list], [('a-new', self.GREETING['message'])])
+        self.assertEqual([call.args[1:] for call in self.send.call_args_list], [('a-new', 'Watchdog: ' + self.GREETING['message'])])
         self.assertEqual(lines, ['asked  ann  a-new', 'skipped  bea  b1  busy', 'missed  cy  no session'])
 
     def test_a_malformed_greeting_is_refused_before_sending(self):
