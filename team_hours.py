@@ -8,6 +8,7 @@ messages the lead only for a wake line. Every message goes through `team_watchdo
 import argparse
 from datetime import datetime, time, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -242,6 +243,11 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             return [f'call check failed: {error}']
 
+    def lead_session(self):
+        """The lead's live session ID, or None."""
+        rows = team.newest_sessions(app_bridge.github_command(), [self.lead], self.members)
+        return (rows.get(self.lead) or {}).get('id')
+
     def full_due(self, now=None):
         """Whether this minute's run is also the full check: none finished within `FULL`."""
         last = team_watchdog.last_checked()
@@ -410,14 +416,17 @@ def updates():
     return found
 
 
-def update(hourly, text, now=None):
+def update(hourly, text, now=None, lead=None):
     """`ai team update "<text>"`: one line for User, in plain words, when something lands, is decided or blocks
     (18:14-18:17). It must pass the hourly's brief lint, and is recorded stamped from the clock; the keepalive sends
-    it while he is active."""
+    it while he is active. With `lead` (a callable giving the lead's live session ID), only that session may record."""
     now, text = now or datetime.now(timezone.utc), ' '.join(text.split())
     if text in ('-h', '--help'):
         print(UPDATE_USAGE)
         return 0
+    if lead is not None and os.environ.get(team_tick.RUNNER_ENV) != lead():
+        # Only the lead curates what reaches User; a teammate sends her the news instead (S, December 18).
+        raise ValueError('only the lead records status lines for User; send her your news instead')
     if not text or text.startswith('-'):
         # An option-like line is a mistyped command, never news for User.
         raise ValueError(f'ai team update records one line for User; {UPDATE_USAGE}')

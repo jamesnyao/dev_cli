@@ -588,8 +588,9 @@ repair log.
 With `ai.teamTick` `keepalive`, `copilot-keepalive install` registers the task
 to run every minute, and each run does the full check (repairs and the tick)
 only once 4.5 minutes have passed since the last one finished. Every run sends
-status updates: `ai team update "<text>"` records one plain line for the user,
-stamped from the clock, after the brief lint passes, in `updates.jsonl` beside
+status updates: `ai team update "<text>"` (run from the `presence` member's
+own session; `-h` prints help) records one plain line for the user, stamped
+from the clock, after the brief lint passes, in `updates.jsonl` beside
 the repair log. While he is active (his last activity, as for off hours, within
 10 minutes), the lines recorded since the last send go to the cloud member's
 chat at most every 5 minutes, opening "Here's where the team stands at" and the
@@ -605,8 +606,8 @@ owner her own) and the tooling sync (`dev repo sync --tooling`'s output, once
 per distinct failure) every hour; once a day, waiting rollouts (each that
 started, ended, or has waited 7 days or more) and stale files (`dev wt stale`'s
 counts and ask items, dry run, when anything isn't a keep); and the replay wake,
-once each weekday at or after 8:00 AM. A check that can't run is itself a
-finding. Configure it with `ai.teamTimers`: `{"lead": "<member>", "replay":
+once each weekday between 8:00 AM and 5:00 PM. A check that can't run is
+itself a finding. Configure it with `ai.teamTimers`: `{"lead": "<member>", "replay":
 "<member>", "tooling": "<member>", "stale": ["<member>"], "watch":
 ["<member>"]}`, where `tooling` and `stale` default to the lead; its state is
 `timers.json` beside the repair log. With `keepalive`, the keepalive's on-hours
