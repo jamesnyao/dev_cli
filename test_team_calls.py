@@ -23,22 +23,27 @@ def clock(minutes_ago):
     return f'{(NOW - timedelta(minutes=minutes_ago)).astimezone():%I:%M %p}'.lstrip('0')
 
 
+def reply(post):
+    """Proxy's reply line for a (marker, time, text) post, or a (line, text) post's own line."""
+    return post[0] if len(post) == 2 else f'*reply* {post[0]} *{post[1]}*'
+
+
 class TestTeamCalls(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
         self.log = self.folder / 'calls.jsonl'
-        self.posts = []
+        self.posts, self.user = [], 'hi'
         self.agents = {PAT: 'pat', CORA: 'cora'}
         run = self.enterContext(patch.object(team_calls.subprocess, 'run'))
         run.side_effect = lambda command, **_: subprocess.CompletedProcess(command, 0, json.dumps(
             {'transcript': '(Showing the last 4 of 100 messages.)\n\n' + ''.join(
-                f'User:\nhi\n\nAssistant:\n*reply* {mark} *{at}*\n\n{body}\n\n' for mark, at, body in self.posts)}), '')
+                f'User:\n{self.user}\n\nAssistant:\n{reply(post)}\n\n{post[-1]}\n\n' for post in self.posts)}), '')
 
-    def entry(self, minutes_ago, text=TEXT, to=PROXY, sender=PAT, speaker='P'):
+    def entry(self, minutes_ago, text=TEXT, to=PROXY, sender=PAT, speaker='P', body=None):
         at = (NOW - timedelta(minutes=minutes_ago)).isoformat().replace('+00:00', 'Z')
+        fields = {'sha256': team_calls.fingerprint(text), **({'bodySha256': team_calls.fingerprint(body)} if body else {})}
         with self.log.open('a', encoding='utf-8') as stream:
-            stream.write(json.dumps({'at': at, 'from': sender, 'speaker': speaker, 'to': [to],
-                                     'sha256': team_calls.fingerprint(text)}) + '\n')
+            stream.write(json.dumps({'at': at, 'from': sender, 'speaker': speaker, 'to': [to], **fields}) + '\n')
 
     def check(self):
         return team_calls.mismatches('github', PROXY, NOW, log=self.log,
@@ -84,6 +89,38 @@ class TestTeamCalls(unittest.TestCase):
         self.assertEqual(self.check(), [f'call: proxy posted a group message from L at '
                                         f'{(NOW - timedelta(minutes=4)).astimezone():%H:%M} that no teammate logged '
                                         'sending her'])
+        self.assertEqual(self.check(), [])
+
+    def test_a_reply_line_quoted_to_proxy_is_not_her_post(self):
+        self.check()
+        self.entry(5)
+        self.posts = [('🟧 P', clock(5), TEXT)]
+        self.user = f'per:\n\n>>\n\n*reply* 🟧 P *{clock(5)}*\n\n{TEXT}\n\n>>\n\nIt should just say this.'
+        self.assertEqual(self.check(), [])
+        self.assertEqual(self.check(), [])
+
+    def test_a_group_post_without_its_header_matches_with_its_recipients_as_cc(self):
+        body = TEXT.split(': ', 1)[1]
+        for dash in ('—', '-'):
+            with self.subTest(dash=dash):
+                self.log.unlink(missing_ok=True)
+                (self.folder / 'calls.posts.json').unlink(missing_ok=True)
+                self.posts = []
+                self.check()
+                self.entry(5, text='🟦 A to James and 🟥 L, 21:40: ' + body, speaker='A', body=body)
+                self.agents[PAT] = 'alice'
+                self.posts = [(f'*reply* 🟦 A {dash} *{clock(5)} {dash} cc* 🟥 L', body),
+                              (f'*status* 🟥 L {dash} *{clock(4)}*', "Here's where the team stands at 9:50 PM.")]
+                self.assertEqual(self.check(), [])
+                self.posts.append((f'*reply* 🟥 L {dash} *{clock(3)} {dash} cc* 🟦 A, 🟧 P', 'never logged'))
+                self.assertEqual(self.check(), [f'call: proxy posted a group message from L at '
+                                                f'{(NOW - timedelta(minutes=3)).astimezone():%H:%M} that no teammate '
+                                                'logged sending her'])
+
+    def test_a_reply_line_with_a_long_dash_and_no_cc_is_read(self):
+        self.check()
+        self.entry(5)
+        self.posts = [(f'*reply* 🟧 P — *{clock(5)}*', TEXT)]
         self.assertEqual(self.check(), [])
 
     def test_a_header_naming_someone_else_is_flagged(self):
