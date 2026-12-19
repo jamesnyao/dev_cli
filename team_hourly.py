@@ -147,9 +147,26 @@ def work_items(text, link, marks=None):
         bullets = bullets or ['no status']
         status = bullets[-1] if bullets[-1] != 'active' or len(bullets) == 1 else f'active; {bullets[-2]}'
         found.append(f'- {team_order.owner_marker(owner, marks)}P{priority} {title} ({owner}): '
-                     f'{_link_prs(_first_sentence(status), link)}')
+                     f'{_link_prs(_first_sentence(_twelve_hour(status)), link)}')
     p2 = sum(1 for item in items if item[0] == '2')
     return found + ([f"- P2: {p2} item{'s' if p2 != 1 else ''} in progress"] if p2 else [])
+
+
+STAMP = re.compile(r'\b(\d{4}-\d\d-\d\d \d\d:\d\d)\b')
+
+
+def _twelve_hour(text):
+    """`text` with each `YYYY-MM-DD HH:MM` stamp copied from a work list written as User reads one: Dec 17, 3:03 PM."""
+    def written(match):
+        moment = datetime.strptime(match[1], '%Y-%m-%d %H:%M')
+        return f'{moment:%b} {moment.day}, {clock(moment)}'
+    return STAMP.sub(written, text)
+
+
+def clock(moment):
+    """A clock time as User reads it: 12-hour local time with AM or PM, such as 5:53 PM (User, December 18 17:53:
+    "Can you also show the time not in military time but like twelve hours")."""
+    return f'{moment.astimezone():%I:%M %p}'.lstrip('0')
 
 
 class Hourly:  # pylint: disable=too-many-instance-attributes
@@ -203,7 +220,7 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
 
     def draft(self, now):
         done, todo, work, since = self.parts(now)
-        return '\n'.join([f'{OPENING} {now.astimezone():%H:%M}.', '', f'Merged and done since {since:%H:%M}:',
+        return '\n'.join([f'{OPENING} {clock(now)}.', '', f'Merged and done since {clock(since)}:',
                           *(done or ['- nothing new']), '', 'Your to-do:', *todo, '', 'P0 and P1 work:',
                           *(work or ['- none'])]) + '\n'
 
@@ -212,7 +229,7 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
         waiting = sum(1 for line in todo if _unmarked(line).lstrip().startswith('- Item'))
         landed = sum(1 for line in done if _unmarked(line).startswith(('- Done', '- Merged:')))
         goals = sum(1 for line in work if _unmarked(line).startswith(('- P0', '- P1')))
-        return (f'{OPENING} {now.astimezone():%H:%M}: {landed} merged or done since {since:%H:%M}, {waiting} items '
+        return (f'{OPENING} {clock(now)}: {landed} merged or done since {clock(since)}, {waiting} items '
                 f'on your to-do, {goals} P0 and P1 items in progress. The lead has the details.\n')
 
     def check(self, text, run=subprocess.run):
@@ -232,7 +249,7 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
             return False, 'no proxy chat: set ai.team.cloud.session'
         note, drafted = '', text is None
         if not drafted and not text.startswith(OPENING):
-            return False, f'not sent: an hourly opens with "{OPENING} HH:MM", so the relay knows it'
+            return False, f'not sent: an hourly opens with "{OPENING}" and the time, so the relay knows it'
         text = self.draft(now) if drafted else text
         findings = self.check(text)
         if findings and not drafted:

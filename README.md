@@ -697,8 +697,8 @@ lints it with `ai.briefLint`, sends it to the chat `ai.team.cloud.session`
 names, tries once more after 30 seconds if that fails, and records the send; a
 draft the lint flags goes out as a one-line
 summary of the counts instead, and `--file` sends that text, refused if the lint
-flags it or it doesn't open like the draft (`Here's where the team stands at
-HH:MM`): a message sent through the app's command line carries no sender, so the
+flags it or it doesn't open like the draft (`Here's where the team stands at`
+and the 12-hour time, such as `5:53 PM`): a message sent through the app's command line carries no sender, so the
 relaying chat tells the update apart by that opening.
 
 `ai team cost [--since 2h]` reports each member's model use in the window (default
