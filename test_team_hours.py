@@ -172,6 +172,7 @@ class TestKeepalive(unittest.TestCase):
         self.flight = self.enterContext(patch.object(team_hours, 'in_flight', return_value=([], [])))
         self.poll = self.enterContext(patch.object(team_hours, 'poll', return_value=None))
         self.taken = self.enterContext(patch.object(team_hours, '_taken', return_value=False))
+        self.calls = self.enterContext(patch.object(team_hours.team_calls, 'mismatches', return_value=[]))
         self.sent = []
         config = {'ai': {'teamTick': {'state': 's.md', 'presence': 'lead', 'via': ['cloud'], 'keepalive': True}}}
         self.keepalive = team_hours.Keepalive(config, SimpleNamespace(expand_config_path=str), [],
@@ -185,7 +186,7 @@ class TestKeepalive(unittest.TestCase):
     def test_off_hours_wakes_the_lead_only_for_wake_lines_and_holds_the_rest_for_the_morning(self):
         self.tick.return_value = (['idle with no job: delta', 'hourly: downtime worst: a'], None)
         self.run_at(*FRIDAY, 16, 55)
-        self.assertEqual(self.sent, [('V1', 'tick at 4:55 PM:\nidle with no job: delta\nhourly: downtime worst: a')])
+        self.assertEqual(self.sent, [('L1', 'tick at 4:55 PM:\nidle with no job: delta\nhourly: downtime worst: a')])
         self.flight.return_value = ([{'entry': 'a'}], ['d (Delta) waits on rollout with no run or definition ID'])
         self.run_at(*FRIDAY, 17, 0)
         self.assertEqual(self.sent, [('L1', 'off hours:\n- d (Delta) waits on rollout with no run or definition ID')])
@@ -203,7 +204,7 @@ class TestKeepalive(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.tick.return_value = ([], None)
         self.run_at(*MONDAY, 8, 0)
-        self.assertEqual(self.sent, [('V1', 'held off hours:\n- idle with no job: delta\n- keepalive gap: no run from '
+        self.assertEqual(self.sent, [('L1', 'held off hours:\n- idle with no job: delta\n- keepalive gap: no run from '
                                             '5:16 PM to 6:00 PM\n- keepalive gap: no run from 6:00 PM to 8:00 AM')])
         self.assertEqual(self.keepalive.saved()['on'], True)
 

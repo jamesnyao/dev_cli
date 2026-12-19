@@ -10,14 +10,17 @@ from datetime import datetime, time, timedelta, timezone
 import json
 from pathlib import Path
 import re
+import subprocess
 import types
 import urllib.parse
 
 import app_bridge
 import team
+import team_calls
 import team_downtime
 import team_hourly
 import team_tick
+import team_timers
 import team_watchdog
 import work_check
 
@@ -30,8 +33,7 @@ FULL = timedelta(minutes=4, seconds=30)
 STUCK = timedelta(minutes=10)
 SCOPES = {'p1-in-flight': 'P0 and P1 work and runs in flight', 'queue': 'their queues, quietly'}
 WAIT = re.compile(r'^(rollout|policy) \((.*)\) since ')
-# One item of a WIP header's `In flight:` field; several are joined by "; ".
-IN_FLIGHT = re.compile(r'run (\d+)|any run of (\d+) after (\d{4}-\d{2}-\d{2} \d{2}:\d{2})')
+IN_FLIGHT = work_check.IN_FLIGHT_ITEM  # one item of a WIP header's `In flight:` field
 FAILED = ('failed', 'canceled', 'partiallySucceeded')
 CURRENT = ('hourly', 'presence:')  # tick lines about the moment, not news for the morning
 ACTIVE = timedelta(minutes=10)  # James, December 18 18:14: "if I'm actively chatting with you"
@@ -194,6 +196,10 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
         self.proxies = [spec['session'] for name in self.options.get('via', [])
                         if (spec := self.members.get(name, {})).get('location') == 'cloud' and spec.get('session')]
         self.scope = self.options.get('offHoursScope', 'p1-in-flight')
+        # ai.teamTimers: the timed checks (`team_timers`), and `watch`, who hears that the keepalive itself failed
+        # (James, December 18 19:30: "When I said own, that includes checking they are running").
+        self.timers = ai.get('teamTimers') or {}
+        self.watchers = self.timers.get('watch') or [self.lead]
 
     @staticmethod
     def saved():
@@ -220,8 +226,10 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
             if not record.exists():
                 github = app_bridge.github_command()
                 text = f'keepalive run failed at {team_hourly.clock(now)}: {error!r}'
-                rows = team.newest_sessions(github, [self.lead], self.members)
-                told = bool(rows.get(self.lead)) and self.send(github, rows[self.lead]['id'], text).returncode == 0
+                rows = team.newest_sessions(github, self.watchers, self.members)
+                results = [self.send(github, rows[name]['id'], text).returncode == 0  # every watcher, no short cut
+                           for name in self.watchers if rows.get(name)]
+                told = any(results)
                 for session in self.proxies if not self.saved().get('on', True) or not told else ():
                     told = self.send(github, session, f'for James, off hours:\n- {text}').returncode == 0 or told
                 if told:
@@ -230,6 +238,13 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
             return False
         record.unlink(missing_ok=True)
         return True
+
+    def calls(self, github, now):
+        """The group-call check's mismatch lines (`team_calls`), or why it couldn't run."""
+        try:
+            return team_calls.mismatches(github, self.proxies[0], now) if self.proxies else []
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            return [f'call check failed: {error}']
 
     def full_due(self, now=None):
         """Whether this minute's run is also the full check: none finished within `FULL`."""
@@ -315,17 +330,20 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
             state['leadWake'] = {'at': now.isoformat(), 'text': text}
             return True
 
+        calls = [] if dry else self.calls(github, now)
         if on:
             held = state.get('held', [])
-            if held and not deliver(self.runner, 'held off hours:\n' + '\n'.join(f'- {line}' for line in held)):
+            if held and not deliver(self.lead, 'held off hours:\n' + '\n'.join(f'- {line}' for line in held)):
                 state['held'] = held  # kept until it reaches her
             else:
                 state.pop('held', None)
             if was is False and reason.startswith('James'):
                 wake(f'{reason}: on hours again.')
             state = {'on': True, 'reason': reason, **({'held': state['held']} if 'held' in state else {})}
-            if lines:
-                deliver(self.runner, f'tick at {team_hourly.clock(now)}:\n' + '\n'.join(lines))
+            if lines or calls:
+                deliver(self.lead, f'tick at {team_hourly.clock(now)}:\n' + '\n'.join(lines + calls))
+            for member, text in team_timers.checks(self.timers, self.lists, self.dev, now) if self.timers else ():
+                deliver(member, text)
         else:
             runs, missing = in_flight(self.lists)
             woken = state.get('woken', {})
@@ -362,7 +380,7 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
             if any(sent):
                 told.update({line: now.isoformat() for line in urgent})
             held = state.get('held', [])
-            held += [line for line in lines if not line.startswith(CURRENT) and line not in held]
+            held += [line for line in lines + calls if not line.startswith(CURRENT) and line not in held]
             state.update(on=False, reason=reason, woken=woken, held=held, told=told)
             if dry:
                 print(f"would hold for the morning: {len(held)} line(s)" + ''.join(f'\n  {line}' for line in held))

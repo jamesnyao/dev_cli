@@ -21,8 +21,8 @@ MODE_FLAGS = {'--mode', '--autopilot', '--plan'}
 PROMPT_FLAGS = {'-p', '--prompt'}
 MODEL_TIERS = {'auto': 'auto'}
 AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles', 'team', 'teamTables',
-              'teamGreeting', 'teamTick', 'teamLogs', 'teamReport', 'publicNameExempt', 'teamHost', 'approvalPage',
-              'briefLint'}
+              'teamGreeting', 'teamTick', 'teamTimers', 'teamLogs', 'teamReport', 'publicNameExempt', 'teamHost',
+              'approvalPage', 'briefLint'}
 PROFILE_OPTIONS = {'command', 'addWorkspace', 'defaultModel', 'agent', 'env', 'flags'}
 DEFAULT_PROFILE = 'default'
 PROFILE_NAME = re.compile(r'^[A-Za-z0-9_-]+$')
@@ -609,6 +609,9 @@ def run_chat(config, arguments, workspace, dev):
                                   _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
                                   config.get('workLists'), dev.expand_config_path, arguments[2:], dev,
                                   metrics=_team_metrics(config, dev), hourly=_hourly(config, dev))
+        if arguments[:2] == ['team', 'keepalive-watch']:
+            import team_timers  # pylint: disable=import-outside-toplevel
+            return team_timers.main(config, arguments[2:])
         if arguments[:2] == ['team', 'update']:
             import team_hours  # pylint: disable=import-outside-toplevel
             return team_hours.update(_hourly(config, dev), ' '.join(arguments[2:]))
