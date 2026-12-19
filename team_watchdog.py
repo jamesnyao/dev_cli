@@ -14,6 +14,7 @@ import html
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import subprocess
@@ -29,8 +30,9 @@ TASK = 'dev_cli Copilot app keepalive'
 LEGACY_TASK = 'dev_cli team watchdog'  # the task's name before 12-15; install and uninstall remove it
 PREFIX = 'Watchdog:'  # every keepalive message opens with it (`send`): code, never User, never an approval
 # Messages code sends that never count as User: the keepalive's and greetings (`send`), the status updates sent to his
-# relay, a profile reload (`ai team kickoff --reload`), and a roster probe.
-CODE_OPENINGS = (PREFIX, "Here's where the team stands at", 'This is for ', 'Roster probe:')
+# relay, and a roster probe; and a profile reload (`ai team kickoff --reload`), by `NOT_USER`.
+CODE_OPENINGS = (PREFIX, "Here's where the team stands at", 'Roster probe:')
+NOT_USER = re.compile(r"This is for [^:\n]+, not for User:")
 WAKE = 'Watchdog: your last turn was interrupted and you are idle; resume your queue where you left off.'
 RESUMED = 'Watchdog: your session was offline and is back; resume your queue where you left off.'
 # The tick's scheduled runner is nudged when its last run is this old: its automation runs it every 5 minutes.
@@ -340,7 +342,7 @@ def last_user_message(path, relays=None):
         if header is not None:
             if content.startswith(header):
                 continue
-        elif source or content.startswith(CODE_OPENINGS):
+        elif source or content.startswith(CODE_OPENINGS) or NOT_USER.match(content):
             continue
         newest = max(newest or event['timestamp'], event['timestamp'])
     return datetime.fromisoformat(newest.replace('Z', '+00:00')) if newest else None

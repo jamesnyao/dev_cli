@@ -89,7 +89,8 @@ class TestSend(unittest.TestCase):
                                                 for inner in ast.walk(node) if inner is not node)):
                                 found.add((path.name, function.name))
         self.assertEqual(found, allowed)
-        self.assertTrue(team.RELOAD_LEAD.startswith(team_watchdog.CODE_OPENINGS[2]))
+        self.assertTrue(team_watchdog.NOT_USER.match(team.RELOAD_LEAD.format(name='proxy')))
+        self.assertIsNone(team_watchdog.NOT_USER.match('This is for Alfa: ship it'))
 
     def test_the_helper_opens_every_message_with_watchdog(self):
         with patch.object(team_watchdog.app_bridge, 'send_message') as send:
@@ -324,15 +325,21 @@ class TestKeepalive(unittest.TestCase):
     def test_a_failing_run_tells_the_lead_once_and_proxy_off_hours(self):
         self.enterContext(patch.object(team, 'newest_sessions', return_value=ROWS))
         self.keepalive._save({'on': False})  # pylint: disable=protected-access
+        failing = [True]
 
         def broken():
-            raise ValueError("time data '2026-12-18 24:00'")
+            if failing[0]:
+                raise ValueError("time data '2026-12-18 24:00'")
         with redirect_stdout(io.StringIO()):
             self.assertFalse(self.keepalive.guarded(broken, local(*FRIDAY, 20, 0)))
             self.assertFalse(self.keepalive.guarded(broken, local(*FRIDAY, 20, 5)))
+            # a passing status step every minute never clears the failing run's record (S-KA-7)
+            self.assertTrue(self.keepalive.guarded(lambda: None, local(*FRIDAY, 20, 6)))
+            self.assertFalse(self.keepalive.guarded(broken, local(*FRIDAY, 20, 10)))
         self.assertEqual([session for session, _ in self.sent], ['L1', 'P1'])
-        self.assertTrue(self.keepalive.guarded(lambda: None))
-        self.assertFalse((self.folder / 'failed.txt').exists())
+        failing[0] = False
+        self.assertTrue(self.keepalive.guarded(broken, local(*FRIDAY, 20, 15)))
+        self.assertFalse((self.folder / 'failed-broken.txt').exists())
 
     def test_a_wake_counts_as_taken_only_once_a_turn_ends_after_it(self):
         path = self.folder / 'events.jsonl'

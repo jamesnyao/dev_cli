@@ -218,7 +218,9 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
     def guarded(self, step, now=None):
         """Run a keepalive step (`run` or `status`); on any error, print it and tell the lead once per failing stretch,
         and proxy too off hours, so a broken run never silences the night (S-KA-1). True when it ran."""
-        now, record = now or datetime.now(timezone.utc), team_watchdog.state_dir() / 'failed.txt'
+        # One record per step: a status step that succeeds every minute never clears a failing run's (S-KA-7).
+        name = re.sub(r'\W+', '', step.__name__) or 'step'
+        now, record = now or datetime.now(timezone.utc), team_watchdog.state_dir() / f'failed-{name}.txt'
         try:
             step()
         except Exception as error:  # pylint: disable=broad-exception-caught
