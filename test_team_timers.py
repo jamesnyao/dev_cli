@@ -42,7 +42,8 @@ class TestTimers(unittest.TestCase):
         wake = [('bravo', team_timers.REPLAY)]
         for now, expected in ((local(2026, 12, 18, 7, 59), []), (local(2026, 12, 18, 8, 0), wake),
                               (local(2026, 12, 18, 9, 0), []), (local(2026, 12, 19, 8, 30), []),
-                              (local(2026, 12, 21, 8, 5), wake)):
+                              (local(2026, 12, 21, 8, 5), wake), (local(2026, 12, 22, 20, 5), []),
+                              (local(2026, 12, 23, 16, 59), wake)):
             with self.subTest(now=now):
                 self.assertEqual([message for message in self.checks(now, OPTIONS) if message[0] == 'bravo'], expected)
 

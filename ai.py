@@ -614,7 +614,8 @@ def run_chat(config, arguments, workspace, dev):
             return team_timers.main(config, arguments[2:])
         if arguments[:2] == ['team', 'update']:
             import team_hours  # pylint: disable=import-outside-toplevel
-            return team_hours.update(_hourly(config, dev), ' '.join(arguments[2:]))
+            return team_hours.update(_hourly(config, dev), ' '.join(arguments[2:]),
+                                     lead=_keepalive(config, dev, workspace, always=True).lead_session)
         if arguments[:2] == ['team', 'hours']:
             import team_hours  # pylint: disable=import-outside-toplevel
             return team_hours.main(_keepalive(config, dev, workspace, always=True), arguments[2:])

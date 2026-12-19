@@ -252,6 +252,17 @@ class TestKeepalive(unittest.TestCase):
         self.keepalive.status(local(*FRIDAY, 18, 12))
         self.assertEqual(len(sent), 2)
 
+    def test_only_the_leads_session_records_an_update(self):
+        updater = Mock(check=Mock(return_value=''))
+        with patch.dict(team_hours.os.environ, {team_hours.team_tick.RUNNER_ENV: 'C1'}):
+            with self.assertRaises(ValueError):
+                team_hours.update(lambda: updater, 'PR 5 merged', local(*FRIDAY, 18, 1), lead=lambda: 'L1')
+        with patch.dict(team_hours.os.environ, {team_hours.team_tick.RUNNER_ENV: 'L1'}), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(team_hours.update(lambda: updater, 'PR 5 merged', local(*FRIDAY, 18, 1),
+                                               lead=lambda: 'L1'), 0)
+        self.assertEqual([text for _, text in team_hours.updates()], ['PR 5 merged'])
+
     def test_updates_alone_never_keep_james_active(self):
         updater, sent = self.hourly()
         with redirect_stdout(io.StringIO()):

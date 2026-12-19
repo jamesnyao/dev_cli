@@ -1,6 +1,6 @@
 """The admin's timed checks as plain code, run by the keepalive on hours: PR discovery and the tooling sync every hour,
-waiting rollouts and stale files once a day, and the weekday replay wake once a day at or after 8:00 AM. Each yields
-messages only for findings, and a check that can't run is itself a finding. `ai team keepalive-watch` is the second
+waiting rollouts and stale files once a day, and the weekday replay wake once a day between 8:00 AM and 5:00 PM.
+Each yields messages only for findings, and a check that can't run is itself a finding. `ai team keepalive-watch` is the second
 watcher: a scheduled task that tells the lead once when the keepalive's last finished check is over 15 minutes old.
 
 Configured by `ai.teamTimers`: `lead` (findings), `replay` (the replay wake), `tooling` (sync failures; default
@@ -26,7 +26,7 @@ import work_check
 
 TASK = 'dev_cli keepalive watch'
 HOURLY = timedelta(hours=1)
-REPLAY_AT = time(8)
+REPLAY_AT, REPLAY_END = time(8), time(17)  # on hours only (James, December 18 17:45 and 18:26)
 STALE = timedelta(minutes=15)
 AGED = timedelta(days=7)
 REPLAY = ("weekday replay: check each commit staged on rcfiles staging/daily against the last working day's misses "
@@ -164,7 +164,8 @@ def checks(options, lists, dev, now):  # pylint: disable=unused-argument
     state, messages = load_state('timers.json'), []
     local = now.astimezone()
     replay = options.get('replay')
-    if replay and local.weekday() < 5 and local.time() >= REPLAY_AT and state.get('replay') != local.date().isoformat():
+    if (replay and local.weekday() < 5 and REPLAY_AT <= local.time() < REPLAY_END
+            and state.get('replay') != local.date().isoformat()):
         state['replay'] = local.date().isoformat()
         messages.append((replay, REPLAY))
     at = state['at'] = state['at'] if isinstance(state.get('at'), dict) else {}
