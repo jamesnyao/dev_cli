@@ -1,7 +1,8 @@
 """The admin's timed checks as plain code, run by the keepalive on hours: PR discovery and the tooling sync every hour,
-waiting rollouts and stale files once a day, and the weekday replay wake once a day between 8:00 AM and 5:00 PM.
-Each yields messages only for findings, and a check that can't run is itself a finding. `ai team keepalive-watch` is the second
-watcher: a scheduled task that tells the lead once when the keepalive's last finished check is over 15 minutes old.
+waiting rollouts and stale files once a day, and the weekday replay wake once a day between 8:00 AM and 5:00 PM. Each
+yields messages only for findings, and a check that can't run is itself a finding. `ai team keepalive-watch` is the
+second watcher: a scheduled task that tells the lead once when the keepalive's last finished check is over 15 minutes
+old.
 
 Configured by `ai.teamTimers`: `lead` (findings), `replay` (the replay wake), `tooling` (sync failures; default
 the lead) and `stale` (the stale-file recipients; default the lead), each a roster member ID.

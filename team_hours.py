@@ -424,7 +424,7 @@ def update(hourly, text, now=None, lead=None):
     if text in ('-h', '--help'):
         print(UPDATE_USAGE)
         return 0
-    if lead is not None and os.environ.get(team_tick.RUNNER_ENV) != lead():
+    if lead is not None and (not (caller := os.environ.get(team_tick.RUNNER_ENV)) or caller != lead()):
         # Only the lead curates what reaches James; a teammate sends her the news instead (S, December 18).
         raise ValueError('only the lead records status lines for James; send her your news instead')
     if not text or text.startswith('-'):

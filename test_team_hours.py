@@ -257,6 +257,9 @@ class TestKeepalive(unittest.TestCase):
         with patch.dict(team_hours.os.environ, {team_hours.team_tick.RUNNER_ENV: 'C1'}):
             with self.assertRaises(ValueError):
                 team_hours.update(lambda: updater, 'PR 5 merged', local(*FRIDAY, 18, 1), lead=lambda: 'L1')
+        with patch.dict(team_hours.os.environ, {}, clear=True):
+            with self.assertRaises(ValueError):
+                team_hours.update(lambda: updater, 'PR 5 merged', local(*FRIDAY, 18, 1), lead=lambda: None)
         with patch.dict(team_hours.os.environ, {team_hours.team_tick.RUNNER_ENV: 'L1'}), \
                 redirect_stdout(io.StringIO()):
             self.assertEqual(team_hours.update(lambda: updater, 'PR 5 merged', local(*FRIDAY, 18, 1),
