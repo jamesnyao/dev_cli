@@ -36,7 +36,9 @@ TRACKING_KINDS = ('fix-squad', 'team-found', 'requested')
 FORMS = {'Priority': 'P0|P1|P2|P3', 'Owner': '<first name>', 'State': '|'.join(TRACKING_STATES),
          'Impact': '<what changed, with an observed number> or unproven ...', 'Area': '<area>',
          'Waiting on': '<who> since <yyyy-mm-dd HH:MM>', 'Kind': '|'.join(TRACKING_KINDS),
-         'Merged': '<wip-id>[, <wip-id>]', 'User waits': '<PR ID>[, <PR ID>] since <yyyy-mm-dd HH:MM>'}
+         'Merged': '<wip-id>[, <wip-id>]', 'User waits': '<PR ID>[, <PR ID>] since <yyyy-mm-dd HH:MM>',
+         'In flight': 'run <id>|any run of <definition> after <yyyy-mm-dd HH:MM>[; ...]'}
+IN_FLIGHT_ITEM = re.compile(r'run (\d+)|any run of (\d+) after (\d{4}-\d{2}-\d{2} \d{2}:\d{2})')
 # Fields whose value ends in ` since <time>`; `dev work header` adds the time when it's left out.
 SINCE_FIELDS = ('Waiting on', 'User waits')
 # ADO resolves a Bug when its PR completes, and it stays Resolved through the rollout until the closeout
@@ -267,6 +269,20 @@ def _form(field):
     return f'`- {field}: {FORMS[field]}`'
 
 
+def _in_flight(value):
+    """Validate an `In flight` value: `;`-separated `run <id>` or `any run of <definition> after <yyyy-mm-dd HH:MM>`
+    items, each a real time; the keepalive polls them, and treats a value it can't parse as unseen."""
+    for item in value.split(';'):
+        match = IN_FLIGHT_ITEM.fullmatch(item.strip())
+        try:
+            if match and match[3]:
+                datetime.strptime(match[3], '%Y-%m-%d %H:%M')
+        except ValueError:
+            match = None
+        if not match:
+            raise ValueError(f'Work tracking In flight must be "{FORMS["In flight"]}", not "{value}"')
+
+
 def _fields(section, name, required, optional=()):
     fields = {}
     known = (*required, *optional)
@@ -301,7 +317,7 @@ def _tracking_header(text):
     if not text.startswith('# ') or not title:
         raise ValueError('Work tracking needs a document title')
     fields = _fields(sections[0], TRACKING_HEADING, ('State', 'Impact'),
-                     ('Priority', 'Owner', 'Area', 'Waiting on', 'Kind', 'Merged', 'User waits'))
+                     ('Priority', 'Owner', 'Area', 'Waiting on', 'Kind', 'Merged', 'User waits', 'In flight'))
     if fields['State'] not in TRACKING_STATES:
         raise ValueError(f"Work tracking State must be one of {', '.join(TRACKING_STATES)}; accepted: {_form('State')}")
     # A backlog idea may be unprioritized and unassigned. A closed record needs no Priority, and no Owner when its
@@ -322,6 +338,8 @@ def _tracking_header(text):
                          f"with {_form('Waiting on')}, or another State without it")
     if 'Waiting on' in fields:
         _waiting_since(fields['Waiting on'])
+    if 'In flight' in fields:
+        _in_flight(fields['In flight'])
     if 'User waits' in fields:
         if fields['State'] not in ('active', 'review'):
             raise ValueError('Work tracking User waits belongs to an active or review WIP; a waiting one uses '

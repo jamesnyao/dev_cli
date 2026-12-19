@@ -321,6 +321,24 @@ Shipped the old thing. Impact: unproven - id: old-thing
                     f'(1) Later idea - id: later-idea - owner: Zeta\n{body}\n(2) Backlog\n'))
                 self.assertEqual(work_check.check({path: 'work'}, generated=generated), [])
 
+    def test_in_flight_is_checked_in_any_state_and_stays_out_of_work_txt(self):
+        path = self.root / 'work.txt'
+        self.track('ship-thing', title='Ship the thing', priority='P1', owner='Zeta', state='shipped')
+        wip = self.root / 'wip' / 'wip-ship-thing.md'
+        text = wip.read_text(encoding='utf-8')
+        flight = '- In flight: run 168303169; any run of 200754 after 2026-12-18 18:15\n'
+        wip.write_text(text.replace('- Impact: unproven\n', '- Impact: unproven\n' + flight), encoding='utf-8')
+        self.assertFalse([line for line in work_check.check({path: 'work'}) if 'In flight' in line])
+        with redirect_stdout(io.StringIO()):
+            work_check.sync({path: 'work'})
+        self.assertNotIn('168303169', path.read_text(encoding='utf-8'))
+        for value in ('run 1;', 'run 1;; run 2', 'any run of 200754 after 2026-13-40 18:15', 'build 5'):
+            with self.subTest(value=value):
+                wip.write_text(text.replace('- Impact: unproven\n', f'- Impact: unproven\n- In flight: {value}\n'),
+                               encoding='utf-8')
+                self.assertIn(f'Work tracking In flight must be "run <id>|any run of <definition> after '
+                              f'<yyyy-mm-dd HH:MM>[; ...]", not "{value}"', '\n'.join(work_check.check({path: 'work'})))
+
     def test_header_writes_a_valid_header_or_names_the_accepted_form(self):
         path = self.root / 'work.txt'
         self.track('ship-thing', title='Ship the thing', priority='P1', owner='Zeta', state='waiting')

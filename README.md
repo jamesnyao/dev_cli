@@ -1229,6 +1229,10 @@ effort's WIP is deleted, `dev work sync` drops its row, and `dev work check`
 reports a merged ID whose WIP still exists. An `active` or `review` WIP whose
 other work goes on while some of its PRs sit with User adds
 `- User waits: <PR ID>, <PR ID> since <yyyy-mm-dd HH:MM>`.
+An optional `- In flight: run <id>` or
+`- In flight: any run of <definition> after <yyyy-mm-dd HH:MM>` (several
+separated by semicolons) names the pipeline runs the off-hours keepalive polls;
+`dev work sync` never projects it into `work.txt`.
 A ledger entry under In Progress can carry the
 same text as an indented `- Waiting on:` detail line, checked when present.
 `dev work sync` projects
