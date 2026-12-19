@@ -268,8 +268,14 @@ class TestKeepalive(unittest.TestCase):
             self.assertEqual(team_hours.update(lambda: updater, 'PR 5 LGTM', local(*FRIDAY, 18, 1)), 1)
         self.assertIn('not recorded', out.getvalue())
         self.assertEqual(team_hours.updates(), [])
-        with self.assertRaises(ValueError):
-            team_hours.update(lambda: updater, '  ')
+        for text in ('  ', '-x', '--send now'):
+            with self.assertRaises(ValueError):
+                team_hours.update(lambda: updater, text)
+        for text in ('-h', '--help'):
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(team_hours.update(lambda: updater, text), 0)
+            self.assertIn('usage: ai team update', out.getvalue())
+        self.assertEqual(team_hours.updates(), [])
 
     def test_the_full_check_runs_once_four_and_a_half_minutes_have_passed(self):
         team_watchdog.mark_checked(local(*FRIDAY, 18, 10))

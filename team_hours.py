@@ -386,6 +386,10 @@ class Keepalive:  # pylint: disable=too-many-instance-attributes
         return 1 if failed else 0
 
 
+UPDATE_USAGE = ('usage: ai team update "<text>": one plain line for James, sent within 5 minutes while he is active, '
+                'such as ai team update "PR 123 merged"')
+
+
 def updates_path():
     return team_watchdog.state_dir() / 'updates.jsonl'
 
@@ -411,8 +415,12 @@ def update(hourly, text, now=None):
     (18:14-18:17). It must pass the hourly's brief lint, and is recorded stamped from the clock; the keepalive sends
     it while he is active."""
     now, text = now or datetime.now(timezone.utc), ' '.join(text.split())
-    if not text:
-        raise ValueError('ai team update needs the line, such as ai team update "PR 123 merged"')
+    if text in ('-h', '--help'):
+        print(UPDATE_USAGE)
+        return 0
+    if not text or text.startswith('-'):
+        # An option-like line is a mistyped command, never news for James.
+        raise ValueError(f'ai team update records one line for James; {UPDATE_USAGE}')
     findings = hourly().check(f'- {text}\n')
     if findings:
         print(f'not recorded: the brief lint flags it:\n{findings}')
