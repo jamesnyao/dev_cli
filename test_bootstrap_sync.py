@@ -1,6 +1,7 @@
 """Bootstrap synchronization against isolated, local-only Git remotes."""
 
 import argparse
+import io
 import json
 import os
 from pathlib import Path
@@ -547,6 +548,22 @@ class TestPrivateBootstrapSync(BootstrapFixture):
         self.assertEqual(self.git(self.child, 'rev-parse', 'HEAD'), new_child_head)
         self.assertEqual(self.git(self.parent_remote, 'rev-parse', 'main:dev_cli'), new_child_head)
         self.assertEqual(self.git(self.parent, 'status', '--porcelain'), '')
+
+
+
+class TestSyncHelp(unittest.TestCase):
+    def help(self, *arguments):
+        with patch.object(sys, 'argv', ['dev', *arguments]), patch('sys.stdout', new_callable=io.StringIO) as output:
+            with self.assertRaises(SystemExit):
+                dev.main()
+        return ' '.join(output.getvalue().split())
+
+    def test_help_says_sync_can_publish_and_lists_a_read_only_command_first(self):
+        self.assertTrue(self.help('-h').split('Examples: ')[1].startswith('dev repo status'))
+        for arguments in (('-h',), ('repo', '-h'), ('repo', 'sync', '-h')):
+            with self.subTest(arguments=arguments):
+                self.assertRegex(self.help(*arguments), r'commits? and push')
+        self.assertIn('without committing or pushing', self.help('repo', 'sync', '-h'))
 
 
 if __name__ == '__main__':
