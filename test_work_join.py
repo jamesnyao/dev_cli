@@ -195,15 +195,20 @@ class TestWorkJoin(unittest.TestCase):
         self.write('live-effort', 'Stacked on old-sprint\n\n' + wip(200, prs=[('repo', 11), ('repo', 43)]))
         self.assertEqual(self.rules(self.run_join(Reads(self.items, prs)), 'STACK'), [])
 
-    def test_an_active_row_waiting_on_its_rollout_accepts_its_resolved_bug(self):
+    def test_an_active_row_waiting_on_its_rollout_accepts_only_its_resolved_bug(self):
         self.items[200] = item('Bug', 'Resolved', iteration='Platform\\26-C5\\S5')
         self.assertIn('STATE live-effort is a active row but its Bug 200 is Resolved', self.run_join(Reads(self.items)))
         for header in ("- State: waiting\n- Waiting on: rollout (Staging) since 2026-12-15 09:00", '- State: shipped'):
-            with self.subTest(header=header):
-                self.write('live-effort', wip(200).replace('- State: active', header))
-                lines = self.run_join(Reads(self.items))
-                self.assertFalse([line for line in lines if 'live-effort' in line and 'Bug 200' in line], lines)
-                self.assertFalse([line for line in lines if 'live-effort item 200' in line], lines)
+            self.write('live-effort', wip(200).replace('- State: active', header))
+            for state in ('Resolved', 'Closed', 'Removed'):
+                with self.subTest(header=header, state=state):
+                    self.items[200] = item('Bug', state, iteration='Platform\\26-C5\\S5')
+                    lines = self.run_join(Reads(self.items))
+                    if state == 'Resolved':
+                        self.assertFalse([line for line in lines if 'live-effort' in line and 'Bug 200' in line], lines)
+                        self.assertFalse([line for line in lines if 'live-effort item 200' in line], lines)
+                    else:
+                        self.assertIn(f'STATE live-effort is a active row but its Bug 200 is {state}', lines)
 
     def test_an_effort_whose_primary_is_a_bug_accepts_a_task_per_pr_under_it(self):
         self.write('old-sprint', wip(210, prs=[('repo', 61), ('repo', 62), ('repo', 63)]))

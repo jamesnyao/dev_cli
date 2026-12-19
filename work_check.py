@@ -39,8 +39,9 @@ FORMS = {'Priority': 'P0|P1|P2|P3', 'Owner': '<first name>', 'State': '|'.join(T
          'Merged': '<wip-id>[, <wip-id>]', 'James waits': '<PR ID>[, <PR ID>] since <yyyy-mm-dd HH:MM>'}
 # Fields whose value ends in ` since <time>`; `dev work header` adds the time when it's left out.
 SINCE_FIELDS = ('Waiting on', 'James waits')
-# A Bug that ADO resolves when its PR completes, while its effort still waits on the rollout.
-ROLLOUT_STATES = {'resolved', 'closed'}
+# ADO resolves a Bug when its PR completes, and it stays Resolved through the rollout until the closeout
+# completes it, so a Closed one while its effort still waits on the rollout was completed early.
+ROLLOUT_STATE = 'resolved'
 WAITING_ON = re.compile(r'^(\S.*?) since (\d{4}-\d{2}-\d{2} \d{2}:\d{2})$')
 LEDGER_WAITING_ON = re.compile(r'^\s+- Waiting on: (.*)$')
 OWN_WAITING_ON = re.compile(r'^- Waiting on: (.*)$', re.MULTILINE)
