@@ -212,7 +212,8 @@ def _unreviewed_coverage(section):
 
 
 def _check_coverage(report, path, text):
-    """At final-look handoff, the coverage table in the handoff's own section (or the WIP's only one) must pass."""
+    """At final-look handoff, the coverage table in the handoff's own section, the innermost when they nest (or the
+    WIP's only one), must pass."""
     sections = _coverage_sections(text)
     for handoff in HANDED_OFF.finditer(text):
         owning = [section for section in sections if section[0] <= handoff.start() < section[1]]
@@ -221,7 +222,7 @@ def _check_coverage(report, path, text):
         if not owning and len(sections) > 1:
             report.add(path, 0, 'COVERAGE', 'handed off for the final look outside any PR\'s review coverage '
                                             'section; put the handoff line in its coverage section')
-        elif not owning or _unreviewed_coverage(text[slice(*owning[0])]):
+        elif not owning or _unreviewed_coverage(text[slice(*max(owning))]):
             report.add(path, 0, 'COVERAGE', 'handed off for the final look, but Review coverage is missing, '
                                             'short a cell, or not all Pass or N/A')
         else:

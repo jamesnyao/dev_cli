@@ -182,6 +182,12 @@ class TestWorkCheck(unittest.TestCase):
                        '| Policy | Waiting |\n\n- Handed to Ada for her final look.\n'
                        f'\n### Stack PR 12 review coverage{table.format(cell="Waiting on staging")}', encoding='utf-8')
         self.assertEqual(rules(work_check.check(lists)), [])
+        # A PR's coverage subsection nested in an outer Review coverage section owns the handoff in it, not the
+        # outer section's first table, which holds an earlier PR's Findings rows.
+        wip.write_text(WIP + f'\n## Review coverage{table.format(cell="Findings: S-1")}'
+                       f'\n### Review coverage: PR 13{table.format(cell="Pass")}\n'
+                       '- Handed to Ada for her final look.\n', encoding='utf-8')
+        self.assertEqual(rules(work_check.check(lists)), [])
 
     def test_active_owners_reads_work_in_progress_and_owned_ledger_sections(self):
         lists = {self.root / 'work.txt': 'work', self.root / 'team' / 'ledger.txt': 'ledger',
