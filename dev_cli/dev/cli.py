@@ -40,6 +40,7 @@ from dev_cli.core import checkouts, runtime, terminal
 from dev_cli.core import config as configuration
 from dev_cli.core import user as team_user
 from dev_cli.core.config import expand_config_path, load_jsonc
+from dev_cli.dev import python as python_cmd
 
 # Ensure stdout/stderr can print unicode (e.g. arrows, checkmarks) on Windows
 # consoles where the default codec is cp1252.
@@ -2518,15 +2519,6 @@ def cmd_init(args):
     print(f"Customize {' or '.join(hooks)}; it runs LAST, after dev_cli sets PATH.")
     print(f"Edit {OVERRIDE_CONFIG_FILE} for Python version, machines, and repositories.")
     print("Open a new terminal to use dev, python, and python3.")
-    return 0
-
-
-def cmd_python(args):
-    """Use the exact configured Python, never an interpreter discovered on PATH."""
-    if args.python_command == 'path':
-        print(runtime.python_bin())
-    else:
-        emit_ok(f"Configured Python is ready: {runtime.ensure_python()}")
     return 0
 
 
@@ -5926,10 +5918,7 @@ def _dispatch():
     ai_parser.add_argument('ai_args', nargs=argparse.REMAINDER,
                            help='AI CLI arguments (use -- before flags)')
 
-    python_parser = subparsers.add_parser('python', help='Manage the configured Python runtime')
-    python_sub = python_parser.add_subparsers(dest='python_command', required=True)
-    python_sub.add_parser('path', help='Print the managed Python directory for PATH')
-    python_sub.add_parser('update', help='Install the exact pythonVersion in dev_config.json')
+    python_cmd.register(subparsers)
 
     md_parser = subparsers.add_parser('md', help='Lint Markdown offline with markdownlint')
     md_sub = md_parser.add_subparsers(dest='md_command', required=True)
@@ -6049,7 +6038,7 @@ def _dispatch():
     elif args.command == 'diff':
         return diff.run(args)
     elif args.command == 'python':
-        return cmd_python(args)
+        return python_cmd.run(args)
     elif args.command == 'md':
         return cmd_md(args)
     elif args.command == 'config':
