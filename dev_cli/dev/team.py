@@ -15,6 +15,7 @@ import time
 import sys
 from uuid import UUID
 
+from dev_cli.ai import stats
 from dev_cli.ai import teammate as team
 
 
@@ -311,7 +312,7 @@ def _stats(request, member, start, now):
         params['cursor'] = cursor
     else:
         return 'unknown'
-    intervals = team._merged(spans, start.timestamp(), now.timestamp())  # pylint: disable=protected-access
+    intervals = stats._merged(spans, start.timestamp(), now.timestamp())  # pylint: disable=protected-access
     busy = round(sum(b - a for a, b in intervals))
     return f'busy {busy}s  idle {round((now - start).total_seconds()) - busy}s'
 
@@ -327,7 +328,7 @@ def _inspect(args, members, greeting):
     start = None
     if args.action == 'stats':
         try:
-            start = team._since(args.since, now)  # pylint: disable=protected-access
+            start = stats._since(args.since, now)  # pylint: disable=protected-access
         except OverflowError:
             raise ValueError('Invalid stats window.') from None
     if args.action == 'presence':

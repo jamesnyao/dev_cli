@@ -1,18 +1,18 @@
 """Tests for the ai.team roster: launch specs, app session checks, and stats, with no Copilot sessions started."""
 
 from contextlib import redirect_stdout
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
-from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from dev_cli.ai import cli as ai
+from dev_cli.ai import stats as team_metrics
 from dev_cli.ai import teammate as team
 from dev_cli.ai import _vscode_host as vscode_host
 
@@ -40,7 +40,7 @@ class TestTeam(unittest.TestCase):
 
     def main(self, *arguments, roster=None):
         with redirect_stdout(io.StringIO()) as out:
-            status = team.main('teammate', roster or ROSTER, list(arguments), '/work',
+            status = team.main(roster or ROSTER, list(arguments), '/work',
                                [self.agents / 'missing', self.agents])
         return status, out.getvalue()
 
@@ -94,9 +94,9 @@ class TestTeam(unittest.TestCase):
 
     def test_only_stats_reads_work_lists_so_a_malformed_config_cannot_break_specs(self):
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(team.main('teammate', ROSTER, ['list'], '/work', [self.agents], ['work.txt'], str), 0)
+            self.assertEqual(team.main(ROSTER, ['list'], '/work', [self.agents], ['work.txt'], str), 0)
         with self.assertRaisesRegex(ValueError, 'workLists must map'):
-            team.main('stats', ROSTER, ['team'], '/work', [self.agents], ['work.txt'], str)
+            team_metrics.main(ROSTER, ['team'], [self.agents], ['work.txt'], str)
 
 
 class TestTeamCheck(unittest.TestCase):
@@ -143,7 +143,7 @@ class TestTeamCheck(unittest.TestCase):
 
     def check(self, *flags, roster=ROSTER):
         with redirect_stdout(io.StringIO()) as out:
-            status = team.main('teammate', roster, ['check', *flags], '/work', [self.agents])
+            status = team.main(roster, ['check', *flags], '/work', [self.agents])
         return status, out.getvalue().splitlines()
 
     def test_on_the_vscode_host_each_member_is_her_titled_session_with_its_approval(self):
@@ -322,7 +322,7 @@ class TestTeamCheck(unittest.TestCase):
         self.assertEqual(len(drift(self.check()[1])), 1)
         self.assertIn('changed since her ack', drift(self.check()[1])[0])
         with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(team.main('teammate', ROSTER, ['ack', 'alfa'], '/work', [self.agents]), 0)
+            self.assertEqual(team.main(ROSTER, ['ack', 'alfa'], '/work', [self.agents]), 0)
         self.assertIn('alfa acknowledged alfa.agent.md', out.getvalue())
         self.assertEqual(drift(self.check()[1]), [])
         # A missing or unreadable ack is never taken as acknowledged.
@@ -334,14 +334,14 @@ class TestTeamCheck(unittest.TestCase):
                     record.write_text(text, encoding='utf-8')
                 self.assertIn('not acknowledged', drift(self.check()[1])[0])
         with self.assertRaisesRegex(ValueError, 'Unknown team member zed'):
-            team.main('teammate', ROSTER, ['ack', 'zed'], '/work', [self.agents])
+            team.main(ROSTER, ['ack', 'zed'], '/work', [self.agents])
         with self.assertRaisesRegex(ValueError, 'Team member alfa has no agent file alfa.agent.md'):
             team.ack('alfa', [self.agents / 'missing'])
 
     def test_presence_refuses_a_malformed_greeting_before_touching_any_session(self):
         with patch.object(team.app_bridge, 'github_command') as github, \
                 self.assertRaisesRegex(ValueError, 'ai.teamGreeting must be'):
-            team.main('teammate', ROSTER, ['presence', 'alfa', '--via', 'beta', '--switch'], '/work', [self.agents],
+            team.main(ROSTER, ['presence', 'alfa', '--via', 'beta', '--switch'], '/work', [self.agents],
                       greeting={'message': ' '})
         github.assert_not_called()
 
@@ -353,25 +353,25 @@ class TestTeamCheck(unittest.TestCase):
         card.write_text('| Name | Title | Session |\n|---|---|---|\n| Alpha | Infra Engineer | Infra (A) |\n',
                         encoding='utf-8')
         with redirect_stdout(io.StringIO()) as out:
-            team.main('teammate', ROSTER, ['check'], '/work', [self.agents], None, str, [str(registry), str(card)])
+            team.main(ROSTER, ['check'], '/work', [self.agents], None, str, [str(registry), str(card)])
         self.assertEqual([line.strip() for line in out.getvalue().splitlines() if '.md:' in line], [
             "team.md: title 'Infra' (want 'Infra Engineer')",
             'card.md: no row for her'])
         card.write_text('| Name | Title | Session |\n|---|---|---|\n| Alfa | Infra Engineer | Infra (A) |\n',
                         encoding='utf-8')
         with redirect_stdout(io.StringIO()) as out:
-            team.main('teammate', ROSTER, ['check'], '/work', [self.agents], None, str, [str(card)])
+            team.main(ROSTER, ['check'], '/work', [self.agents], None, str, [str(card)])
         self.assertIn("card.md: session 'Infra (A)' (want 'Infra Engineer (A)')", out.getvalue())
         card.write_text('| Name | Title | Session | Color |\n|---|---|---|---|\n'
                         '| Alfa | Infra Engineer | Infra Engineer (A) | \U0001F7E6 |\n', encoding='utf-8')
         with redirect_stdout(io.StringIO()) as out:
-            team.main('teammate', {**ROSTER, 'alfa': {**ALFA, 'color': '\U0001F7E5'}}, ['check'], '/work', [self.agents], None, str,
+            team.main({**ROSTER, 'alfa': {**ALFA, 'color': '\U0001F7E5'}}, ['check'], '/work', [self.agents], None, str,
                       [str(card)])
         self.assertIn("card.md: color '\U0001F7E6' (want '\U0001F7E5')", out.getvalue())
         with self.assertRaisesRegex(ValueError, 'ai.teamTables file .*missing.md does not exist'):
-            team.main('teammate', ROSTER, ['check'], '/work', [self.agents], None, str, [str(self.acks / 'missing.md')])
+            team.main(ROSTER, ['check'], '/work', [self.agents], None, str, [str(self.acks / 'missing.md')])
         with self.assertRaisesRegex(ValueError, 'ai.teamTables must be a list'):
-            team.main('teammate', ROSTER, ['check'], '/work', [self.agents], None, str, 'team.md')
+            team.main(ROSTER, ['check'], '/work', [self.agents], None, str, 'team.md')
 
     def test_a_session_started_under_an_old_agent_name_drifts_until_recreated(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -480,147 +480,6 @@ class TestTeamCheck(unittest.TestCase):
         with patch.dict(self.SETTINGS, {'alfa-old': scheduled, 'alfa-new': unscheduled}), \
                 patch.dict(self.STATUS, {'alfa-new': 'idle', 'alfa-run': 'idle'}):
             self.assertTrue(self.check()[1][0].startswith('alfa  ok  alfa-old  idle'))
-
-
-class TestTeamCost(unittest.TestCase):
-    TEAM = {'alfa': {'agent': 'Infra Engineer - Alfa', 'name': 'Alfa'},
-            'beta': {'agent': 'ES Researcher - Beta', 'name': 'Beta'}}
-    NOW = datetime(2026, 12, 14, 11, 0, tzinfo=timezone.utc)
-
-    def test_units_and_credits_sum_per_member_inside_the_window_and_an_unpriced_call_is_counted(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-
-        def usage(minutes_ago, model, cost=None, nano=0, prompt=100):
-            data = {'model': model, 'inputTokens': prompt, 'copilotUsage': {'totalNanoAiu': nano}}
-            if cost is not None:
-                data['cost'] = cost
-            return {'type': 'session.usage_record', 'data': {'usage': data},
-                    'timestamp': (self.NOW - timedelta(minutes=minutes_ago)).isoformat()}
-        for name, agent, records in (
-                ('a1', 'Infra Engineer - Alfa', [usage(30, 'opus', 15, 12e9, 300), usage(10, 'opus', 15, 13e9, 500),
-                                                 usage(60 * 24, 'opus', 15, 1e9)]),
-                ('b1', 'ES Researcher - Beta', [usage(5, 'sol', 1, 12e9), usage(4, 'sol')])):
-            path = root / name / 'events.jsonl'
-            path.parent.mkdir()
-            events = [{'__copilotSelectedAgentBuiltin': False, 'type': 'subagent.selected', 'data': {'agentName': agent}}, *records]
-            path.write_text('\n'.join(json.dumps(event) for event in events) + '\n', encoding='utf-8')
-        with redirect_stdout(io.StringIO()) as out:
-            team.cost(self.TEAM, root, self.NOW - timedelta(hours=2), self.NOW)
-        lines = [' '.join(line.split()) for line in out.getvalue().splitlines()[1:]]
-        self.assertEqual(lines, ['alfa calls 2 units 30 credits 25.0 avg prompt 400 opus',
-                                 'beta calls 2 units 1 credits 12.0 avg prompt 100 sol unpriced 1',
-                                 'team calls 4 units 31 credits 37.0'])
-
-
-class TestTeamStats(unittest.TestCase):
-    TEAM = {'alfa': {'agent': 'Infra Engineer - Alfa', 'name': 'Alfa'},
-            'beta': {'agent': 'ES Researcher - Beta', 'name': 'Beta'}}
-    NOW = datetime(2026, 12, 14, 11, 0, tzinfo=timezone.utc)
-
-    def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-
-    def session(self, name, agent, *turns, open_at=None):
-        """Write a session's events: (start, end) minutes past 10:00 per turn, plus a turn left open."""
-        events = [{'__copilotSelectedAgentBuiltin': False, 'type': 'subagent.selected', 'data': {'agentName': agent}}]
-        stamp = lambda minute: (self.NOW - timedelta(minutes=60 - minute)).isoformat().replace('+00:00', 'Z')
-        for start, end in turns:
-            events += [{'type': 'assistant.turn_start', 'timestamp': stamp(start)},
-                       {'type': 'tool.execution_start', 'timestamp': stamp(start)},
-                       {'type': 'assistant.turn_end', 'timestamp': stamp(end)}]
-        if open_at is not None:
-            events.append({'type': 'assistant.turn_start', 'timestamp': stamp(open_at)})
-        path = self.root / name / 'events.jsonl'
-        path.parent.mkdir()
-        path.write_text('\n'.join(json.dumps(event) for event in events) + '\nnot json\n', encoding='utf-8')
-        last = (self.NOW - timedelta(minutes=60 - (open_at + 5 if open_at is not None else 59))).timestamp()
-        os.utime(path, (last, last))
-
-    def lines(self, owners=None, team_specs=None, unread=()):
-        with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(team.stats(team_specs or self.TEAM, self.root, None, self.NOW, owners, unread), 0)
-        return {line.split()[0]: ' '.join(line.split()) for line in out.getvalue().splitlines()}
-
-    def test_a_member_whose_first_session_began_later_counts_from_then(self):
-        self.session('a1', 'Infra Engineer - Alfa', (0, 10))
-        self.session('b1', 'ES Researcher - Beta', (40, 50))
-        path = self.root / 'b1' / 'events.jsonl'
-        began = json.dumps({'type': 'session.start', 'timestamp': (self.NOW - timedelta(minutes=30)).isoformat()})
-        stamp = path.stat().st_mtime
-        path.write_text(began + '\n' + path.read_text(encoding='utf-8'), encoding='utf-8')
-        os.utime(path, (stamp, stamp))
-        lines = self.lines()
-        self.assertEqual(lines['beta'], 'beta busy 10m idle 20m 33% longest idle 10m idle >10m 0 idle now 10m '
-                                        f"from {(self.NOW - timedelta(minutes=30)).astimezone():%H:%M}")
-        self.assertEqual(lines['team'], 'team busy 20m idle 1h10m 22%')
-
-    def test_busy_is_the_union_of_turns_across_a_members_sessions(self):
-        self.session('a1', 'Infra Engineer - Alfa', (0, 10), (30, 40))
-        self.session('a2', 'Infra Engineer - Alfa', (5, 15))
-        self.session('s1', 'Researcher - Beta', (20, 25), open_at=50)  # retitled agent, turn still open
-        self.session('x1', 'Someone Else', (0, 60))
-        lines = self.lines()
-        # The window starts at the team's first turn (10:00): Alfa is busy 10:00-10:15 and 10:30-10:40.
-        self.assertEqual(lines['Team'], 'Team stats 12-14 '
-                         f"{(self.NOW - timedelta(hours=1)).astimezone():%H:%M}-{self.NOW.astimezone():%H:%M}"
-                         ' (1h00m), from Copilot session turn events')
-        self.assertEqual(lines['alfa'], 'alfa busy 25m idle 35m 42% longest idle 20m idle >10m 2 idle now 20m')
-        # Beta's open turn ends at the file's last write (10:55): idle 20m before, 25m between, 5m now.
-        self.assertEqual(lines['beta'], 'beta busy 10m idle 50m 17% longest idle 25m idle >10m 2 idle now 5m')
-        self.assertEqual(lines['team'], 'team busy 35m idle 1h25m 29%')
-
-    def test_owners_show_who_has_a_job_and_who_is_idle_without_one(self):
-        self.session('a1', 'Infra Engineer - Alfa', (0, 10))
-        self.session('s1', 'ES Researcher - Beta', (0, 10))
-        lines = self.lines({'beta': ['some-job']})
-        self.assertTrue(lines['alfa'].endswith('idle now 50m job no'))
-        self.assertTrue(lines['beta'].endswith('job yes'))
-        self.assertEqual(lines['idle'], 'idle in turn history with no job in flight '
-                         '(confirm live with ai teammate check): alfa')
-        # A scheduled member, woken by her automation, or an on-call one, waiting for someone, is never flagged.
-        for flag in ('scheduled', 'onCall'):
-            exempt = {**self.TEAM, 'alfa': {**self.TEAM['alfa'], flag: True}}
-            self.assertNotIn('idle', self.lines({'beta': ['some-job']}, exempt))
-        # With a work list unread, a member without a known job may own one there: unknown, not flagged.
-        lines = self.lines({'beta': ['some-job']}, unread=['ledger.txt'])
-        self.assertTrue(lines['alfa'].endswith('idle now 50m job ?'))
-        self.assertTrue(lines['beta'].endswith('job yes'))
-        self.assertEqual(lines['job'], 'job ? : could not read ledger.txt')
-        self.assertNotIn('idle', lines)
-
-    def test_since_takes_durations_and_iso_times(self):
-        self.assertEqual(team._since('90m', self.NOW), self.NOW - timedelta(minutes=90))  # pylint: disable=protected-access
-        self.assertEqual(team._since('2026-12-14T09:30:00Z', self.NOW),  # pylint: disable=protected-access
-                         datetime(2026, 12, 14, 9, 30, tzinfo=timezone.utc))
-        with self.assertRaisesRegex(ValueError, 'duration such as 90m, 2h, or 1d'):
-            team._since('bogus', self.NOW)  # pylint: disable=protected-access
-        with self.assertRaisesRegex(ValueError, 'must be in the past'):
-            team._since('2026-12-15T09:30:00Z', self.NOW)  # pylint: disable=protected-access
-
-
-class TestTeamBrief(unittest.TestCase):
-    def test_the_lint_runs_on_the_brief_and_never_passes_when_it_cannot_run(self):
-        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
-        script = folder / 'guard.mjs'
-        script.write_text('', encoding='utf-8')
-        dev = SimpleNamespace(expand_config_path=str, emit_ok=Mock(), emit_error=Mock())
-        with patch.object(team.shutil, 'which', return_value='node'), \
-                patch.object(team.subprocess, 'run', side_effect=[SimpleNamespace(returncode=1),
-                                                                  SimpleNamespace(returncode=0)]) as run:
-            self.assertEqual(team.brief(str(script), 'brief.md', dev), 1)
-            dev.emit_ok.assert_not_called()
-            self.assertEqual(team.brief(str(script), None, dev), 0)
-        self.assertEqual([call.args[0] for call in run.call_args_list],
-                         [['node', str(script), 'brief.md'], ['node', str(script)]])
-        dev.emit_ok.assert_called_once()
-        for lint, node, why in ((None, 'node', 'ai.briefLint is not set'), (str(folder / 'gone.mjs'), 'node',
-                                                                             'does not exist'),
-                                (str(script), None, 'node is not on PATH')):
-            with self.subTest(why), patch.object(team.shutil, 'which', return_value=node), \
-                    patch.object(team.subprocess, 'run') as run:
-                self.assertEqual(team.brief(lint, None, dev), 2)
-                run.assert_not_called()
-                self.assertRegex(dev.emit_error.call_args.args[0], f"^can't run the brief lint: .*{why}")
 
 
 if __name__ == '__main__':

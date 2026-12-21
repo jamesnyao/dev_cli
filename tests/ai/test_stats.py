@@ -1,6 +1,10 @@
 """Tests for the team's improvement metrics."""
 
-from datetime import datetime, timezone
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
+import io
+import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -80,6 +84,122 @@ class TestTeamMetrics(unittest.TestCase):
         self.assertEqual(len(self.collect({})), 3)
         with self.assertRaisesRegex(ValueError, 'ai.teamLogs'):
             self.collect({'steering': 'corrections.md'})
+
+
+class TestTeamCost(unittest.TestCase):
+    TEAM = {'alfa': {'agent': 'Infra Engineer - Alfa', 'name': 'Alfa'},
+            'beta': {'agent': 'ES Researcher - Beta', 'name': 'Beta'}}
+    NOW = datetime(2026, 12, 14, 11, 0, tzinfo=timezone.utc)
+
+    def test_units_and_credits_sum_per_member_inside_the_window_and_an_unpriced_call_is_counted(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+        def usage(minutes_ago, model, cost=None, nano=0, prompt=100):
+            data = {'model': model, 'inputTokens': prompt, 'copilotUsage': {'totalNanoAiu': nano}}
+            if cost is not None:
+                data['cost'] = cost
+            return {'type': 'session.usage_record', 'data': {'usage': data},
+                    'timestamp': (self.NOW - timedelta(minutes=minutes_ago)).isoformat()}
+        for name, agent, records in (
+                ('a1', 'Infra Engineer - Alfa', [usage(30, 'opus', 15, 12e9, 300), usage(10, 'opus', 15, 13e9, 500),
+                                                 usage(60 * 24, 'opus', 15, 1e9)]),
+                ('b1', 'ES Researcher - Beta', [usage(5, 'sol', 1, 12e9), usage(4, 'sol')])):
+            path = root / name / 'events.jsonl'
+            path.parent.mkdir()
+            events = [{'__copilotSelectedAgentBuiltin': False, 'type': 'subagent.selected', 'data': {'agentName': agent}}, *records]
+            path.write_text('\n'.join(json.dumps(event) for event in events) + '\n', encoding='utf-8')
+        with redirect_stdout(io.StringIO()) as out:
+            team_metrics.cost(self.TEAM, root, self.NOW - timedelta(hours=2), self.NOW)
+        lines = [' '.join(line.split()) for line in out.getvalue().splitlines()[1:]]
+        self.assertEqual(lines, ['alfa calls 2 units 30 credits 25.0 avg prompt 400 opus',
+                                 'beta calls 2 units 1 credits 12.0 avg prompt 100 sol unpriced 1',
+                                 'team calls 4 units 31 credits 37.0'])
+
+
+class TestTeamStats(unittest.TestCase):
+    TEAM = {'alfa': {'agent': 'Infra Engineer - Alfa', 'name': 'Alfa'},
+            'beta': {'agent': 'ES Researcher - Beta', 'name': 'Beta'}}
+    NOW = datetime(2026, 12, 14, 11, 0, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def session(self, name, agent, *turns, open_at=None):
+        """Write a session's events: (start, end) minutes past 10:00 per turn, plus a turn left open."""
+        events = [{'__copilotSelectedAgentBuiltin': False, 'type': 'subagent.selected', 'data': {'agentName': agent}}]
+        stamp = lambda minute: (self.NOW - timedelta(minutes=60 - minute)).isoformat().replace('+00:00', 'Z')
+        for start, end in turns:
+            events += [{'type': 'assistant.turn_start', 'timestamp': stamp(start)},
+                       {'type': 'tool.execution_start', 'timestamp': stamp(start)},
+                       {'type': 'assistant.turn_end', 'timestamp': stamp(end)}]
+        if open_at is not None:
+            events.append({'type': 'assistant.turn_start', 'timestamp': stamp(open_at)})
+        path = self.root / name / 'events.jsonl'
+        path.parent.mkdir()
+        path.write_text('\n'.join(json.dumps(event) for event in events) + '\nnot json\n', encoding='utf-8')
+        last = (self.NOW - timedelta(minutes=60 - (open_at + 5 if open_at is not None else 59))).timestamp()
+        os.utime(path, (last, last))
+
+    def lines(self, owners=None, team_specs=None, unread=()):
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(team_metrics.stats(team_specs or self.TEAM, self.root, None, self.NOW, owners, unread), 0)
+        return {line.split()[0]: ' '.join(line.split()) for line in out.getvalue().splitlines()}
+
+    def test_a_member_whose_first_session_began_later_counts_from_then(self):
+        self.session('a1', 'Infra Engineer - Alfa', (0, 10))
+        self.session('b1', 'ES Researcher - Beta', (40, 50))
+        path = self.root / 'b1' / 'events.jsonl'
+        began = json.dumps({'type': 'session.start', 'timestamp': (self.NOW - timedelta(minutes=30)).isoformat()})
+        stamp = path.stat().st_mtime
+        path.write_text(began + '\n' + path.read_text(encoding='utf-8'), encoding='utf-8')
+        os.utime(path, (stamp, stamp))
+        lines = self.lines()
+        self.assertEqual(lines['beta'], 'beta busy 10m idle 20m 33% longest idle 10m idle >10m 0 idle now 10m '
+                                        f"from {(self.NOW - timedelta(minutes=30)).astimezone():%H:%M}")
+        self.assertEqual(lines['team'], 'team busy 20m idle 1h10m 22%')
+
+    def test_busy_is_the_union_of_turns_across_a_members_sessions(self):
+        self.session('a1', 'Infra Engineer - Alfa', (0, 10), (30, 40))
+        self.session('a2', 'Infra Engineer - Alfa', (5, 15))
+        self.session('s1', 'Researcher - Beta', (20, 25), open_at=50)  # retitled agent, turn still open
+        self.session('x1', 'Someone Else', (0, 60))
+        lines = self.lines()
+        # The window starts at the team's first turn (10:00): Alfa is busy 10:00-10:15 and 10:30-10:40.
+        self.assertEqual(lines['Team'], 'Team stats 12-14 '
+                         f"{(self.NOW - timedelta(hours=1)).astimezone():%H:%M}-{self.NOW.astimezone():%H:%M}"
+                         ' (1h00m), from Copilot session turn events')
+        self.assertEqual(lines['alfa'], 'alfa busy 25m idle 35m 42% longest idle 20m idle >10m 2 idle now 20m')
+        # Beta's open turn ends at the file's last write (10:55): idle 20m before, 25m between, 5m now.
+        self.assertEqual(lines['beta'], 'beta busy 10m idle 50m 17% longest idle 25m idle >10m 2 idle now 5m')
+        self.assertEqual(lines['team'], 'team busy 35m idle 1h25m 29%')
+
+    def test_owners_show_who_has_a_job_and_who_is_idle_without_one(self):
+        self.session('a1', 'Infra Engineer - Alfa', (0, 10))
+        self.session('s1', 'ES Researcher - Beta', (0, 10))
+        lines = self.lines({'beta': ['some-job']})
+        self.assertTrue(lines['alfa'].endswith('idle now 50m job no'))
+        self.assertTrue(lines['beta'].endswith('job yes'))
+        self.assertEqual(lines['idle'], 'idle in turn history with no job in flight '
+                         '(confirm live with ai teammate check): alfa')
+        # A scheduled member, woken by her automation, or an on-call one, waiting for someone, is never flagged.
+        for flag in ('scheduled', 'onCall'):
+            exempt = {**self.TEAM, 'alfa': {**self.TEAM['alfa'], flag: True}}
+            self.assertNotIn('idle', self.lines({'beta': ['some-job']}, exempt))
+        # With a work list unread, a member without a known job may own one there: unknown, not flagged.
+        lines = self.lines({'beta': ['some-job']}, unread=['ledger.txt'])
+        self.assertTrue(lines['alfa'].endswith('idle now 50m job ?'))
+        self.assertTrue(lines['beta'].endswith('job yes'))
+        self.assertEqual(lines['job'], 'job ? : could not read ledger.txt')
+        self.assertNotIn('idle', lines)
+
+    def test_since_takes_durations_and_iso_times(self):
+        self.assertEqual(team_metrics._since('90m', self.NOW), self.NOW - timedelta(minutes=90))  # pylint: disable=protected-access
+        self.assertEqual(team_metrics._since('2026-12-14T09:30:00Z', self.NOW),  # pylint: disable=protected-access
+                         datetime(2026, 12, 14, 9, 30, tzinfo=timezone.utc))
+        with self.assertRaisesRegex(ValueError, 'duration such as 90m, 2h, or 1d'):
+            team_metrics._since('bogus', self.NOW)  # pylint: disable=protected-access
+        with self.assertRaisesRegex(ValueError, 'must be in the past'):
+            team_metrics._since('2026-12-15T09:30:00Z', self.NOW)  # pylint: disable=protected-access
 
 
 if __name__ == '__main__':

@@ -288,12 +288,19 @@ def _team_command(config, arguments, workspace, dev):  # pylint: disable=too-man
         dev.expand_config_path, config.get('workLists')
     if name == 'app':
         return app_bridge.main(rest, dev, team.aliases(ai.get('team', {}), agents))
-    if name in ('teammate', 'stats', 'session-heartbeat'):
+    if name == 'teammate':
+        return team.main(ai.get('team', {}), rest, workspace, agents, work_lists, expand, ai.get('teamTables'),
+                         ai.get('teamGreeting'), dev.OVERRIDE_CONFIG_FILE)
+    if name == 'stats':
+        from dev_cli.ai import stats as team_metrics  # pylint: disable=import-outside-toplevel
         from dev_cli.ai import stats_downtime as team_downtime  # pylint: disable=import-outside-toplevel
-        return team.main(name, ai.get('team', {}), rest, workspace, agents, work_lists, expand,
-                         ai.get('teamTables'), ai.get('teamGreeting'), dev.OVERRIDE_CONFIG_FILE,
-                         metrics=_team_metrics(config, dev), heartbeat=_heartbeat(config, dev, workspace),
-                         downtime=lambda: team_downtime.main(work_lists, expand, dev))
+        return team_metrics.main(ai.get('team', {}), rest, agents, work_lists, expand,
+                                 metrics=_team_metrics(config, dev),
+                                 downtime=lambda: team_downtime.main(work_lists, expand, dev))
+    if name == 'session-heartbeat':
+        from dev_cli.ai import session_heartbeat  # pylint: disable=import-outside-toplevel
+        return session_heartbeat.main(ai.get('team', {}), rest, workspace, agents, work_lists, expand,
+                                      ai.get('teamTables'), heartbeat=_heartbeat(config, dev, workspace))
     if name == 'session-heartbeat-pager':
         from dev_cli.ai import session_heartbeat_pager as team_timers  # pylint: disable=import-outside-toplevel
         return team_timers.main(config, rest)
@@ -311,7 +318,7 @@ def _team_command(config, arguments, workspace, dev):  # pylint: disable=too-man
         from dev_cli.ai import status_update as team_hourly  # pylint: disable=import-outside-toplevel
         return team_hourly.status_update(rest, _hourly(config, dev),
                                          lead=lambda: _heartbeat(config, dev, workspace, always=True).lead_session(),
-                                         lint=lambda file: team.brief(ai.get('briefLint'), file, dev))
+                                         lint=lambda file: team_hourly.lint(ai.get('briefLint'), file, dev))
     if name == 'blocked':
         from dev_cli.ai import blocked as team_order  # pylint: disable=import-outside-toplevel
         return team_order.main(ai.get('teamTick'), work_lists, expand, rest, dev, ai.get('team'))

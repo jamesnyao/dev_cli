@@ -6,9 +6,9 @@ import io
 import unittest
 from unittest.mock import patch
 
-from dev_cli.ai import teammate as team
 from dev_cli.ai import proxy_monitor as team_calls
 from dev_cli.ai import _commands as team_commands
+from dev_cli.ai import session_heartbeat
 from dev_cli.ai import session_heartbeat_pager as team_timers
 
 
@@ -52,7 +52,7 @@ class TestTranslate(unittest.TestCase):
 
 class TestRun(unittest.TestCase):
     def test_each_services_run_is_refused_from_an_agent_session_and_points_to_status(self):
-        runs = {'session-heartbeat': lambda: team.main('session-heartbeat', {}, ['run'], '/work', [], [], str),
+        runs = {'session-heartbeat': lambda: session_heartbeat.main({}, ['run'], '/work', [], [], str),
                 'session-heartbeat-pager': lambda: team_timers.main({}, ['run']),
                 'proxy-monitor': lambda: team_calls.main({}, ['run'])}
         with patch.dict('os.environ', {team_commands.SESSION_ENV: 's-1'}), redirect_stdout(io.StringIO()):

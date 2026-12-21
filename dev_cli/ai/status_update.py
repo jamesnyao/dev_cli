@@ -333,6 +333,27 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
         return False, 'not sent, twice: ' + ((result.stderr or result.stdout or '').strip()[:200] or 'no output')
 
 
+def lint(lint_script, file, dev):
+    """`ai status-update lint [file]`: run the brief lint `ai.briefLint` names, a node script, on a brief for the user
+    (the file, or stdin). The script prints each finding and exits 1 when there is any. A lint that can't run exits
+    2 and says why, never a pass."""
+    script, node = Path(dev.expand_config_path(lint_script)) if lint_script else None, shutil.which('node')
+    problem = None
+    if not script:
+        problem = 'ai.briefLint is not set in dev_config.json'
+    elif not script.is_file():
+        problem = f'{script} does not exist'
+    elif not node:
+        problem = 'node is not on PATH'
+    if problem:
+        dev.emit_error(f"can't run the brief lint: {problem}")
+        return 2
+    status = subprocess.run([node, str(script), *([file] if file else [])], check=False).returncode
+    if status == 0:
+        dev.emit_ok('The brief follows the rules the lint checks')
+    return status
+
+
 # At the PC, an update shows as a toast under Windows PowerShell's app ID, which Windows shows toasts for out of the
 # box; a toast writes nothing into any session, so it starts no turn.
 TOAST_APP = r'{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'

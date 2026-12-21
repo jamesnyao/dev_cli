@@ -6,15 +6,21 @@ evidence. Given a live reader, the open fix-squad PRs. A source that can't be re
 zero; a source that isn't configured is left out.
 """
 
+import argparse
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 import re
 
+from dev_cli.ai import _session_runtime as team_watchdog
 from dev_cli.ai import stats_downtime as team_downtime
+from dev_cli.ai import teammate
 from dev_cli.core import user as team_user
 from dev_cli.dev import work as work_check
 from dev_cli.dev.work import join as work_join
+# Team and cost stats read the roster's display helpers, which stay private in teammate until the closing step.
+# pylint: disable=protected-access
 
 LOGS = ('corrections', 'handbacks', 'manualAsks')
 DAY = re.compile(r'^## (\d{4}-\d{2}-\d{2})\b')
@@ -164,3 +170,231 @@ def _safe(name, read):
         return read()
     except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError) as error:
         return f'{name} unknown: {error}'
+
+
+def turns(path):
+    """A session's agent display name and its turns as (start, end), from its Copilot events.jsonl.
+
+    A turn spans `assistant.turn_start` to `assistant.turn_end`, tool calls included. A turn the file never closes
+    (the session is mid-turn, or it stopped) ends at the file's last write.
+    """
+    agent, spans, opened = None, [], None
+    for event in team_watchdog.session_events(path, 'subagent.selected', 'assistant.turn_start', 'assistant.turn_end'):
+        kind = event['type']
+        if kind == 'subagent.selected':
+            agent = teammate._agent_name(event) or agent
+        elif kind == 'assistant.turn_start' and opened is None:
+            opened = teammate.event_time(event['timestamp'])
+        elif kind == 'assistant.turn_end' and opened is not None:
+            spans.append((opened, teammate.event_time(event['timestamp'])))
+            opened = None
+    if opened is not None:
+        spans.append((opened, datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)))
+    return agent, spans
+
+
+def _owner_of(agent, team):
+    """The member whose agent display name this is, or whose name follows its " - " (a since-retitled agent)."""
+    return next((member for member, spec in team.items()
+                 if agent and (agent == spec['agent'] or agent.rpartition(' - ')[2] == spec['name'])), None)
+
+
+def _merged(spans, start, end):
+    merged = []
+    for first, last in sorted((max(first, start), min(last, end)) for first, last in spans):
+        if last <= first:
+            continue
+        if merged and first <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], last))
+        else:
+            merged.append((first, last))
+    return merged
+
+
+def _minutes(span):
+    total = round(span.total_seconds() / 60)
+    return f'{total // 60}h{total % 60:02}m' if total >= 60 else f'{total}m'
+
+
+def _since(value, now):
+    """A duration such as 90m, 2h, or 1d before now, or a past ISO time (local unless it names a zone)."""
+    match = re.fullmatch(r'(\d+)([mhd])', value)
+    if match:
+        unit = {'m': 'minutes', 'h': 'hours', 'd': 'days'}[match.group(2)]
+        return now - timedelta(**{unit: int(match.group(1))})
+    try:
+        moment = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except ValueError:
+        raise ValueError(f'--since takes a duration such as 90m, 2h, or 1d, or an ISO time, not {value!r}.') from None
+    moment = moment if moment.tzinfo else moment.astimezone()
+    if moment > now:
+        raise ValueError(f'--since must be in the past, not {value!r}.')
+    return moment
+
+
+def _first_event(path):
+    """When a session's events.jsonl begins (its first event), or None when it can't be read."""
+    try:
+        with path.open(encoding='utf-8', errors='replace') as stream:
+            return teammate.event_time(json.loads(stream.readline())['timestamp'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def stats(team, root, since=None, now=None, owners=None, unread=(), health=None):  # pylint: disable=too-many-arguments
+    """Print each member's busy and idle time in the window, from turn events; the default window is today,
+    from the team's first turn. A member whose first session began later counts from then, so time before she
+    existed isn't idle. Idle includes waiting on async shells or background agents between turns.
+    With `owners` (first name to owned active entry IDs), also show whether each member has a job and name the
+    unscheduled members idle now with none; a member without a known job shows `job ?` when work lists in `unread`
+    could not be read. Idle now comes from turn history, not live status, so the closing line says to confirm it.
+    """
+    now = now or datetime.now(timezone.utc)
+    floor = since or now.astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    spans = {member: [] for member in team}
+    born = {}
+    for path in Path(root).glob('*/events.jsonl'):
+        if datetime.fromtimestamp(path.stat().st_mtime, timezone.utc) < floor:
+            continue
+        agent, found = turns(path)
+        owner = _owner_of(agent, team)
+        if owner:
+            spans[owner] += [(first, last) for first, last in found if last > floor]
+            began = _first_event(path)
+            if began:
+                born[owner] = min(born.get(owner, began), began)
+    starts = [first for found in spans.values() for first, _ in found]
+    start = since or max(min(starts, default=now), floor)
+    window = now - start
+    if health is None:
+        print(f"Team stats {start.astimezone():%m-%d %H:%M}-{now.astimezone():%H:%M} ({_minutes(window)}),"
+              ' from Copilot session turn events')
+    total_busy, capacity, idle_without_job, shares, idle_for = timedelta(), timedelta(), [], [], []
+    for member, found in spans.items():
+        begin = min(max(start, born.get(member, start)), now)
+        own = now - begin
+        busy_spans = _merged(found, begin, now)
+        busy = sum((last - first for first, last in busy_spans), timedelta())
+        edges = [begin, *[edge for span in busy_spans for edge in span], now]
+        gaps = [edges[index + 1] - edges[index] for index in range(0, len(edges), 2)]
+        total_busy += busy
+        capacity += own
+        # A running turn ends at the file's last write, seconds ago, so under a minute counts as busy now.
+        idle_now = _minutes(gaps[-1]) if gaps[-1] >= timedelta(minutes=1) else '-'
+        job = None if owners is None else 'yes' if owners.get(team[member]['name'].casefold()) else (
+            '?' if unread else 'no')
+        if job == 'no' and idle_now != '-' and not any(team[member].get(flag) for flag in teammate.MEMBER_FLAGS):
+            idle_without_job.append(member)
+            idle_for.append(f'{member} {idle_now}')
+        if team[member].get('location') != 'cloud':
+            shares.append((busy / own * 100 if own else 0, member))
+        if health is not None:
+            continue
+        print(f"{teammate._column(team, member)} busy {_minutes(busy):>6}  idle {_minutes(own - busy):>6}  "
+              f"{busy / own * 100 if own else 0:3.0f}%  longest idle {_minutes(max(gaps)):>6}  "
+              f"idle >10m {sum(gap > teammate.IDLE_GAP for gap in gaps)}  idle now {idle_now}"
+              + ('' if job is None else f'  job {job}')
+              + (f'  from {begin.astimezone():%H:%M}' if begin > start else ''))
+    utilization = total_busy / capacity * 100 if capacity else 0
+    if health is not None:
+        ranked = ', '.join(f'{name} {share:.0f}%' for share, name in sorted(shares, reverse=True))
+        parts = [f'utilization {utilization:.0f}% ({ranked})',
+                 f"idle with no job {', '.join(idle_for) or 'none'}" + (' (job ? for some)' if unread else ''),
+                 *health]
+        print(f"Health ({now.astimezone():%H:%M} stats): " + '; '.join(parts) + '.')
+        return 0
+    print(f"{teammate._column(team, 'team')} busy {_minutes(total_busy):>6}  "
+          f"idle {_minutes(capacity - total_busy):>6}  {utilization:3.0f}%")
+    if unread:
+        print(f"job ? : could not read {', '.join(str(path) for path in unread)}")
+    if idle_without_job:
+        print(f"idle in turn history with no job in flight (confirm live with ai teammate check): "
+              f"{', '.join(idle_without_job)}")
+    return 0
+
+
+def cost(team, root, since=None, now=None):
+    """Print each member's model use in the window, from her sessions' `session.usage_record` events, most AI
+    credits first: calls, premium units (each record's `cost`), AI credits, average prompt tokens per call, and the
+    models used. The default window is today. A record without a cost counts as unpriced, never as free."""
+    now = now or datetime.now(timezone.utc)
+    floor = since or now.astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    totals = {member: {'calls': 0, 'units': 0.0, 'credits': 0.0, 'prompt': 0, 'unpriced': 0, 'models': set()}
+              for member in team}
+    for path in Path(root).glob('*/events.jsonl'):
+        if datetime.fromtimestamp(path.stat().st_mtime, timezone.utc) < floor:
+            continue
+        agent, records = None, []
+        for event in team_watchdog.session_events(path, 'subagent.selected', 'session.usage_record'):
+            if event['type'] == 'subagent.selected':
+                agent = teammate._agent_name(event) or agent
+            elif teammate.event_time(event['timestamp']) >= floor:
+                records.append((event.get('data') or {}).get('usage') or {})
+        owner = _owner_of(agent, team)
+        if not owner:
+            continue
+        row = totals[owner]
+        for usage in records:
+            row['calls'] += 1
+            row['prompt'] += usage.get('inputTokens') or 0
+            row['models'].add(usage.get('model') or '?')
+            if isinstance(usage.get('cost'), (int, float)):
+                row['units'] += usage['cost']
+                row['credits'] += ((usage.get('copilotUsage') or {}).get('totalNanoAiu') or 0) / 1e9
+            else:
+                row['unpriced'] += 1
+    print(f"Team cost {floor.astimezone():%m-%d %H:%M}-{now.astimezone():%H:%M}, from Copilot session usage "
+          'records, most AI credits first')
+    for member, row in sorted(totals.items(), key=lambda item: item[1]['credits'], reverse=True):
+        if not row['calls']:
+            print(f"{teammate._column(team, member)} no usage records on this host"
+                  + (' (on call)' if team[member].get('onCall') else ''))
+            continue
+        print(f"{teammate._column(team, member)} calls {row['calls']:>5}  units {row['units']:>8.0f}  "
+              f"credits {row['credits']:>9.1f}  "
+              f"avg prompt {row['prompt'] // row['calls']:>7,}  {', '.join(sorted(row['models']))}"
+              + (f"  unpriced {row['unpriced']}" if row['unpriced'] else ''))
+    calls = sum(row['calls'] for row in totals.values())
+    print(f"{teammate._column(team, 'team')} calls {calls:>5}  "
+          f"units {sum(row['units'] for row in totals.values()):>8.0f}  "
+          f"credits {sum(row['credits'] for row in totals.values()):>9.1f}")
+    return 0
+
+
+DESCRIPTION = 'Team health: activity, spend, and waiting time.'
+
+
+def main(options, arguments, agents, work_lists=None, expand=None, metrics=None, downtime=None):  # pylint: disable=too-many-arguments
+    """Run `ai stats`. `agents` are the agent directories in Copilot's precedence order; `work_lists` is the
+    `workLists` config, for owner fields, and `expand` resolves its paths. `metrics(now)` gives the improvement
+    metrics' lines, and `downtime()` runs `ai stats downtime`."""
+    parser = argparse.ArgumentParser(prog='ai stats', description=DESCRIPTION)
+    actions = parser.add_subparsers(dest='action', required=True)
+    measuring = actions.add_parser('team', help="Each teammate's busy and idle time, from her sessions' turns")
+    measuring.add_argument('--since', help='Window start: a duration such as 2h or 1d, or an ISO time '
+                                            "(default: today, from the team's first turn)")
+    measuring.add_argument('--health', action='store_true', help='Print one paste-ready health line: '
+                                                                 'utilization, idle with no job, and the metrics')
+    costing = actions.add_parser('cost', help="Each teammate's model calls, premium units, and AI credits, from "
+                                              "her sessions' usage records")
+    costing.add_argument('--since', help='Window start: a duration such as 2h or 1d, or an ISO time '
+                                         '(default: today)')
+    actions.add_parser('downtime', help="Each active task's time without progress and what it waits on, worst "
+                                        'first')
+    args = parser.parse_args(arguments)
+    team = teammate.members(options, agents, list(teammate.roster(options)))
+    if args.action == 'downtime':
+        return downtime()
+    if args.action == 'team':
+        now = datetime.now(timezone.utc)
+        root = teammate.session_root()
+        owners, unread = work_check.active_owners(work_check.configured(work_lists, expand)) if work_lists else (
+            None, [])
+        lines = metrics(now) if metrics else []
+        status = stats(team, root, _since(args.since, now) if args.since else None, now, owners, unread,
+                       lines if args.health else None)
+        for line in [] if args.health else lines:
+            print(f'metrics  {line}')
+        return status
+    now = datetime.now(timezone.utc)
+    return cost(team, teammate.session_root(), _since(args.since, now) if args.since else None, now)

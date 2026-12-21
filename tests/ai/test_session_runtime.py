@@ -16,6 +16,7 @@ from unittest.mock import patch
 from dev_cli.ai import teammate as team
 from dev_cli.ai import _commands as team_commands
 from dev_cli.ai import _session_runtime as team_watchdog
+from dev_cli.ai import session_heartbeat
 
 NOW = datetime(2026, 12, 14, 22, 0, tzinfo=timezone.utc)
 OK = subprocess.CompletedProcess([], 0, '', '')
@@ -199,7 +200,7 @@ class TestRepair(unittest.TestCase):
         with patch.object(team_watchdog, 'running', return_value=False), \
                 patch.object(team, 'check', return_value=0) as check, patch.dict(team_watchdog.os.environ, {team_commands.SESSION_ENV: ''}), \
                 redirect_stdout(io.StringIO()) as out:
-            team.main('session-heartbeat', {}, ['run'], '/work', [], lists, str)
+            session_heartbeat.main({}, ['run'], '/work', [], lists, str)
         self.assertFalse(check.call_args.args[5])
         self.assertIn('repairs paused', out.getvalue())
 

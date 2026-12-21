@@ -8,14 +8,11 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shutil
 import subprocess
 import time
 
-from dev_cli.ai import _commands as team_commands
 from dev_cli.ai import _session_runtime as team_watchdog
 from dev_cli.ai import app as app_bridge
-from dev_cli.ai import session_heartbeat
 from dev_cli.core import user as team_user
 
 MEMBER_FIELDS = ('contextTier', 'kickoff')
@@ -648,287 +645,52 @@ def _jobs(team, work_lists, expand):
     return {member: owners.get(spec['name'].split()[0].casefold(), []) for member, spec in team.items()}
 
 
-def turns(path):
-    """A session's agent display name and its turns as (start, end), from its Copilot events.jsonl.
-
-    A turn spans `assistant.turn_start` to `assistant.turn_end`, tool calls included. A turn the file never closes
-    (the session is mid-turn, or it stopped) ends at the file's last write.
-    """
-    agent, spans, opened = None, [], None
-    for event in team_watchdog.session_events(path, 'subagent.selected', 'assistant.turn_start', 'assistant.turn_end'):
-        kind = event['type']
-        if kind == 'subagent.selected':
-            agent = _agent_name(event) or agent
-        elif kind == 'assistant.turn_start' and opened is None:
-            opened = event_time(event['timestamp'])
-        elif kind == 'assistant.turn_end' and opened is not None:
-            spans.append((opened, event_time(event['timestamp'])))
-            opened = None
-    if opened is not None:
-        spans.append((opened, datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)))
-    return agent, spans
+DESCRIPTION = "Teammates' Copilot app sessions: list, check, start, reload, and wake them."
 
 
-def _owner_of(agent, team):
-    """The member whose agent display name this is, or whose name follows its " - " (a since-retitled agent)."""
-    return next((member for member, spec in team.items()
-                 if agent and (agent == spec['agent'] or agent.rpartition(' - ')[2] == spec['name'])), None)
-
-
-def _merged(spans, start, end):
-    merged = []
-    for first, last in sorted((max(first, start), min(last, end)) for first, last in spans):
-        if last <= first:
-            continue
-        if merged and first <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], last))
-        else:
-            merged.append((first, last))
-    return merged
-
-
-def _minutes(span):
-    total = round(span.total_seconds() / 60)
-    return f'{total // 60}h{total % 60:02}m' if total >= 60 else f'{total}m'
-
-
-def _since(value, now):
-    """A duration such as 90m, 2h, or 1d before now, or a past ISO time (local unless it names a zone)."""
-    match = re.fullmatch(r'(\d+)([mhd])', value)
-    if match:
-        unit = {'m': 'minutes', 'h': 'hours', 'd': 'days'}[match.group(2)]
-        return now - timedelta(**{unit: int(match.group(1))})
-    try:
-        moment = datetime.fromisoformat(value.replace('Z', '+00:00'))
-    except ValueError:
-        raise ValueError(f'--since takes a duration such as 90m, 2h, or 1d, or an ISO time, not {value!r}.') from None
-    moment = moment if moment.tzinfo else moment.astimezone()
-    if moment > now:
-        raise ValueError(f'--since must be in the past, not {value!r}.')
-    return moment
-
-
-def _first_event(path):
-    """When a session's events.jsonl begins (its first event), or None when it can't be read."""
-    try:
-        with path.open(encoding='utf-8', errors='replace') as stream:
-            return event_time(json.loads(stream.readline())['timestamp'])
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-
-
-def stats(team, root, since=None, now=None, owners=None, unread=(), health=None):  # pylint: disable=too-many-arguments
-    """Print each member's busy and idle time in the window, from turn events; the default window is today,
-    from the team's first turn. A member whose first session began later counts from then, so time before she
-    existed isn't idle. Idle includes waiting on async shells or background agents between turns.
-    With `owners` (first name to owned active entry IDs), also show whether each member has a job and name the
-    unscheduled members idle now with none; a member without a known job shows `job ?` when work lists in `unread`
-    could not be read. Idle now comes from turn history, not live status, so the closing line says to confirm it.
-    """
-    now = now or datetime.now(timezone.utc)
-    floor = since or now.astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
-    spans = {member: [] for member in team}
-    born = {}
-    for path in Path(root).glob('*/events.jsonl'):
-        if datetime.fromtimestamp(path.stat().st_mtime, timezone.utc) < floor:
-            continue
-        agent, found = turns(path)
-        owner = _owner_of(agent, team)
-        if owner:
-            spans[owner] += [(first, last) for first, last in found if last > floor]
-            began = _first_event(path)
-            if began:
-                born[owner] = min(born.get(owner, began), began)
-    starts = [first for found in spans.values() for first, _ in found]
-    start = since or max(min(starts, default=now), floor)
-    window = now - start
-    if health is None:
-        print(f"Team stats {start.astimezone():%m-%d %H:%M}-{now.astimezone():%H:%M} ({_minutes(window)}),"
-              ' from Copilot session turn events')
-    total_busy, capacity, idle_without_job, shares, idle_for = timedelta(), timedelta(), [], [], []
-    for member, found in spans.items():
-        begin = min(max(start, born.get(member, start)), now)
-        own = now - begin
-        busy_spans = _merged(found, begin, now)
-        busy = sum((last - first for first, last in busy_spans), timedelta())
-        edges = [begin, *[edge for span in busy_spans for edge in span], now]
-        gaps = [edges[index + 1] - edges[index] for index in range(0, len(edges), 2)]
-        total_busy += busy
-        capacity += own
-        # A running turn ends at the file's last write, seconds ago, so under a minute counts as busy now.
-        idle_now = _minutes(gaps[-1]) if gaps[-1] >= timedelta(minutes=1) else '-'
-        job = None if owners is None else 'yes' if owners.get(team[member]['name'].casefold()) else (
-            '?' if unread else 'no')
-        if job == 'no' and idle_now != '-' and not any(team[member].get(flag) for flag in MEMBER_FLAGS):
-            idle_without_job.append(member)
-            idle_for.append(f'{member} {idle_now}')
-        if team[member].get('location') != 'cloud':
-            shares.append((busy / own * 100 if own else 0, member))
-        if health is not None:
-            continue
-        print(f"{_column(team, member)} busy {_minutes(busy):>6}  idle {_minutes(own - busy):>6}  "
-              f"{busy / own * 100 if own else 0:3.0f}%  longest idle {_minutes(max(gaps)):>6}  "
-              f"idle >10m {sum(gap > IDLE_GAP for gap in gaps)}  idle now {idle_now}"
-              + ('' if job is None else f'  job {job}')
-              + (f'  from {begin.astimezone():%H:%M}' if begin > start else ''))
-    utilization = total_busy / capacity * 100 if capacity else 0
-    if health is not None:
-        ranked = ', '.join(f'{name} {share:.0f}%' for share, name in sorted(shares, reverse=True))
-        parts = [f'utilization {utilization:.0f}% ({ranked})',
-                 f"idle with no job {', '.join(idle_for) or 'none'}" + (' (job ? for some)' if unread else ''),
-                 *health]
-        print(f"Health ({now.astimezone():%H:%M} stats): " + '; '.join(parts) + '.')
-        return 0
-    print(f"{_column(team, 'team')} busy {_minutes(total_busy):>6}  idle {_minutes(capacity - total_busy):>6}  "
-          f"{utilization:3.0f}%")
-    if unread:
-        print(f"job ? : could not read {', '.join(str(path) for path in unread)}")
-    if idle_without_job:
-        print(f"idle in turn history with no job in flight (confirm live with ai teammate check): "
-              f"{', '.join(idle_without_job)}")
-    return 0
-
-
-def cost(team, root, since=None, now=None):
-    """Print each member's model use in the window, from her sessions' `session.usage_record` events, most AI
-    credits first: calls, premium units (each record's `cost`), AI credits, average prompt tokens per call, and the
-    models used. The default window is today. A record without a cost counts as unpriced, never as free."""
-    now = now or datetime.now(timezone.utc)
-    floor = since or now.astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
-    totals = {member: {'calls': 0, 'units': 0.0, 'credits': 0.0, 'prompt': 0, 'unpriced': 0, 'models': set()}
-              for member in team}
-    for path in Path(root).glob('*/events.jsonl'):
-        if datetime.fromtimestamp(path.stat().st_mtime, timezone.utc) < floor:
-            continue
-        agent, records = None, []
-        for event in team_watchdog.session_events(path, 'subagent.selected', 'session.usage_record'):
-            if event['type'] == 'subagent.selected':
-                agent = _agent_name(event) or agent
-            elif event_time(event['timestamp']) >= floor:
-                records.append((event.get('data') or {}).get('usage') or {})
-        owner = _owner_of(agent, team)
-        if not owner:
-            continue
-        row = totals[owner]
-        for usage in records:
-            row['calls'] += 1
-            row['prompt'] += usage.get('inputTokens') or 0
-            row['models'].add(usage.get('model') or '?')
-            if isinstance(usage.get('cost'), (int, float)):
-                row['units'] += usage['cost']
-                row['credits'] += ((usage.get('copilotUsage') or {}).get('totalNanoAiu') or 0) / 1e9
-            else:
-                row['unpriced'] += 1
-    print(f"Team cost {floor.astimezone():%m-%d %H:%M}-{now.astimezone():%H:%M}, from Copilot session usage "
-          'records, most AI credits first')
-    for member, row in sorted(totals.items(), key=lambda item: item[1]['credits'], reverse=True):
-        if not row['calls']:
-            print(f"{_column(team, member)} no usage records on this host"
-                  + (' (on call)' if team[member].get('onCall') else ''))
-            continue
-        print(f"{_column(team, member)} calls {row['calls']:>5}  units {row['units']:>8.0f}  "
-              f"credits {row['credits']:>9.1f}  "
-              f"avg prompt {row['prompt'] // row['calls']:>7,}  {', '.join(sorted(row['models']))}"
-              + (f"  unpriced {row['unpriced']}" if row['unpriced'] else ''))
-    calls = sum(row['calls'] for row in totals.values())
-    print(f"{_column(team, 'team')} calls {calls:>5}  units {sum(row['units'] for row in totals.values()):>8.0f}  "
-          f"credits {sum(row['credits'] for row in totals.values()):>9.1f}")
-    return 0
-
-
-def brief(lint, file, dev):
-    """`ai status-update lint [file]`: run the brief lint `ai.briefLint` names, a node script, on a brief for the user
-    (the file, or stdin). The script prints each finding and exits 1 when there is any. A lint that can't run exits
-    2 and says why, never a pass."""
-    script, node = Path(dev.expand_config_path(lint)) if lint else None, shutil.which('node')
-    problem = None
-    if not script:
-        problem = 'ai.briefLint is not set in dev_config.json'
-    elif not script.is_file():
-        problem = f'{script} does not exist'
-    elif not node:
-        problem = 'node is not on PATH'
-    if problem:
-        dev.emit_error(f"can't run the brief lint: {problem}")
-        return 2
-    status = subprocess.run([node, str(script), *([file] if file else [])], check=False).returncode
-    if status == 0:
-        dev.emit_ok('The brief follows the rules the lint checks')
-    return status
-
-
-DESCRIPTIONS = {'teammate': "Teammates' Copilot app sessions: list, check, start, reload, and wake them.",
-                'stats': 'Team health: activity, spend, and waiting time.',
-                'session-heartbeat': 'Keeps every session alive and runs the monitors, as a scheduled task.'}
-
-
-def main(command, options, arguments, workspace, agents, work_lists=None, expand=None,  # pylint: disable=too-many-arguments,too-many-locals,too-many-statements
-         team_tables=None, greeting=None, config_file=None, metrics=None, heartbeat=None, downtime=None):
-    """Run `ai teammate`, `ai stats` or `ai session-heartbeat` (`command`). `config_file` is the roster's file, for
-    `teammate set`; `agents` are the agent directories in Copilot's precedence order; `work_lists` is the `workLists`
-    config, for owner fields in stats, and `team_tables` the `ai.teamTables` files that check compares; `expand`
-    resolves both's paths. `heartbeat` (`session_heartbeat.Heartbeat`, with ai.teamTick keepalive) runs the work monitor
-    after each heartbeat run, which then also repairs at EOD, as off hours. `downtime()` runs `ai stats downtime`."""
-    parser = argparse.ArgumentParser(prog=f'ai {command}', description=DESCRIPTIONS[command])
+def main(options, arguments, workspace, agents, work_lists=None, expand=None,  # pylint: disable=too-many-arguments
+         team_tables=None, greeting=None, config_file=None):
+    """Run `ai teammate`. `config_file` is the roster's file, for `teammate set`; `agents` are the agent
+    directories in Copilot's precedence order; `work_lists` is the `workLists` config, for the jobs a wake names,
+    and `team_tables` the `ai.teamTables` files that check compares; `expand` resolves both's paths."""
+    parser = argparse.ArgumentParser(prog='ai teammate', description=DESCRIPTION)
     actions = parser.add_subparsers(dest='action', required=True)
-    if command == 'teammate':
-        specs = actions.add_parser('list', help="Print each teammate's launch spec")
-        specs.add_argument('--json', action='store_true', help='Print JSON, for creating Copilot app sessions')
-        checking = actions.add_parser('check', help="Compare each teammate's Copilot app session with the roster")
-        checking.add_argument('--archive-stale', action='store_true',
-                              help="Archive teammates' extra app sessions that are not running")
-        starting = actions.add_parser('kickoff', help="Print and copy a cloud teammate's first message: her profile "
-                                                      'and kickoff, for her new app chat')
-        starting.add_argument('member', help="The teammate's roster ID")
-        starting.add_argument('--send', metavar='CHAT', help='Send it to this app chat instead of printing it')
-        starting.add_argument('--reload', action='store_true',
-                              help='Her updated profile with a note to read it and confirm, printed or sent to --send '
-                                   '(whoever relays to her), never to her chat by default')
-        pinning = actions.add_parser('set', help='Pin a cloud teammate to her app chat by ID')
-        pinning.add_argument('member', help="The teammate's roster ID")
-        pinning.add_argument('session', help='Her app chat ID, from `github session list`')
-        pinning.add_argument('--config', required=True,
-                             help="A worktree's dev_config.json to edit (not the installed one)")
-        pinning.add_argument('--probe', metavar='SESSION', help='Pin only after the chat answers a probe in this idle '
-                                                                'session (not your own)')
-        acking = actions.add_parser('ack', help='Record that a teammate read and confirmed her current agent file')
-        acking.add_argument('member', help="The teammate's roster ID")
-        present = actions.add_parser('presence', help='Report whether the user is present from their newest message '
-                                                      "to a teammate; optionally keep her session's mode with it")
-        present.add_argument('member', help='The teammate whose session mode follows his presence')
-        present.add_argument('--via', action='append', default=[], metavar='MEMBER',
-                             help='Another teammate whose session he also writes to (repeatable)')
-        present.add_argument('--idle', type=int, default=30, metavar='MINUTES', help='Minutes without a message '
-                                                                                 'that mean away (default 30)')
-        switching = present.add_mutually_exclusive_group()
-        switching.add_argument('--switch', action='store_true',
-                               help='Set autopilot once he is idle, and interactive once he writes again')
-        switching.add_argument('--away', action='store_true', help='Set autopilot now, after he says he is away')
-        actions.add_parser('greet', help="Send ai.teamGreeting's message to every idle teammate but its except list")
-        waking = actions.add_parser('wake', help="Run the heartbeat's repair now: resume offline sessions and wake "
-                                                 'interrupted ones, naming their work')
-        waking.add_argument('--escalate', metavar='MEMBER', help='The teammate told when one stays interrupted')
-    elif command == 'stats':
-        measuring = actions.add_parser('team', help="Each teammate's busy and idle time, from her sessions' turns")
-        measuring.add_argument('--since', help='Window start: a duration such as 2h or 1d, or an ISO time '
-                                                "(default: today, from the team's first turn)")
-        measuring.add_argument('--health', action='store_true', help='Print one paste-ready health line: '
-                                                                     'utilization, idle with no job, and the metrics')
-        costing = actions.add_parser('cost', help="Each teammate's model calls, premium units, and AI credits, from "
-                                                  "her sessions' usage records")
-        costing.add_argument('--since', help='Window start: a duration such as 2h or 1d, or an ISO time '
-                                             '(default: today)')
-        actions.add_parser('downtime', help="Each active task's time without progress and what it waits on, worst "
-                                            'first')
-    else:
-        actions.add_parser('run', help='The scheduled pass: start the app if it is down, resume offline sessions, '
-                                       'wake interrupted idle teammates, and run the monitors')
-        for verb, text in (('status', 'Show the scheduled task and when a run last finished'),
-                           ('install', 'Install the scheduled task'), ('uninstall', 'Remove the scheduled task')):
-            actions.add_parser(verb, help=text)
-        for name in ('run', 'install'):
-            actions.choices[name].add_argument('--escalate', metavar='MEMBER',
-                                               help='The teammate told when one stays interrupted after two wakes')
+    specs = actions.add_parser('list', help="Print each teammate's launch spec")
+    specs.add_argument('--json', action='store_true', help='Print JSON, for creating Copilot app sessions')
+    checking = actions.add_parser('check', help="Compare each teammate's Copilot app session with the roster")
+    checking.add_argument('--archive-stale', action='store_true',
+                          help="Archive teammates' extra app sessions that are not running")
+    starting = actions.add_parser('kickoff', help="Print and copy a cloud teammate's first message: her profile "
+                                                  'and kickoff, for her new app chat')
+    starting.add_argument('member', help="The teammate's roster ID")
+    starting.add_argument('--send', metavar='CHAT', help='Send it to this app chat instead of printing it')
+    starting.add_argument('--reload', action='store_true',
+                          help='Her updated profile with a note to read it and confirm, printed or sent to --send '
+                               '(whoever relays to her), never to her chat by default')
+    pinning = actions.add_parser('set', help='Pin a cloud teammate to her app chat by ID')
+    pinning.add_argument('member', help="The teammate's roster ID")
+    pinning.add_argument('session', help='Her app chat ID, from `github session list`')
+    pinning.add_argument('--config', required=True,
+                         help="A worktree's dev_config.json to edit (not the installed one)")
+    pinning.add_argument('--probe', metavar='SESSION', help='Pin only after the chat answers a probe in this idle '
+                                                            'session (not your own)')
+    acking = actions.add_parser('ack', help='Record that a teammate read and confirmed her current agent file')
+    acking.add_argument('member', help="The teammate's roster ID")
+    present = actions.add_parser('presence', help='Report whether the user is present from their newest message '
+                                                  "to a teammate; optionally keep her session's mode with it")
+    present.add_argument('member', help='The teammate whose session mode follows his presence')
+    present.add_argument('--via', action='append', default=[], metavar='MEMBER',
+                         help='Another teammate whose session he also writes to (repeatable)')
+    present.add_argument('--idle', type=int, default=30, metavar='MINUTES', help='Minutes without a message '
+                                                                             'that mean away (default 30)')
+    switching = present.add_mutually_exclusive_group()
+    switching.add_argument('--switch', action='store_true',
+                           help='Set autopilot once he is idle, and interactive once he writes again')
+    switching.add_argument('--away', action='store_true', help='Set autopilot now, after he says he is away')
+    actions.add_parser('greet', help="Send ai.teamGreeting's message to every idle teammate but its except list")
+    waking = actions.add_parser('wake', help="Run the heartbeat's repair now: resume offline sessions and wake "
+                                             'interrupted ones, naming their work')
+    waking.add_argument('--escalate', metavar='MEMBER', help='The teammate told when one stays interrupted')
     args = parser.parse_args(arguments)
     team = members(options, agents, list(roster(options)))
     if getattr(args, 'escalate', None) and args.escalate not in team:
@@ -958,13 +720,6 @@ def main(command, options, arguments, workspace, agents, work_lists=None, expand
                            args.probe)
     if args.action == 'greet':
         return greet(team, greeting, app_bridge.github_command())
-    if command == 'session-heartbeat' and args.action != 'run':
-        # With the heartbeat's work monitor, the task runs every minute for the status updates; the full run stays
-        # 5-minutely.
-        return session_heartbeat.task_action(args.action, workspace, getattr(args, 'escalate', None),
-                                             1 if heartbeat else 5)
-    if args.action == 'downtime':
-        return downtime()
     if args.action == 'wake':
         if not team_watchdog.running(work_lists, expand):
             print('wake: paused: the team ledger does not say State: running')
@@ -974,46 +729,9 @@ def main(command, options, arguments, workspace, agents, work_lists=None, expand
         if args.member not in team:
             raise ValueError(f"Unknown team member {args.member}; choose from {', '.join(team)}.")
         return ack(args.member, agents)
-    if args.action in ('check', 'run'):
-        args.repair = args.action == 'run'
-        refused = args.repair and team_commands.refuse_session('session-heartbeat')
-        if refused:
-            raise ValueError(refused)
-        if args.repair and heartbeat and not heartbeat.full_due():
-            return 0 if heartbeat.guarded(heartbeat.send_status_update_if_due) else 1
-        state = team_watchdog.ledger_state(work_lists, expand)
-        repair = args.repair and (state == 'running' or bool(heartbeat) and state == 'EOD')
-        if args.repair and not repair:
-            print(f"repairs paused: the team ledger says State: {state or 'nothing'}")
-        jobs, asleep = (_jobs(team, work_lists, expand), ()) if repair else (None, ())
-        if repair and heartbeat:
-            jobs, asleep = heartbeat.scoped(jobs)
-        status = check(team, getattr(args, 'archive_stale', False), workspace, agents,
-                       tables(team_tables, expand) if team_tables is not None else None, repair,
-                       getattr(args, 'escalate', None), jobs, asleep)
-        # With the heartbeat, a run counts as finished only once its work monitor ran, so a failing run shows as a
-        # stale heartbeat in `ai session-heartbeat status` (S-KA-1).
-        ran = not (repair and heartbeat) or heartbeat.guarded(heartbeat.run)
-        if args.repair and ran:
-            team_watchdog.mark_checked(datetime.now(timezone.utc))
-        if args.repair and heartbeat and not heartbeat.guarded(heartbeat.send_status_update_if_due):
-            status = 1
-        return status if ran else 1
-    if args.action == 'team':
-        now = datetime.now(timezone.utc)
-        root = session_root()
-        from dev_cli.dev import work as work_check  # pylint: disable=import-outside-toplevel
-        owners, unread = work_check.active_owners(work_check.configured(work_lists, expand)) if work_lists else (
-            None, [])
-        lines = metrics(now) if metrics else []
-        status = stats(team, root, _since(args.since, now) if args.since else None, now, owners, unread,
-                       lines if args.health else None)
-        for line in [] if args.health else lines:
-            print(f'metrics  {line}')
-        return status
-    if args.action == 'cost':
-        now = datetime.now(timezone.utc)
-        return cost(team, session_root(), _since(args.since, now) if args.since else None, now)
+    if args.action == 'check':
+        return check(team, args.archive_stale, workspace, agents,
+                     tables(team_tables, expand) if team_tables is not None else None)
     if args.json:
         print(json.dumps([{'id': member, **spec} for member, spec in team.items()], indent=2))
         return 0

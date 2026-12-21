@@ -1,12 +1,12 @@
-"""The session heartbeat: its scheduled task, and the run it makes.
-
-`ai session-heartbeat install`, `status` and `uninstall` keep the `ai session-heartbeat run` pass in Windows Task
-Scheduler as the "session-heartbeat" task, which runs through `_session_runtime.scheduled`. `Heartbeat` is that run's
-monitor pass: every minute it sends the user's status update while they are active
-(`Heartbeat.send_status_update_if_due`), and every full run it runs the work monitor, waking the lead or holding the
-lines for the morning by `off_hours.hours`.
+"""`ai session-heartbeat`: `run` is the scheduled pass, which checks every teammate's session and repairs it
+while the team runs, and its scheduled task: `ai session-heartbeat install`, `status` and `uninstall` keep the
+`ai session-heartbeat run` pass in Windows Task Scheduler as the "session-heartbeat" task, which runs through
+`_session_runtime.scheduled`. `Heartbeat` is that run's monitor pass: every minute it sends the user's status update
+while they are active (`Heartbeat.send_status_update_if_due`), and every full run it runs the work monitor, waking
+the lead or holding the lines for the morning by `off_hours.hours`.
 """
 
+import argparse
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 
+from dev_cli.ai import _commands as team_commands
 from dev_cli.ai import _session_runtime as session_runtime
 from dev_cli.ai import app as app_bridge
 from dev_cli.ai import off_hours  # pylint: disable=cyclic-import
@@ -22,7 +23,7 @@ from dev_cli.ai import proxy_monitor as team_calls
 from dev_cli.ai import _work_checks as team_timers
 from dev_cli.ai import stats_downtime as team_downtime
 from dev_cli.ai import status_update as team_hourly
-from dev_cli.ai import teammate as team  # pylint: disable=cyclic-import
+from dev_cli.ai import teammate  # pylint: disable=cyclic-import
 from dev_cli.ai import work_monitor as team_tick  # pylint: disable=cyclic-import
 from dev_cli.core import user as team_user
 from dev_cli.dev import work as work_check
@@ -79,6 +80,58 @@ def task_action(action, workspace, escalate=None, every=5):
             left = session_runtime._remove_legacy()
     print((result.stdout or result.stderr).strip())
     return result.returncode or (1 if left else 0)
+
+
+DESCRIPTION = 'Keeps every session alive and runs the monitors, as a scheduled task.'
+
+
+def main(options, arguments, workspace, agents, work_lists=None, expand=None,  # pylint: disable=too-many-arguments
+         team_tables=None, heartbeat=None):
+    """Run `ai session-heartbeat`: `run` is the scheduled pass, and `install`, `status` and `uninstall` manage its
+    task. `work_lists` and `expand` give the ledger state and the jobs a wake names; `team_tables` the
+    `ai.teamTables` files the check compares. `heartbeat` (`Heartbeat`, with ai.teamTick keepalive) runs
+    the work monitor after each run, which then also repairs at EOD, as off hours."""
+    parser = argparse.ArgumentParser(prog='ai session-heartbeat', description=DESCRIPTION)
+    actions = parser.add_subparsers(dest='action', required=True)
+    actions.add_parser('run', help='The scheduled pass: start the app if it is down, resume offline sessions, '
+                                   'wake interrupted idle teammates, and run the monitors')
+    for verb, text in (('status', 'Show the scheduled task and when a run last finished'),
+                       ('install', 'Install the scheduled task'), ('uninstall', 'Remove the scheduled task')):
+        actions.add_parser(verb, help=text)
+    for name in ('run', 'install'):
+        actions.choices[name].add_argument('--escalate', metavar='MEMBER',
+                                           help='The teammate told when one stays interrupted after two wakes')
+    args = parser.parse_args(arguments)
+    team = teammate.members(options, agents, list(teammate.roster(options)))
+    if getattr(args, 'escalate', None) and args.escalate not in team:
+        raise ValueError(f"Unknown team member {args.escalate}; choose from {', '.join(team)}.")
+    if args.action != 'run':
+        # With the heartbeat's work monitor, the task runs every minute for the status updates; the full run stays
+        # 5-minutely.
+        return task_action(args.action, workspace, getattr(args, 'escalate', None), 1 if heartbeat else 5)
+    refused = team_commands.refuse_session('session-heartbeat')
+    if refused:
+        raise ValueError(refused)
+    if heartbeat and not heartbeat.full_due():
+        return 0 if heartbeat.guarded(heartbeat.send_status_update_if_due) else 1
+    state = session_runtime.ledger_state(work_lists, expand)
+    repair = state == 'running' or bool(heartbeat) and state == 'EOD'
+    if not repair:
+        print(f"repairs paused: the team ledger says State: {state or 'nothing'}")
+    jobs, asleep = (teammate._jobs(team, work_lists, expand), ()) if repair else (None, ())
+    if repair and heartbeat:
+        jobs, asleep = heartbeat.scoped(jobs)
+    status = teammate.check(team, False, workspace, agents,
+                            teammate.tables(team_tables, expand) if team_tables is not None else None, repair,
+                            args.escalate, jobs, asleep)
+    # With the heartbeat, a run counts as finished only once its work monitor ran, so a failing run shows as a
+    # stale heartbeat in `ai session-heartbeat status` (S-KA-1).
+    ran = not (repair and heartbeat) or heartbeat.guarded(heartbeat.run)
+    if ran:
+        session_runtime.mark_checked(datetime.now(timezone.utc))
+    if heartbeat and not heartbeat.guarded(heartbeat.send_status_update_if_due):
+        status = 1
+    return status if ran else 1
 
 
 GAP = timedelta(minutes=15)
@@ -153,7 +206,7 @@ def _taken(path, since):
     a turn ended after it (S-KA-4)."""
     arrived = None
     for event in session_runtime.session_events(path, 'user.message', 'assistant.turn_end'):
-        at = team.event_time(event['timestamp'])
+        at = teammate.event_time(event['timestamp'])
         if event['type'] == 'user.message':
             content = str((event.get('data') or {}).get('content', ''))
             if arrived is None and content.startswith(session_runtime.CODE_OPENINGS) and at >= since:
@@ -175,7 +228,7 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
     def __init__(self, config, dev, agents, metrics=None, hourly=None, send=session_runtime.send):  # pylint: disable=too-many-arguments
         ai = config.get('ai', {})
         self.options, self.roster = ai.get('teamTick') or {}, ai.get('team') or {}
-        self.members = team.members(self.roster, agents, list(team.roster(self.roster)))
+        self.members = teammate.members(self.roster, agents, list(teammate.roster(self.roster)))
         self.lists = work_check.configured(config.get('workLists') or {}, dev.expand_config_path)
         self.work_lists, self.dev, self.agents = config.get('workLists'), dev, agents
         self.metrics, self.hourly, self.send = metrics, hourly, send
@@ -211,7 +264,7 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
             if not record.exists():
                 github = app_bridge.github_command()
                 text = f'heartbeat run failed at {team_hourly.clock(now)}: {error!r}'
-                rows = team.newest_sessions(github, self.watchers, self.members)
+                rows = teammate.newest_sessions(github, self.watchers, self.members)
                 results = [self.send(github, rows[name]['id'], text).returncode == 0  # every watcher, no short cut
                            for name in self.watchers if rows.get(name)]
                 told = any(results)
@@ -234,7 +287,7 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
 
     def lead_session(self):
         """The lead's live session ID, or None."""
-        rows = team.newest_sessions(app_bridge.github_command(), [self.lead], self.members)
+        rows = teammate.newest_sessions(app_bridge.github_command(), [self.lead], self.members)
         return (rows.get(self.lead) or {}).get('id')
 
     def full_due(self, now=None):
@@ -250,11 +303,11 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         "No changes since" line, so a quiet cycle still shows they missed nothing. Returns 1 when a send failed."""
         now = now or datetime.now(timezone.utc)
         github, via = app_bridge.github_command(), self.options.get('via', [])
-        rows = {member: row for member, row in team.newest_sessions(github, list(self.members), self.members).items()
+        rows = {member: row for member, row in teammate.newest_sessions(github, list(self.members), self.members).items()
                 if row}
         channels = session_runtime.user_channels(rows, self.members, via)
-        user = user_activity(rows.values(), channels, team.session_root())
-        typed = typed_at_pc(rows.values(), team.session_root())
+        user = user_activity(rows.values(), channels, teammate.session_root())
+        typed = typed_at_pc(rows.values(), teammate.session_root())
         record = session_runtime.state_dir() / 'update-sent.json'
         last = team_hourly.last_sent(record)
         if not user or now - user >= ACTIVE or (last and now - last < EVERY) or not self.hourly:
@@ -290,11 +343,11 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         it, treats now as the start of off hours, and changes no state. Returns 1 when a send failed."""
         now = now or datetime.now(timezone.utc)
         github, state = app_bridge.github_command(), {} if dry else self.saved()
-        found = team.live_survey(self.members, github, self.agents)
+        found = teammate.live_survey(self.members, github, self.agents)
         rows = {member: entry['row'] for member, entry in found['members'].items() if entry['row']}
         channels = session_runtime.user_channels(rows, self.members, self.options.get('via', []))
         eod = session_runtime.ledger_state(self.work_lists, self.dev.expand_config_path) == 'EOD'
-        user = user_activity(rows.values(), channels, team.session_root())
+        user = user_activity(rows.values(), channels, teammate.session_root())
         on, reason = (False, 'dry run: the start of off hours') if dry else off_hours.hours(now, user, eod)
         lines, acted = team_tick.run(self.roster, self.options, self.agents, self.work_lists,
                                      self.dev.expand_config_path, new=not dry, caller=team_tick.HEARTBEAT,
@@ -369,7 +422,7 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
                            if _key(f"couldn't reach the lead: {line}") not in state.get('told', {})]
             stuck = state.get('leadWake')
             if stuck and not stuck.get('escalated') and now - datetime.fromisoformat(stuck['at']) >= STUCK:
-                path = team.session_root() / (rows.get(self.lead) or {}).get('id', '-') / 'events.jsonl'
+                path = teammate.session_root() / (rows.get(self.lead) or {}).get('id', '-') / 'events.jsonl'
                 if not _taken(path, datetime.fromisoformat(stuck['at'])):
                     urgent.append(f"the lead hasn't taken this in 10 minutes: {stuck['text']}")
                 stuck['escalated'] = True

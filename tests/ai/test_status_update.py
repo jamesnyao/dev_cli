@@ -5,8 +5,9 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from dev_cli.ai import status_update as team_hourly
 from dev_cli.ai import work_monitor as team_tick
@@ -158,6 +159,31 @@ class HourlyTests(unittest.TestCase):
             self.hourly.at_eod = lambda: True
             self.assertEqual(team_tick.hourly_lines(lambda: self.hourly, NOW + timedelta(hours=3)), [])
         self.assertEqual(send.call_count, 1)
+
+
+class TestTeamBrief(unittest.TestCase):
+    def test_the_lint_runs_on_the_brief_and_never_passes_when_it_cannot_run(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
+        script = folder / 'guard.mjs'
+        script.write_text('', encoding='utf-8')
+        dev = SimpleNamespace(expand_config_path=str, emit_ok=Mock(), emit_error=Mock())
+        with patch.object(team_hourly.shutil, 'which', return_value='node'), \
+                patch.object(team_hourly.subprocess, 'run', side_effect=[SimpleNamespace(returncode=1),
+                                                                  SimpleNamespace(returncode=0)]) as run:
+            self.assertEqual(team_hourly.lint(str(script), 'brief.md', dev), 1)
+            dev.emit_ok.assert_not_called()
+            self.assertEqual(team_hourly.lint(str(script), None, dev), 0)
+        self.assertEqual([call.args[0] for call in run.call_args_list],
+                         [['node', str(script), 'brief.md'], ['node', str(script)]])
+        dev.emit_ok.assert_called_once()
+        for lint, node, why in ((None, 'node', 'ai.briefLint is not set'), (str(folder / 'gone.mjs'), 'node',
+                                                                             'does not exist'),
+                                (str(script), None, 'node is not on PATH')):
+            with self.subTest(why), patch.object(team_hourly.shutil, 'which', return_value=node), \
+                    patch.object(team_hourly.subprocess, 'run') as run:
+                self.assertEqual(team_hourly.lint(lint, None, dev), 2)
+                run.assert_not_called()
+                self.assertRegex(dev.emit_error.call_args.args[0], f"^can't run the brief lint: .*{why}")
 
 
 if __name__ == '__main__':

@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, create_autospec, patch
 from dev_cli.ai import teammate as team
 from dev_cli.ai import _commands as team_commands
 from dev_cli.ai import _session_runtime as team_watchdog
@@ -104,12 +104,19 @@ class TestScheduledTask(unittest.TestCase):
         with patch.object(team, 'check', return_value=1), \
                 patch.object(team_watchdog, 'running', return_value=True), \
                 patch.object(team_watchdog, 'mark_checked') as mark, patch.dict(team_watchdog.os.environ, {team_commands.SESSION_ENV: ''}):
-            self.assertEqual(team.main('session-heartbeat', {}, ['run'], '/work', [], [], str), 1)
+            self.assertEqual(session_heartbeat.main({}, ['run'], '/work', [], [], str), 1)
             mark.assert_called_once()
         with patch.object(team, 'check', side_effect=RuntimeError('crash')), \
                 patch.object(team_watchdog, 'mark_checked') as mark, patch.dict(team_watchdog.os.environ, {team_commands.SESSION_ENV: ''}), self.assertRaises(RuntimeError):
-            team.main('session-heartbeat', {}, ['run'], '/work', [], [], str)
+            session_heartbeat.main({}, ['run'], '/work', [], [], str)
         mark.assert_not_called()
+
+    def test_a_run_between_full_runs_sends_only_the_status_update(self):
+        heartbeat = create_autospec(session_heartbeat.Heartbeat, instance=True)
+        heartbeat.full_due.return_value, heartbeat.guarded.return_value = False, True
+        with patch.dict(team_watchdog.os.environ, {team_commands.SESSION_ENV: ''}):
+            self.assertEqual(session_heartbeat.main({}, ['run'], '/work', [], [], str, heartbeat=heartbeat), 0)
+        heartbeat.guarded.assert_called_once_with(heartbeat.send_status_update_if_due)
 
     def test_only_windows_has_a_scheduled_task(self):
         with patch.object(team_watchdog, 'WINDOWS', False), self.assertRaisesRegex(ValueError, 'cron'):
