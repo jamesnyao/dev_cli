@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import team_report
+from dev_cli.ai import summary_report as team_report
 
 LOG = """# 2026-12-16 log
 
