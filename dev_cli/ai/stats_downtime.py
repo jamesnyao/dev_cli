@@ -18,7 +18,7 @@ import re
 import time
 import urllib.parse
 
-import pr_policies
+from dev_cli.dev.pr import policies as pr_policies
 from dev_cli.core import user as team_user
 import work_check
 from work_join import NESTED_UNDER

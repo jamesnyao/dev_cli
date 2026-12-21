@@ -2,7 +2,7 @@
 
 import unittest
 
-import pr_rolls
+from dev_cli.dev.pr import rolls as pr_rolls
 
 OLD, NEW = 'a' * 40, 'b' * 40
 YAML = """resources:

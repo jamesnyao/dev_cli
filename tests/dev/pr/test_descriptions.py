@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import pr_descriptions
+from dev_cli.dev.pr import descriptions as pr_descriptions
 
 GOOD = """Seven of the ten Blink presubmit tests fail on Windows: the shared mock returns an iterator.
 
