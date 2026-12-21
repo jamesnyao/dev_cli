@@ -165,7 +165,7 @@ def cmd_ado_git(args):
     host = _heal_ado_auth(Path(os.getcwd()).resolve())
     if host:
         cli.emit_ok(f"Installed auto-refreshing ADO auth for {host}; "
-                "other tools' git invocations will reuse it and re-heal on expiry")
+                    "other tools' git invocations will reuse it and re-heal on expiry")
 
     result = subprocess.run(
         ['git', '-c', f'http.extraheader=Authorization: Bearer {token}'] + git_args)
@@ -229,7 +229,7 @@ def cmd_ado_file(args):
         root = '/'.join(urllib.parse.quote(part, safe='') for part in (org, project))
         repo = urllib.parse.quote(args.repository, safe='')
         item = cli._ado_request('GET', f'https://dev.azure.com/{root}/_apis/git/repositories/{repo}/items?'
-                            f'{urllib.parse.urlencode(params)}')
+                                f'{urllib.parse.urlencode(params)}')
         if (not isinstance(item, dict) or item.get('path') != path
                 or not isinstance(item.get('commitId'), str) or not item['commitId']):
             raise ValueError('Invalid Git Item response for the requested path')
@@ -363,7 +363,7 @@ def cmd_ado_wi_update(args):
     if not texts and args.comment is None and all(value is None for value in (
             args.state, args.reason, args.resolved_reason)):
         cli.emit_error('Nothing to update: give --description-file, --repro-file, --state, --reason, --resolved-reason '
-                   'or --comment')
+                       'or --comment')
         return 1
     if list(texts.values()).count('-') > 1:
         cli.emit_error('Only one of --description-file and --repro-file can read stdin')
