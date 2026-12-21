@@ -1,6 +1,6 @@
 """`ai blocked`: the lead's ranked queue for the user, the `## Review order` section of the team state file.
 
-Only the section's numbered `N. ` item lines and its `Done by <user>:` line are read and written (`team_user` names
+Only the section's numbered `N. ` item lines and its `Done by <user>:` line are read and written (`user` names
 the user); every other line stays as written. Items are numbered from 0 (FIRST) after each change, whichever item left;
 `move` reorders item texts across the item lines, so the lines between them stay put. An item may start with the tag of
 where the user acts on it, `[PC]`, `[browser]` or `[decide]`, which `todo` groups by. `todo` holds back an item asking
@@ -17,9 +17,9 @@ import io
 import re
 import sys
 
-from dev_cli.ai import stats_downtime as team_downtime
-from dev_cli.core import user as team_user
-from dev_cli.dev import work as work_check
+from dev_cli.ai import stats_downtime
+from dev_cli.core import user as core_user
+from dev_cli.dev import work as dev_work
 
 HEADING = '## Review order'
 ITEM = re.compile(r'^(\d+)\. (.*)$')
@@ -34,7 +34,7 @@ URL = re.compile(r'\]\((\S+)\)$')
 # An item asking the user to publish a PR: its gate, or, for items added before gates, its first word.
 PUBLISH = re.compile(r'^Publish\b|\(gate: publish\)')
 PUSH = '(gate: push-to-published)'
-READY_LINE = r'Ready for {user}:([^\n]*)'  # with `team_user.pattern`, re.IGNORECASE
+READY_LINE = r'Ready for {user}:([^\n]*)'  # with `user.pattern`, re.IGNORECASE
 ORG = re.compile(r'https://dev\.azure\.com/([^/]+)/')
 # What makes a `<user>-decision` the user's call: their own request, quoted, or the rule that gives it to them.
 AUTHORITY = re.compile(r'"[^"]{3,}"|\u201c[^\u201d]{3,}\u201d|\b(?:rule|AGENTS\.md|preferences|skill|PA-\d+)\b',
@@ -43,12 +43,12 @@ AUTHORITY = re.compile(r'"[^"]{3,}"|\u201c[^\u201d]{3,}\u201d|\b(?:rule|AGENTS\.
 
 def done_line():
     """The line done items move to: `Done by <user>:`."""
-    return f'Done by {team_user.name()}:'
+    return f'Done by {core_user.name()}:'
 
 
 def decision_gate():
     """The gate for a decision only the user can make: `<user key>-decision`."""
-    return f'{team_user.key()}-decision'
+    return f'{core_user.key()}-decision'
 
 
 def gates():
@@ -57,14 +57,14 @@ def gates():
             'push-to-published': 'a push to a published PR', 'prod-or-security': 'a Prod or security approval',
             'new-deliverable': 'a new Deliverable', 'pipeline-outside-grant': 'a pipeline run outside a standing grant',
             'importance': 'importance guidance on new work',
-            decision_gate(): f'a decision only {team_user.name()} can make (--why and --authority)'}
+            decision_gate(): f'a decision only {core_user.name()} can make (--why and --authority)'}
 
 
 def gated(text, gate, why=None, authority=None):
     """`text` with its gate recorded, as ` (gate: <gate>)`; raises ValueError naming every gate when it has none. A
     `decision_gate` also records its why and its authority, which the lead judges; this only checks one is named."""
     why, authority = ' '.join((why or '').split()), ' '.join((authority or '').split())
-    user, decision = team_user.name(), decision_gate()
+    user, decision = core_user.name(), decision_gate()
     if gate not in gates():
         listed = '\n'.join(f'  {name}: {meaning}' for name, meaning in gates().items())
         raise ValueError(f"an item needs {user} only through a gate; give --gate with one of:\n{listed}\n"
@@ -172,8 +172,8 @@ def publishes(text):
 
 def ready_heads(text):
     """The heads a WIP's `Ready for <user>:` lines name, oldest first; one line may name several PRs' heads."""
-    return [head.lower() for line in team_user.pattern(READY_LINE, re.IGNORECASE).findall(text)
-            for head in team_downtime.HEAD.findall(line)]
+    return [head.lower() for line in core_user.pattern(READY_LINE, re.IGNORECASE).findall(text)
+            for head in stats_downtime.HEAD.findall(line)]
 
 
 def readiness(pr, evaluations, receipts):
@@ -183,20 +183,20 @@ def readiness(pr, evaluations, receipts):
     reasons = [] if pr.get('isDraft') else ['is already published']
     head = ((pr.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower()
     if not receipts:
-        reasons.append(f'has no Ready for {team_user.name()} line in its WIP')
+        reasons.append(f'has no Ready for {core_user.name()} line in its WIP')
     elif not head or not any(head.startswith(sha) for sha in receipts):
         reasons.append(f"is at head {head[:10] or 'unknown'}, not {receipts[-1]} from its last Ready for "
-                       f'{team_user.name()} line')
+                       f'{core_user.name()} line')
     merge = pr.get('mergeStatus')
     if merge != 'succeeded':
         reasons.append('has merge conflicts' if merge == 'conflicts' else f"has merge status {merge or 'unknown'}")
-    policies = team_downtime.policies
-    running = policies(evaluations, team_downtime.RUNNING, started=True)
+    policies = stats_downtime.policies
+    running = policies(evaluations, stats_downtime.RUNNING, started=True)
     checks = {'running': running,
-              'needing a run': [name for name in policies(evaluations, team_downtime.RUNNING, started=False)
+              'needing a run': [name for name in policies(evaluations, stats_downtime.RUNNING, started=False)
                                 if name not in running],
               'whose pass expired': policies(evaluations, ('approved',), stale=True),
-              'that failed': policies(evaluations, team_downtime.FAILED)}
+              'that failed': policies(evaluations, stats_downtime.FAILED)}
     reasons += [f"has checks {state}: {', '.join(names)}" for state, names in checks.items() if names]
     return reasons
 
@@ -205,9 +205,9 @@ def publish_hold(work_path, dev):
     """hold(pr_id): why a PR an item asks the user to publish isn't ready (`readiness`), or None when it is. A PR it
     can't judge is held: one no active WIP beside `work_path` links, or one it can't read."""
     linked = {}
-    for _, header, text in team_downtime.active_wips(work_path) if work_path else ():
+    for _, header, text in stats_downtime.active_wips(work_path) if work_path else ():
         try:
-            links = work_check.linked_prs(text) if header else []
+            links = dev_work.linked_prs(text) if header else []
         except ValueError:
             links = []
         for link in links:
@@ -219,7 +219,7 @@ def publish_hold(work_path, dev):
         if pr_id not in linked:
             return 'is unknown: no active WIP links it'
         try:
-            read = team_downtime.read_pr(dev, *linked[pr_id][0][0])
+            read = stats_downtime.read_pr(dev, *linked[pr_id][0][0])
         except (OSError, ValueError, KeyError, TypeError) as error:
             return f'is unknown: {error}'
         if read is None:
@@ -340,7 +340,7 @@ def drop(section, number, reason, now):
 
 
 def _with_user(header):
-    return header.get('State') == 'waiting' and header.get('Waiting on', '').startswith(team_user.name())
+    return header.get('State') == 'waiting' and header.get('Waiting on', '').startswith(core_user.name())
 
 
 def _standing(header):
@@ -358,11 +358,11 @@ def check(section, work_path, read_pr):
     found = [f'order: item {number} has no place; run ai blocked where {number} pc|browser|decide'
              for _, number, item in items(section) if place(item) is None]
     owners = {}
-    for entry, header, body in team_downtime.active_wips(work_path) if work_path else ():
+    for entry, header, body in stats_downtime.active_wips(work_path) if work_path else ():
         if not header:
             continue
         try:
-            prs = [str(link[3]) for link in work_check.linked_prs(body)]
+            prs = [str(link[3]) for link in dev_work.linked_prs(body)]
         except ValueError:
             prs = []
         for pr_id in prs:
@@ -370,9 +370,9 @@ def check(section, work_path, read_pr):
         if _with_user(header) and entry not in text and not mentioned.intersection(prs):
             found.append(f"order: {entry} waits on {header['Waiting on']} but the Review order doesn't name it"
                          + (f" or its PRs ({', '.join(prs)})" if prs else ''))
-        unnamed = [pr_id for pr_id in work_check.user_waits(header) if pr_id not in mentioned]
+        unnamed = [pr_id for pr_id in dev_work.user_waits(header) if pr_id not in mentioned]
         if unnamed:
-            found.append(f"order: {entry} says {work_check.waits_field()} on {', '.join(unnamed)} but the Review order "
+            found.append(f"order: {entry} says {dev_work.waits_field()} on {', '.join(unnamed)} but the Review order "
                          "doesn't name it")
     statuses = {}
     for _, number, item in items(section):
@@ -380,12 +380,12 @@ def check(section, work_path, read_pr):
             # A nested WIP inherits its parent's State but not its Waiting on, so it can't say who it waits on.
             owning = [(entry, header) for entry, header in owners.get(pr_id, [])
                       if header['State'] != 'waiting' or 'Waiting on' in header]
-            if owning and not any(_with_user(header) or pr_id in work_check.user_waits(header)
+            if owning and not any(_with_user(header) or pr_id in dev_work.user_waits(header)
                                   for _, header in owning):
                 entry, header = owning[0]
                 found.append(f'order: item {number} names PR {pr_id}, but {entry} is {_standing(header)}, not '
-                             f'waiting on {team_user.name()}; set its Waiting on: {team_user.name()} (or, while '
-                             f'other work goes on, {work_check.waits_field()}: <PR> since <time>) or drop the item')
+                             f'waiting on {core_user.name()}; set its Waiting on: {core_user.name()} (or, while '
+                             f'other work goes on, {dev_work.waits_field()}: <PR> since <time>) or drop the item')
             if pr_id not in statuses:
                 statuses[pr_id] = read_pr(int(pr_id))
             pr = statuses[pr_id]
@@ -418,7 +418,7 @@ def pr_reader(dev):
 
 def _work_path(work_lists, expand):
     """The configured `work` list's path, whose folder holds the WIPs, or None."""
-    lists = work_check.configured(work_lists, expand) if work_lists else {}
+    lists = dev_work.configured(work_lists, expand) if work_lists else {}
     work = [path for path, kind in lists.items() if kind == 'work']
     return work[0] if work else None
 
@@ -444,7 +444,7 @@ def main(options, work_lists, expand, arguments, dev, roster=None):  # pylint: d
     adding.add_argument('text')
     adding.add_argument('--at', type=int, help='Its number (default: last)')
     adding.add_argument('--where', choices=PLACES, help='Where the user acts on it')
-    user, decision = team_user.name(), decision_gate()
+    user, decision = core_user.name(), decision_gate()
     adding.add_argument('--gate', metavar='GATE', help=f"Why it needs {user}: {', '.join(gates())}")
     adding.add_argument('--why', help=f'For --gate {decision}: why only {user} can decide it')
     adding.add_argument('--authority', help=f"For --gate {decision}: {user}'s request, quoted, or the rule that "

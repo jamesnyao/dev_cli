@@ -5,8 +5,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from dev_cli.dev import work as work_check
-from dev_cli.dev.work import join as work_join
+from dev_cli.dev import work
+from dev_cli.dev.work import join
 
 TODAY = date(2026, 12, 15)
 CURRENT = 'Platform\\26-C5\\S6'
@@ -87,8 +87,8 @@ class TestWorkJoin(unittest.TestCase):
         (self.root / 'wip' / f'wip-{entry_id}.md').write_text(text, encoding='utf-8')
 
     def run_join(self, reads, excluded=frozenset()):
-        report = work_check.Report()
-        work_join.check(report, self.root / 'work.txt', 'contoso', 'Platform', reads, today=TODAY, excluded=excluded)
+        report = work.Report()
+        join.check(report, self.root / 'work.txt', 'contoso', 'Platform', reads, today=TODAY, excluded=excluded)
         return [line.split(': ', 1)[1] for line in report.lines]
 
     def rules(self, lines, rule):
@@ -236,7 +236,7 @@ class TestWorkJoin(unittest.TestCase):
         self.assertFalse([line for line in lines if '301' in line])
 
     def test_excluded_prs_are_skipped_by_their_canonical_identity_only(self):
-        excluded = work_join.excluded_prs(['https://dev.azure.com/contoso/Platform/_git/Repo/pullrequest/51'])
+        excluded = join.excluded_prs(['https://dev.azure.com/contoso/Platform/_git/Repo/pullrequest/51'])
         lines = self.run_join(Reads(self.items, [pr(51, draft=True), pr(51, repo='other-repo')]), excluded)
         self.assertEqual([line for line in lines if ' 51 ' in line], [
             'UNLISTED active PR 51 (other-repo) is not listed under Work items and PRs in any WIP',
@@ -244,7 +244,7 @@ class TestWorkJoin(unittest.TestCase):
         for urls in ('https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/51',
                      ['https://github.com/contoso/repo/pull/51'], [51]):
             with self.subTest(urls=urls), self.assertRaisesRegex(ValueError, 'workExcludePRs'):
-                work_join.excluded_prs(urls)
+                join.excluded_prs(urls)
 
     def test_linked_open_bugs_and_deliverables_need_more_than_one_short_sentence(self):
         long_sentence = 'Staging clusters send no pod inventory because no source enables the agent ' * 3

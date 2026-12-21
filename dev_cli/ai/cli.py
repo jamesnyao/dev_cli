@@ -13,15 +13,15 @@ import urllib.request
 from dev_cli.core import environments
 from dev_cli.core import checkouts
 from dev_cli.core.config import load_jsonc
-from dev_cli.ai import app as app_bridge
-from dev_cli.ai import teammate as team
-from dev_cli.ai import _commands as team_commands
+from dev_cli.ai import app
+from dev_cli.ai import teammate
+from dev_cli.ai import _commands as commands
 from dev_cli.core import ado_client
 from dev_cli.core import dev_config
 from dev_cli.core import terminal
-from dev_cli.dev import pr as pr_commands
-from dev_cli.dev.work import join as work_join
-from dev_cli.dev.pr import policies as pr_policies
+from dev_cli.dev import pr
+from dev_cli.dev.work import join
+from dev_cli.dev.pr import policies
 from dev_cli.core.config import expand_config_path
 
 
@@ -273,9 +273,9 @@ class Reads:  # pylint: disable=too-few-public-methods
     used, so a test passes a fake `dev` instead, or patches the home."""
 
     HOMES = {**{name: ado_client for name in ('ado_request', 'ado_list_pages', 'authenticated_ado_user')},
-             **{name: pr_policies for name in ('fetch_pr_policy_evaluations', 'pr_policy_exclusions',
+             **{name: policies for name in ('fetch_pr_policy_evaluations', 'pr_policy_exclusions',
                                                'pr_policy_included')},
-             **{name: pr_commands for name in ('pr_presence', 'resolve_pr_context', 'pr_link')}}
+             **{name: pr for name in ('pr_presence', 'resolve_pr_context', 'pr_link')}}
 
     def __getattr__(self, name):
         if name not in self.HOMES:
@@ -287,9 +287,9 @@ def _team_metrics(config):
     """`now -> lines` of the team's improvement metrics (`team_metrics`), from `ai.teamLogs`, the work lists, and the
     live fix-squad reader."""
     def collect(now):
-        from dev_cli.ai import stats as team_metrics  # pylint: disable=import-outside-toplevel
-        return team_metrics.collect(config.get('workLists'), config.get('ai', {}).get('teamLogs'),
-                                    expand_config_path, work_join.fix_squad_reader(config), now)
+        from dev_cli.ai import stats  # pylint: disable=import-outside-toplevel
+        return stats.collect(config.get('workLists'), config.get('ai', {}).get('teamLogs'),
+                             expand_config_path, join.fix_squad_reader(config), now)
     return collect
 
 
@@ -309,54 +309,54 @@ def _team_command(config, arguments, workspace, dev):  # pylint: disable=too-man
     agents, expand, work_lists = _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace), \
         expand_config_path, config.get('workLists')
     if name == 'app':
-        return app_bridge.main(rest, team.aliases(ai.get('team', {}), agents))
+        return app.main(rest, teammate.aliases(ai.get('team', {}), agents))
     if name == 'teammate':
-        return team.main(ai.get('team', {}), rest, workspace, agents, work_lists, expand, ai.get('teamTables'),
-                         ai.get('teamGreeting'), dev_config.OVERRIDE_CONFIG_FILE)
+        return teammate.main(ai.get('team', {}), rest, workspace, agents, work_lists, expand, ai.get('teamTables'),
+                             ai.get('teamGreeting'), dev_config.OVERRIDE_CONFIG_FILE)
     if name == 'stats':
-        from dev_cli.ai import stats as team_metrics  # pylint: disable=import-outside-toplevel
-        from dev_cli.ai import stats_downtime as team_downtime  # pylint: disable=import-outside-toplevel
-        return team_metrics.main(ai.get('team', {}), rest, agents, work_lists, expand,
-                                 metrics=_team_metrics(config),
-                                 downtime=lambda: team_downtime.main(work_lists, expand, dev))
+        from dev_cli.ai import stats  # pylint: disable=import-outside-toplevel
+        from dev_cli.ai import stats_downtime  # pylint: disable=import-outside-toplevel
+        return stats.main(ai.get('team', {}), rest, agents, work_lists, expand,
+                          metrics=_team_metrics(config),
+                          downtime=lambda: stats_downtime.main(work_lists, expand, dev))
     if name == 'session-heartbeat':
         from dev_cli.ai import session_heartbeat  # pylint: disable=import-outside-toplevel
         return session_heartbeat.main(ai.get('team', {}), rest, workspace, agents, work_lists, expand,
                                       ai.get('teamTables'), heartbeat=_heartbeat(config, dev, workspace))
     if name == 'session-heartbeat-pager':
-        from dev_cli.ai import session_heartbeat_pager as team_timers  # pylint: disable=import-outside-toplevel
-        return team_timers.main(config, rest)
+        from dev_cli.ai import session_heartbeat_pager  # pylint: disable=import-outside-toplevel
+        return session_heartbeat_pager.main(config, rest)
     if name == 'work-monitor':
-        from dev_cli.ai import work_monitor as team_tick  # pylint: disable=import-outside-toplevel
-        return team_tick.main(ai.get('team', {}), ai.get('teamTick'), agents, work_lists, expand, rest, dev,
-                              metrics=_team_metrics(config), hourly=_hourly(config, dev))
+        from dev_cli.ai import work_monitor  # pylint: disable=import-outside-toplevel
+        return work_monitor.main(ai.get('team', {}), ai.get('teamTick'), agents, work_lists, expand, rest, dev,
+                                 metrics=_team_metrics(config), hourly=_hourly(config, dev))
     if name == 'proxy-monitor':
-        from dev_cli.ai import proxy_monitor as team_calls  # pylint: disable=import-outside-toplevel
-        return team_calls.main(config, rest)
+        from dev_cli.ai import proxy_monitor  # pylint: disable=import-outside-toplevel
+        return proxy_monitor.main(config, rest)
     if name == 'off-hours':
-        from dev_cli.ai import off_hours as team_hours  # pylint: disable=import-outside-toplevel
-        return team_hours.main(_heartbeat(config, dev, workspace, always=True), rest)
+        from dev_cli.ai import off_hours  # pylint: disable=import-outside-toplevel
+        return off_hours.main(_heartbeat(config, dev, workspace, always=True), rest)
     if name == 'status-update':
-        from dev_cli.ai import status_update as team_hourly  # pylint: disable=import-outside-toplevel
-        return team_hourly.status_update(rest, _hourly(config, dev),
-                                         lead=lambda: _heartbeat(config, dev, workspace, always=True).lead_session(),
-                                         run_lint=lambda file: team_hourly.lint(ai.get('briefLint'), file))
+        from dev_cli.ai import status_update  # pylint: disable=import-outside-toplevel
+        return status_update.status_update(rest, _hourly(config, dev),
+                                           lead=lambda: _heartbeat(config, dev, workspace, always=True).lead_session(),
+                                           run_lint=lambda file: status_update.lint(ai.get('briefLint'), file))
     if name == 'blocked':
-        from dev_cli.ai import blocked as team_order  # pylint: disable=import-outside-toplevel
-        return team_order.main(ai.get('teamTick'), work_lists, expand, rest, dev, ai.get('team'))
+        from dev_cli.ai import blocked  # pylint: disable=import-outside-toplevel
+        return blocked.main(ai.get('teamTick'), work_lists, expand, rest, dev, ai.get('team'))
     if name == 'pop':
-        from dev_cli.ai import pop as team_box  # pylint: disable=import-outside-toplevel
-        return team_box.main(rest, ai.get('approvalPage'))
-    from dev_cli.ai import summary_report as team_report  # pylint: disable=import-outside-toplevel
-    return team_report.main(ai.get('team', {}), ai.get('teamReport'), agents, expand, rest, work_lists,
-                            _team_metrics(config))
+        from dev_cli.ai import pop  # pylint: disable=import-outside-toplevel
+        return pop.main(rest, ai.get('approvalPage'))
+    from dev_cli.ai import summary_report  # pylint: disable=import-outside-toplevel
+    return summary_report.main(ai.get('team', {}), ai.get('teamReport'), agents, expand, rest, work_lists,
+                               _team_metrics(config))
 
 
 def _hourly(config, dev):
     """Build the user's hourly update and send it to the relay's chat."""
     def build():
-        from dev_cli.ai import status_update as team_hourly  # pylint: disable=import-outside-toplevel
-        return team_hourly.Hourly(config, dev)
+        from dev_cli.ai import status_update  # pylint: disable=import-outside-toplevel
+        return status_update.Hourly(config, dev)
     return build
 
 
@@ -450,7 +450,7 @@ def provider_name(config):
     host = options.get('teamHost', 'app')
     if host not in ('app', 'vscode'):
         raise ValueError('ai.teamHost must be "app" (the GitHub Copilot app) or "vscode" (the VS Code agent host).')
-    team.HOST = host
+    teammate.HOST = host
     exempt = options.get('publicNameExempt', [])
     if not isinstance(exempt, list) or not all(isinstance(name, str) and name for name in exempt):
         raise ValueError('ai.publicNameExempt must be a list of roster IDs.')
@@ -460,7 +460,7 @@ def provider_name(config):
     _skills_enabled(options)
     _model_tiers(options)
     _profiles(options)
-    team.roster(options.get('team', {}))
+    teammate.roster(options.get('team', {}))
     return provider
 
 
@@ -525,7 +525,7 @@ def _agent_directories(directory, workspace):
 
 def _agent_pins_model(agent, directories):
     """Whether the agent's file sets `model:` in its front matter, which Copilot then uses."""
-    return 'model' in team.front_matter(agent, directories)
+    return 'model' in teammate.front_matter(agent, directories)
 
 
 def setup_ai(config):
@@ -659,11 +659,11 @@ def run_chat(config, arguments, workspace):
             raise ValueError(f"Workspace root does not exist or is not a directory: {workspace}")
         profiles = _profiles(config.get('ai', {}))
         if arguments[:1] == ['team']:
-            arguments, notice = team_commands.translate(list(arguments))
+            arguments, notice = commands.translate(list(arguments))
             print(notice, file=sys.stderr, flush=True)
         if arguments[:1] in (['-h'], ['--help']):
-            print(team_commands.help_text(), flush=True)  # before Copilot's own help, which it runs next
-        elif arguments[:1] and arguments[0] in team_commands.NAMES:
+            print(commands.help_text(), flush=True)  # before Copilot's own help, which it runs next
+        elif arguments[:1] and arguments[0] in commands.NAMES:
             return _team_command(config, list(arguments), workspace, Reads())
         if arguments[:1] == ['--add-env']:
             return add_profile(config, list(arguments))

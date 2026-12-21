@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 
-from dev_cli.ai import cli as ai
+from dev_cli.ai import cli
 from dev_cli.core import checkouts, runtime, terminal
 from dev_cli.core.config import load_jsonc
 from dev_cli.core import dev_config
@@ -333,9 +333,9 @@ def _init_ai():
     """Prompt for an AI provider and persist changes before invoking its setup."""
     config = dev_config.load_config()
     try:
-        provider = ai.provider_name(config)
+        provider = cli.provider_name(config)
         if sys.stdin.isatty():
-            choices = ', '.join(ai.PROVIDERS)
+            choices = ', '.join(cli.PROVIDERS)
             try:
                 answer = input(
                     f"AI provider ({choices}; claude setup not implemented) [{provider}]: ").strip()
@@ -343,7 +343,7 @@ def _init_ai():
                 answer = ''
             provider = answer or provider
         selected = {**config, 'ai': {**config.get('ai', {}), 'provider': provider}}
-        ai.provider_name(selected)
+        cli.provider_name(selected)
     except ValueError as error:
         terminal.emit_error(f"AI provider selection failed: {error}")
         return 1
@@ -352,7 +352,7 @@ def _init_ai():
         override = load_jsonc(dev_config.OVERRIDE_CONFIG_FILE) if dev_config.OVERRIDE_CONFIG_FILE.is_file() else {}
         override['ai'] = {**override.get('ai', {}), 'provider': provider}
         dev_config.save_config(override)
-    return ai.setup_ai(selected)
+    return cli.setup_ai(selected)
 
 
 def cmd_init(args):

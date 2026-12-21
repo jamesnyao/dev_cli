@@ -11,11 +11,11 @@ import tempfile
 import urllib.parse
 import urllib.request
 
-from dev_cli.core import user as team_user
+from dev_cli.core import user
 from dev_cli.core import ado_client
 from dev_cli.core.config import expand_config_path
 from dev_cli.dev import ado
-from dev_cli.dev import pr as pr_commands
+from dev_cli.dev import pr as dev_pr
 from dev_cli.core import dev_config
 from dev_cli.core import terminal
 
@@ -45,8 +45,8 @@ TRACKING_KINDS = ('fix-squad', 'team-found', 'requested')
 
 def waits_field():
     """The field of an active WIP naming the PRs that sit with the user while its other work goes on: `<user> waits`,
-    with `team_user`'s name."""
-    return f'{team_user.name()} waits'
+    with `user`'s name."""
+    return f'{user.name()} waits'
 
 
 def forms():
@@ -1270,7 +1270,7 @@ def run(args, ai, teammate, work_board, work_join):
 
             board_check, join = check_board, join_board
         return main(config.get('workLists', {}), args.work_args, expand_config_path,
-                    fetch_pr=pr_commands.fetch_pr, roster=roster, board_check=board_check, join=join,
+                    fetch_pr=dev_pr.fetch_pr, roster=roster, board_check=board_check, join=join,
                     view=config.get('workView'))
     except (OSError, ValueError) as error:
         terminal.emit_error(f"Work check failed: {error}")
@@ -1323,9 +1323,9 @@ class WorkReads:
     def authored_prs(self):
         """The user's active PRs (drafts included) with their linked work item IDs."""
         prs = []
-        for _, entry in pr_commands.discover_authored_prs(self.org, self.project):
+        for _, entry in dev_pr.discover_authored_prs(self.org, self.project):
             repository = urllib.parse.quote(entry['repository'], safe='')
-            pr = pr_commands.fetch_pr(self.org, self.project, repository, entry['id'], include_work_items=True)
+            pr = dev_pr.fetch_pr(self.org, self.project, repository, entry['id'], include_work_items=True)
             if not isinstance(pr, dict) or pr.get('pullRequestId') != entry['id']:
                 raise OSError(f"could not read PR {entry['id']}")
             prs.append({'id': entry['id'], 'repository': entry['repository'], 'draft': entry['draft'],

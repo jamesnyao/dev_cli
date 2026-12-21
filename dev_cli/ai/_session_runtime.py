@@ -20,8 +20,8 @@ import shutil
 import subprocess
 import sys
 
-from dev_cli.ai import app as app_bridge
-from dev_cli.core import user as team_user
+from dev_cli.ai import app
+from dev_cli.core import user as core_user
 
 GAP = timedelta(minutes=30)
 WAKE_LIMIT = 2
@@ -42,7 +42,7 @@ HOURLY_OPENING = "Here's where the team stands at"  # the status updates sent to
 # `NOT_USER`.
 CODE_OPENINGS = (HEARTBEAT, PAGER, WORK, PROXY_MONITOR, POP, TEAMMATE, LEGACY_OPENING, HOURLY_OPENING,
                  'Roster probe:')
-# `team_user.pattern` templates, with the user's name for {user}.
+# `user.pattern` templates, with the user's name for {user}.
 NOT_USER = r"This is for [^:\n]+, not for {user}:"
 # A line of the user's that their relay forwards, with the time they wrote it, anywhere in her message:
 # "<user> to 🟥 L, 21:24:" on a call, or in relay mode "<user>, 21:18:" and "<user>, 21:18, to me:"; or
@@ -231,7 +231,7 @@ def send(github, session, text, opening=HEARTBEAT):
     """Send `text` to a session as a service: every service message goes through here and opens with its service's
     name (`opening`, one of `CODE_OPENINGS`), so it is code: it never counts as the user and never approves anything,
     even when it quotes him."""
-    return app_bridge.send_message(github, session, text if text.startswith(CODE_OPENINGS) else f'{opening} {text}')
+    return app.send_message(github, session, text if text.startswith(CODE_OPENINGS) else f'{opening} {text}')
 
 
 def _due(entry, key, now):
@@ -261,7 +261,7 @@ def repair(github, primaries, escalate, now, held=(), jobs=None, runner=None, as
         if activity == 'offline' or (member in held and connection not in (None, 'available')):
             attention += 1
             if _due(entry, 'resumeAt', now):
-                resumed = app_bridge.resume(github, row['id'])
+                resumed = app.resume(github, row['id'])
                 done = resumed.returncode == 0
                 _log(now, member, 'resume', row['id'], 'ok' if done else _failed(resumed))
                 # Only a resume that took waits out GAP; a failed one (its host still down) is tried again next run.
@@ -393,7 +393,7 @@ def last_user_message(path, relays=None):
             elif content.startswith(header):
                 continue
         elif header is None and (source or content.startswith(CODE_OPENINGS)
-                                 or team_user.pattern(NOT_USER).match(content)):
+                                 or core_user.pattern(NOT_USER).match(content)):
             continue
         newest = max(newest or arrived, arrived)
     return newest
@@ -403,7 +403,7 @@ def _relayed(content, arrived):
     """When each line of the user's in a relay's message was written: its own time stamp, on the day it arrived (the day
     before when that time is later), or `arrived` for an unstamped call line."""
     local, times = arrived.astimezone(), []
-    for match in team_user.pattern(RELAYED, re.M).finditer(content):
+    for match in core_user.pattern(RELAYED, re.M).finditer(content):
         if not match[1]:
             times.append(arrived)
             continue
@@ -442,7 +442,7 @@ def presence(github, member, row, channels, root, now, idle, action, on_back=Non
     want = 'autopilot' if action == 'away' else wanted_mode(mode, last, away_since(root / row['id'] / 'events.jsonl'),
                                                             now, idle)
     minutes = f'{int((now - last).total_seconds() // 60)}m ago' if last else 'never'
-    print(f"{team_user.name()} last wrote {minutes}: {'present' if want == 'interactive' else 'away'}; "
+    print(f"{core_user.name()} last wrote {minutes}: {'present' if want == 'interactive' else 'away'}; "
           f'{label or member} is {mode}')
     if action and want != mode:
         done = set_mode_logged(github, member, row['id'], want, now)
@@ -476,7 +476,7 @@ def relay_headers(channels):
 
 
 def set_mode_logged(github, member, session, mode, now):
-    done = app_bridge.set_mode(github, session, mode).returncode == 0
+    done = app.set_mode(github, session, mode).returncode == 0
     _log(now, member, f'mode {mode}', session, 'ok' if done else 'failed')
     return done
 

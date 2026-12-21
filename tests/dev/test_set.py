@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from dev_cli.dev import set as set_command
+from dev_cli.dev import set
 
 
 class TestCmdSet(unittest.TestCase):
@@ -32,7 +32,7 @@ class TestCmdSet(unittest.TestCase):
     def run_set(self, name=None, shell=None, quiet=False):
         out, err = StringIO(), StringIO()
         with patch('sys.stdout', out), patch('sys.stderr', err):
-            code = set_command.run(argparse.Namespace(name=name, shell=shell, quiet=quiet))
+            code = set.run(argparse.Namespace(name=name, shell=shell, quiet=quiet))
         return code, out.getvalue(), err.getvalue()
 
     def test_lists_and_marks_active(self):

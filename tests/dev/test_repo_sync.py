@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import dev
-from dev_cli.dev import repo as dev_repo
+from dev_cli.dev import repo
 from tests import ROOT
 from dev_cli.core import git_tools
 from dev_cli.core import terminal
@@ -115,7 +115,7 @@ class BootstrapFixture(unittest.TestCase):
         self.commit(self.tool, 'dev_config.json', json.dumps(config))
 
     def sync(self):
-        return dev_repo.cmd_repo_sync(argparse.Namespace(force=True))
+        return repo.cmd_repo_sync(argparse.Namespace(force=True))
 
 
 class TestBootstrapSync(BootstrapFixture):
@@ -221,7 +221,7 @@ class TestBootstrapSync(BootstrapFixture):
         _, _, ordinary = self.make_repo('ordinary')
         self.config['repos'].insert(0, {'path': 'a-ordinary', 'pathLinksTo': str(ordinary)})
         self.set_config(self.config)
-        original = dev_repo._sync_repo_latest
+        original = repo._sync_repo_latest
 
         def sync_other(path, branch):
             self.assertEqual(self.git(self.remote, 'rev-parse', 'main'),
@@ -447,7 +447,7 @@ class TestBootstrapSync(BootstrapFixture):
     def test_stale_restart_continuation_does_not_skip_bootstrap(self):
         marker = json.dumps([str(self.tool.resolve()), 'old-head'])
         with patch.dict(os.environ, {'_DEV_BOOTSTRAP_UPDATED': marker}), \
-                patch('dev_cli.dev.repo._self_update', wraps=dev_repo._self_update) as update:
+                patch('dev_cli.dev.repo._self_update', wraps=repo._self_update) as update:
             self.assertEqual(self.sync(), 0)
         update.assert_called_once_with(self.tool)
 
@@ -471,7 +471,7 @@ class TestPrivateBootstrapSync(BootstrapFixture):
             return self.sync()
 
     def test_private_parent_is_bootstrap_outside_native_workspace(self):
-        self.assertEqual(dev_repo._sync_repo_dir().resolve(), self.parent.resolve())
+        self.assertEqual(repo._sync_repo_dir().resolve(), self.parent.resolve())
         self.assertEqual(self.private_sync(), 0)
         self.assertEqual((self.workspace / 'home').resolve(), self.parent.resolve())
 
@@ -510,25 +510,25 @@ class TestPrivateBootstrapSync(BootstrapFixture):
         self.git(other, 'commit', '-am', 'bump tool')
         self.git(other, 'push', 'origin', 'main')
         published = self.git(self.parent_remote, 'rev-parse', 'main')
-        self.assertEqual(dev_repo.cmd_repo_sync(argparse.Namespace(force=False, tooling=True)), 0)
+        self.assertEqual(repo.cmd_repo_sync(argparse.Namespace(force=False, tooling=True)), 0)
         self.assertEqual(self.git(self.parent, 'rev-parse', 'HEAD'), published)
         self.assertEqual(self.git(self.child, 'rev-parse', 'HEAD'), new_child)
         self.assertEqual(self.git(self.parent_remote, 'rev-parse', 'main'), published)
         self.assertEqual(self.git(self.parent, 'status', '--porcelain'), '')
-        self.assertEqual(dev_repo.cmd_repo_sync(argparse.Namespace(force=False, tooling=True)), 0)
+        self.assertEqual(repo.cmd_repo_sync(argparse.Namespace(force=False, tooling=True)), 0)
 
     def test_tooling_sync_refuses_local_changes_divergence_and_unpublished_tool_commits(self):
         before = self.git(self.parent, 'rev-parse', 'HEAD')
         tooling = argparse.Namespace(force=False, tooling=True)
         (self.parent / 'private.txt').write_text('uncommitted parent work\n')
-        self.assertEqual(dev_repo.cmd_repo_sync(tooling), 1)
+        self.assertEqual(repo.cmd_repo_sync(tooling), 1)
         (self.parent / 'private.txt').unlink()
         local = self.commit(self.parent, 'local.txt', 'unpushed parent work\n')
-        self.assertEqual(dev_repo.cmd_repo_sync(tooling), 1)
+        self.assertEqual(repo.cmd_repo_sync(tooling), 1)
         self.assertEqual(self.git(self.parent, 'rev-parse', 'HEAD'), local)
         self.git(self.parent, 'reset', '--quiet', '--hard', before)
         child_head = self.commit(self.child, 'work.txt', 'unpublished child work\n')
-        self.assertEqual(dev_repo.cmd_repo_sync(tooling), 1)
+        self.assertEqual(repo.cmd_repo_sync(tooling), 1)
         self.assertEqual(self.git(self.child, 'rev-parse', 'HEAD'), child_head)
         self.assertEqual(self.git(self.parent, 'rev-parse', 'HEAD'), before)
         self.assertEqual(self.git(self.parent_remote, 'rev-parse', 'main'), before)

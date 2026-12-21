@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from dev_cli.ai import session_heartbeat_pager as team_timers
+from dev_cli.ai import session_heartbeat_pager
 
 
 def local(*parts):
@@ -31,30 +31,30 @@ class TestTimers(unittest.TestCase):
                     patch('dev_cli.ai._session_runtime.schtasks', return_value=subprocess.CompletedProcess([], 0, listing.format(state))), \
                     patch('dev_cli.ai._session_runtime.last_checked', return_value=now - age if age else None), \
                     redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(team_timers.main({}, ['status']), status)
-            self.assertEqual('(stale)' in out.getvalue(), not age or age > team_timers.STALE)
+                self.assertEqual(session_heartbeat_pager.main({}, ['status']), status)
+            self.assertEqual('(stale)' in out.getvalue(), not age or age > session_heartbeat_pager.STALE)
 
     def test_the_watch_alerts_once_per_stale_stretch_and_again_after_a_failed_send(self):
         now = local(2026, 12, 18, 19, 30)
         with patch('dev_cli.ai._session_runtime.last_checked', return_value=now - timedelta(minutes=10)):
-            self.assertIsNone(team_timers.watch(now))
+            self.assertIsNone(session_heartbeat_pager.watch(now))
         with patch('dev_cli.ai._session_runtime.last_checked', return_value=now - timedelta(minutes=16)):
-            self.assertIn('16 minutes ago', team_timers.watch(now))
-            self.assertIsNone(team_timers.watch(now + timedelta(minutes=5)))
+            self.assertIn('16 minutes ago', session_heartbeat_pager.watch(now))
+            self.assertIsNone(session_heartbeat_pager.watch(now + timedelta(minutes=5)))
         with patch('dev_cli.ai._session_runtime.last_checked', return_value=None):
-            self.assertIn('no finished run on record', team_timers.watch(now))
+            self.assertIn('no finished run on record', session_heartbeat_pager.watch(now))
         with patch('dev_cli.ai._session_runtime.last_checked', return_value=now), patch('dev_cli.ai._session_runtime.send') as send, \
                 patch('dev_cli.ai.teammate.newest_sessions', return_value={'alfa': {'id': 'lead-session'}}), \
                 patch('dev_cli.ai.app.github_command', return_value=['gh']):
-            self.assertIsNone(team_timers.watch(now + timedelta(minutes=1)))
+            self.assertIsNone(session_heartbeat_pager.watch(now + timedelta(minutes=1)))
             config = {'ai': {'teamTimers': {'lead': 'alfa'}, 'team': {}}}
             with patch('dev_cli.ai._session_runtime.last_checked', return_value=datetime.now(timezone.utc) - timedelta(minutes=20)), \
                     patch.dict('os.environ', {'COPILOT_AGENT_SESSION_ID': ''}):
                 send.return_value = Mock(returncode=1)
-                self.assertEqual(team_timers.main(config, ['run']), 1)
+                self.assertEqual(session_heartbeat_pager.main(config, ['run']), 1)
                 send.return_value = Mock(returncode=0)
-                self.assertEqual(team_timers.main(config, ['run']), 0)
-                self.assertEqual(team_timers.main(config, ['run']), 0)
+                self.assertEqual(session_heartbeat_pager.main(config, ['run']), 0)
+                self.assertEqual(session_heartbeat_pager.main(config, ['run']), 0)
             self.assertEqual(send.call_count, 2)
             self.assertEqual(send.call_args.args[1], 'lead-session')
 

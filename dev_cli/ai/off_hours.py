@@ -3,7 +3,7 @@ says whether the team is on the user's clock. The
 session heartbeat's scheduled run then runs the work monitor as plain code (`session_heartbeat.Heartbeat.run`): on
 hours it messages the lead only when the monitor prints something; off hours it holds the monitor's lines for the
 morning message and messages the lead only for a wake line, from the runs in flight (`in_flight`, `poll`). Every message
-goes through `team_watchdog.send`, so it opens with its service's name: code, never the user, never an approval."""
+goes through `session_runtime.send`, so it opens with its service's name: code, never the user, never an approval."""
 
 import argparse
 from datetime import datetime, time, timedelta, timezone
@@ -12,16 +12,16 @@ import re
 import types
 import urllib.parse
 
-from dev_cli.ai import status_update as team_hourly
-from dev_cli.ai import stats_downtime as team_downtime
-from dev_cli.core import user as team_user
-from dev_cli.dev import work as work_check
+from dev_cli.ai import status_update
+from dev_cli.ai import stats_downtime
+from dev_cli.core import user as core_user
+from dev_cli.dev import work
 
 START, END = time(8), time(17)
 IDLE = timedelta(minutes=60)  # 18:04: "end of day is ... like an hour after I go idle"
 SCOPES = {'p1-in-flight': 'P0 and P1 work and runs in flight', 'queue': 'their queues, quietly'}
 WAIT = re.compile(r'^(rollout|policy) \((.*)\) since ')
-IN_FLIGHT = work_check.IN_FLIGHT_ITEM  # one item of a WIP header's `In flight:` field
+IN_FLIGHT = work.IN_FLIGHT_ITEM  # one item of a WIP header's `In flight:` field
 FAILED = ('failed', 'canceled', 'partiallySucceeded')
 API = '7.1'
 
@@ -31,7 +31,7 @@ def hours(now, user, eod=False):
     activity; weekends and EOD (the ledger's State) are off; the user active within 60 minutes is on at any time."""
     local = now.astimezone()
     if user and now - user < IDLE:
-        return True, f'{team_user.name()} active at {team_hourly.clock(user)}'
+        return True, f'{core_user.name()} active at {status_update.clock(user)}'
     if eod:
         return False, 'EOD'
     if local.weekday() >= 5:
@@ -40,7 +40,7 @@ def hours(now, user, eod=False):
         return False, 'before 8:00 AM'
     if local.time() < END:
         return True, 'working hours'
-    return False, 'after 5:00 PM' + (f', {team_user.name()} last active {team_hourly.clock(user)}' if user else '')
+    return False, 'after 5:00 PM' + (f', {core_user.name()} last active {status_update.clock(user)}' if user else '')
 
 
 def in_flight(lists):
@@ -52,7 +52,7 @@ def in_flight(lists):
     for path, kind in lists.items():
         if kind != 'work':
             continue
-        wips = list(team_downtime.active_wips(path))
+        wips = list(stats_downtime.active_wips(path))
         fields = {entry: (header or {}).get('In flight', '') for entry, header, _ in wips}
         for entry, header, text in wips:
             if header is None:
@@ -75,13 +75,13 @@ def in_flight(lists):
                         missing.append(f"{entry} ({owner}): can't read In flight item {item!r}")
                         continue
                     runs.append({**base, 'definition': int(match[2]), 'after': after})
-            parent = team_downtime.NESTED_UNDER.search(text or '')
+            parent = stats_downtime.NESTED_UNDER.search(text or '')
             seen = {entry}
             while wait and not field and parent and parent[1] not in seen:
                 # A nested WIP has no header; its headed ancestor carries the field (S-IF-2).
                 seen.add(parent[1])
                 field = fields.get(parent[1], '')
-                parent = None if field else team_downtime.NESTED_UNDER.search(_wip_text(path, parent[1]))
+                parent = None if field else stats_downtime.NESTED_UNDER.search(_wip_text(path, parent[1]))
             if wait and not field:
                 missing.append(f'{entry} ({owner}) waits on {wait[1]} with no In flight field: add its run, or the '
                                "heartbeat can't watch it overnight")
@@ -101,8 +101,8 @@ def _project_url(item, dev):
 
 
 def _default_project(dev):
-    from dev_cli.dev import pipeline as pipelines  # pylint: disable=import-outside-toplevel
-    return pipelines.project(types.SimpleNamespace(project=None))
+    from dev_cli.dev import pipeline  # pylint: disable=import-outside-toplevel
+    return pipeline.project(types.SimpleNamespace(project=None))
 
 
 def poll(item, dev):
@@ -143,7 +143,7 @@ def main(heartbeat, arguments):
     state = heartbeat.saved()
     if state:
         print(f"{'on' if state.get('on') else 'off'} hours ({state.get('reason')}), as of the heartbeat's run at "
-              f"{team_hourly.clock(datetime.fromisoformat(state['lastRun']))}")
+              f"{status_update.clock(datetime.fromisoformat(state['lastRun']))}")
     else:
         print('hours unknown: the heartbeat has not run with off hours yet')
     print(f"off hours, teammates work on {SCOPES.get(heartbeat.scope, heartbeat.scope)} "
@@ -151,7 +151,7 @@ def main(heartbeat, arguments):
     runs, missing = in_flight(heartbeat.lists)
     for item in runs:
         what = f"run {item['run']}" if 'run' in item else (f"any run of {item['definition']} after "
-                                                          f"{team_hourly.clock(item['after'])}")
+                                                          f"{status_update.clock(item['after'])}")
         print(f"in flight: {item['entry']} ({item['owner']}): {what}{' (Prod)' if item['prod'] else ''}")
     for line in missing:
         print(f'not watched: {line}')

@@ -15,7 +15,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from dev_cli.core import config as configuration
+from dev_cli.core import config
 from dev_cli.core import runtime
 from dev_cli.core import terminal
 from tests.core.test_checkouts import CheckoutTestCase
@@ -62,7 +62,7 @@ class RuntimeTests(unittest.TestCase):
         self.home.mkdir(parents=True)
         sample.write_text('{\n// sample\n"pythonVersion":"3.12.10"\n}', encoding='utf-8')
         override.write_text('{\n/* local */ "pythonVersion":"3.13.2"\n}', encoding='utf-8')
-        with patch.object(configuration, '__file__', str(self.home / 'dev_cli' / 'core' / 'config.py')), \
+        with patch.object(config, '__file__', str(self.home / 'dev_cli' / 'core' / 'config.py')), \
                 patch.dict(os.environ, {'DEV_CONFIG_OVERRIDE': str(override)}):
             self.assertEqual(runtime.configured_version(), '3.13.2')
 
@@ -151,7 +151,7 @@ class RuntimeTests(unittest.TestCase):
             if arguments[0] == 'venv':
                 self.create_python()
 
-        with patch('dev_cli.core.runtime.configuration.load_config', return_value=override), \
+        with patch('dev_cli.core.runtime.core_config.load_config', return_value=override), \
                 patch('dev_cli.core.runtime._install_uv') as install, patch('dev_cli.core.runtime._run_uv', side_effect=run_uv), \
                 patch('dev_cli.core.runtime._check_environment', return_value=True):
             self.assertEqual(runtime.ensure_python(), self.python)
@@ -227,7 +227,7 @@ class RuntimeTests(unittest.TestCase):
         for arguments in (['--dev', 'python', 'update'], ['--dev', '--no-color', 'python', 'update']):
             events = []
             with self.subTest(arguments=arguments), \
-                    patch('dev_cli.core.runtime.configuration.load_config', return_value=self.pin), \
+                    patch('dev_cli.core.runtime.core_config.load_config', return_value=self.pin), \
                     patch('dev_cli.core.runtime._install_uv', side_effect=lambda *a, **k: events.append('refresh')) as install, \
                     patch('dev_cli.core.runtime.ensure_python', side_effect=lambda *a, **k: (
                         events.append('ensure'), self.python)[1]), \
@@ -243,7 +243,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(self.pin['pythonVersion'], '3.12.10')
 
     def test_failed_explicit_update_never_provisions_or_dispatches(self):
-        with patch('dev_cli.core.runtime.configuration.load_config', return_value=self.pin), \
+        with patch('dev_cli.core.runtime.core_config.load_config', return_value=self.pin), \
                 patch('dev_cli.core.runtime._install_uv', side_effect=subprocess.CalledProcessError(19, ['installer'])), \
                 patch('dev_cli.core.runtime.ensure_python') as ensure, patch('dev_cli.core.runtime.subprocess.run') as run, \
                 patch('dev_cli.core.runtime.os.execve') as execute, self.assertRaises(subprocess.CalledProcessError) as failure:

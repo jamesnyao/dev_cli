@@ -16,8 +16,8 @@ try:
 except ImportError:  # only passkey approvals need it
     ec = None
 
-from dev_cli.ai import _pop_passkey as team_passkey
-from dev_cli.ai import pop as team_box
+from dev_cli.ai import _pop_passkey as pop_passkey
+from dev_cli.ai import pop
 
 HOST = 'owner.github.io'
 PAGE = f'https://{HOST}/approve/'
@@ -86,15 +86,15 @@ class RegistrationTests(unittest.TestCase):
         self.phone = Phone()
 
     def add(self, code, typed=None, label='iphone', page=PAGE):
-        return team_passkey.add_key(label, code, typed or team_passkey.fingerprint(self.phone.spki), page, self.path)
+        return pop_passkey.add_key(label, code, typed or pop_passkey.fingerprint(self.phone.spki), page, self.path)
 
     def test_a_registration_with_its_typed_fingerprint_is_stored(self):
-        printed = self.add(self.phone.register(), team_passkey.fingerprint(self.phone.spki).lower().replace('-', ' '))
-        stored = team_passkey.read_keys(self.path)['iphone']
+        printed = self.add(self.phone.register(), pop_passkey.fingerprint(self.phone.spki).lower().replace('-', ' '))
+        stored = pop_passkey.read_keys(self.path)['iphone']
         self.assertEqual((stored['fingerprint'], stored['host'], stored['revoked']), (printed, HOST, None))
         self.assertEqual(stored['key'], b64(self.phone.spki))
-        team_passkey.revoke_key('iphone', self.path)
-        self.assertIn('REVOKED', team_passkey.key_lines(self.path)[0])
+        pop_passkey.revoke_key('iphone', self.path)
+        self.assertIn('REVOKED', pop_passkey.key_lines(self.path)[0])
 
     def test_nothing_is_stored_without_a_matching_fingerprint_or_a_valid_registration(self):
         other = Phone()
@@ -105,7 +105,7 @@ class RegistrationTests(unittest.TestCase):
                  'top origin': (self.phone.register(extra={'topOrigin': 'https://evil.github.io'}), None),
                  'no user verification': (self.phone.register(flags=0x41), None),
                  'key differs from the authenticator data': (self.phone.register(spki=other.spki),
-                                                             team_passkey.fingerprint(other.spki)),
+                                                             pop_passkey.fingerprint(other.spki)),
                  'truncated': (self.phone.register().rsplit('.', 1)[0], None)}
         with self.assertRaisesRegex(ValueError, 'not an approval page'):
             self.add(self.phone.register(), page=f'http://{HOST}/approve/')
@@ -118,7 +118,7 @@ class RegistrationTests(unittest.TestCase):
         self.add(self.phone.register())
         other = Phone()
         with self.assertRaisesRegex(ValueError, 'already labeled'):
-            self.add(other.register(), team_passkey.fingerprint(other.spki))
+            self.add(other.register(), pop_passkey.fingerprint(other.spki))
         with self.assertRaisesRegex(ValueError, 'already registered'):
             self.add(self.phone.register(), label='android')
 
@@ -129,12 +129,12 @@ class AssertionTests(unittest.TestCase):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
         self.path = folder / 'approval-keys.json'
         self.phone = Phone()
-        team_passkey.add_key('iphone', self.phone.register(), team_passkey.fingerprint(self.phone.spki), PAGE,
+        pop_passkey.add_key('iphone', self.phone.register(), pop_passkey.fingerprint(self.phone.spki), PAGE,
                              self.path)
-        self.text = team_passkey.canonical(1, 'push 17809434', PIN, 'a' * 32, '2026-12-18T01:10:00+00:00')
+        self.text = pop_passkey.canonical(1, 'push 17809434', PIN, 'a' * 32, '2026-12-18T01:10:00+00:00')
 
     def check(self, code):
-        return team_passkey.check_assertion(code, self.text, team_passkey.read_keys(self.path))
+        return pop_passkey.check_assertion(code, self.text, pop_passkey.read_keys(self.path))
 
     def test_the_registered_phone_signing_the_text_passes(self):
         self.assertEqual(self.check(self.phone.sign(self.text)), 'iphone')
@@ -162,7 +162,7 @@ class AssertionTests(unittest.TestCase):
         for name, bad in cases.items():
             with self.subTest(name), self.assertRaises(ValueError):
                 self.check(bad)
-        team_passkey.revoke_key('iphone', self.path)
+        pop_passkey.revoke_key('iphone', self.path)
         with self.subTest('revoked key'), self.assertRaises(ValueError):
             self.check(code)
 
@@ -173,7 +173,7 @@ class BoxApprovalTests(unittest.TestCase):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
         self.keys, self.boxes = self.folder / 'approval-keys.json', self.folder / 'approval-boxes.json'
         self.phone = Phone()
-        team_passkey.add_key('iphone', self.phone.register(), team_passkey.fingerprint(self.phone.spki), PAGE,
+        pop_passkey.add_key('iphone', self.phone.register(), pop_passkey.fingerprint(self.phone.spki), PAGE,
                              self.keys)
 
     def record(self):
@@ -187,10 +187,10 @@ class BoxApprovalTests(unittest.TestCase):
                               'armed': NOW.isoformat(timespec='seconds'), 'state': 'open', 'logs': {},
                               'nonce': nonce, 'expires': expires}
         self.boxes.write_text(json.dumps(boxes), encoding='utf-8')
-        return team_passkey.canonical(number, action, PIN, nonce, expires)
+        return pop_passkey.canonical(number, action, PIN, nonce, expires)
 
     def approve(self, number, code, now=NOW, page=PAGE):
-        return team_box.approve(number, code, self.boxes, self.keys, now, page)
+        return pop.approve(number, code, self.boxes, self.keys, now, page)
 
     def refused(self, number, code, now=NOW, page=PAGE):
         """Box `number` refuses `code`, keeps its state, and records the attempt."""
@@ -206,7 +206,7 @@ class BoxApprovalTests(unittest.TestCase):
         box = self.approve(1, code)
         self.assertEqual((box['state'], box['via']), ('approved', 'passkey'))
         self.assertIn('iphone', box.values())
-        self.assertIn(team_passkey.fingerprint(self.phone.spki), box.values())
+        self.assertIn(pop_passkey.fingerprint(self.phone.spki), box.values())
         self.assertEqual((self.record()['1']['state'], len(self.record()['1']['attempts'])), ('approved', 1))
         again = malleate(code)
         parts = again.split('.')  # still a valid signature, so only the spent box refuses it
@@ -233,9 +233,9 @@ class BoxApprovalTests(unittest.TestCase):
                 self.refused(number, self.phone.sign(self.box(number, action=action)))
         self.refused(6, self.phone.sign(self.box(6)), page='https://other.github.io/approve/')
         with self.assertRaisesRegex(ValueError, 'printable ASCII'):
-            team_passkey.canonical(7, PUSH.format(1) + '\npin: ' + 'e' * 40, PIN, 'a' * 32, 'x')
+            pop_passkey.canonical(7, PUSH.format(1) + '\npin: ' + 'e' * 40, PIN, 'a' * 32, 'x')
         with self.assertRaisesRegex(ValueError, 'printable ASCII'):
-            team_passkey.canonical(7, PUSH.format(1) + '\u202e', PIN, 'a' * 32, 'x')
+            pop_passkey.canonical(7, PUSH.format(1) + '\u202e', PIN, 'a' * 32, 'x')
 
 
 if __name__ == '__main__':

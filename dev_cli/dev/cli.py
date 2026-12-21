@@ -7,27 +7,27 @@ import json
 from pathlib import Path
 import sys
 
-from dev_cli.ai import cli as ai
-from dev_cli.ai import _commands as team_commands
+from dev_cli.ai import cli
+from dev_cli.ai import _commands as commands
 from dev_cli.ai import teammate
 from dev_cli.core import dev_config
 from dev_cli.core import terminal
 from dev_cli.dev import ado
 from dev_cli.dev import build
-from dev_cli.dev import config as config_command
+from dev_cli.dev import config
 from dev_cli.dev import diff
 from dev_cli.dev import init
 from dev_cli.dev import md
 from dev_cli.dev import pipeline
-from dev_cli.dev import pr as pr_commands
-from dev_cli.dev import python as python_cmd
-from dev_cli.dev import repo as dev_repo
-from dev_cli.dev import set as set_command
-from dev_cli.dev import team as team_dispatch
+from dev_cli.dev import pr
+from dev_cli.dev import python
+from dev_cli.dev import repo
+from dev_cli.dev import set as dev_set
+from dev_cli.dev import team
 from dev_cli.dev import test
 from dev_cli.dev import work
 from dev_cli.dev import wt
-from dev_cli.dev.work import board as work_board, join as work_join
+from dev_cli.dev.work import board, join
 
 # Ensure stdout/stderr can print unicode (e.g. arrows, checkmarks) on Windows
 # consoles where the default codec is cp1252.
@@ -106,16 +106,16 @@ def _dispatch():
 
     diff.register(subparsers)
 
-    repo_parser = dev_repo.register(subparsers)
+    repo_parser = repo.register(subparsers)
 
     ado.register(subparsers)
 
-    pr_commands.register(subparsers)
+    pr.register(subparsers)
 
     pipeline.register(subparsers)
     build.register(subparsers)
-    config_command.register(subparsers)
-    set_command.register(subparsers)
+    config.register(subparsers)
+    dev_set.register(subparsers)
 
     init.register(subparsers)
 
@@ -130,7 +130,7 @@ def _dispatch():
     ai_parser.add_argument('ai_args', nargs=argparse.REMAINDER,
                            help='AI CLI arguments (use -- before flags)')
 
-    python_cmd.register(subparsers)
+    python.register(subparsers)
 
     md.register(subparsers)
 
@@ -140,7 +140,7 @@ def _dispatch():
 
     work.register(subparsers)
 
-    dev_repo.register_background(subparsers)
+    repo.register_background(subparsers)
 
     args = parser.parse_args()
 
@@ -152,22 +152,22 @@ def _dispatch():
 
     if args.command == 'team':
         try:
-            if team_dispatch.use_codex(args.app, args.team_args):
-                return team_dispatch.run(args.team_args)
+            if team.use_codex(args.app, args.team_args):
+                return team.run(args.team_args)
         except (ValueError, OSError) as error:
             terminal.emit_error(str(error))
             return 1
-        args.ai_args = team_commands.dev_team(args.team_args)
+        args.ai_args = commands.dev_team(args.team_args)
 
     if args.command in ('ai', 'team'):
         arguments = args.ai_args[1:] if args.ai_args[:1] == ['--'] else args.ai_args
         try:
-            config = dev_config.load_config()
-            workspace = dev_config.get_base_path(config)
+            settings = dev_config.load_config()
+            workspace = dev_config.get_base_path(settings)
         except (OSError, ValueError) as error:
             terminal.emit_error(f"AI configuration failed: {error}")
             return 1
-        return ai.run_chat(config, arguments, workspace)
+        return cli.run_chat(settings, arguments, workspace)
 
     try:
         trust_claude_workspace(dev_config.get_base_path())
@@ -179,29 +179,29 @@ def _dispatch():
     elif args.command == 'test':
         return test.cmd_test(args)
     elif args.command == 'work':
-        return work.run(args, ai, teammate, work_board, work_join)
+        return work.run(args, cli, teammate, board, join)
     elif args.command == 'wt':
         return wt.run(args)
     elif args.command == 'diff':
         return diff.run(args)
     elif args.command == 'python':
-        return python_cmd.run(args)
+        return python.run(args)
     elif args.command == 'md':
         return md.run(args)
     elif args.command == 'config':
-        return config_command.run(args)
+        return config.run(args)
     elif args.command == 'set':
-        return set_command.run(args)
+        return dev_set.run(args)
     elif args.command == 'ado':
         return ado.run(args)
     elif args.command == 'pr':
-        return pr_commands.run(args)
+        return pr.run(args)
     elif args.command == 'pipeline':
         return pipeline.run(args)
     elif args.command == 'build':
         return build.run(args)
     elif args.command in ('repo', '__bg_sync__'):
-        return dev_repo.run(args, repo_parser)
+        return repo.run(args, repo_parser)
     else:
         parser.print_help()
 

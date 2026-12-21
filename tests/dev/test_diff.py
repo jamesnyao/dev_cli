@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import dev
-from dev_cli.dev import diff as diff_view
+from dev_cli.dev import diff
 
 
 class TestDiffView(unittest.TestCase):
@@ -29,8 +29,8 @@ class TestDiffView(unittest.TestCase):
             'diffs': [['before/SKILL.md', str(self.after)]],
         }
         self._save()
-        self.enterContext(patch.object(diff_view.shutil, 'which', return_value='code'))
-        self.launch = self.enterContext(patch.object(diff_view.subprocess, 'run'))
+        self.enterContext(patch.object(diff.shutil, 'which', return_value='code'))
+        self.launch = self.enterContext(patch.object(diff.subprocess, 'run'))
 
     def _save(self):
         self.manifest.write_text(json.dumps(self.review), encoding='utf-8')
@@ -43,7 +43,7 @@ class TestDiffView(unittest.TestCase):
         self.review['diffs'].append([str(other_before), str(other_after)])
         self._save()
 
-        workspace = diff_view.open_review(self.manifest)
+        workspace = diff.open_review(self.manifest)
 
         commands = [call.args[0] for call in self.launch.call_args_list]
         self.assertEqual(commands, [
@@ -64,10 +64,10 @@ class TestDiffView(unittest.TestCase):
         self.assertEqual(self.after.read_bytes(), b'user changes\r\n')
 
     def test_reopening_uses_fresh_editor_state_and_preserves_saved_edits(self):
-        first = diff_view.open_review(self.manifest)
+        first = diff.open_review(self.manifest)
         self.after.write_bytes(b'more saved edits\r\n')
 
-        second = diff_view.open_review(self.manifest)
+        second = diff.open_review(self.manifest)
 
         self.assertNotEqual(first, second)
         self.assertEqual(self.before.read_bytes(), b'baseline\r\n')
@@ -88,7 +88,7 @@ class TestDiffView(unittest.TestCase):
             expected.append([str(before), str(after)])
         self._save()
 
-        diff_view.open_review(self.manifest)
+        diff.open_review(self.manifest)
 
         self.assertEqual([call.args[0][-2:] for call in self.launch.call_args_list], expected)
 
@@ -113,16 +113,16 @@ class TestDiffView(unittest.TestCase):
                 self.review = review
                 self._save()
                 with self.assertRaises(error):
-                    diff_view.open_review(self.manifest)
+                    diff.open_review(self.manifest)
                 self.launch.assert_not_called()
                 self.assertEqual(list(self.root.glob('*.code-workspace')), [])
         self.assertEqual(self.before.read_bytes(), b'baseline\r\n')
         self.assertEqual(self.after.read_bytes(), b'user changes\r\n')
 
     def test_missing_vscode_fails_before_creating_a_workspace(self):
-        with patch.object(diff_view.shutil, 'which', return_value=None):
+        with patch.object(diff.shutil, 'which', return_value=None):
             with self.assertRaisesRegex(FileNotFoundError, 'VS Code was not found'):
-                diff_view.open_review(self.manifest)
+                diff.open_review(self.manifest)
         self.launch.assert_not_called()
         self.assertEqual(list(self.root.glob('*.code-workspace')), [])
 
@@ -130,7 +130,7 @@ class TestDiffView(unittest.TestCase):
         self.launch.side_effect = subprocess.CalledProcessError(
             1, ['code'], stderr='editor launch rejected')
         with patch('sys.stderr', new_callable=StringIO) as errors:
-            result = diff_view.run(argparse.Namespace(review_file=self.manifest))
+            result = diff.run(argparse.Namespace(review_file=self.manifest))
         self.assertEqual(result, 1)
         self.assertIn('editor launch rejected', errors.getvalue())
         self.assertEqual(self.before.read_bytes(), b'baseline\r\n')

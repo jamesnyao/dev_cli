@@ -15,18 +15,18 @@ import subprocess
 import sys
 import tempfile
 
-from dev_cli.ai import _commands as team_commands
+from dev_cli.ai import _commands as commands
 from dev_cli.ai import _session_runtime as session_runtime
-from dev_cli.ai import app as app_bridge
+from dev_cli.ai import app
 from dev_cli.ai import off_hours
-from dev_cli.ai import proxy_monitor as team_calls
-from dev_cli.ai import _work_checks as team_timers
-from dev_cli.ai import stats_downtime as team_downtime
-from dev_cli.ai import status_update as team_hourly
+from dev_cli.ai import proxy_monitor
+from dev_cli.ai import _work_checks as work_checks
+from dev_cli.ai import stats_downtime
+from dev_cli.ai import status_update
 from dev_cli.ai import teammate
-from dev_cli.ai import work_monitor as team_tick
-from dev_cli.core import user as team_user
-from dev_cli.dev import work as work_check
+from dev_cli.ai import work_monitor
+from dev_cli.core import user as core_user
+from dev_cli.dev import work
 from dev_cli.core.config import expand_config_path
 
 
@@ -108,7 +108,7 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None,  #
         # With the heartbeat's work monitor, the task runs every minute for the status updates; the full run stays
         # 5-minutely.
         return task_action(args.action, workspace, getattr(args, 'escalate', None), 1 if heartbeat else 5)
-    refused = team_commands.refuse_session('session-heartbeat')
+    refused = commands.refuse_session('session-heartbeat')
     if refused:
         raise ValueError(refused)
     if heartbeat and not heartbeat.full_due():
@@ -228,7 +228,7 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         ai = config.get('ai', {})
         self.options, self.roster = ai.get('teamTick') or {}, ai.get('team') or {}
         self.members = teammate.members(self.roster, agents, list(teammate.roster(self.roster)))
-        self.lists = work_check.configured(config.get('workLists') or {}, expand_config_path)
+        self.lists = work.configured(config.get('workLists') or {}, expand_config_path)
         self.work_lists, self.dev, self.agents = config.get('workLists'), dev, agents
         self.metrics, self.hourly, self.send = metrics, hourly, send
         self.lead = self.options.get('presence')
@@ -236,7 +236,7 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         self.proxies = [spec['session'] for name in self.options.get('via', [])
                         if (spec := self.members.get(name, {})).get('location') == 'cloud' and spec.get('session')]
         self.scope = self.options.get('offHoursScope', 'p1-in-flight')
-        # ai.teamTimers: the timed checks (`team_timers`), and `watch`, who hears that the heartbeat itself failed.
+        # ai.teamTimers: the timed checks (`work_checks`), and `watch`, who hears that the heartbeat itself failed.
         self.timers = ai.get('teamTimers') or {}
         self.watchers = self.timers.get('watch') or [self.lead]
 
@@ -261,14 +261,14 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         except Exception as error:  # pylint: disable=broad-exception-caught
             print(f'heartbeat run failed: {error!r}')
             if not record.exists():
-                github = app_bridge.github_command()
-                text = f'heartbeat run failed at {team_hourly.clock(now)}: {error!r}'
+                github = app.github_command()
+                text = f'heartbeat run failed at {status_update.clock(now)}: {error!r}'
                 rows = teammate.newest_sessions(github, self.watchers, self.members)
                 results = [self.send(github, rows[name]['id'], text).returncode == 0  # every watcher, no short cut
                            for name in self.watchers if rows.get(name)]
                 told = any(results)
                 for session in self.proxies if not self.saved().get('on', True) or not told else ():
-                    note = f'for {team_user.name()}, off hours:\n- {text}'
+                    note = f'for {core_user.name()}, off hours:\n- {text}'
                     told = self.send(github, session, note).returncode == 0 or told
                 if told:
                     record.parent.mkdir(parents=True, exist_ok=True)
@@ -278,15 +278,15 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         return True
 
     def calls(self, github, now):
-        """The group-call check's mismatch lines (`team_calls`), or why it couldn't run."""
+        """The group-call check's mismatch lines (`proxy_monitor`), or why it couldn't run."""
         try:
-            return team_calls.mismatches(github, self.proxies[0], now) if self.proxies else []
+            return proxy_monitor.mismatches(github, self.proxies[0], now) if self.proxies else []
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             return [f'call check failed: {error}']
 
     def lead_session(self):
         """The lead's live session ID, or None."""
-        rows = teammate.newest_sessions(app_bridge.github_command(), [self.lead], self.members)
+        rows = teammate.newest_sessions(app.github_command(), [self.lead], self.members)
         return (rows.get(self.lead) or {}).get('id')
 
     def full_due(self, now=None):
@@ -301,24 +301,24 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         (`typed_at_pc`), otherwise, or when the toast can't show, through their relay. No new lines: one short
         "No changes since" line, so a quiet cycle still shows they missed nothing. Returns 1 when a send failed."""
         now = now or datetime.now(timezone.utc)
-        github, via = app_bridge.github_command(), self.options.get('via', [])
+        github, via = app.github_command(), self.options.get('via', [])
         rows = {member: row for member, row
                 in teammate.newest_sessions(github, list(self.members), self.members).items() if row}
         channels = session_runtime.user_channels(rows, self.members, via)
         user = user_activity(rows.values(), channels, teammate.session_root())
         typed = typed_at_pc(rows.values(), teammate.session_root())
         record = session_runtime.state_dir() / 'update-sent.json'
-        last = team_hourly.last_sent(record)
+        last = status_update.last_sent(record)
         if not user or now - user >= ACTIVE or (last and now - last < EVERY) or not self.hourly:
             return 0
         since = last or now - ACTIVE
-        lines = [entry for entry in team_hourly.updates() if entry[0] > since]
-        opening = f'{team_hourly.OPENING} {team_hourly.clock(now)}.'
+        lines = [entry for entry in status_update.updates() if entry[0] > since]
+        opening = f'{status_update.OPENING} {status_update.clock(now)}.'
         if lines:
-            text = '\n'.join([opening, '', *(f'- {team_hourly.clock(at)}: {line}' for at, line in lines)]) + '\n'
+            text = '\n'.join([opening, '', *(f'- {status_update.clock(at)}: {line}' for at, line in lines)]) + '\n'
         else:
-            text = f'{opening} No changes since {team_hourly.clock(since)}.\n'
-        transport = team_hourly.at_pc_first if typed and typed >= user else app_bridge.send_message
+            text = f'{opening} No changes since {status_update.clock(since)}.\n'
+        transport = status_update.at_pc_first if typed and typed >= user else app.send_message
         sent, detail = self.hourly().send(now, text, path=record, send=transport)
         if not sent:
             print(f'status update: {detail}')
@@ -335,23 +335,23 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         return jobs, {member for member, entries in jobs.items() if not entries}
 
     def _wips(self):
-        return [wip for path, kind in self.lists.items() if kind == 'work' for wip in team_downtime.active_wips(path)]
+        return [wip for path, kind in self.lists.items() if kind == 'work' for wip in stats_downtime.active_wips(path)]
 
     def run(self, now=None, dry=False):  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
         """One heartbeat run: the work monitor, then this run's messages. `dry` prints each message instead of sending
         it, treats now as the start of off hours, and changes no state. Returns 1 when a send failed."""
         now = now or datetime.now(timezone.utc)
-        github, state = app_bridge.github_command(), {} if dry else self.saved()
+        github, state = app.github_command(), {} if dry else self.saved()
         found = teammate.live_survey(self.members, github, self.agents)
         rows = {member: entry['row'] for member, entry in found['members'].items() if entry['row']}
         channels = session_runtime.user_channels(rows, self.members, self.options.get('via', []))
         eod = session_runtime.ledger_state(self.work_lists, expand_config_path) == 'EOD'
         user = user_activity(rows.values(), channels, teammate.session_root())
         on, reason = (False, 'dry run: the start of off hours') if dry else off_hours.hours(now, user, eod)
-        lines, acted = team_tick.run(self.roster, self.options, self.agents, self.work_lists,
-                                     expand_config_path, new=not dry, caller=team_tick.HEARTBEAT,
-                                     dev=self.dev, metrics=self.metrics, hourly=self.hourly if on else None,
-                                     found=found)
+        lines, acted = work_monitor.run(self.roster, self.options, self.agents, self.work_lists,
+                                        expand_config_path, new=not dry, caller=work_monitor.HEARTBEAT,
+                                        dev=self.dev, metrics=self.metrics, hourly=self.hourly if on else None,
+                                        found=found)
         if acted and not dry:
             on, reason = off_hours.hours(now, max(filter(None, [user, acted])), eod)
         was = state.get('on')
@@ -359,8 +359,8 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         if was is False and state.get('lastRun'):
             last = datetime.fromisoformat(state['lastRun'])
             if now - last > GAP:
-                state['held'] = _hold(state.get('held', []), [f'heartbeat gap: no run from {team_hourly.clock(last)} '
-                                                              f'to {team_hourly.clock(now)}'])
+                state['held'] = _hold(state.get('held', []), [f'heartbeat gap: no run from {status_update.clock(last)} '
+                                                              f'to {status_update.clock(now)}'])
 
         def deliver(member, text, session=None, opening=session_runtime.WORK):
             nonlocal failed
@@ -386,15 +386,15 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
                 state['held'] = held  # kept until it reaches her
             else:
                 state.pop('held', None)
-            if was is False and reason.startswith(team_user.name()):
+            if was is False and reason.startswith(core_user.name()):
                 wake(f'{reason}: on hours again.')
             state = {'on': True, 'reason': reason, **({'held': state['held']} if 'held' in state else {})}
             if lines:
-                deliver(self.lead, f'at {team_hourly.clock(now)}:\n' + '\n'.join(lines))
+                deliver(self.lead, f'at {status_update.clock(now)}:\n' + '\n'.join(lines))
             if calls:
-                deliver(self.lead, f'at {team_hourly.clock(now)}:\n' + '\n'.join(calls),
+                deliver(self.lead, f'at {status_update.clock(now)}:\n' + '\n'.join(calls),
                         opening=session_runtime.PROXY_MONITOR)
-            for member, text in team_timers.checks(self.timers, self.lists, self.dev, now) if self.timers else ():
+            for member, text in work_checks.checks(self.timers, self.lists, self.dev, now) if self.timers else ():
                 deliver(member, text)
         else:
             runs, missing = off_hours.in_flight(self.lists)
@@ -427,7 +427,7 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
                 stuck['escalated'] = True
             told = state.get('told', {})
             urgent = [line for line in urgent if _key(line) not in told]
-            note = f'for {team_user.name()}, off hours:\n' + '\n'.join(f'- {line}' for line in urgent)
+            note = f'for {core_user.name()}, off hours:\n' + '\n'.join(f'- {line}' for line in urgent)
             sent = [deliver(None, note, session)
                     for session in self.proxies] if urgent else []
             if any(sent):

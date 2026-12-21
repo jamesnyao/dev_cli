@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from dev_cli.ai import _work_checks as team_timers
+from dev_cli.ai import _work_checks as work_checks
 
 OPTIONS = {'lead': 'alfa', 'replay': 'bravo', 'tooling': 'charlie', 'stale': ['alfa', 'delta']}
 HEADER = ('# {entry}\n\n## Work tracking\n\n- Priority: P2\n- Owner: {owner}\n- State: {state}\n- Impact: unproven\n'
@@ -36,10 +36,10 @@ class TestTimers(unittest.TestCase):
             HEADER.format(entry=entry, owner=owner, state=state, extra=extra), encoding='utf-8')
 
     def checks(self, now, options=None):
-        return team_timers.checks(options or {**OPTIONS, 'replay': None}, self.lists, None, now)
+        return work_checks.checks(options or {**OPTIONS, 'replay': None}, self.lists, None, now)
 
     def test_the_replay_wake_goes_out_once_each_weekday_at_or_after_eight(self):
-        wake = [('bravo', team_timers.REPLAY)]
+        wake = [('bravo', work_checks.REPLAY)]
         for now, expected in ((local(2026, 12, 18, 7, 59), []), (local(2026, 12, 18, 8, 0), wake),
                               (local(2026, 12, 18, 9, 0), []), (local(2026, 12, 19, 8, 30), []),
                               (local(2026, 12, 21, 8, 5), wake), (local(2026, 12, 22, 20, 5), []),
@@ -110,7 +110,7 @@ class TestTimers(unittest.TestCase):
     def test_a_check_that_raises_is_itself_a_finding(self):
         self.dev.side_effect = lambda *arguments: (_ for _ in ()).throw(subprocess.TimeoutExpired(arguments, 900))
         messages = self.checks(local(2026, 12, 18, 10, 0))
-        self.assertEqual([name for name, _ in team_timers.CHECKS if any(text.startswith(f'{name} check failed')
+        self.assertEqual([name for name, _ in work_checks.CHECKS if any(text.startswith(f'{name} check failed')
                                                                         for _, text in messages)],
                          ['discovery', 'stale', 'tooling'])
 

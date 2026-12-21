@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from dev_cli.core import checkouts
-from dev_cli.core import config as configuration
+from dev_cli.core import config as core_config
 from tests import ROOT
 
 
@@ -218,13 +218,13 @@ class TestCheckoutContext(CheckoutTestCase):
     def test_configuration_maps_primary_override_into_parent_worktree(self):
         with patch.object(Path, 'cwd', return_value=self.checkout.private), \
                 patch.object(Path, 'home', return_value=self.checkout.home):
-            self.assertEqual(configuration.resolve_override_config_file(self.checkout.primary),
+            self.assertEqual(core_config.resolve_override_config_file(self.checkout.primary),
                              self.checkout.private / 'dev_config.json')
 
     def test_configuration_linked_launcher_uses_canonical_private_config(self):
         with patch.object(Path, 'cwd', return_value=self.checkout.foreign), \
                 patch.object(Path, 'home', return_value=self.checkout.home):
-            self.assertEqual(configuration.resolve_override_config_file(self.checkout.linked),
+            self.assertEqual(core_config.resolve_override_config_file(self.checkout.linked),
                              self.checkout.home / 'dev_config.json')
 
     def test_standalone_primary_outside_home_preserves_parent_config_and_home_assets(self):

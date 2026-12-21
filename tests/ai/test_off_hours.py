@@ -9,10 +9,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from dev_cli.ai import teammate as team
-from dev_cli.ai import off_hours as team_hours
-from dev_cli.core import user as team_user
-from dev_cli.ai import _session_runtime as team_watchdog
+from dev_cli.ai import teammate
+from dev_cli.ai import off_hours
+from dev_cli.core import user as core_user
+from dev_cli.ai import _session_runtime as session_runtime
 from tests import ROOT
 
 
@@ -25,25 +25,25 @@ FRIDAY, SATURDAY, MONDAY = (2026, 12, 18), (2026, 12, 19), (2026, 12, 21)
 class TestHours(unittest.TestCase):
     def test_a_working_day_ends_at_five_unless_user_was_active_within_the_hour(self):
         early = local(*FRIDAY, 14, 0)
-        self.assertEqual(team_hours.hours(local(*FRIDAY, 16, 59), early), (True, 'working hours'))
-        self.assertEqual(team_hours.hours(local(*FRIDAY, 17, 0), early)[0], False)
+        self.assertEqual(off_hours.hours(local(*FRIDAY, 16, 59), early), (True, 'working hours'))
+        self.assertEqual(off_hours.hours(local(*FRIDAY, 17, 0), early)[0], False)
         user = local(*FRIDAY, 17, 30)
-        self.assertEqual(team_hours.hours(local(*FRIDAY, 18, 29), user), (True, 'User active at 5:30 PM'))
-        self.assertEqual(team_hours.hours(local(*FRIDAY, 18, 30), user),
+        self.assertEqual(off_hours.hours(local(*FRIDAY, 18, 29), user), (True, 'User active at 5:30 PM'))
+        self.assertEqual(off_hours.hours(local(*FRIDAY, 18, 30), user),
                          (False, 'after 5:00 PM, User last active 5:30 PM'))
 
     def test_a_weekend_is_off_until_user_writes(self):
-        self.assertEqual(team_hours.hours(local(*SATURDAY, 12, 0), None), (False, 'weekend'))
-        self.assertEqual(team_hours.hours(local(*SATURDAY, 12, 0), local(*SATURDAY, 11, 55)),
+        self.assertEqual(off_hours.hours(local(*SATURDAY, 12, 0), None), (False, 'weekend'))
+        self.assertEqual(off_hours.hours(local(*SATURDAY, 12, 0), local(*SATURDAY, 11, 55)),
                          (True, 'User active at 11:55 AM'))
 
     def test_monday_starts_at_eight(self):
-        self.assertEqual(team_hours.hours(local(*MONDAY, 7, 59), None), (False, 'before 8:00 AM'))
-        self.assertEqual(team_hours.hours(local(*MONDAY, 8, 0), None), (True, 'working hours'))
+        self.assertEqual(off_hours.hours(local(*MONDAY, 7, 59), None), (False, 'before 8:00 AM'))
+        self.assertEqual(off_hours.hours(local(*MONDAY, 8, 0), None), (True, 'working hours'))
 
     def test_eod_is_off_hours_until_user_writes(self):
-        self.assertEqual(team_hours.hours(local(*FRIDAY, 10, 0), None, eod=True), (False, 'EOD'))
-        self.assertTrue(team_hours.hours(local(*FRIDAY, 10, 0), local(*FRIDAY, 9, 50), eod=True)[0])
+        self.assertEqual(off_hours.hours(local(*FRIDAY, 10, 0), None, eod=True), (False, 'EOD'))
+        self.assertTrue(off_hours.hours(local(*FRIDAY, 10, 0), local(*FRIDAY, 9, 50), eod=True)[0])
 
     def test_code_never_counts_as_user(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -55,11 +55,11 @@ class TestHours(unittest.TestCase):
                                                   .isoformat().replace('+00:00', 'Z'),
                                                   'data': {'content': text, **({'source': 'agent-x'} if m == 2 else {})}})
                                       for text, m in events), encoding='utf-8')
-            self.assertIsNone(team_watchdog.last_user_message(path))
+            self.assertIsNone(session_runtime.last_user_message(path))
             with path.open('a', encoding='utf-8') as stream:
                 stream.write('\n' + json.dumps({'type': 'user.message', 'timestamp': '2026-12-18T23:05:00Z',
                                                 'data': {'content': 'are we good?'}}))
-            self.assertEqual(team_watchdog.last_user_message(path), at + timedelta(minutes=5))
+            self.assertEqual(session_runtime.last_user_message(path), at + timedelta(minutes=5))
 
 
 def _senders(root):
@@ -93,8 +93,8 @@ class TestSend(unittest.TestCase):
                    ('dev_cli/ai/teammate.py', 'probe'), ('dev_cli/ai/pop.py', 'notify'), ('dev_cli/ai/app.py', 'main'),
                    ('dev_cli/ai/status_update.py', 'at_pc_first')}
         self.assertEqual(_senders(ROOT), allowed)
-        not_user = team_user.pattern(team_watchdog.NOT_USER)
-        self.assertTrue(not_user.match(team.RELOAD_LEAD.format(name='proxy', user=team_user.name())))
+        not_user = core_user.pattern(session_runtime.NOT_USER)
+        self.assertTrue(not_user.match(teammate.RELOAD_LEAD.format(name='proxy', user=core_user.name())))
         self.assertIsNone(not_user.match('This is for Alfa: ship it'))
 
     def test_the_audit_reads_the_package_as_well_as_the_root(self):
@@ -105,10 +105,10 @@ class TestSend(unittest.TestCase):
             self.assertEqual(_senders(Path(folder)), {('dev_cli/ai/planted.py', 'tell')})
 
     def test_the_helper_opens_every_message_with_its_services_name(self):
-        with patch.object(team_watchdog.app_bridge, 'send_message') as send:
-            team_watchdog.send('github', 's1', 'run 5 failed')
-            team_watchdog.send('github', 's1', 'run 5 failed', team_watchdog.WORK)
-            team_watchdog.send('github', 's1', 'Watchdog: already marked')
+        with patch.object(session_runtime.app, 'send_message') as send:
+            session_runtime.send('github', 's1', 'run 5 failed')
+            session_runtime.send('github', 's1', 'run 5 failed', session_runtime.WORK)
+            session_runtime.send('github', 's1', 'Watchdog: already marked')
         self.assertEqual([call.args[2] for call in send.call_args_list],
                          ['session-heartbeat: run 5 failed', 'work-monitor: run 5 failed', 'Watchdog: already marked'])
 
@@ -126,8 +126,8 @@ class TestInFlight(unittest.TestCase):
                 _wip('c', 'Delta', 'rollout (wheel and its vbump) since 2026-12-18 17:40'),
                 _wip('d', 'Delta', 'User since 2026-12-18 17:40', 'run 7; build 9; any run of 4 after 2026-12-18 24:00'),
                 _wip('e', 'Echo', 'User since 2026-12-18 17:40'), ('f', None, 'unreadable: bad')]
-        with patch.object(team_hours.team_downtime, 'active_wips', return_value=wips):
-            runs, missing = team_hours.in_flight({'work.txt': 'work'})
+        with patch.object(off_hours.stats_downtime, 'active_wips', return_value=wips):
+            runs, missing = off_hours.in_flight({'work.txt': 'work'})
         self.assertEqual([(item['entry'], item.get('run'), item.get('definition'), item['prod']) for item in runs],
                          [('a', 101, None, True), ('b', 202, None, False), ('b', None, 300, False),
                           ('d', 7, None, False)])
@@ -141,25 +141,25 @@ class TestInFlight(unittest.TestCase):
         wips = [_wip('parent', 'Alfa', 'User since 2026-12-18 17:40', 'run 5'),
                 ('child', {'Owner': 'Alfa', 'State': 'waiting', 'Waiting on': 'rollout (x) since 2026-12-18 17:40'},
                  'Nested under parent\n')]
-        with patch.object(team_hours.team_downtime, 'active_wips', return_value=wips):
-            self.assertEqual(team_hours.in_flight({'work.txt': 'work'})[1], [])
+        with patch.object(off_hours.stats_downtime, 'active_wips', return_value=wips):
+            self.assertEqual(off_hours.in_flight({'work.txt': 'work'})[1], [])
 
     def test_a_failed_run_is_a_wake_line_and_an_unreadable_one_fails_closed(self):
         dev = SimpleNamespace(ado_request=Mock())
         item = {'entry': 'a', 'owner': 'Alfa', 'prod': True, 'project': ('org', 'proj'), 'run': 101}
         dev.ado_request.return_value = {'id': 101, 'status': 'inProgress'}
-        self.assertIsNone(team_hours.poll(item, dev))
+        self.assertIsNone(off_hours.poll(item, dev))
         dev.ado_request.return_value = {'id': 101, 'status': 'completed', 'result': 'failed'}
-        self.assertEqual(team_hours.poll(item, dev), 'a (Alfa): run 101 failed (Prod): '
+        self.assertEqual(off_hours.poll(item, dev), 'a (Alfa): run 101 failed (Prod): '
                                                      'https://dev.azure.com/org/proj/_build/results?buildId=101')
         dev.ado_request.side_effect = OSError('401 Unauthorized')
-        self.assertEqual(team_hours.poll(item, dev), "a (Alfa): can't see run 101: 401 Unauthorized")
+        self.assertEqual(off_hours.poll(item, dev), "a (Alfa): can't see run 101: 401 Unauthorized")
         dev.ado_request.side_effect = None
         dev.ado_request.return_value = {'value': [{'id': 7, 'status': 'completed', 'result': 'succeeded'},
                                                    {'id': 8, 'status': 'completed', 'result': 'canceled'}]}
         ruled = {**item, 'prod': False, 'definition': 300, 'after': local(*FRIDAY, 18, 0)}
         del ruled['run']
-        self.assertEqual(team_hours.poll(ruled, dev), 'a (Alfa): run 8 canceled: '
+        self.assertEqual(off_hours.poll(ruled, dev), 'a (Alfa): run 8 canceled: '
                                                       'https://dev.azure.com/org/proj/_build/results?buildId=8')
         self.assertIn('definitions=300&minTime=', dev.ado_request.call_args.args[1])
 

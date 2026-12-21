@@ -11,9 +11,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from dev_cli.ai import cli as ai
-from dev_cli.ai import stats as team_metrics
-from dev_cli.ai import teammate as team
+from dev_cli.ai import cli
+from dev_cli.ai import stats
+from dev_cli.ai import teammate
 from dev_cli.ai import _vscode_host as vscode_host
 
 ALFA = {'contextTier': 'long_context', 'kickoff': 'Hi Alfa; say "hi" and continue.'}
@@ -29,7 +29,7 @@ class TestAliases(unittest.TestCase):
         agents = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
         (agents / 'alfa.agent.md').write_text('---\nname: Infra Engineer - Beta\n---\n', encoding='utf-8')
         (agents / 'beta.agent.md').write_text('---\nname: Build Engineer - Alfa\n---\n', encoding='utf-8')
-        self.assertEqual(team.aliases(ROSTER, [agents]), {'alfa': 'beta', 'beta': 'alfa'})
+        self.assertEqual(teammate.aliases(ROSTER, [agents]), {'alfa': 'beta', 'beta': 'alfa'})
 
 
 class TestTeam(unittest.TestCase):
@@ -40,7 +40,7 @@ class TestTeam(unittest.TestCase):
 
     def main(self, *arguments, roster=None):
         with redirect_stdout(io.StringIO()) as out:
-            status = team.main(roster or ROSTER, list(arguments), '/work',
+            status = teammate.main(roster or ROSTER, list(arguments), '/work',
                                [self.agents / 'missing', self.agents])
         return status, out.getvalue()
 
@@ -50,17 +50,17 @@ class TestTeam(unittest.TestCase):
                      {**ALFA, 'mode': 'fleet'}, {**ALFA, 'color': ''}, {**ALFA, 'color': 'red square'},
                      {**ALFA, 'color': 5}):
             with self.subTest(spec=spec), self.assertRaisesRegex(ValueError, 'ai.team must map'):
-                ai.provider_name({'ai': {'team': {'alfa': spec}}})
-        self.assertEqual(ai.provider_name({'ai': {'team': {'alfa': {**ALFA, 'onCall': True}, 'beta': {**BETA, 'scheduled': True}}}}),
+                cli.provider_name({'ai': {'team': {'alfa': spec}}})
+        self.assertEqual(cli.provider_name({'ai': {'team': {'alfa': {**ALFA, 'onCall': True}, 'beta': {**BETA, 'scheduled': True}}}}),
                          'ghcopilot')
-        colored = team.roster({'alfa': {**ALFA, 'color': '\U0001F7E5'}, 'beta': {**BETA, 'color': '\u2601\ufe0f'}})
+        colored = teammate.roster({'alfa': {**ALFA, 'color': '\U0001F7E5'}, 'beta': {**BETA, 'color': '\u2601\ufe0f'}})
         self.assertEqual(colored['beta']['color'], '\u2601\ufe0f')
 
     def test_a_roster_color_marks_her_in_terminal_output_and_lines_up_its_columns(self):
         colored = {'alfa': {'color': '\U0001F7E5'}, 'beta': {}}
-        self.assertEqual(team.tagged(colored, 'alfa'), '\U0001F7E5 alfa')
-        self.assertEqual(team.tagged(colored, 'beta'), 'beta')
-        column = team.member_column  # pylint: disable=protected-access
+        self.assertEqual(teammate.tagged(colored, 'alfa'), '\U0001F7E5 alfa')
+        self.assertEqual(teammate.tagged(colored, 'beta'), 'beta')
+        column = teammate.member_column  # pylint: disable=protected-access
         self.assertEqual([column(colored, member) for member in ('alfa', 'beta', 'team')],
                          ['\U0001F7E5 alfa    ', '   beta    ', '   team    '])
         self.assertEqual(column({'beta': {}}, 'beta'), 'beta    ')
@@ -94,9 +94,9 @@ class TestTeam(unittest.TestCase):
 
     def test_only_stats_reads_work_lists_so_a_malformed_config_cannot_break_specs(self):
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(team.main(ROSTER, ['list'], '/work', [self.agents], ['work.txt'], str), 0)
+            self.assertEqual(teammate.main(ROSTER, ['list'], '/work', [self.agents], ['work.txt'], str), 0)
         with self.assertRaisesRegex(ValueError, 'workLists must map'):
-            team_metrics.main(ROSTER, ['team'], [self.agents], ['work.txt'], str)
+            stats.main(ROSTER, ['team'], [self.agents], ['work.txt'], str)
 
 
 class TestTeamCheck(unittest.TestCase):
@@ -129,21 +129,21 @@ class TestTeamCheck(unittest.TestCase):
             (self.agents / f'{member}.agent.md').write_text(text, encoding='utf-8')
         for name, value in (('github_command', 'github'), ('list_sessions', [dict(row) for row in self.ROWS]),
                             ('settings', self.SETTINGS)):
-            self.enterContext(patch.object(team.app_bridge, name, return_value=value))
-        self.enterContext(patch.object(team.app_bridge, 'session_status', side_effect=self.status))
-        self.archive = self.enterContext(patch.object(team.app_bridge, 'archive',
+            self.enterContext(patch.object(teammate.app, name, return_value=value))
+        self.enterContext(patch.object(teammate.app, 'session_status', side_effect=self.status))
+        self.archive = self.enterContext(patch.object(teammate.app, 'archive',
                                                       return_value=subprocess.CompletedProcess([], 0)))
         self.acks = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.object(team, 'ack_dir', return_value=self.acks))
-        self.enterContext(patch.object(team.team_watchdog, 'state_dir', return_value=self.acks / 'watchdog'))
-        self.enterContext(patch.object(team.team_watchdog, 'power_lines', return_value=[]))
+        self.enterContext(patch.object(teammate, 'ack_dir', return_value=self.acks))
+        self.enterContext(patch.object(teammate.session_runtime, 'state_dir', return_value=self.acks / 'watchdog'))
+        self.enterContext(patch.object(teammate.session_runtime, 'power_lines', return_value=[]))
         with redirect_stdout(io.StringIO()):
             for member in ROSTER:
-                team.ack(member, [self.agents])
+                teammate.ack(member, [self.agents])
 
     def check(self, *flags, roster=ROSTER):
         with redirect_stdout(io.StringIO()) as out:
-            status = team.main(roster, ['check', *flags], '/work', [self.agents])
+            status = teammate.main(roster, ['check', *flags], '/work', [self.agents])
         return status, out.getvalue().splitlines()
 
     def test_on_the_vscode_host_each_member_is_her_titled_session_with_its_approval(self):
@@ -167,7 +167,7 @@ class TestTeamCheck(unittest.TestCase):
             mode = staticmethod(lambda meta: json.loads(meta['configValues'])['mode'])
             agent = staticmethod(lambda session, meta: 'Infra Engineer - Alfa')
 
-        found = team.survey_vscode(team.members(ROSTER, [self.agents], list(ROSTER)), Host, [self.agents])
+        found = teammate.survey_vscode(teammate.members(ROSTER, [self.agents], list(ROSTER)), Host, [self.agents])
         alfa, beta = found['members']['alfa'], found['members']['beta']
         self.assertEqual((alfa['row']['id'], alfa['activity'], alfa['row']['mode'], alfa['row']['attached']),
                          ('a-live', 'idle', 'interactive', 'Infra Engineer - Alfa'))
@@ -181,98 +181,98 @@ class TestTeamCheck(unittest.TestCase):
         # The value data.db stored for a GitHub sandbox chat (ae57455e, 12-15).
         hosted = {**local, 'execution_location': '{"kind":"remote","host_id":"aa8d0d0f-9ea8-47de-b1cf-6c8f380ec107"}'}
         for row in (local, {**local, 'execution_location': '{"kind":"local","host_id":"remote"}'}):
-            self.assertEqual(team._drift('lambda', spec, row), ['runs locally (want cloud)'])  # pylint: disable=protected-access
-        self.assertEqual(team._drift('lambda', spec, hosted), [])  # pylint: disable=protected-access
+            self.assertEqual(teammate._drift('lambda', spec, row), ['runs locally (want cloud)'])  # pylint: disable=protected-access
+        self.assertEqual(teammate._drift('lambda', spec, hosted), [])  # pylint: disable=protected-access
         del spec['location']
-        self.assertEqual(team._drift('lambda', spec, hosted),  # pylint: disable=protected-access
+        self.assertEqual(teammate._drift('lambda', spec, hosted),  # pylint: disable=protected-access
                          ['runs on a cloud host (want local)'])
-        self.assertEqual(team._drift('lambda', {**spec, 'remoteControl': True}, hosted),  # pylint: disable=protected-access
+        self.assertEqual(teammate._drift('lambda', {**spec, 'remoteControl': True}, hosted),  # pylint: disable=protected-access
                          ['runs on a cloud host (want local)', 'remote control off (want on)'])
         with self.assertRaisesRegex(ValueError, 'location'):
-            team.roster({'alfa': {**ALFA, 'location': 'moon'}})
+            teammate.roster({'alfa': {**ALFA, 'location': 'moon'}})
 
     def test_a_cloud_member_is_found_by_her_pinned_chat_not_an_agent(self):
         team_ = {'alfa': {}, 'lambda': {'location': 'cloud', 'session': 'c1'}}
-        self.assertEqual(team._owner({'id': 'c1', 'agent': None}, team_), 'lambda')  # pylint: disable=protected-access
-        self.assertEqual(team._owner({'id': 'a1', 'agent': 'alfa'}, team_), 'alfa')  # pylint: disable=protected-access
+        self.assertEqual(teammate._owner({'id': 'c1', 'agent': None}, team_), 'lambda')  # pylint: disable=protected-access
+        self.assertEqual(teammate._owner({'id': 'a1', 'agent': 'alfa'}, team_), 'alfa')  # pylint: disable=protected-access
         for spec in ({**ALFA, 'location': 'cloud'}, {**ALFA, 'session': 'c1'},
                      {**ALFA, 'location': 'cloud', 'session': ''}):
             with self.subTest(spec=spec), self.assertRaisesRegex(ValueError, 'cloud needs its session ID'):
-                team.roster({'alfa': spec})
+                teammate.roster({'alfa': spec})
         spec = {'model': 'opus', 'reasoningEffort': 'high', 'contextTier': 'default', 'location': 'cloud'}
         chat = {'agent': None, 'model': 'opus', 'reasoning_effort': 'high', 'context_tier': None,
                 'execution_location': '{"kind":"remote","host_id":"h"}', 'remote_control_enabled': 0}
-        self.assertEqual(team._drift('lambda', spec, chat), [])  # pylint: disable=protected-access
+        self.assertEqual(teammate._drift('lambda', spec, chat), [])  # pylint: disable=protected-access
 
     def test_kickoff_carries_her_profile_and_live_session_ids(self):
         roster = {**ROSTER, 'beta': {**BETA, 'kickoff': 'Reach Alfa at {session:alfa}.'}}
         found = {'alfa': {'id': 'alfa-live'}}
-        with patch.object(team, 'newest_sessions', return_value=found), \
-                patch.object(team.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run, \
+        with patch.object(teammate, 'newest_sessions', return_value=found), \
+                patch.object(teammate.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run, \
                 redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(team.kickoff('beta', roster, [self.agents], 'github'), 0)
+            self.assertEqual(teammate.kickoff('beta', roster, [self.agents], 'github'), 0)
         self.assertEqual(out.getvalue(), '\n\nReach Alfa at alfa-live.\n')
         if os.name == 'nt':
             self.assertTrue(run.call_args.kwargs['input'].startswith('\ufeff'.encode('utf-16-le')))
-            with patch.object(team, 'newest_sessions', return_value=found), \
-                    patch.object(team.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)), \
+            with patch.object(teammate, 'newest_sessions', return_value=found), \
+                    patch.object(teammate.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)), \
                     redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(team.kickoff('beta', roster, [self.agents], 'github'), 0)
+                self.assertEqual(teammate.kickoff('beta', roster, [self.agents], 'github'), 0)
             self.assertIn('clipboard is unavailable', out.getvalue())
-        with patch.object(team, 'newest_sessions', return_value=found), \
-                patch.object(team.app_bridge, 'send_message',
+        with patch.object(teammate, 'newest_sessions', return_value=found), \
+                patch.object(teammate.app, 'send_message',
                              return_value=subprocess.CompletedProcess([], 0)) as send, \
                 redirect_stdout(io.StringIO()):
-            self.assertEqual(team.kickoff('beta', roster, [self.agents], 'github', send='chat-9'), 0)
+            self.assertEqual(teammate.kickoff('beta', roster, [self.agents], 'github', send='chat-9'), 0)
         self.assertEqual(send.call_args.args[1:], ('chat-9', '\n\nReach Alfa at alfa-live.'))
-        with patch.object(team, 'newest_sessions', return_value={'alfa': None}), \
+        with patch.object(teammate, 'newest_sessions', return_value={'alfa': None}), \
                 self.assertRaisesRegex(ValueError, 'No app session for alfa'):
-            team.kickoff('beta', roster, [self.agents], 'github')
+            teammate.kickoff('beta', roster, [self.agents], 'github')
 
     def test_reload_carries_her_updated_profile_to_her_relay_never_her_own_chat(self):
         (self.agents / 'beta.agent.md').write_text('---\nname: Researcher (B)\n---\n\nNew rules.\n', encoding='utf-8')
         roster = {**ROSTER, 'beta': {**BETA, 'name': 'Bea', 'location': 'cloud', 'session': 'chat-7'}}
         text = 'This is for Bea, not for User: your updated profile follows, word for word.\n\nNew rules.\n\n' + \
-            team.RELOAD
-        with patch.object(team.app_bridge, 'send_message', return_value=subprocess.CompletedProcess([], 0)) as send, \
-                patch.object(team.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)), \
+            teammate.RELOAD
+        with patch.object(teammate.app, 'send_message', return_value=subprocess.CompletedProcess([], 0)) as send, \
+                patch.object(teammate.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)), \
                 redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(team.kickoff('beta', roster, [self.agents], 'github', reload=True), 0)
+            self.assertEqual(teammate.kickoff('beta', roster, [self.agents], 'github', reload=True), 0)
             send.assert_not_called()
-            self.assertEqual(team.kickoff('beta', roster, [self.agents], 'github', send='lead-1', reload=True), 0)
+            self.assertEqual(teammate.kickoff('beta', roster, [self.agents], 'github', send='lead-1', reload=True), 0)
         self.assertEqual(send.call_args.args[1:], ('lead-1', text))
         self.assertEqual(out.getvalue(), text + '\nsent beta her updated profile at lead-1\n')
 
     def test_set_session_pins_a_confirmed_chat_in_the_roster_file(self):
         path = self.acks / 'dev_config.json'
         path.write_text(json.dumps({'ai': {'team': {'beta': dict(BETA)}}}), encoding='utf-8')
-        with patch.object(team.app_bridge, 'session_status', side_effect=ValueError('no such chat')), \
+        with patch.object(teammate.app, 'session_status', side_effect=ValueError('no such chat')), \
                 self.assertRaisesRegex(ValueError, 'no such chat'):
-            team.set_session(path, 'beta', 'c1', 'github')
+            teammate.set_session(path, 'beta', 'c1', 'github')
         self.assertNotIn('session', path.read_text(encoding='utf-8'))
-        with patch.object(team.app_bridge, 'session_status', return_value={}), redirect_stdout(io.StringIO()):
-            team.set_session(path, 'beta', 'c1', 'github')
+        with patch.object(teammate.app, 'session_status', return_value={}), redirect_stdout(io.StringIO()):
+            teammate.set_session(path, 'beta', 'c1', 'github')
         self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['beta'],
                          {**BETA, 'location': 'cloud', 'session': 'c1'})
         with self.assertRaisesRegex(ValueError, 'installed roster'):
-            team.set_session(path, 'beta', 'c2', 'github', canonical=str(path))
+            teammate.set_session(path, 'beta', 'c2', 'github', canonical=str(path))
 
     def test_set_session_refuses_an_archived_chat_and_names_the_one_it_replaces(self):
         path = self.acks / 'dev_config.json'
         path.write_text(json.dumps({'ai': {'team': {'beta': {**BETA, 'location': 'cloud', 'session': 'old'}}}}),
                         encoding='utf-8')
-        with patch.object(team.app_bridge, 'session_status', return_value={'archived_at': '2026-12-15'}), \
+        with patch.object(teammate.app, 'session_status', return_value={'archived_at': '2026-12-15'}), \
                 self.assertRaisesRegex(ValueError, 'archived'):
-            team.set_session(path, 'beta', 'stale', 'github')
-        with patch.object(team.app_bridge, 'session_status', return_value={}), \
-                patch.object(team.app_bridge, 'routes_naming', return_value=['automation of delta']), \
+            teammate.set_session(path, 'beta', 'stale', 'github')
+        with patch.object(teammate.app, 'session_status', return_value={}), \
+                patch.object(teammate.app, 'routes_naming', return_value=['automation of delta']), \
                 self.assertRaisesRegex(ValueError, 'still send to old: automation of delta'):
-            team.set_session(path, 'beta', 'new', 'github')
+            teammate.set_session(path, 'beta', 'new', 'github')
         self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['beta']['session'], 'old')
-        with patch.object(team.app_bridge, 'session_status', return_value={}), \
-                patch.object(team.app_bridge, 'routes_naming', return_value=[]), \
+        with patch.object(teammate.app, 'session_status', return_value={}), \
+                patch.object(teammate.app, 'routes_naming', return_value=[]), \
                 redirect_stdout(io.StringIO()) as out:
-            team.set_session(path, 'beta', 'new', 'github')
+            teammate.set_session(path, 'beta', 'new', 'github')
         self.assertIn('it replaces old', out.getvalue())
         self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['beta']['session'], 'new')
 
@@ -290,26 +290,26 @@ class TestTeamCheck(unittest.TestCase):
             (root / 'delta' / 'events.jsonl').write_text(json.dumps(event) + '\n', encoding='utf-8')
             return subprocess.CompletedProcess([], 0)
         idle = {'activity': {'status': 'idle'}}
-        self.enterContext(patch.object(team.app_bridge, 'routes_naming', return_value=[]))
-        self.enterContext(patch.dict(team.os.environ, {'COPILOT_AGENT_SESSION_ID': 'me'}))
+        self.enterContext(patch.object(teammate.app, 'routes_naming', return_value=[]))
+        self.enterContext(patch.dict(teammate.os.environ, {'COPILOT_AGENT_SESSION_ID': 'me'}))
         for reply, status, error in (('me', idle, 'yours only reads it'), ('delta', {'activity': {'status': 'busy'}},
                                                                             'is busy')):
-            with patch.object(team.app_bridge, 'session_status', return_value=status), \
+            with patch.object(teammate.app, 'session_status', return_value=status), \
                     self.assertRaisesRegex(ValueError, error):
-                team.set_session(path, 'beta', 'c1', 'github', reply=reply)
-        with patch.object(team.app_bridge, 'session_status', return_value=idle), \
-                patch.object(team, 'session_root', return_value=root), \
-                patch.object(team.app_bridge, 'send_message', side_effect=send), redirect_stdout(io.StringIO()):
-            team.set_session(path, 'beta', 'c1', 'github', reply='delta')
+                teammate.set_session(path, 'beta', 'c1', 'github', reply=reply)
+        with patch.object(teammate.app, 'session_status', return_value=idle), \
+                patch.object(teammate, 'session_root', return_value=root), \
+                patch.object(teammate.app, 'send_message', side_effect=send), redirect_stdout(io.StringIO()):
+            teammate.set_session(path, 'beta', 'c1', 'github', reply='delta')
         self.assertIn('send exactly', sent[0])
         self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['beta']['session'], 'c1')
         (root / 'delta' / 'events.jsonl').unlink()
-        with patch.object(team.app_bridge, 'session_status', return_value=idle), \
-                patch.object(team, 'session_root', return_value=root), \
-                patch.object(team, 'PROBE_WAIT', timedelta(0)), \
-                patch.object(team.app_bridge, 'send_message', return_value=subprocess.CompletedProcess([], 0)), \
+        with patch.object(teammate.app, 'session_status', return_value=idle), \
+                patch.object(teammate, 'session_root', return_value=root), \
+                patch.object(teammate, 'PROBE_WAIT', timedelta(0)), \
+                patch.object(teammate.app, 'send_message', return_value=subprocess.CompletedProcess([], 0)), \
                 self.assertRaisesRegex(ValueError, 'did not answer'):
-            team.set_session(path, 'beta', 'c2', 'github', reply='delta')
+            teammate.set_session(path, 'beta', 'c2', 'github', reply='delta')
         self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ai']['team']['beta']['session'], 'c1')
 
     def test_drift_shows_until_her_ack_matches_the_current_agent_file(self):
@@ -322,7 +322,7 @@ class TestTeamCheck(unittest.TestCase):
         self.assertEqual(len(drift(self.check()[1])), 1)
         self.assertIn('changed since her ack', drift(self.check()[1])[0])
         with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(team.main(ROSTER, ['ack', 'alfa'], '/work', [self.agents]), 0)
+            self.assertEqual(teammate.main(ROSTER, ['ack', 'alfa'], '/work', [self.agents]), 0)
         self.assertIn('alfa acknowledged alfa.agent.md', out.getvalue())
         self.assertEqual(drift(self.check()[1]), [])
         # A missing or unreadable ack is never taken as acknowledged.
@@ -334,14 +334,14 @@ class TestTeamCheck(unittest.TestCase):
                     record.write_text(text, encoding='utf-8')
                 self.assertIn('not acknowledged', drift(self.check()[1])[0])
         with self.assertRaisesRegex(ValueError, 'Unknown team member zed'):
-            team.main(ROSTER, ['ack', 'zed'], '/work', [self.agents])
+            teammate.main(ROSTER, ['ack', 'zed'], '/work', [self.agents])
         with self.assertRaisesRegex(ValueError, 'Team member alfa has no agent file alfa.agent.md'):
-            team.ack('alfa', [self.agents / 'missing'])
+            teammate.ack('alfa', [self.agents / 'missing'])
 
     def test_presence_refuses_a_malformed_greeting_before_touching_any_session(self):
-        with patch.object(team.app_bridge, 'github_command') as github, \
+        with patch.object(teammate.app, 'github_command') as github, \
                 self.assertRaisesRegex(ValueError, 'ai.teamGreeting must be'):
-            team.main(ROSTER, ['presence', 'alfa', '--via', 'beta', '--switch'], '/work', [self.agents],
+            teammate.main(ROSTER, ['presence', 'alfa', '--via', 'beta', '--switch'], '/work', [self.agents],
                       greeting={'message': ' '})
         github.assert_not_called()
 
@@ -353,25 +353,25 @@ class TestTeamCheck(unittest.TestCase):
         card.write_text('| Name | Title | Session |\n|---|---|---|\n| Alpha | Infra Engineer | Infra (A) |\n',
                         encoding='utf-8')
         with redirect_stdout(io.StringIO()) as out:
-            team.main(ROSTER, ['check'], '/work', [self.agents], None, str, [str(registry), str(card)])
+            teammate.main(ROSTER, ['check'], '/work', [self.agents], None, str, [str(registry), str(card)])
         self.assertEqual([line.strip() for line in out.getvalue().splitlines() if '.md:' in line], [
             "team.md: title 'Infra' (want 'Infra Engineer')",
             'card.md: no row for her'])
         card.write_text('| Name | Title | Session |\n|---|---|---|\n| Alfa | Infra Engineer | Infra (A) |\n',
                         encoding='utf-8')
         with redirect_stdout(io.StringIO()) as out:
-            team.main(ROSTER, ['check'], '/work', [self.agents], None, str, [str(card)])
+            teammate.main(ROSTER, ['check'], '/work', [self.agents], None, str, [str(card)])
         self.assertIn("card.md: session 'Infra (A)' (want 'Infra Engineer (A)')", out.getvalue())
         card.write_text('| Name | Title | Session | Color |\n|---|---|---|---|\n'
                         '| Alfa | Infra Engineer | Infra Engineer (A) | \U0001F7E6 |\n', encoding='utf-8')
         with redirect_stdout(io.StringIO()) as out:
-            team.main({**ROSTER, 'alfa': {**ALFA, 'color': '\U0001F7E5'}}, ['check'], '/work', [self.agents], None, str,
+            teammate.main({**ROSTER, 'alfa': {**ALFA, 'color': '\U0001F7E5'}}, ['check'], '/work', [self.agents], None, str,
                       [str(card)])
         self.assertIn("card.md: color '\U0001F7E6' (want '\U0001F7E5')", out.getvalue())
         with self.assertRaisesRegex(ValueError, 'ai.teamTables file .*missing.md does not exist'):
-            team.main(ROSTER, ['check'], '/work', [self.agents], None, str, [str(self.acks / 'missing.md')])
+            teammate.main(ROSTER, ['check'], '/work', [self.agents], None, str, [str(self.acks / 'missing.md')])
         with self.assertRaisesRegex(ValueError, 'ai.teamTables must be a list'):
-            team.main(ROSTER, ['check'], '/work', [self.agents], None, str, 'team.md')
+            teammate.main(ROSTER, ['check'], '/work', [self.agents], None, str, 'team.md')
 
     def test_a_session_started_under_an_old_agent_name_drifts_until_recreated(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -380,7 +380,7 @@ class TestTeamCheck(unittest.TestCase):
         events.write_text('{"__copilotSelectedAgentBuiltin": false, "type": "subagent.selected", "data": {"agentName": "Infra Engineer - Old"}}\nnot json\n'
                           '{"__copilotSelectedAgentBuiltin": false, "type": "subagent.selected", "data": {"agentName": "Infra Engineer - Alfa2"}}\n',
                           encoding='utf-8')
-        with patch.object(team, 'session_root', return_value=root):
+        with patch.object(teammate, 'session_root', return_value=root):
             lines = self.check()[1]
             self.assertIn("  agent name 'Infra Engineer - Alfa2' (want 'Infra Engineer - Alfa'; recreate her session)",
                           lines)
@@ -399,7 +399,7 @@ class TestTeamCheck(unittest.TestCase):
         selected = '{{"__copilotSelectedAgentBuiltin": false, "__copilotSelectedAgentDefinitionId": "{}", ' \
                    '"type": "subagent.selected", "data": {{"agentName": "Old Title - Someone"}}}}\n'
         events.write_text(selected.format('alfa'), encoding='utf-8')
-        with patch.object(team, 'session_root', return_value=root):
+        with patch.object(teammate, 'session_root', return_value=root):
             self.assertFalse(any('recreate' in line for line in self.check()[1]))
             events.write_text(selected.format('beta'), encoding='utf-8')
             self.assertIn("  runs agent 'beta' (want 'alfa'; recreate her session)", self.check()[1])
@@ -412,20 +412,20 @@ class TestTeamCheck(unittest.TestCase):
                           '"data": {"agentName": "Infra Engineer - Alfa"}}\n'
                           '{"type": "subagent.selected", "data": {"agentName": "explore", '
                           '"agentDisplayName": "Explore Agent"}}\n', encoding='utf-8')
-        with patch.object(team, 'session_root', return_value=root):
+        with patch.object(teammate, 'session_root', return_value=root):
             self.assertFalse(any('agent name' in line for line in self.check()[1]))
 
     def test_auto_approve_active_schedules_and_an_agent_name_matching_the_session_name_are_required(self):
         beta = {'agent': 'beta', 'model': 'm', 'reasoning_effort': 'e', 'context_tier': 'default', 'auto_approve': 0,
                'remote_control_enabled': 0, 'is_running': 1, 'schedules': ['every 5m paused']}
-        with patch.object(team.app_bridge, 'list_sessions', return_value=[{'id': 'beta-1', 'name': 'Beta'}]), \
-                patch.object(team.app_bridge, 'settings', return_value={'beta-1': beta}), \
+        with patch.object(teammate.app, 'list_sessions', return_value=[{'id': 'beta-1', 'name': 'Beta'}]), \
+                patch.object(teammate.app, 'settings', return_value={'beta-1': beta}), \
                 patch.dict(self.STATUS, {'beta-1': 'busy'}):
             lines = self.check(roster={'beta': {**BETA, 'scheduled': True}})[1]
         self.assertEqual(lines[1:], ['  auto-approve off (want on)', '  no active schedule (want one)',
                                      "  agent file name 'Researcher - Beta' (want her session name 'Beta')"])
-        with patch.object(team.app_bridge, 'list_sessions', return_value=[{'id': 'beta-1', 'name': 'Beta'}]), \
-                patch.object(team.app_bridge, 'settings', return_value={'beta-1': {**beta, 'mode': 'autopilot'}}), \
+        with patch.object(teammate.app, 'list_sessions', return_value=[{'id': 'beta-1', 'name': 'Beta'}]), \
+                patch.object(teammate.app, 'settings', return_value={'beta-1': {**beta, 'mode': 'autopilot'}}), \
                 patch.dict(self.STATUS, {'beta-1': 'busy'}):
             lines = self.check(roster={'beta': {**BETA, 'mode': 'interactive'}})[1]
         self.assertIn('  mode autopilot (want interactive)', lines)
@@ -456,7 +456,7 @@ class TestTeamCheck(unittest.TestCase):
         self.archive.assert_called_once_with('github', 'alfa-old')
 
     def test_unreadable_app_settings_leave_the_check_running_with_a_note(self):
-        with patch.object(team.app_bridge, 'settings', side_effect=ValueError('Could not copy data.db: [Errno 13]')):
+        with patch.object(teammate.app, 'settings', side_effect=ValueError('Could not copy data.db: [Errno 13]')):
             status, lines = self.check('--archive-stale')
         self.assertIn('note: app settings unknown: Could not copy data.db: [Errno 13]', lines)
         self.assertTrue(any(line.startswith('alfa  ') for line in lines))
@@ -470,7 +470,7 @@ class TestTeamCheck(unittest.TestCase):
         self.archive.assert_not_called()
         # Unknown automations or activity never allow an archive.
         settings = {key: value for key, value in self.SETTINGS.items() if key != 'alfa-old'}
-        with patch.object(team.app_bridge, 'settings', return_value=settings):
+        with patch.object(teammate.app, 'settings', return_value=settings):
             self.check('--archive-stale')
         with patch.dict(self.STATUS, {'alfa-old': 'unknown'}):
             self.check('--archive-stale')

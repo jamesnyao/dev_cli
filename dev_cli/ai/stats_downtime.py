@@ -4,7 +4,7 @@ A task is a WIP in State active, waiting, or review, with the ADO PRs its "Work 
 when any of them moved, so its newest PR decides. A PR's progress is a push or a comment (`last_progress`). A PR waits
 on, in order: `policy` while a blocking build runs or a status check is pending; its owner while a human thread has
 no reply, a blocking build waits to be queued (no run behind it, or its pass expired, as `dev pr policy` reads
-`needsRun`), or a blocking check failed; once it is published, the user (`team_user`'s name)
+`needsRun`), or a blocking check failed; once it is published, the user (`user`'s name)
 while a thread they opened is open or their vote is requested, else `reviewers` (code owners). A draft with green
 checks waits, from the WIP's Review coverage section for that PR, on the user once a `Ready for <user>:` line names its
 current head, on `final look` once every cell passes and it was handed off for the final look, else on `review`. The
@@ -19,8 +19,8 @@ import time
 import urllib.parse
 
 from dev_cli.dev.pr import policies as pr_policies
-from dev_cli.core import user as team_user
-from dev_cli.dev import work as work_check
+from dev_cli.core import user as core_user
+from dev_cli.dev import work
 from dev_cli.dev.work.join import NESTED_UNDER
 from dev_cli.core import ado_client
 
@@ -28,7 +28,7 @@ MACHINE = ('Build', 'Status')
 RUNNING = ('queued', 'running')
 FAILED = ('rejected', 'broken')
 BOT_PREFIX = 'Code-review-bot:'  # dev.BOT_COMMENT_PREFIX: a teammate's comment posted under the user's account
-READY = r'Ready for {user}: [^\n]*?head `?([0-9a-f]{7,40})'  # with `team_user.pattern`, re.IGNORECASE
+READY = r'Ready for {user}: [^\n]*?head `?([0-9a-f]{7,40})'  # with `user.pattern`, re.IGNORECASE
 HEAD = re.compile(r'\bhead `?([0-9a-f]{7,40})', re.IGNORECASE)
 # A coverage cell's reviewed source, as in "Pass (Dee @ `abc`/`def`)".
 CELL_PIN = re.compile(r'@ `?([0-9a-f]{7,40})', re.IGNORECASE)
@@ -119,7 +119,7 @@ def waits_on(pr, threads, evaluations, owner):
         return owner, f"failed: {', '.join(failed)}"
     if not pr.get('isDraft'):
         reason = _user_needed(pr, threads)
-        return (team_user.name(), reason) if reason else ('reviewers', 'published, awaiting code-owner reviewers')
+        return (core_user.name(), reason) if reason else ('reviewers', 'published, awaiting code-owner reviewers')
     return 'review', 'draft with green checks'
 
 
@@ -302,13 +302,13 @@ def _task(text, header, dev, now):
     time and what it waits on come from its newest PR."""
     waiting = header.get('Waiting on')
     if waiting:
-        who, since = work_check.WAITING_ON.fullmatch(waiting).groups()
+        who, since = work.WAITING_ON.fullmatch(waiting).groups()
         idle = now - datetime.strptime(since, '%Y-%m-%d %H:%M').astimezone()
         return idle, 'external' if who.startswith('upstream') else who, waiting
-    if not work_check.PR_SECTION.search(text):
+    if not work.PR_SECTION.search(text):
         return None, '?', 'no "Work items and PRs" section to measure'
     try:
-        links = work_check.linked_prs(text)
+        links = work.linked_prs(text)
         found = [(link[3], read) for link in links if (read := read_pr(dev, *link))]
     except (OSError, ValueError, KeyError, TypeError) as error:
         return None, '?', f'unknown: {error}'
@@ -325,7 +325,7 @@ def _task(text, header, dev, now):
 def outside_coverage(text):
     """The WIP's text outside every Review coverage section (sections may nest)."""
     outside, covered = [], 0
-    for start, end in work_check.coverage_sections(text):
+    for start, end in work.coverage_sections(text):
         if start > covered:
             outside.append(text[covered:start])
         covered = max(covered, end)
@@ -334,7 +334,7 @@ def outside_coverage(text):
 
 def _own_section(text, pr_id):
     """The WIP's Review coverage section for this PR: its heading names the PR, or it is the WIP's only one."""
-    sections = [text[start:end] for start, end in work_check.coverage_sections(text)]
+    sections = [text[start:end] for start, end in work.coverage_sections(text)]
     own = [section for section in sections if str(pr_id) in section.splitlines()[0]]
     if not own and len(sections) == 1:
         own = sections
@@ -346,7 +346,7 @@ def handoff_due(text, pr_id, pr):
     review, every check cell passes, and every cell's pinned source is the PR's current head."""
     section = _own_section(text, pr_id)
     head = (pr.get('lastMergeSourceCommit') or {}).get('commitId', '')
-    if section is None or not head or work_check.unreviewed_coverage(section):
+    if section is None or not head or work.unreviewed_coverage(section):
         return False
     table = [line for line in section.splitlines() if line.startswith('|')]
     pins = [pin for line in table for pin in CELL_PIN.findall(line)]
@@ -361,11 +361,11 @@ def review_stage(text, pr_id, pr):
     section = _own_section(text, pr_id)
     if section is None:
         return 'review', 'draft with green checks'
-    head, ready = (pr.get('lastMergeSourceCommit') or {}).get('commitId', ''), team_user.pattern(READY, re.IGNORECASE)
+    head, ready = (pr.get('lastMergeSourceCommit') or {}).get('commitId', ''), core_user.pattern(READY, re.IGNORECASE)
     if head and any(head.startswith(sha) for sha in ready.findall(section) + ready.findall(outside_coverage(text))):
-        return team_user.name(), 'ready (draft), waiting for publish'
-    if work_check.HANDED_OFF.search(section) and not work_check.unreviewed_coverage(section):
-        handoff = [line for line in section.splitlines() if work_check.HANDED_OFF.search(line)][-1]
+        return core_user.name(), 'ready (draft), waiting for publish'
+    if work.HANDED_OFF.search(section) and not work.unreviewed_coverage(section):
+        handoff = [line for line in section.splitlines() if work.HANDED_OFF.search(line)][-1]
         pinned = HEAD.search(handoff)
         if not (pinned and head and not head.startswith(pinned.group(1))):
             return 'final look', 'every cell passes, waiting for the final look'
@@ -385,7 +385,7 @@ def active_wips(work_path):
         entry = path.stem[len('wip-'):]
         try:
             text = path.read_text(encoding='utf-8-sig')
-            header = work_check.tracking_header(text)
+            header = work.tracking_header(text)
         except (OSError, UnicodeDecodeError, ValueError) as error:
             wips[entry] = (None, None, f'unreadable: {error}')
             continue
@@ -410,7 +410,7 @@ def active_wips(work_path):
                 continue
             header = {key: inherited[key] for key in ('Owner', 'State')}
             try:
-                waiting = work_check.nested_waiting(text)
+                waiting = work.nested_waiting(text)
             except ValueError as error:
                 yield entry, None, f'unreadable: {error}'
                 continue
@@ -451,7 +451,7 @@ def report(rows):
 
 def main(work_lists, expand, dev):
     """Run `ai stats downtime` over the configured work list; exit 1 when a task could not be read."""
-    paths = [path for path, kind in work_check.configured(work_lists or {}, expand).items() if kind == 'work']
+    paths = [path for path, kind in work.configured(work_lists or {}, expand).items() if kind == 'work']
     if not paths:
         raise ValueError('workLists has no work list to measure.')
     rows = tasks(paths[0], dev, datetime.now(timezone.utc))

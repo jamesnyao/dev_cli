@@ -22,5 +22,5 @@ def refuse_teammate_names(*texts):
     found = named_teammates('\n'.join(text or '' for text in texts), teammate_names())
     if found:
         terminal.emit_error(f"Not sent: the text names teammates ({', '.join(found)}); "
-                   "write 'the author', 'review' or 'I' instead")
+                            "write 'the author', 'review' or 'I' instead")
     return bool(found)

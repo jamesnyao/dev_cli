@@ -465,7 +465,7 @@ def cmd_wt_stale(args):
     """List every worktree under the workspace's `_wt` folder (or --root) and every entry in its temp folder (or
     --temp) with a verdict. --remove removes the `remove` worktrees and deletes the `delete` temp entries; --archive
     moves the `archive` ones into a dated `_archive` folder whose README lists them and the claim-by date."""
-    from dev_cli.ai import app as app_bridge  # pylint: disable=import-outside-toplevel
+    from dev_cli.ai import app  # pylint: disable=import-outside-toplevel
     config = dev_config.load_config()
     base = Path(dev_config.get_base_path(config))
     root = Path(args.root) if args.root else base / '_wt'
@@ -479,7 +479,7 @@ def cmd_wt_stale(args):
         terminal.emit_warn(f'Tracked work unknown, so nothing is removed for lack of it: {error}')
         tracking = None
     try:
-        sessions = [row['path'] for row in app_bridge.list_sessions(app_bridge.github_command()) if row.get('path')]
+        sessions = [row['path'] for row in app.list_sessions(app.github_command()) if row.get('path')]
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         terminal.emit_warn(f'App sessions unknown, so nothing is removed for lack of them: {error}')
         sessions = None

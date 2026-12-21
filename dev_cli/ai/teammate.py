@@ -11,9 +11,9 @@ import secrets
 import subprocess
 import time
 
-from dev_cli.ai import _session_runtime as team_watchdog
-from dev_cli.ai import app as app_bridge
-from dev_cli.core import user as team_user
+from dev_cli.ai import _session_runtime as session_runtime
+from dev_cli.ai import app
+from dev_cli.core import user
 
 MEMBER_FIELDS = ('contextTier', 'kickoff')
 HOST = 'app'  # ai.teamHost: the GitHub Copilot app, or 'vscode', the VS Code agent host
@@ -234,8 +234,8 @@ def _table_drift(member, spec, rows_by_file):
 def newest_sessions(github, names, team=None):
     """Each named member's newest app session (her `session`, else one running her agent), with its stored
     settings, or None."""
-    rows = app_bridge.list_sessions(github)
-    stored = app_bridge.settings([row['id'] for row in rows])
+    rows = app.list_sessions(github)
+    stored = app.settings([row['id'] for row in rows])
     newest = {}
     for row in sorted(rows, key=lambda row: row.get('created_at', '')):
         member = _owner({'id': row['id'], 'agent': stored.get(row['id'], {}).get('agent')}, team or {})
@@ -259,12 +259,12 @@ def greet(team, greeting, github):
              and team[member].get('location') != 'cloud']
     missed = 0
     for member, row in newest_sessions(github, names, team).items():
-        activity = _activity({'status': app_bridge.session_status(github, row['id'])}) if row else None
+        activity = _activity({'status': app.session_status(github, row['id'])}) if row else None
         if activity and activity != 'idle':
             print(f"skipped  {member}  {row['id']}  {activity}")
             continue
-        sent = row is not None and team_watchdog.send(github, row['id'], greeting['message'],
-                                                      team_watchdog.TEAMMATE).returncode == 0
+        sent = row is not None and session_runtime.send(github, row['id'], greeting['message'],
+                                                        session_runtime.TEAMMATE).returncode == 0
         print(f"{'asked' if sent else 'missed'}  {member}  {row['id'] if row else 'no session'}")
         missed += not sent
     return 1 if missed else 0
@@ -286,7 +286,7 @@ def _name_drift(member, spec, session):
     The app resumes a session by that file's ID and reloads it, so a renamed display name needs no new session. A
     host that logs no ID is checked by display name, where an earlier "Title - Name" naming her still counts."""
     bound = name = None
-    for event in team_watchdog.session_events(session_root() / session / 'events.jsonl', 'subagent.selected'):
+    for event in session_runtime.session_events(session_root() / session / 'events.jsonl', 'subagent.selected'):
         if agent_name(event):
             bound, name = event.get('__copilotSelectedAgentDefinitionId'), agent_name(event)
     if bound:
@@ -350,7 +350,7 @@ def kickoff(member, team, agents, github, send=None, reload=False):
     text = path.read_text(encoding='utf-8-sig')
     body = text.split('---', 2)[2].strip() if text.startswith('---') else text.strip()
     if reload:
-        lead = RELOAD_LEAD.format(name=team[member].get('name', member), user=team_user.name())
+        lead = RELOAD_LEAD.format(name=team[member].get('name', member), user=user.name())
         message, what = lead + '\n\n' + body + '\n\n' + RELOAD, 'updated profile'
     else:
         names = re.findall(r'\{session:(\w+)\}', team[member]['kickoff'])
@@ -361,7 +361,7 @@ def kickoff(member, team, agents, github, send=None, reload=False):
         message, what = body + '\n\n' + re.sub(r'\{session:(\w+)\}', lambda match: sessions[match.group(1)]['id'],
                                                team[member]['kickoff']), 'kickoff'
     if send:
-        result = app_bridge.send_message(github, send, message)
+        result = app.send_message(github, send, message)
         print(f'sent {member} her {what} at {send}' if result.returncode == 0 else
               f'could not send {member} her {what} at {send}: {(result.stderr or result.stdout).strip()}')
         return result.returncode
@@ -380,12 +380,12 @@ def probe(github, session, reply, root):
     nonce = f'probe-{secrets.token_hex(4)}'
     text = (f'Roster probe: send exactly "{nonce}" to session ahp-session:/{reply} with send_message (in a cloud '
             f'chat, to {reply} with send_session_message), then carry on. Nothing else is needed.')
-    if app_bridge.send_message(github, session, text).returncode:
+    if app.send_message(github, session, text).returncode:
         return False
     deadline = time.monotonic() + PROBE_WAIT.total_seconds()
     while time.monotonic() < deadline:
         if any(nonce in str((event.get('data') or {}).get('content', ''))
-               for event in team_watchdog.session_events(root / reply / 'events.jsonl', 'user.message')):
+               for event in session_runtime.session_events(root / reply / 'events.jsonl', 'user.message')):
             return True
         time.sleep(PROBE_POLL)
     return False
@@ -398,20 +398,20 @@ def set_session(path, member, session, github, canonical=None, reply=None):  # p
     --archive-stale` retires it after the roster publishes."""
     if canonical and Path(path).resolve() == Path(canonical).resolve():
         raise ValueError(f'{path} is the installed roster; pass --config with a worktree copy and publish the change.')
-    if app_bridge.session_status(github, session).get('archived_at'):
+    if app.session_status(github, session).get('archived_at'):
         raise ValueError(f'Chat {session} is archived; restore it or pin her live chat.')
     config = json.loads(Path(path).read_text(encoding='utf-8'))
     spec = config.get('ai', {}).get('team', {}).get(member)
     if spec is None:
         raise ValueError(f'Unknown team member {member} in {path}.')
     previous = spec.get('session')
-    if previous and previous != session and (routes := app_bridge.routes_naming(previous)):
+    if previous and previous != session and (routes := app.routes_naming(previous)):
         raise ValueError(f"Stored prompts still send to {previous}: {', '.join(routes)}. Point them at {session} "
                          'first, then pin her.')
     if reply:
         if reply == os.environ.get('COPILOT_AGENT_SESSION_ID'):
             raise ValueError('The probe reply goes to another session; yours only reads it at your next turn.')
-        activity = (app_bridge.session_status(github, reply).get('activity') or {}).get('status')
+        activity = (app.session_status(github, reply).get('activity') or {}).get('status')
         if activity != 'idle':
             raise ValueError(f'Probe session {reply} is {activity or "unknown"}; pick an idle one, since a message '
                              'reaches a busy session only at its next turn.')
@@ -501,7 +501,7 @@ def live_survey(team, github, agents=(), rows_by_file=None):
     if HOST == 'vscode':
         from dev_cli.ai import _vscode_host as vscode_host  # pylint: disable=import-outside-toplevel
         return survey_vscode(team, vscode_host, agents, rows_by_file)
-    return survey(team, app_bridge.list_sessions(github), github, agents, rows_by_file)
+    return survey(team, app.list_sessions(github), github, agents, rows_by_file)
 
 
 def survey(team, rows, github, agents=(), rows_by_file=None):
@@ -509,13 +509,13 @@ def survey(team, rows, github, agents=(), rows_by_file=None):
     live session with its stored settings and status, or None), `activity`, and `drift` lines, and the `extras`
     (other members' stale duplicates, marked `stale`, and sessions no member owns)."""
     try:
-        stored = app_bridge.settings([row['id'] for row in rows])
+        stored = app.settings([row['id'] for row in rows])
         note = 'app settings unavailable; data.db was not found' if rows and not stored else None
     except ValueError as error:
         # Unread settings drop out of drift and never allow an archive; the rest of the check still runs.
         stored, note = {}, f'app settings unknown: {error}'
     for row in rows:
-        row.update(stored.get(row['id'], {}), status=app_bridge.session_status(github, row['id']))
+        row.update(stored.get(row['id'], {}), status=app.session_status(github, row['id']))
     owned = {member: [] for member in team}
     extras, found = [], {}
     for row in rows:
@@ -531,7 +531,7 @@ def survey(team, rows, github, agents=(), rows_by_file=None):
             continue
         row = mine[-1]
         drift = (_drift(member, spec, row) + _name_drift(member, spec, row['id'])
-                 + _label_drift(spec, app_bridge.label(row)) + _profile_drift(member, agents)
+                 + _label_drift(spec, app.label(row)) + _profile_drift(member, agents)
                  + _table_drift(member, spec, rows_by_file or {}))
         found[member] = {'row': row, 'activity': _activity(row), 'drift': drift}
         extras += [{**entry, 'stale': member} for entry in mine[:-1]]
@@ -546,23 +546,23 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
     each member's `ai teammate ack` record says whether she acknowledged her current agent file in `agents`, and
     `rows_by_file` holds the team tables, whose rows must match her spec.
     With `archive_stale`, archive members' stale sessions that `_archivable` allows; the rest are only reported.
-    With `repair`, start the app when it does not answer, and resume or wake members through `team_watchdog`, naming
+    With `repair`, start the app when it does not answer, and resume or wake members through `session_runtime`, naming
     each woken member's active work from `jobs`; an `asleep` member is resumed but not woken.
     The last day of repairs is always listed.
     """
-    github, now = app_bridge.github_command(), datetime.now(timezone.utc)
+    github, now = app.github_command(), datetime.now(timezone.utc)
     if HOST == 'vscode':
         found = live_survey(team, github, agents, rows_by_file)
     else:
         try:
-            rows = app_bridge.list_sessions(github)
+            rows = app.list_sessions(github)
         except (ValueError, subprocess.SubprocessError):
             if not repair:
                 raise
-            team_watchdog.app_down(github, now)
+            session_runtime.app_down(github, now)
             return 1
         if repair:
-            team_watchdog.app_up()
+            session_runtime.app_up()
         found = survey(team, rows, github, agents, rows_by_file)
     problems = 0
     if found['note']:
@@ -578,7 +578,7 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
                          row.get('model') or '?', row.get('reasoning_effort') or '?', row.get('context_tier') or '?',
                          'auto-approve ' + {1: 'on', 0: 'off'}.get(row.get('auto_approve'), '?'),
                          'remote ' + {1: 'on', 0: 'off'}.get(row.get('remote_control_enabled'), '?'),
-                         'schedule ' + (', '.join(row.get('schedules') or []) or '-'), app_bridge.label(row)]
+                         'schedule ' + (', '.join(row.get('schedules') or []) or '-'), app.label(row)]
                         + ([f"agent {row['attached']}"] if 'attached' in row else [])))
         for item in drift:
             print(f'  {item}')
@@ -587,20 +587,20 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
     extras = found['extras']
     for row in extras:
         stale = row.get('stale') and _archivable(row, str(workspace))
-        archived = stale and archive_stale and app_bridge.archive(github, row['id']).returncode == 0
+        archived = stale and archive_stale and app.archive(github, row['id']).returncode == 0
         print('  '.join(['archived' if archived else 'stale' if row.get('stale') else 'extra', row['id'],
-                         _activity(row), app_bridge.label(row)]))
+                         _activity(row), app.label(row)]))
         problems += not archived
     if repair:
         # The VS Code host has no command line to resume or wake a session, so only the app's are repaired.
         if HOST != 'vscode':
             held = {member for member, spec in team.items() if spec.get('location') == 'cloud'}
-            problems += team_watchdog.repair(github, primaries, escalate, now, held, jobs, runner=_runner(team),
-                                             asleep=asleep)
-        problems += team_watchdog.credentials(now)
-    for line in team_watchdog.recent(now):
+            problems += session_runtime.repair(github, primaries, escalate, now, held, jobs, runner=_runner(team),
+                                               asleep=asleep)
+        problems += session_runtime.credentials(now)
+    for line in session_runtime.recent(now):
         print(line)
-    for line in [*team_watchdog.power_lines(), *team_watchdog.refusals(now)]:
+    for line in [*session_runtime.power_lines(), *session_runtime.refusals(now)]:
         print(line)
         problems += 1
     return 1 if problems else 0
@@ -613,13 +613,13 @@ def wake(team, agents, escalate, jobs):
     if HOST == 'vscode':
         print('wake: the VS Code host has no command line to resume or message a session')
         return 1
-    github, now = app_bridge.github_command(), datetime.now(timezone.utc)
-    found = survey(team, app_bridge.list_sessions(github), github, agents)
+    github, now = app.github_command(), datetime.now(timezone.utc)
+    found = survey(team, app.list_sessions(github), github, agents)
     primaries = {member: entry['row'] for member, entry in found['members'].items() if entry['row']}
     held = {member for member, spec in team.items() if spec.get('location') == 'cloud'}
-    log = team_watchdog.state_dir() / 'repairs.log'
+    log = session_runtime.state_dir() / 'repairs.log'
     before = log.stat().st_size if log.exists() else 0
-    attention = team_watchdog.repair(github, primaries, escalate, now, held, jobs, runner=_runner(team))
+    attention = session_runtime.repair(github, primaries, escalate, now, held, jobs, runner=_runner(team))
     if (log.stat().st_size if log.exists() else 0) == before:
         print('wake: nothing to wake' + (f'; {attention} still need attention' if attention else ''))
     return 1 if attention else 0
@@ -637,9 +637,9 @@ def event_time(stamp):
 def member_jobs(team, work_lists, expand):
     """Each member's active entry IDs, from the work lists' owner fields (her first name); empty when unreadable,
     since a wake still goes out without them."""
-    from dev_cli.dev import work as work_check  # pylint: disable=import-outside-toplevel
+    from dev_cli.dev import work  # pylint: disable=import-outside-toplevel
     try:
-        owners, _ = work_check.active_owners(work_check.configured(work_lists, expand)) if work_lists else ({}, [])
+        owners, _ = work.active_owners(work.configured(work_lists, expand)) if work_lists else ({}, [])
     except ValueError:
         return {}
     return {member: owners.get(spec['name'].split()[0].casefold(), []) for member, spec in team.items()}
@@ -701,27 +701,27 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None,  #
             raise ValueError(f"Unknown team member {', '.join(unknown)}; choose from {', '.join(team)}.")
         if greeting:
             check_greeting(team, greeting)
-        github = app_bridge.github_command()
+        github = app.github_command()
         sessions = newest_sessions(github, [args.member, *args.via], team)
         if not sessions[args.member]:
             raise ValueError(f'No app session runs agent {args.member!r}.')
-        channels = team_watchdog.user_channels(sessions, team, args.via)
+        channels = session_runtime.user_channels(sessions, team, args.via)
         action = 'away' if args.away else 'switch' if args.switch else None
         on_back = (lambda: greet(team, greeting, github)) if greeting else None
-        return team_watchdog.presence(github, args.member, sessions[args.member], channels, session_root(),
-                                      datetime.now(timezone.utc), timedelta(minutes=args.idle), action, on_back,
-                                      tagged(team, args.member))
+        return session_runtime.presence(github, args.member, sessions[args.member], channels, session_root(),
+                                        datetime.now(timezone.utc), timedelta(minutes=args.idle), action, on_back,
+                                        tagged(team, args.member))
     if args.action in ('kickoff', 'set') and args.member not in team:
         raise ValueError(f"Unknown team member {args.member}; choose from {', '.join(team)}.")
     if args.action == 'kickoff':
-        return kickoff(args.member, team, agents, app_bridge.github_command(), args.send, args.reload)
+        return kickoff(args.member, team, agents, app.github_command(), args.send, args.reload)
     if args.action == 'set':
-        return set_session(args.config, args.member, args.session, app_bridge.github_command(), config_file,
+        return set_session(args.config, args.member, args.session, app.github_command(), config_file,
                            args.probe)
     if args.action == 'greet':
-        return greet(team, greeting, app_bridge.github_command())
+        return greet(team, greeting, app.github_command())
     if args.action == 'wake':
-        if not team_watchdog.running(work_lists, expand):
+        if not session_runtime.running(work_lists, expand):
             print('wake: paused: the team ledger does not say State: running')
             return 0
         return wake(team, agents, args.escalate, member_jobs(team, work_lists, expand))

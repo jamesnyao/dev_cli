@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import urllib.parse
 
-from dev_cli.dev import work as work_check
+from dev_cli.dev import work
 from dev_cli.dev.work import board as work_board
 
 NESTED_UNDER = re.compile(r'^Nested under ([a-z0-9]+(?:-[a-z0-9]+)*)\b', re.MULTILINE)
@@ -31,15 +31,15 @@ def _rows(text):
     for number, line in enumerate(text.splitlines(), 1):
         if line.startswith('# '):
             heading = line[2:]
-            section = ('active' if heading.startswith(work_check.WORK_HEADINGS[0])
-                       else 'done' if heading.startswith(work_check.WORK_HEADINGS[1]) else None)
+            section = ('active' if heading.startswith(work.WORK_HEADINGS[0])
+                       else 'done' if heading.startswith(work.WORK_HEADINGS[1]) else None)
             continue
-        priority = work_check.PRIORITY.match(line)
+        priority = work.PRIORITY.match(line)
         if section == 'active' and priority and priority[2].strip() == 'Backlog':
             section = 'backlog'
             continue
-        entry = work_check.ENTRY_ID.search(line)
-        if section and entry and work_check.KEBAB.fullmatch(entry[1]):
+        entry = work.ENTRY_ID.search(line)
+        if section and entry and work.KEBAB.fullmatch(entry[1]):
             rows.append((number, entry[1], section))
     return rows
 
@@ -125,7 +125,7 @@ def excluded_prs(urls):
         raise ValueError('workExcludePRs must be a list of PR URLs')
     keys = set()
     for url in urls:
-        match = work_check.ADO_PR_LINK.fullmatch(url) if isinstance(url, str) else None
+        match = work.ADO_PR_LINK.fullmatch(url) if isinstance(url, str) else None
         if not match:
             raise ValueError(f'workExcludePRs entry is not an Azure DevOps PR URL: {url!r}')
         org, legacy, project, repo, pr_id = match.groups()
@@ -138,7 +138,7 @@ def _read_effort(report, effort, path, org, project, nested=False):
     if text is None:
         return
     try:
-        effort.prs.update(pr_key(*link) for link in work_check.linked_prs(text))
+        effort.prs.update(pr_key(*link) for link in work.linked_prs(text))
     except ValueError as error:
         report.add(path, 0, 'ROW', str(error))
     effort.stacked_on.update(STACKED_ON.findall(text))
@@ -147,11 +147,11 @@ def _read_effort(report, effort, path, org, project, nested=False):
     if NESTED_UNDER.search(text):
         report.add(path, 0, 'NESTED', f'{effort.id} has its own work.txt row, so it cannot also be nested')
     try:
-        header = work_check.tracking_header(text)
+        header = work.tracking_header(text)
     except ValueError:
         header = None  # The offline WIP checks already report a malformed header.
     effort.owner, effort.kind = (header or {}).get('Owner'), (header or {}).get('Kind')
-    effort.rollout = work_check.awaits_rollout(header)
+    effort.rollout = work.awaits_rollout(header)
     _, primary = work_board.item_ids(text, org, project)
     if len(primary) == 1:
         effort.primary = primary.pop()
@@ -229,7 +229,7 @@ def _check_rows(report, work_path, efforts, items, leaf):
             report.add(work_path, effort.line, 'UNKNOWN', f'{effort.id} primary item {effort.primary} was not readable')
             continue
         kind, state = _kind(fields)
-        if effort.section == 'active' and effort.rollout and kind == 'bug' and state == work_check.ROLLOUT_STATE:
+        if effort.section == 'active' and effort.rollout and kind == 'bug' and state == work.ROLLOUT_STATE:
             continue
         allowed = {'active': ACTIVE_STATES, 'backlog': BACKLOG_STATES, 'done': DONE_STATES}[effort.section]
         if kind not in allowed:
@@ -319,7 +319,7 @@ def _check_prs(report, work_path, efforts, owners, authored, items, org, project
 def fix_squad(work_path, org, project, reads, excluded=frozenset()):
     """(fix-squad PR IDs, PR IDs of unknown origin) among your active authored PRs, for metrics; a failed ADO read
     raises rather than returning a count."""
-    efforts, owners = load(work_check.Report(), Path(work_path), org, project)
+    efforts, owners = load(work.Report(), Path(work_path), org, project)
     authored = [pr for pr in reads.authored_prs() if pr_key(org, project, pr['repository'], pr['id']) not in excluded]
     confirmed, unknown, _ = _fix_squad_counts(efforts, owners, authored, org, project)
     return confirmed, unknown
@@ -351,7 +351,7 @@ def _check_fix_squad(report, work_path, efforts, owners, authored, org, project)
     confirmed, unknown, unclassified = _fix_squad_counts(efforts, owners, authored, org, project)
     for entry_id in sorted(unclassified):
         report.add(efforts[entry_id].document, 0, 'KIND',
-                   f"{entry_id} has an active PR but no Kind ({', '.join(work_check.TRACKING_KINDS)}); "
+                   f"{entry_id} has an active PR but no Kind ({', '.join(work.TRACKING_KINDS)}); "
                    'its PRs count as unknown toward the fix-squad cap')
     verdict = fix_squad_verdict(confirmed, unknown)
     if not verdict:
@@ -416,6 +416,6 @@ def fix_squad_reader(config):
 
     def read(work_path):
         org, _, project = board.partition('/')
-        return fix_squad(work_path, org, project, work_check.WorkReads(org, project, config.get('workBoardArea')),
+        return fix_squad(work_path, org, project, work.WorkReads(org, project, config.get('workBoardArea')),
                          excluded_prs(config.get('workExcludePRs', [])))
     return read

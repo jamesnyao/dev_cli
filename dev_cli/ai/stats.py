@@ -13,12 +13,12 @@ import json
 from pathlib import Path
 import re
 
-from dev_cli.ai import _session_runtime as team_watchdog
-from dev_cli.ai import stats_downtime as team_downtime
+from dev_cli.ai import _session_runtime as session_runtime
+from dev_cli.ai import stats_downtime
 from dev_cli.ai import teammate
-from dev_cli.core import user as team_user
-from dev_cli.dev import work as work_check
-from dev_cli.dev.work import join as work_join
+from dev_cli.core import user
+from dev_cli.dev import work as dev_work
+from dev_cli.dev.work import join
 
 LOGS = ('corrections', 'handbacks', 'manualAsks')
 DAY = re.compile(r'^## (\d{4}-\d{2}-\d{2})\b')
@@ -73,7 +73,7 @@ def manual_asks(path):
 def goals(work_path):
     """Active P0 to P2 WIPs with a confirmed goal, an unconfirmed draft, or none (named)."""
     confirmed, unconfirmed, missing, unread = 0, 0, [], 0
-    for entry, header, text in team_downtime.active_wips(work_path):
+    for entry, header, text in stats_downtime.active_wips(work_path):
         if header is None:
             unread += 1
             continue
@@ -94,15 +94,15 @@ def goals(work_path):
 def waiting_on_user(work_path, now):
     """Active WIPs waiting on the user, and the one waiting longest."""
     waits = []
-    for entry, header, _ in team_downtime.active_wips(work_path):
-        if header and header.get('State') == 'waiting' and header.get('Waiting on', '').startswith(team_user.name()):
-            waits.append((work_check.waiting_since(header['Waiting on']), entry))
+    for entry, header, _ in stats_downtime.active_wips(work_path):
+        if header and header.get('State') == 'waiting' and header.get('Waiting on', '').startswith(user.name()):
+            waits.append((dev_work.waiting_since(header['Waiting on']), entry))
     if not waits:
-        return f'waiting on {team_user.name()} none'
+        return f'waiting on {user.name()} none'
     since, entry = min(waits)
     hours = int((now.astimezone().replace(tzinfo=None) - since).total_seconds() // 3600)
     age = f'{hours // 24}d{hours % 24:02}h' if hours >= 24 else f'{hours}h'
-    return f'waiting on {team_user.name()} {len(waits)}, oldest {entry} {age}'
+    return f'waiting on {user.name()} {len(waits)}, oldest {entry} {age}'
 
 
 def shipped(work_path, today):
@@ -127,8 +127,8 @@ def _evidence(impact):
 
 def fix_squad(reader, work_path):
     confirmed, unknown = reader(work_path)
-    verdict = work_join.fix_squad_verdict(confirmed, unknown)
-    return (f'fix-squad open {len(confirmed)}, unknown origin {len(unknown)}, cap {work_join.FIX_SQUAD_CAP}'
+    verdict = join.fix_squad_verdict(confirmed, unknown)
+    return (f'fix-squad open {len(confirmed)}, unknown origin {len(unknown)}, cap {join.FIX_SQUAD_CAP}'
             + (f'  {verdict}' if verdict else ''))
 
 
@@ -149,7 +149,7 @@ def collect(work_lists, logs, expand, fix_squad_reader=None, now=None):
     now = now or datetime.now(timezone.utc)
     today = now.astimezone().date()
     logs = {name: expand(path) for name, path in (logs or {}).items()}
-    work = [path for path, kind in work_check.configured(work_lists, expand).items() if kind == 'work'] \
+    work = [path for path, kind in dev_work.configured(work_lists, expand).items() if kind == 'work'] \
         if work_lists else []
     metrics = [('corrections', lambda: corrections(logs['corrections'], today)),
                ('handbacks', lambda: handbacks(logs['handbacks'], today)),
@@ -177,7 +177,8 @@ def turns(path):
     (the session is mid-turn, or it stopped) ends at the file's last write.
     """
     agent, spans, opened = None, [], None
-    for event in team_watchdog.session_events(path, 'subagent.selected', 'assistant.turn_start', 'assistant.turn_end'):
+    kinds = ('subagent.selected', 'assistant.turn_start', 'assistant.turn_end')
+    for event in session_runtime.session_events(path, *kinds):
         kind = event['type']
         if kind == 'subagent.selected':
             agent = teammate.agent_name(event) or agent
@@ -323,7 +324,7 @@ def cost(team, root, since=None, now=None):
         if datetime.fromtimestamp(path.stat().st_mtime, timezone.utc) < floor:
             continue
         agent, records = None, []
-        for event in team_watchdog.session_events(path, 'subagent.selected', 'session.usage_record'):
+        for event in session_runtime.session_events(path, 'subagent.selected', 'session.usage_record'):
             if event['type'] == 'subagent.selected':
                 agent = teammate.agent_name(event) or agent
             elif teammate.event_time(event['timestamp']) >= floor:
@@ -386,7 +387,7 @@ def main(options, arguments, agents, work_lists=None, expand=None, metrics=None,
     if args.action == 'team':
         now = datetime.now(timezone.utc)
         root = teammate.session_root()
-        owners, unread = work_check.active_owners(work_check.configured(work_lists, expand)) if work_lists else (
+        owners, unread = dev_work.active_owners(dev_work.configured(work_lists, expand)) if work_lists else (
             None, [])
         lines = metrics(now) if metrics else []
         status = stats(team, root, parse_since(args.since, now) if args.since else None, now, owners, unread,

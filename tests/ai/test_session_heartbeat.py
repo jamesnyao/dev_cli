@@ -10,26 +10,26 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, create_autospec, patch
-from dev_cli.ai import teammate as team
-from dev_cli.ai import _commands as team_commands
-from dev_cli.ai import _session_runtime as team_watchdog
-from dev_cli.ai import off_hours as team_hours
+from dev_cli.ai import teammate
+from dev_cli.ai import _commands as commands
+from dev_cli.ai import _session_runtime as session_runtime
+from dev_cli.ai import off_hours
 from dev_cli.ai import session_heartbeat
-from dev_cli.ai import status_update as team_hourly
+from dev_cli.ai import status_update
 from tests.ai.test_off_hours import FRIDAY, MONDAY, local
 
 
 class TestScheduledTask(unittest.TestCase):
     def setUp(self):
         self.calls, self.legacy, self.create, self.stuck = [], True, 0, False
-        self.enterContext(patch.object(team_watchdog, 'WINDOWS', True))
-        self.enterContext(patch.object(team_watchdog.subprocess, 'run', side_effect=self.schtasks))
+        self.enterContext(patch.object(session_runtime, 'WINDOWS', True))
+        self.enterContext(patch.object(session_runtime.subprocess, 'run', side_effect=self.schtasks))
 
     def schtasks(self, command, **_):
         self.calls.append(command)
         if '/XML' in command:
             self.xml = Path(command[command.index('/XML') + 1]).read_text(encoding='utf-16')
-        legacy = any(name in command for name in team_watchdog.LEGACY_TASKS)
+        legacy = any(name in command for name in session_runtime.LEGACY_TASKS)
         code = self.create if '/Create' in command else int(legacy and (not self.legacy or self.stuck and '/Delete' in command))
         return subprocess.CompletedProcess(command, code, 'SUCCESS', '')
 
@@ -38,7 +38,7 @@ class TestScheduledTask(unittest.TestCase):
             return session_heartbeat.task_action(*arguments)
 
     def test_install_registers_a_windowless_task_every_ten_minutes_and_at_logon(self):
-        with patch.dict(team_watchdog.os.environ, {'DEV': 'D:\\work\\', 'DEVCONFIG': 'box'}):
+        with patch.dict(session_runtime.os.environ, {'DEV': 'D:\\work\\', 'DEVCONFIG': 'box'}):
             self.assertEqual(self.task_action('install', 'D:\\work', 'delta'), 0)
         self.assertEqual(self.calls[0][:3], ['schtasks', '/Create', '/TN'])
         for part in ('<LogonTrigger>', '<Interval>PT5M</Interval>', '<MultipleInstancesPolicy>IgnoreNew',
@@ -50,10 +50,10 @@ class TestScheduledTask(unittest.TestCase):
     def test_install_removes_the_old_task_name_only_after_the_new_task_is_registered(self):
         def install():
             self.calls.clear()
-            with patch.dict(team_watchdog.os.environ, {'DEV': 'D:\\work', 'DEVCONFIG': 'box'}):
+            with patch.dict(session_runtime.os.environ, {'DEV': 'D:\\work', 'DEVCONFIG': 'box'}):
                 self.task_action('install', 'D:\\work')
             return [(call[1], call[3]) for call in self.calls]
-        new, (old, older) = team_watchdog.TASK, team_watchdog.LEGACY_TASKS
+        new, (old, older) = session_runtime.TASK, session_runtime.LEGACY_TASKS
         self.assertEqual(install(), [('/Create', new), ('/Query', old), ('/Delete', old), ('/Query', older),
                                      ('/Delete', older)])
         self.legacy = False
@@ -62,13 +62,13 @@ class TestScheduledTask(unittest.TestCase):
         self.assertEqual(install(), [('/Create', new)])
         # A legacy task that won't delete would run beside the new one, so install fails and names it.
         self.create, self.stuck = 0, True
-        with patch.dict(team_watchdog.os.environ, {'DEV': 'D:\\work', 'DEVCONFIG': 'box'}), \
+        with patch.dict(session_runtime.os.environ, {'DEV': 'D:\\work', 'DEVCONFIG': 'box'}), \
                 redirect_stdout(io.StringIO()) as out:
             self.assertEqual(session_heartbeat.task_action('install', 'D:\\work'), 1)
         self.assertIn(f'still registered: "{old}"', out.getvalue())
 
     def test_install_refuses_without_the_dev_shell_context(self):
-        with patch.dict(team_watchdog.os.environ, {'DEV': 'D:\\work'}, clear=True), \
+        with patch.dict(session_runtime.os.environ, {'DEV': 'D:\\work'}, clear=True), \
                 self.assertRaisesRegex(ValueError, 'DEVCONFIG is not set'):
             self.task_action('install', 'D:\\work')
         self.assertEqual(self.calls, [])
@@ -77,12 +77,12 @@ class TestScheduledTask(unittest.TestCase):
         self.task_action('status', 'D:\\work')
         self.task_action('uninstall', 'D:\\work')
         self.assertEqual([(call[1], call[3]) for call in self.calls],
-                         [('/Query', team_watchdog.TASK), ('/Delete', team_watchdog.TASK),
-                          *[(verb, name) for name in team_watchdog.LEGACY_TASKS for verb in ('/Query', '/Delete')]])
+                         [('/Query', session_runtime.TASK), ('/Delete', session_runtime.TASK),
+                          *[(verb, name) for name in session_runtime.LEGACY_TASKS for verb in ('/Query', '/Delete')]])
 
     def test_status_is_healthy_only_when_enabled_and_a_check_finished_recently(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.object(team_watchdog, 'state_dir', return_value=folder))
+        self.enterContext(patch.object(session_runtime, 'state_dir', return_value=folder))
         now = datetime(2026, 12, 15, 19, 30, tzinfo=timezone.utc)
         listing = 'Scheduled Task State: {}\r\nLast Result: 1\r\n'
         installed = subprocess.CompletedProcess([], 0, listing.format('Enabled'), '')
@@ -95,31 +95,31 @@ class TestScheduledTask(unittest.TestCase):
         for result, finished, status, text in cases:
             (folder / 'last-check.txt').unlink(missing_ok=True)
             if finished:
-                team_watchdog.mark_checked(finished)
+                session_runtime.mark_checked(finished)
             with self.subTest(text=text), redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(session_heartbeat._status(result, now), status)  # pylint: disable=protected-access
                 self.assertIn(text, out.getvalue())
 
     def test_a_scheduled_check_stamps_its_completion_even_with_drift(self):
-        with patch.object(team, 'check', return_value=1), \
-                patch.object(team_watchdog, 'running', return_value=True), \
-                patch.object(team_watchdog, 'mark_checked') as mark, patch.dict(team_watchdog.os.environ, {team_commands.SESSION_ENV: ''}):
+        with patch.object(teammate, 'check', return_value=1), \
+                patch.object(session_runtime, 'running', return_value=True), \
+                patch.object(session_runtime, 'mark_checked') as mark, patch.dict(session_runtime.os.environ, {commands.SESSION_ENV: ''}):
             self.assertEqual(session_heartbeat.main({}, ['run'], '/work', [], [], str), 1)
             mark.assert_called_once()
-        with patch.object(team, 'check', side_effect=RuntimeError('crash')), \
-                patch.object(team_watchdog, 'mark_checked') as mark, patch.dict(team_watchdog.os.environ, {team_commands.SESSION_ENV: ''}), self.assertRaises(RuntimeError):
+        with patch.object(teammate, 'check', side_effect=RuntimeError('crash')), \
+                patch.object(session_runtime, 'mark_checked') as mark, patch.dict(session_runtime.os.environ, {commands.SESSION_ENV: ''}), self.assertRaises(RuntimeError):
             session_heartbeat.main({}, ['run'], '/work', [], [], str)
         mark.assert_not_called()
 
     def test_a_run_between_full_runs_sends_only_the_status_update(self):
         heartbeat = create_autospec(session_heartbeat.Heartbeat, instance=True)
         heartbeat.full_due.return_value, heartbeat.guarded.return_value = False, True
-        with patch.dict(team_watchdog.os.environ, {team_commands.SESSION_ENV: ''}):
+        with patch.dict(session_runtime.os.environ, {commands.SESSION_ENV: ''}):
             self.assertEqual(session_heartbeat.main({}, ['run'], '/work', [], [], str, heartbeat=heartbeat), 0)
         heartbeat.guarded.assert_called_once_with(heartbeat.send_status_update_if_due)
 
     def test_only_windows_has_a_scheduled_task(self):
-        with patch.object(team_watchdog, 'WINDOWS', False), self.assertRaisesRegex(ValueError, 'cron'):
+        with patch.object(session_runtime, 'WINDOWS', False), self.assertRaisesRegex(ValueError, 'cron'):
             self.task_action('install', '/work')
 
 if __name__ == '__main__':
@@ -135,24 +135,24 @@ ROWS = {'lead': {'id': 'L1'}, 'runner': {'id': 'V1'}, 'cloud': {'id': 'P1'}}
 class TestHeartbeat(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.object(team_watchdog, 'state_dir', return_value=self.folder))
+        self.enterContext(patch.object(session_runtime, 'state_dir', return_value=self.folder))
         members = {'lead': {'name': 'Lead'}, 'runner': {'name': 'Runner', 'scheduled': True},
                    'cloud': {'name': 'proxy', 'session': 'P1', 'location': 'cloud'}}
-        self.enterContext(patch.object(team, 'members', return_value=members))
-        self.enterContext(patch.object(team, 'roster', return_value=list(members)))
-        self.enterContext(patch.object(session_heartbeat.work_check, 'configured', return_value={'work.txt': 'work'}))
-        self.enterContext(patch.object(session_heartbeat.app_bridge, 'github_command', return_value='github'))
-        self.enterContext(patch.object(team, 'live_survey', return_value={'members': {
+        self.enterContext(patch.object(teammate, 'members', return_value=members))
+        self.enterContext(patch.object(teammate, 'roster', return_value=list(members)))
+        self.enterContext(patch.object(session_heartbeat.work, 'configured', return_value={'work.txt': 'work'}))
+        self.enterContext(patch.object(session_heartbeat.app, 'github_command', return_value='github'))
+        self.enterContext(patch.object(teammate, 'live_survey', return_value={'members': {
             member: {'row': row} for member, row in ROWS.items()}}))
-        self.enterContext(patch.object(team_watchdog, 'ledger_state', return_value='running'))
-        self.enterContext(patch.object(team_watchdog, 'power_lines', return_value=[]))
+        self.enterContext(patch.object(session_runtime, 'ledger_state', return_value='running'))
+        self.enterContext(patch.object(session_runtime, 'power_lines', return_value=[]))
         self.user = self.enterContext(patch.object(session_heartbeat, 'user_activity', return_value=None))
         self.typed = self.enterContext(patch.object(session_heartbeat, 'typed_at_pc', return_value=None))
-        self.tick = self.enterContext(patch.object(session_heartbeat.team_tick, 'run', return_value=([], None)))
-        self.flight = self.enterContext(patch.object(team_hours, 'in_flight', return_value=([], [])))
-        self.poll = self.enterContext(patch.object(team_hours, 'poll', return_value=None))
+        self.tick = self.enterContext(patch.object(session_heartbeat.work_monitor, 'run', return_value=([], None)))
+        self.flight = self.enterContext(patch.object(off_hours, 'in_flight', return_value=([], [])))
+        self.poll = self.enterContext(patch.object(off_hours, 'poll', return_value=None))
         self.taken = self.enterContext(patch.object(session_heartbeat, '_taken', return_value=False))
-        self.calls = self.enterContext(patch.object(session_heartbeat.team_calls, 'mismatches', return_value=[]))
+        self.calls = self.enterContext(patch.object(session_heartbeat.proxy_monitor, 'mismatches', return_value=[]))
         self.sent = []
         config = {'ai': {'teamTick': {'state': 's.md', 'presence': 'lead', 'via': ['cloud'], 'keepalive': True}}}
         self.heartbeat = session_heartbeat.Heartbeat(config, SimpleNamespace(expand_config_path=str), [],
@@ -226,20 +226,20 @@ class TestHeartbeat(unittest.TestCase):
         self.transports = []
         updater = Mock(check=Mock(return_value=''), send=Mock(side_effect=send))
         self.heartbeat.hourly = lambda: updater
-        self.enterContext(patch.object(team, 'newest_sessions', return_value={
+        self.enterContext(patch.object(teammate, 'newest_sessions', return_value={
             member: row for member, row in ROWS.items()}))
         return updater, sent
 
     def test_while_user_is_active_new_update_lines_go_out_at_most_every_five_minutes(self):
         updater, sent = self.hourly()
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(team_hourly.update(lambda: updater, '  PR 5 merged ', local(*FRIDAY, 18, 1)), 0)
+            self.assertEqual(status_update.update(lambda: updater, '  PR 5 merged ', local(*FRIDAY, 18, 1)), 0)
         self.user.return_value = local(*FRIDAY, 18, 0)
         self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, 2))
         self.assertEqual(sent, [(local(*FRIDAY, 18, 2), "Here's where the team stands at 6:02 PM.\n\n"
                                                         '- 6:01 PM: PR 5 merged\n')])
         with redirect_stdout(io.StringIO()):
-            team_hourly.update(lambda: updater, 'Batch deploy started', local(*FRIDAY, 18, 3))
+            status_update.update(lambda: updater, 'Batch deploy started', local(*FRIDAY, 18, 3))
         self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, 6))
         self.assertEqual(len(sent), 1)
         self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, 7))
@@ -259,18 +259,18 @@ class TestHeartbeat(unittest.TestCase):
         self.typed.return_value = local(*FRIDAY, 17, 58)
         self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, 7))
         self.assertEqual(len(sent), 2)
-        self.assertEqual(self.transports, [team_hourly.at_pc_first,  # pylint: disable=protected-access
-                                           session_heartbeat.app_bridge.send_message])
+        self.assertEqual(self.transports, [status_update.at_pc_first,  # pylint: disable=protected-access
+                                           session_heartbeat.app.send_message])
 
     def test_an_update_the_pc_cant_show_goes_to_the_relay(self):
-        relay = self.enterContext(patch.object(session_heartbeat.app_bridge, 'send_message',
+        relay = self.enterContext(patch.object(session_heartbeat.app, 'send_message',
                                                return_value=subprocess.CompletedProcess([], 0)))
         outcomes = (subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 3),
                     subprocess.TimeoutExpired('powershell.exe', 60), OSError('disk full'))
         for outcome in outcomes:
-            with self.subTest(outcome=outcome), patch.object(team_hourly, 'show_at_pc', side_effect=[outcome]):
+            with self.subTest(outcome=outcome), patch.object(status_update, 'show_at_pc', side_effect=[outcome]):
                 relay.reset_mock()
-                self.assertEqual(team_hourly.at_pc_first('github', 'P1', 'update').returncode, 0)  # pylint: disable=protected-access
+                self.assertEqual(status_update.at_pc_first('github', 'P1', 'update').returncode, 0)  # pylint: disable=protected-access
                 self.assertEqual(relay.call_count, 0 if outcome is outcomes[0] else 1)
 
     def test_a_quiet_first_cycle_says_no_changes_since_ten_minutes_ago(self):
@@ -282,20 +282,20 @@ class TestHeartbeat(unittest.TestCase):
 
     def test_only_the_leads_session_records_an_update(self):
         updater = Mock(check=Mock(return_value=''))
-        with patch.dict(session_heartbeat.os.environ, {session_heartbeat.team_tick.RUNNER_ENV: 'C1'}):
+        with patch.dict(session_heartbeat.os.environ, {session_heartbeat.work_monitor.RUNNER_ENV: 'C1'}):
             with self.assertRaises(ValueError):
-                team_hourly.update(lambda: updater, 'PR 5 merged', local(*FRIDAY, 18, 1), lead=lambda: 'L1')
+                status_update.update(lambda: updater, 'PR 5 merged', local(*FRIDAY, 18, 1), lead=lambda: 'L1')
         with patch.dict(session_heartbeat.os.environ, {}, clear=True):
             with self.assertRaises(ValueError):
-                team_hourly.update(lambda: updater, 'PR 5 merged', local(*FRIDAY, 18, 1), lead=lambda: None)
-        with patch.dict(session_heartbeat.os.environ, {session_heartbeat.team_tick.RUNNER_ENV: 'L1'}), \
+                status_update.update(lambda: updater, 'PR 5 merged', local(*FRIDAY, 18, 1), lead=lambda: None)
+        with patch.dict(session_heartbeat.os.environ, {session_heartbeat.work_monitor.RUNNER_ENV: 'L1'}), \
                 redirect_stdout(io.StringIO()):
-            self.assertEqual(team_hourly.update(lambda: updater, 'PR 5 merged', local(*FRIDAY, 18, 1),
+            self.assertEqual(status_update.update(lambda: updater, 'PR 5 merged', local(*FRIDAY, 18, 1),
                                                lead=lambda: 'L1'), 0)
-        self.assertEqual([text for _, text in team_hourly.updates()], ['PR 5 merged'])
+        self.assertEqual([text for _, text in status_update.updates()], ['PR 5 merged'])
 
     def test_status_update_list_shows_todays_lines_sent_or_queued_and_the_draft(self):
-        team_hourly.updates_path().write_text(''.join(
+        status_update.updates_path().write_text(''.join(
             json.dumps({'at': local(*day, 18, minute).isoformat(), 'text': text}) + '\n'
             for day, minute, text in ((MONDAY, 1, 'not today'), (FRIDAY, 1, 'PR 5 merged'), (FRIDAY, 6, 'Deploy started'))),
             encoding='utf-8')
@@ -303,14 +303,14 @@ class TestHeartbeat(unittest.TestCase):
                                                       encoding='utf-8')
         hourly = Mock(draft=Mock(return_value='6:10 PM draft\n'))
         with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(team_hourly.status_update(['list'], lambda: hourly, now=local(*FRIDAY, 18, 10)), 0)
+            self.assertEqual(status_update.status_update(['list'], lambda: hourly, now=local(*FRIDAY, 18, 10)), 0)
         self.assertEqual(out.getvalue(), '6:01 PM  sent  PR 5 merged\n6:06 PM  queued  Deploy started\n\n'
                                          '45-minute draft:\n6:10 PM draft\n')
 
     def test_updates_alone_never_keep_user_active(self):
         updater, sent = self.hourly()
         with redirect_stdout(io.StringIO()):
-            team_hourly.update(lambda: updater, 'PR 5 merged', local(*FRIDAY, 18, 1))
+            status_update.update(lambda: updater, 'PR 5 merged', local(*FRIDAY, 18, 1))
         self.user.return_value = None
         self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, 2))
         self.user.return_value = local(*FRIDAY, 17, 50)
@@ -320,20 +320,20 @@ class TestHeartbeat(unittest.TestCase):
     def test_an_update_line_the_lint_flags_is_not_recorded(self):
         updater = Mock(check=Mock(return_value='line 1: jargon'))
         with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(team_hourly.update(lambda: updater, 'PR 5 LGTM', local(*FRIDAY, 18, 1)), 1)
+            self.assertEqual(status_update.update(lambda: updater, 'PR 5 LGTM', local(*FRIDAY, 18, 1)), 1)
         self.assertIn('not recorded', out.getvalue())
-        self.assertEqual(team_hourly.updates(), [])
+        self.assertEqual(status_update.updates(), [])
         for text in ('  ', '-x', '--send now'):
             with self.assertRaises(ValueError):
-                team_hourly.update(lambda: updater, text)
+                status_update.update(lambda: updater, text)
         for text in ('-h', '--help'):
             with redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(team_hourly.update(lambda: updater, text), 0)
+                self.assertEqual(status_update.update(lambda: updater, text), 0)
             self.assertIn('usage: ai status-update add', out.getvalue())
-        self.assertEqual(team_hourly.updates(), [])
+        self.assertEqual(status_update.updates(), [])
 
     def test_the_full_check_runs_once_four_and_a_half_minutes_have_passed(self):
-        team_watchdog.mark_checked(local(*FRIDAY, 18, 10))
+        session_runtime.mark_checked(local(*FRIDAY, 18, 10))
         self.assertFalse(self.heartbeat.full_due(local(*FRIDAY, 18, 14)))
         self.assertTrue(self.heartbeat.full_due(local(*FRIDAY, 18, 14, 30)))
 
@@ -343,7 +343,7 @@ class TestHeartbeat(unittest.TestCase):
         self.heartbeat._save({'on': False})  # pylint: disable=protected-access
         wips = [('p1', {'Priority': 'P1'}, ''), ('p3', {'Priority': 'P3'}, ''), ('ship', {'Priority': 'P3'}, '')]
         self.flight.return_value = ([{'entry': 'ship'}], [])
-        with patch.object(session_heartbeat.team_downtime, 'active_wips', return_value=wips):
+        with patch.object(session_heartbeat.stats_downtime, 'active_wips', return_value=wips):
             self.assertEqual(self.heartbeat.scoped(jobs),
                              ({'lead': ['p1'], 'runner': [], 'cloud': ['ship']}, {'runner'}))
         self.heartbeat.scope = 'queue'
@@ -402,7 +402,7 @@ class TestHeartbeat(unittest.TestCase):
         self.assertEqual(self.sent, [])
 
     def test_a_failing_run_tells_the_lead_once_and_proxy_off_hours(self):
-        self.enterContext(patch.object(team, 'newest_sessions', return_value=ROWS))
+        self.enterContext(patch.object(teammate, 'newest_sessions', return_value=ROWS))
         self.heartbeat._save({'on': False})  # pylint: disable=protected-access
         failing = [True]
 
@@ -422,7 +422,7 @@ class TestHeartbeat(unittest.TestCase):
 
     def test_the_status_update_step_keeps_its_failure_record_across_its_rename(self):
         # A record left by the step under its old name, `status`, still marks the stretch as reported.
-        self.enterContext(patch.object(team, 'newest_sessions', return_value=ROWS))
+        self.enterContext(patch.object(teammate, 'newest_sessions', return_value=ROWS))
         (self.folder / 'failed-status.txt').write_text(local(*FRIDAY, 20, 0).isoformat(), encoding='utf-8')
         with patch.object(self.heartbeat, 'send_status_update_if_due', side_effect=ValueError('down')) as step:
             step.__name__ = 'send_status_update_if_due'

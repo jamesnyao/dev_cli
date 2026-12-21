@@ -12,9 +12,9 @@ from pathlib import Path
 import re
 import subprocess
 
-from dev_cli.ai import teammate as team
-from dev_cli.core import user as team_user
-from dev_cli.dev import work as work_check
+from dev_cli.ai import teammate
+from dev_cli.core import user as core_user
+from dev_cli.dev import work
 
 LOG = re.compile(r'^(\d{4}-\d{2}-\d{2})-log\.md$')
 REPORT = re.compile(r'^(\d{4}-\d{2}-\d{2})\.md$')
@@ -112,7 +112,7 @@ def _owner(text, names):
 def draft(paths, state_text, names, done=None, shipped=None, metrics=None):  # pylint: disable=too-many-arguments
     """The draft's Markdown; `done`, `shipped` and `metrics` are lines for the work lists' Done lines, the commits, and
     the metrics now, each left out when None."""
-    user = team_user.name()
+    user = core_user.name()
     sections = {key: [] for key in ('shipped', 'decisions', 'user', 'health', 'unsorted')}
     teammates = {name: [] for name in names}
     multi = len({LOG.match(path.name)[1] for path in paths}) > 1
@@ -172,7 +172,7 @@ def main(roster, options, agents, expand, arguments=(), work_lists=None, metrics
         raise ValueError('ai.teamReport must be {"logs": "<reports folder>", "state": "<state file>"}, with an '
                          'optional "repos": ["<repository>", ...].')
     folder, state = Path(expand(options['logs'])), Path(expand(options['state']))
-    since = work_check.iso_date(args.since, '--since') if args.since else None
+    since = work.iso_date(args.since, '--since') if args.since else None
     paths = logs_since(folder, since)
     if not paths:
         print(f'No logs to report in {folder}' + (f' since {args.since}' if args.since else ' after the newest report'))
@@ -181,10 +181,10 @@ def main(roster, options, agents, expand, arguments=(), work_lists=None, metrics
     if out.exists():
         print(f'Not written: {out} exists; edit it, or give --out for a new draft')
         return 1
-    members = team.members(roster, agents, list(team.roster(roster)))
+    members = teammate.members(roster, agents, list(teammate.roster(roster)))
     names = [spec['name'] for spec in members.values()]
     start = LOG.match(paths[0].name)[1]
-    lists = work_check.configured(work_lists, expand) if work_lists else {}
+    lists = work.configured(work_lists, expand) if work_lists else {}
     try:
         now_metrics = metrics(datetime.now(timezone.utc)) if metrics else None
     except (OSError, ValueError) as error:

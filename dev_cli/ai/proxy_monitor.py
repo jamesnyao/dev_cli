@@ -19,8 +19,8 @@ import re
 import subprocess
 import time
 
-from dev_cli.ai import app as app_bridge
-from dev_cli.ai import _commands as team_commands
+from dev_cli.ai import app
+from dev_cli.ai import _commands as commands
 
 SETTLE = timedelta(minutes=2)
 # Older entries may have left the 100 messages the app prints, so they are dropped unchecked, with a line.
@@ -121,7 +121,7 @@ def _key(post):
     return f"{post['speaker']}|{post['at']:%H:%M}|{post['sha256']}"
 
 
-def mismatches(github, proxy_session, now, log=None, settings=app_bridge.settings):
+def mismatches(github, proxy_session, now, log=None, settings=app.settings):
     """One line per mismatch between the call log and proxy's chat, with no message text; prunes what it checked."""
     log = Path(log or log_path())
     checking, pending = log.with_name(log.name + '.checking'), log.with_name(log.name + '.pending')
@@ -210,13 +210,13 @@ def main(config, arguments, github=None, now=None):
         print(f'{len(waiting)} logged send(s) waiting for a check, {settling} still settling (under '
               f'{int(SETTLE.total_seconds() // 60)} minutes old)')
         return 0
-    refused = team_commands.refuse_session('proxy-monitor')
+    refused = commands.refuse_session('proxy-monitor')
     if refused:
         raise ValueError(refused)
     session = proxy_chat((config.get('ai') or {}).get('team'))
     if not session:
         raise ValueError('proxy-monitor needs a cloud member with a pinned session in ai.team')
-    lines = mismatches(github or app_bridge.github_command(), session, now)
+    lines = mismatches(github or app.github_command(), session, now)
     for line in lines:
         print(line)
     return 1 if lines else 0

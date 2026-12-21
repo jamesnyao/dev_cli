@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import urllib.parse
 
-from dev_cli.dev import work as work_check
+from dev_cli.dev import work
 from dev_cli.dev.work import ENTRY_ID, KEBAB, PRIORITY, WORK_HEADINGS
 
 
@@ -113,7 +113,7 @@ def _tracked_items(path, text, org, project):
             if entry_id in active_ids and len(primary) == 1:
                 primaries[entry_id] = primary.pop()
             try:
-                if work_check.awaits_rollout(work_check.tracking_header(text)):
+                if work.awaits_rollout(work.tracking_header(text)):
                     rollout.add(entry_id)
             except ValueError:
                 pass  # The WIP checks report a malformed header.
@@ -163,7 +163,7 @@ def check(path, text, board, login):
         assignee = assigned.get('uniqueName') if isinstance(assigned, dict) else None
         if not isinstance(state, str) or assigned is not None and not isinstance(assignee, str):
             raise ValueError(f'Could not verify state or assignee of primary item {item}')
-        if entry_id in rollout and state.casefold() == work_check.ROLLOUT_STATE:
+        if entry_id in rollout and state.casefold() == work.ROLLOUT_STATE:
             continue
         if state.casefold() in _TERMINAL_STATES:
             findings.append(f'{path}: BOARD {entry_id} primary item {item} is {state}')

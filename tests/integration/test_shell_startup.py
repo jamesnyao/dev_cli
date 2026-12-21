@@ -12,7 +12,7 @@ import subprocess
 import time
 import unittest
 
-from dev_cli.ai import cli as ai
+from dev_cli.ai import cli
 import dev
 from dev_cli.core import terminal
 from dev_cli.dev import init
@@ -293,7 +293,7 @@ class TestNewShellStartsAndRunsAi(unittest.TestCase):
         shells = list(_shells())
         if not shells:
             self.skipTest('no shell profile registered by dev init')
-        enabled = ai.provider_name(dev_config.load_config()) == 'ghcopilot'
+        enabled = cli.provider_name(dev_config.load_config()) == 'ghcopilot'
         command = 'ai --version' if enabled else 'dev repo root'
         environment = {key: value for key, value in os.environ.items()
                        if key not in SESSION_VARIABLES}

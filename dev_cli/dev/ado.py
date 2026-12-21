@@ -216,7 +216,7 @@ def _ado_item_ref(ref):
 
 def cmd_ado_file(args):
     """Read text or item metadata from an Azure Repos repository without a checkout."""
-    from dev_cli.dev import pipeline as pipelines  # pylint: disable=import-outside-toplevel
+    from dev_cli.dev import pipeline  # pylint: disable=import-outside-toplevel
     try:
         if not args.repository.strip() or not args.path.strip():
             raise ValueError('Repository and item path must not be empty')
@@ -227,7 +227,7 @@ def cmd_ado_file(args):
         kind, version = _ado_item_ref(args.ref) if args.ref is not None else (None, None)
         if kind:
             params.update({'versionDescriptor.version': version, 'versionDescriptor.versionType': kind})
-        org, project = pipelines.project(args)
+        org, project = pipeline.project(args)
         root = '/'.join(urllib.parse.quote(part, safe='') for part in (org, project))
         repo = urllib.parse.quote(args.repository, safe='')
         item = ado_client.ado_request('GET', f'https://dev.azure.com/{root}/_apis/git/repositories/{repo}/items?'
@@ -272,9 +272,9 @@ def cmd_ado_wi(args):
     """Show work items by ID, or the items a flat WIQL query returns, as text or JSON."""
     if args.wi_command == 'update':
         return cmd_ado_wi_update(args)
-    from dev_cli.dev import pipeline as pipelines  # pylint: disable=import-outside-toplevel
+    from dev_cli.dev import pipeline  # pylint: disable=import-outside-toplevel
     try:
-        org, project = pipelines.project(args)
+        org, project = pipeline.project(args)
         if args.wi_command == 'query':
             if not 1 <= args.top <= 1000:
                 raise ValueError('--top must be between 1 and 1000')
@@ -361,7 +361,7 @@ def _wi_mismatches(item, expected, markdown):
 
 def cmd_ado_wi_update(args):
     """Update a work item's Markdown fields, state and reasons, or add a Markdown comment, then read it back."""
-    from dev_cli.dev import pipeline as pipelines  # pylint: disable=import-outside-toplevel
+    from dev_cli.dev import pipeline  # pylint: disable=import-outside-toplevel
     texts = {flag: path for flag, path in (('description', args.description_file), ('repro', args.repro_file)) if path}
     if not texts and args.comment is None and all(value is None for value in (
             args.state, args.reason, args.resolved_reason)):
@@ -376,7 +376,7 @@ def cmd_ado_wi_update(args):
         terminal.emit_error('--comment is empty')
         return 1
     try:
-        org, project = pipelines.project(args)
+        org, project = pipeline.project(args)
         texts = {flag: _wi_text_file(path, f'--{flag}-file') for flag, path in texts.items()}
         if public_names.refuse_teammate_names(*texts.values(), args.comment):
             return 1

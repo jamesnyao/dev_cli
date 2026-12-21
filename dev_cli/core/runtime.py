@@ -13,7 +13,7 @@ import sys
 import time
 
 from dev_cli.core import checkouts
-from dev_cli.core import config as configuration
+from dev_cli.core import config as core_config
 
 
 SCRIPT_DIR = Path(__file__).resolve().parents[2]  # the checkout, whose runtime.py and dev.py the launchers run
@@ -22,7 +22,7 @@ SCRIPT_DIR = Path(__file__).resolve().parents[2]  # the checkout, whose runtime.
 def configured_version(config=None):
     """Read the merged configuration and require an exact supported CPython pin."""
     if config is None:
-        config = configuration.load_config()
+        config = core_config.load_config()
     version = config.get('pythonVersion')
     if not isinstance(version, str) or not re.fullmatch(r'3\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version):
         raise ValueError('pythonVersion must be an exact Python version, for example "3.12.10"')

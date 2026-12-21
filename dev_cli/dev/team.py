@@ -16,7 +16,7 @@ import sys
 from uuid import UUID
 
 from dev_cli.ai import stats
-from dev_cli.ai import teammate as team
+from dev_cli.ai import teammate
 
 
 def use_codex(app, arguments):
@@ -338,7 +338,7 @@ def _inspect(args, members, greeting):
             if greeting is not None and not isinstance(greeting, dict):
                 raise ValueError('Invalid teamGreeting configuration.')
             greeting = {**(greeting or {}), 'message': _read_message(args.msg_path)}
-        team.check_greeting(members, greeting)
+        teammate.check_greeting(members, greeting)
         members = {k: v for k, v in members.items() if k not in greeting.get('except', [])
                    and v['thread_id'] != os.getenv('CODEX_THREAD_ID')}
     failed = False

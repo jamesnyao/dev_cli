@@ -24,11 +24,11 @@ from urllib.parse import parse_qs, urlsplit
 from dev_cli.core import checkouts
 import urllib.error
 import http.client
-from dev_cli.core import config as configuration
+from dev_cli.core import config as core_config
 from dev_cli.core.config import expand_config_path
 import dev
 from dev_cli.dev import init
-from dev_cli.dev import pr as pr_commands
+from dev_cli.dev import pr as dev_pr
 from dev_cli.dev import repo as dev_repo
 from tests.core.test_checkouts import CheckoutTestCase
 from tests import ROOT
@@ -39,8 +39,8 @@ from dev_cli.core import public_names
 from dev_cli.core import terminal
 from dev_cli.dev import test as dev_test
 import ast
-from dev_cli.ai import cli as ai_cli
-from dev_cli.dev.build import progress as build_progress
+from dev_cli.ai import cli
+from dev_cli.dev.build import progress
 
 
 def _sanitize_environment():
@@ -67,7 +67,7 @@ def _sanitize_environment():
 
 _sanitize_environment()
 _PROFILES = tempfile.TemporaryDirectory()
-_PROFILES_PATCH = patch.object(dev.ai, 'profiles_root', return_value=Path(_PROFILES.name))
+_PROFILES_PATCH = patch('dev_cli.ai.cli.profiles_root', return_value=Path(_PROFILES.name))
 
 
 def setUpModule():
@@ -1116,7 +1116,7 @@ class TestShellWorkspace(unittest.TestCase):
                         'https://example.com/dev_cli.git'], check=True, capture_output=True)
         sample_bytes = (tool / 'dev_config.json').read_bytes()
         shutil.copy2(tool / 'dev_config.json', self.home / 'dev_config.json')
-        config = configuration.load_jsonc(tool / 'dev_config.json')
+        config = core_config.load_jsonc(tool / 'dev_config.json')
         self.assertEqual(config['workspaceRoots']['example-machine'], '$HOME')
         self.assertEqual(config['repos'], [
             {'path': 'dev_cli', 'pathLinksTo': '$HOME/dev_cli', 'bootstrap': True}])
@@ -1570,7 +1570,7 @@ class TestResolvePrContextById(unittest.TestCase):
         pr = {'repository': {'name': 'unlisted'}, 'sourceRefName': 'refs/heads/user/me/fix'}
         args = argparse.Namespace(id=42)
         with patch('dev_cli.core.ado_client.ado_get_json', side_effect=[None, pr]) as get:
-            context = pr_commands.resolve_pr_context(args)
+            context = dev_pr.resolve_pr_context(args)
         self.assertEqual(context[:5], ('contoso', 'Tools', 'unlisted', 'user/me/fix', 42))
         self.assertIs(args.resolved_pr, pr)
         self.assertEqual([call.args[0].split('/_apis/')[0] for call in get.call_args_list],
@@ -1580,7 +1580,7 @@ class TestResolvePrContextById(unittest.TestCase):
     @patch('dev_cli.core.dev_config.load_config', return_value=CONFIG)
     def test_reports_pr_missing_from_known_projects(self, _config, _token):
         with patch('dev_cli.core.ado_client.ado_get_json', return_value=None), patch('dev_cli.core.terminal.emit_error') as error:
-            self.assertIsNone(pr_commands.resolve_pr_context(argparse.Namespace(id=42)))
+            self.assertIsNone(dev_pr.resolve_pr_context(argparse.Namespace(id=42)))
         error.assert_called_once_with('PR !42 not found in known projects')
 
 
@@ -1601,7 +1601,7 @@ class TestTeammateNameGuard(unittest.TestCase):
 
     @patch('dev_cli.dev.pr.resolve_pr_context', return_value=('contoso', 'Platform', 'repo', 'main', 42, 'az', None))
     def test_description_naming_a_teammate_is_not_sent(self, _ctx):
-        self.assertEqual(pr_commands.cmd_pr_desc(argparse.Namespace(
+        self.assertEqual(dev_pr.cmd_pr_desc(argparse.Namespace(
             description=['Reviewed by Blake'], repo=None, branch=None, id=None)), 1)
         self.run.assert_not_called()
         self.assertIn('blake', self.stderr.getvalue())
@@ -1610,7 +1610,7 @@ class TestTeammateNameGuard(unittest.TestCase):
         git = Mock(return_value=(0, 'Fix the cache for Avery'))
         with patch('dev_cli.dev.pr.resolve_pr_context', return_value=(
                 'contoso', 'Platform', 'repo', 'feature', None, 'az', git)):
-            self.assertEqual(pr_commands.cmd_pr_create(argparse.Namespace(
+            self.assertEqual(dev_pr.cmd_pr_create(argparse.Namespace(
                 title=None, description_file=None, repo=None, branch=None, id=None, draft=True)), 1)
         self.run.assert_not_called()
 
@@ -1618,13 +1618,13 @@ class TestTeammateNameGuard(unittest.TestCase):
         git = Mock(return_value=(0, 'Fix the cache'))
         with patch('dev_cli.dev.pr.resolve_pr_context', return_value=(
                 'contoso', 'Platform', 'repo', 'user/dev/blake-fix', None, 'az', git)):
-            self.assertEqual(pr_commands.cmd_pr_create(argparse.Namespace(
+            self.assertEqual(dev_pr.cmd_pr_create(argparse.Namespace(
                 title=None, description_file=None, repo=None, branch=None, id=None, draft=True)), 1)
         self.run.assert_not_called()
 
     def test_comment_naming_a_teammate_is_not_posted(self):
         with patch('dev_cli.core.ado_client.ado_post_json') as post:
-            self.assertEqual(pr_commands._post_pr_comment(
+            self.assertEqual(dev_pr._post_pr_comment(
                 'contoso', 'Platform', 'repo', 42, argparse.Namespace(), 'Over to avery'), 1)
         post.assert_not_called()
 
@@ -2687,7 +2687,7 @@ class TestAdoRequest(unittest.TestCase):
 
     def test_callers_keep_their_return_shapes(self):
         with patch('urllib.request.urlopen', return_value=self.response(lambda _self: b'')):
-            pr_commands._delete_pr_tag('http://x')  # an empty successful body is not an error
+            dev_pr._delete_pr_tag('http://x')  # an empty successful body is not an error
             self.assertTrue(dev_repo._abandon_ado_pr(('org', 'proj', 'repo'), 7))
         with patch('urllib.request.urlopen', side_effect=self.rejection(403)), \
                 patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, 'abc\n', '')):
@@ -2695,7 +2695,7 @@ class TestAdoRequest(unittest.TestCase):
         with patch('urllib.request.urlopen', side_effect=urllib.error.URLError('down')):
             self.assertFalse(dev_repo._abandon_ado_pr(('org', 'proj', 'repo'), 7))
             with self.assertRaises(OSError):
-                pr_commands._delete_pr_tag('http://x')
+                dev_pr._delete_pr_tag('http://x')
 
 
 class TestColorsAndEmit(unittest.TestCase):
@@ -2753,12 +2753,12 @@ class TestInjectedReaders(unittest.TestCase):
             for name in sorted(self.reads(path)):
                 with self.subTest(path=rel, name=name):
                     if rel.startswith('ai/'):
-                        self.assertIn(name, ai_cli.Reads.HOMES)
+                        self.assertIn(name, cli.Reads.HOMES)
                     else:
                         self.assertTrue(hasattr(ado_client, name))
                     if rel == 'dev/build/progress.py':
-                        self.assertTrue(hasattr(build_progress._Reads, name))  # pylint: disable=protected-access
-        for name, home in ai_cli.Reads.HOMES.items():
+                        self.assertTrue(hasattr(progress._Reads, name))  # pylint: disable=protected-access
+        for name, home in cli.Reads.HOMES.items():
             with self.subTest(home=home.__name__, name=name):
                 self.assertTrue(callable(getattr(home, name)))
 

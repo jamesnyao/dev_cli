@@ -9,7 +9,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from dev_cli.ai import stats as team_metrics
+from dev_cli.ai import stats
 
 NOW = datetime(2026, 12, 16, 20, 0, tzinfo=timezone.utc)
 TODAY = NOW.astimezone().date()
@@ -59,7 +59,7 @@ class TestTeamMetrics(unittest.TestCase):
         (self.root / name).write_text(text, encoding='utf-8')
 
     def collect(self, logs=None, reader=None):
-        return team_metrics.collect({'work.txt': 'work'}, self.logs if logs is None else logs,
+        return stats.collect({'work.txt': 'work'}, self.logs if logs is None else logs,
                                     lambda path: str(self.root / path), reader, NOW)
 
     def test_each_metric_reads_its_source(self):
@@ -109,7 +109,7 @@ class TestTeamCost(unittest.TestCase):
             events = [{'__copilotSelectedAgentBuiltin': False, 'type': 'subagent.selected', 'data': {'agentName': agent}}, *records]
             path.write_text('\n'.join(json.dumps(event) for event in events) + '\n', encoding='utf-8')
         with redirect_stdout(io.StringIO()) as out:
-            team_metrics.cost(self.TEAM, root, self.NOW - timedelta(hours=2), self.NOW)
+            stats.cost(self.TEAM, root, self.NOW - timedelta(hours=2), self.NOW)
         lines = [' '.join(line.split()) for line in out.getvalue().splitlines()[1:]]
         self.assertEqual(lines, ['alfa calls 2 units 30 credits 25.0 avg prompt 400 opus',
                                  'beta calls 2 units 1 credits 12.0 avg prompt 100 sol unpriced 1',
@@ -142,7 +142,7 @@ class TestTeamStats(unittest.TestCase):
 
     def lines(self, owners=None, team_specs=None, unread=()):
         with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(team_metrics.stats(team_specs or self.TEAM, self.root, None, self.NOW, owners, unread), 0)
+            self.assertEqual(stats.stats(team_specs or self.TEAM, self.root, None, self.NOW, owners, unread), 0)
         return {line.split()[0]: ' '.join(line.split()) for line in out.getvalue().splitlines()}
 
     def test_a_member_whose_first_session_began_later_counts_from_then(self):
@@ -193,13 +193,13 @@ class TestTeamStats(unittest.TestCase):
         self.assertNotIn('idle', lines)
 
     def test_since_takes_durations_and_iso_times(self):
-        self.assertEqual(team_metrics.parse_since('90m', self.NOW), self.NOW - timedelta(minutes=90))  # pylint: disable=protected-access
-        self.assertEqual(team_metrics.parse_since('2026-12-14T09:30:00Z', self.NOW),  # pylint: disable=protected-access
+        self.assertEqual(stats.parse_since('90m', self.NOW), self.NOW - timedelta(minutes=90))  # pylint: disable=protected-access
+        self.assertEqual(stats.parse_since('2026-12-14T09:30:00Z', self.NOW),  # pylint: disable=protected-access
                          datetime(2026, 12, 14, 9, 30, tzinfo=timezone.utc))
         with self.assertRaisesRegex(ValueError, 'duration such as 90m, 2h, or 1d'):
-            team_metrics.parse_since('bogus', self.NOW)  # pylint: disable=protected-access
+            stats.parse_since('bogus', self.NOW)  # pylint: disable=protected-access
         with self.assertRaisesRegex(ValueError, 'must be in the past'):
-            team_metrics.parse_since('2026-12-15T09:30:00Z', self.NOW)  # pylint: disable=protected-access
+            stats.parse_since('2026-12-15T09:30:00Z', self.NOW)  # pylint: disable=protected-access
 
 
 if __name__ == '__main__':

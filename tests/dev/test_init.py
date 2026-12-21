@@ -17,12 +17,12 @@ from dev_cli.core import checkouts
 import dev
 from dev_cli.dev import init
 from tests import ROOT
-from dev_cli.ai import cli as ai
+from dev_cli.ai import cli
 
-SETUP_AI = ai.setup_ai  # the real setup, which TestInitAI replaces
+SETUP_AI = cli.setup_ai  # the real setup, which TestInitAI replaces
 from tests.dev.test_cli import _isolate_config
 from dev_cli.core import dev_config
-from dev_cli.core import terminal as core_terminal
+from dev_cli.core import terminal
 
 
 POWERSHELL = shutil.which('pwsh') or shutil.which('powershell')
@@ -756,7 +756,7 @@ class TestCmdInit(unittest.TestCase):
     def test_tool_link_targets_selected_primary_checkout(self):
         self.assertEqual(init._init_tool_link(), 0)
         link = self.home / '.dev_cli'
-        self.assertTrue(core_terminal.is_dir_link(link))
+        self.assertTrue(terminal.is_dir_link(link))
         expected = checkouts.resolve_context(dev_config.SCRIPT_DIR).primary_root.resolve()
         self.assertEqual(link.resolve(), expected)
         self.assertEqual(init._init_tool_link(), 0)
@@ -1068,7 +1068,7 @@ class TestInitAI(unittest.TestCase):
         self.enterContext(patch('dev_cli.core.dev_config.OVERRIDE_CONFIG_FILE'))
         self.enterContext(patch('dev_cli.dev.init.load_jsonc', side_effect=lambda _: dict(self.config)))
         self.save = self.enterContext(patch('dev_cli.core.dev_config.save_config'))
-        self.setup = self.enterContext(patch('dev.ai.setup_ai', return_value=0))
+        self.setup = self.enterContext(patch('dev_cli.ai.cli.setup_ai', return_value=0))
         self.interactive = self.enterContext(patch('sys.stdin.isatty', return_value=True))
         self.answer = self.enterContext(patch('builtins.input', return_value=''))
         self.error = self.enterContext(patch('dev_cli.core.terminal.emit_error'))
@@ -1153,7 +1153,7 @@ class TestCmdInitSelfHealing(unittest.TestCase):
         runtime_patch = patch('dev_cli.dev.init.runtime.ensure_python', return_value=Path(sys.executable))
         runtime_patch.start()
         self.addCleanup(runtime_patch.stop)
-        ai_patch = patch('dev.ai.setup_ai', return_value=0)
+        ai_patch = patch('dev_cli.ai.cli.setup_ai', return_value=0)
         ai_patch.start()
         self.addCleanup(ai_patch.stop)
         tools_patch = patch('dev_cli.dev.init._init_bash_tools', return_value=0)

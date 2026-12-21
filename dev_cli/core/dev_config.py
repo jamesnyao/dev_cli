@@ -9,8 +9,8 @@ import json
 import os
 from pathlib import Path
 
-from dev_cli.core import config as configuration
-from dev_cli.core import user as team_user
+from dev_cli.core import config as core_config
+from dev_cli.core import user
 from dev_cli.core.config import expand_config_path
 
 SCRIPT_DIR = Path(__file__).resolve().parents[2]  # the checkout: dev_cli/dev/cli.py
@@ -25,7 +25,7 @@ SAMPLE_CONFIG_FILE = SCRIPT_DIR / 'dev_config.json'
 
 
 def _resolve_override_config_file():
-    return configuration.resolve_override_config_file(SCRIPT_DIR)
+    return core_config.resolve_override_config_file(SCRIPT_DIR)
 
 
 OVERRIDE_CONFIG_FILE = _resolve_override_config_file()
@@ -38,8 +38,8 @@ DEV_TEMP_DIR = Path.home().resolve() / '.dev_temp'
 
 
 def load_config():
-    config = configuration.load_config(SAMPLE_CONFIG_FILE, OVERRIDE_CONFIG_FILE)
-    team_user.configure(config)
+    config = core_config.load_config(SAMPLE_CONFIG_FILE, OVERRIDE_CONFIG_FILE)
+    user.configure(config)
     return config
 
 

@@ -6,10 +6,10 @@ import io
 import unittest
 from unittest.mock import patch
 
-from dev_cli.ai import proxy_monitor as team_calls
-from dev_cli.ai import _commands as team_commands
+from dev_cli.ai import proxy_monitor
+from dev_cli.ai import _commands as commands
 from dev_cli.ai import session_heartbeat
-from dev_cli.ai import session_heartbeat_pager as team_timers
+from dev_cli.ai import session_heartbeat_pager
 
 
 class TestTranslate(unittest.TestCase):
@@ -37,31 +37,31 @@ class TestTranslate(unittest.TestCase):
         ]
         for old, new in cases:
             with self.subTest(old=old):
-                arguments, notice = team_commands.translate(['team', *old], date(2026, 12, 19))
+                arguments, notice = commands.translate(['team', *old], date(2026, 12, 19))
                 self.assertEqual(arguments, new)
                 self.assertEqual(notice, f"renamed: use ai {' '.join(new[:2])}")
 
     def test_an_unknown_verb_and_any_alias_after_the_window_are_refused(self):
         with self.assertRaisesRegex(ValueError, 'ai team nope is not a command; see ai -h'):
-            team_commands.translate(['team', 'nope'], date(2026, 12, 19))
-        last_day = team_commands.RENAMED_UNTIL
-        self.assertEqual(team_commands.translate(['team', 'specs'], last_day)[0], ['teammate', 'list'])
+            commands.translate(['team', 'nope'], date(2026, 12, 19))
+        last_day = commands.RENAMED_UNTIL
+        self.assertEqual(commands.translate(['team', 'specs'], last_day)[0], ['teammate', 'list'])
         with self.assertRaisesRegex(ValueError, '^ai team specs was renamed: use ai teammate list$'):
-            team_commands.translate(['team', 'specs'], date(2026, 12, 26))
+            commands.translate(['team', 'specs'], date(2026, 12, 26))
 
 
 class TestRun(unittest.TestCase):
     def test_each_services_run_is_refused_from_an_agent_session_and_points_to_status(self):
         runs = {'session-heartbeat': lambda: session_heartbeat.main({}, ['run'], '/work', [], [], str),
-                'session-heartbeat-pager': lambda: team_timers.main({}, ['run']),
-                'proxy-monitor': lambda: team_calls.main({}, ['run'])}
-        with patch.dict('os.environ', {team_commands.SESSION_ENV: 's-1'}), redirect_stdout(io.StringIO()):
+                'session-heartbeat-pager': lambda: session_heartbeat_pager.main({}, ['run']),
+                'proxy-monitor': lambda: proxy_monitor.main({}, ['run'])}
+        with patch.dict('os.environ', {commands.SESSION_ENV: 's-1'}), redirect_stdout(io.StringIO()):
             for name, run in runs.items():
                 with self.subTest(name=name), \
                         self.assertRaisesRegex(ValueError, f'session s-1. Use ai {name} status$'):
                     run()
-        with patch.dict('os.environ', {team_commands.SESSION_ENV: ''}):
-            self.assertIsNone(team_commands.refuse_session('proxy-monitor'))
+        with patch.dict('os.environ', {commands.SESSION_ENV: ''}):
+            self.assertIsNone(commands.refuse_session('proxy-monitor'))
 
 
 if __name__ == '__main__':

@@ -1,5 +1,5 @@
 """`ai work-monitor`: the deterministic part of the team's 5-minute check. It reads the team's state and prints one line
-per item that needs action, so nothing is printed when all is well, including a `<user>:` line (`team_user.key`) for
+per item that needs action, so nothing is printed when all is well, including a `<user>:` line (`user.key`) for
 each open thread the user opened on an open PR an active WIP lists. `status` prints them for anyone. `run`, the
 scheduled pass, holds back a line it printed within the last hour, so an unchanged item wakes no one again until it is
 an hour old, flags each of the user's threads once (again only if it is resolved and reopened), and always prints one
@@ -14,17 +14,17 @@ from pathlib import Path
 import re
 import subprocess
 
-from dev_cli.ai import teammate as team
+from dev_cli.ai import teammate
 # Imported here, not when the hourly is due, so a run that spans an install never mixes versions.
-from dev_cli.ai import status_update as team_hourly
-from dev_cli.ai import app as app_bridge
-from dev_cli.ai import blocked as team_order
-from dev_cli.ai import pop as team_box
-from dev_cli.ai import stats_downtime as team_downtime
-from dev_cli.core import user as team_user
-from dev_cli.ai import _session_runtime as team_watchdog
-from dev_cli.dev import work as work_check
-from dev_cli.dev.pr import descriptions as pr_descriptions
+from dev_cli.ai import status_update
+from dev_cli.ai import app
+from dev_cli.ai import blocked
+from dev_cli.ai import pop
+from dev_cli.ai import stats_downtime
+from dev_cli.core import user
+from dev_cli.ai import _session_runtime as session_runtime
+from dev_cli.dev import work
+from dev_cli.dev.pr import descriptions
 
 ASKS = "## {user}'s asks"  # with the user's name
 REPEAT = timedelta(hours=1)
@@ -33,7 +33,7 @@ HOURLY = 'hourly'
 # The Copilot runtime names the session whose tool shell runs a command.
 RUNNER_ENV = 'COPILOT_AGENT_SESSION_ID'
 HEARTBEAT = 'session-heartbeat'  # the caller when the heartbeat runs the work monitor (ai.teamTick keepalive)
-# tick.json key prefix for one of the user's threads already flagged: "<team_user.key> <pr>:<thread>".
+# tick.json key prefix for one of the user's threads already flagged: "<user.key> <pr>:<thread>".
 FINAL = 'final '  # tick.json key prefix for a stalled final-look handoff already flagged
 STALL_FINAL = timedelta(minutes=30)
 HANDOFF = 'handoff '  # tick.json key prefix for a ready draft already flagged as missing its handoff
@@ -63,7 +63,7 @@ def open_asks(path):
         text = Path(path).read_text(encoding='utf-8')
     except OSError as error:
         return [('?', f'could not read {path}: {error.strerror}')]
-    section = text.partition(f"\n{ASKS.format(user=team_user.name())}\n")[2].split('\n## ')[0]
+    section = text.partition(f"\n{ASKS.format(user=user.name())}\n")[2].split('\n## ')[0]
     return [match.groups() for line in section.splitlines() if (match := OPEN_ASK.fullmatch(line.strip()))]
 
 
@@ -79,8 +79,8 @@ def ask_owner(owner, text, headers):
 
 def last_turn(path):
     """When the session's newest turn ended, from its events.jsonl, or None."""
-    times = [event['timestamp'] for event in team_watchdog.session_events(path, 'assistant.turn_end')]
-    return team.event_time(max(times)) if times else None
+    times = [event['timestamp'] for event in session_runtime.session_events(path, 'assistant.turn_end')]
+    return teammate.event_time(max(times)) if times else None
 
 
 def stalled(member, jobs, row, root, now):
@@ -103,18 +103,18 @@ def _quiet(now, last, never=None):
 
 
 def presence(member, row, channels, root, now, idle, acted=None):  # pylint: disable=too-many-arguments
-    """A line when the member's mode no longer follows the user, by `team_watchdog.wanted_mode`. The user is present
+    """A line when the member's mode no longer follows the user, by `session_runtime.wanted_mode`. The user is present
     when they wrote, or took an action only they take on a team PR (`acted`), within `idle`."""
-    last = max(filter(None, [team_watchdog.user_last(row, channels, root), acted]), default=None)
+    last = max(filter(None, [session_runtime.user_last(row, channels, root), acted]), default=None)
     mode = row.get('mode')
-    want = team_watchdog.wanted_mode(mode, last, team_watchdog.away_since(root / row['id'] / 'events.jsonl'), now,
-                                     idle)
+    want = session_runtime.wanted_mode(mode, last, session_runtime.away_since(root / row['id'] / 'events.jsonl'), now,
+                                       idle)
     if mode not in ('interactive', 'autopilot') or want == mode:
         return None
     if want == 'autopilot':
-        return f"presence: {team_user.name()} idle {_quiet(now, last, 'all day')}: set {member} to autopilot"
+        return f"presence: {user.name()} idle {_quiet(now, last, 'all day')}: set {member} to autopilot"
     how = 'acted on a PR' if acted and last == acted else 'wrote'
-    return (f'presence: {team_user.name()} back ({how} {last.astimezone():%H:%M}): set {member} interactive and '
+    return (f'presence: {user.name()} back ({how} {last.astimezone():%H:%M}): set {member} interactive and '
             'greet them')
 
 
@@ -140,18 +140,18 @@ def runner_problem(members, found, caller, keepalive=False):
 
 
 def workable(lists):
-    """Each owner's active entries, as `work_check.active_owners` maps them, without those gated on someone else, which
+    """Each owner's active entries, as `work.active_owners` maps them, without those gated on someone else, which
     she can't be stalled on: a WIP whose header says `State: waiting`, waits on its rollout (`State: shipped`, or
     waiting on `rollout (...)`), or has a PR sitting with the user (`<user> waits:`) in any state but `active`, where
     other work goes on; and a ledger entry with a `- Waiting on:` line."""
-    owners, _ = work_check.active_owners(lists)
-    waits = work_check.waits_field()
+    owners, _ = work.active_owners(lists)
+    waits = work.waits_field()
     works = [path for path, kind in lists.items() if kind == 'work']
-    waiting = {entry for path in works for entry, header, _ in team_downtime.active_wips(path)
+    waiting = {entry for path in works for entry, header, _ in stats_downtime.active_wips(path)
                if header and (header.get('State') == 'waiting'
                               or (waits in header and header.get('State') != 'active'))}
-    waiting |= {entry for path in works for entry in work_check.rollout_waits(path)}
-    waiting |= {entry for path, kind in lists.items() if kind == 'ledger' for entry in work_check.ledger_waiting(path)}
+    waiting |= {entry for path in works for entry in work.rollout_waits(path)}
+    waiting |= {entry for path, kind in lists.items() if kind == 'ledger' for entry in work.ledger_waiting(path)}
     return {name: [entry for entry in entries if entry not in waiting] for name, entries in owners.items()}
 
 
@@ -160,22 +160,22 @@ def tick(members, options, agents, lists, github, now, found=None, acted=None): 
     jobs have stalled, the user's open asks whose owner is idle, and presence."""
     if found is None:
         try:
-            found = team.live_survey(members, github, agents)
+            found = teammate.live_survey(members, github, agents)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             return [f'check: failed: {error}']
     lines, activity = _check_lines(found)
-    lines += [f'work: {finding}' for finding in work_check.check(lists)]
+    lines += [f'work: {finding}' for finding in work.check(lists)]
     owners = workable(lists)
     names = {spec['name'].casefold(): member for member, spec in members.items()}
     rows = {member: entry['row'] for member, entry in found['members'].items()}
     for member, spec in members.items():
         jobs = owners.get(spec['name'].casefold())
-        if activity.get(member) != 'idle' or any(spec.get(flag) for flag in team.MEMBER_FLAGS):
+        if activity.get(member) != 'idle' or any(spec.get(flag) for flag in teammate.MEMBER_FLAGS):
             continue
-        lines.append(stalled(member, jobs, rows[member], team.session_root(), now) if jobs
+        lines.append(stalled(member, jobs, rows[member], teammate.session_root(), now) if jobs
                      else f'idle with no job: {member}')
     headers = {entry: header or {} for path, kind in lists.items() if kind == 'work'
-               for entry, header, _ in team_downtime.active_wips(path)}
+               for entry, header, _ in stats_downtime.active_wips(path)}
     for owner, text in open_asks(options['state']):
         owner = ask_owner(owner, text, headers)
         if owner is None:
@@ -185,28 +185,28 @@ def tick(members, options, agents, lists, github, now, found=None, acted=None): 
             lines.append(f"ask: open, {owner} {'idle' if member else 'is not on the roster'}: {text}")
     row = rows.get(options['presence'])
     if row:
-        channels = team_watchdog.user_channels(rows, members, options.get('via', []))
-        lines.append(presence(options['presence'], row, channels, team.session_root(), now,
+        channels = session_runtime.user_channels(rows, members, options.get('via', []))
+        lines.append(presence(options['presence'], row, channels, teammate.session_root(), now,
                               timedelta(minutes=options.get('idleMinutes', 30)), acted))
     return [line for line in lines if line]
 
 
 def _work_wips(lists):
-    """The active WIPs of the configured work list, as `team_downtime.active_wips` yields them; none without one."""
+    """The active WIPs of the configured work list, as `stats_downtime.active_wips` yields them; none without one."""
     paths = [path for path, kind in lists.items() if kind == 'work']
-    return team_downtime.active_wips(paths[0]) if paths else ()
+    return stats_downtime.active_wips(paths[0]) if paths else ()
 
 
 def user_lines(lists, dev, since=None):
     """({"<pr>:<thread>": line} for each open thread the user opened on an open PR that an active WIP lists, the PR IDs
     it could not read, a line for each read that failed, and when the user last took an action only they take on one
     of those PRs, including PRs closed at or after `since`). A PR two WIPs list is read once."""
-    found, failed, unknown, reads, actions, key = {}, set(), [], {}, [], team_user.key()
+    found, failed, unknown, reads, actions, key = {}, set(), [], {}, [], user.key()
     for entry, header, text in _work_wips(lists):
         if header is None:
             continue
         try:
-            links = work_check.linked_prs(text)
+            links = work.linked_prs(text)
         except ValueError as error:
             unknown.append(f'{key}: unknown: {entry}: {error}')
             continue
@@ -214,8 +214,8 @@ def user_lines(lists, dev, since=None):
             pr_id = link[3]
             if pr_id not in reads:
                 try:
-                    reads[pr_id] = team_downtime.read_threads(dev, *link, closed_since=since)
-                    if reads[pr_id] and (stamp := team_downtime.user_action(*reads[pr_id])):
+                    reads[pr_id] = stats_downtime.read_threads(dev, *link, closed_since=since)
+                    if reads[pr_id] and (stamp := stats_downtime.user_action(*reads[pr_id])):
                         actions.append(stamp)
                 except (OSError, ValueError, KeyError, TypeError) as error:
                     reads[pr_id] = None
@@ -223,7 +223,7 @@ def user_lines(lists, dev, since=None):
                     unknown.append(f'{key}: unknown: !{pr_id}: {error}')
             if not reads[pr_id] or reads[pr_id][0].get('status', 'active') != 'active':
                 continue
-            for thread in team_downtime.user_threads(*reads[pr_id]):
+            for thread in stats_downtime.user_threads(*reads[pr_id]):
                 first = ' '.join((thread['comments'][0].get('content') or '').split())[:100]
                 found[f"{pr_id}:{thread['id']}"] = (f"{key}: new thread {thread['id']} on !{pr_id} for "
                                                     f"{header['Owner']} ({entry}): {first}")
@@ -232,7 +232,7 @@ def user_lines(lists, dev, since=None):
 
 def policy_lines(lists, dev):
     """(lines, {"<pr>:<head>": line}) that wake an owner once her PR's checks have all passed
-    (`team_downtime.policies_done`): a `policy done:` line for each WIP waiting on `policy` whose open PRs all passed,
+    (`stats_downtime.policies_done`): a `policy done:` line for each WIP waiting on `policy` whose open PRs all passed,
     repeated while the WIP still says so; one, flagged once per head, for each open draft of a WIP in review that
     passed with no handoff or Ready line for its head; and an unknown line for each WIP whose PRs it could not read."""
     lines, once = [], {}
@@ -243,12 +243,12 @@ def policy_lines(lists, dev):
             continue
         try:
             done = []
-            for link in work_check.linked_prs(text):
-                read = team_downtime.read_pr(dev, *link)
+            for link in work.linked_prs(text):
+                read = stats_downtime.read_pr(dev, *link)
                 if read:
                     pr, iterations, _, evaluations = read
-                    done.append((link[3], pr, team_downtime.policies_done(
-                        evaluations, team_downtime.read_statuses(dev, *link), iterations)))
+                    done.append((link[3], pr, stats_downtime.policies_done(
+                        evaluations, stats_downtime.read_statuses(dev, *link), iterations)))
         except (OSError, ValueError, KeyError, TypeError) as error:
             lines.append(f'policy: unknown: {entry}: {error}')
             continue
@@ -258,7 +258,7 @@ def policy_lines(lists, dev):
             lines.append(f"policy done: {entry} ({header['Owner']}): {what} succeeded at {finished:%H:%M}")
         for pr_id, pr, passed in done if reviewing else ():
             head = (pr.get('lastMergeSourceCommit') or {}).get('commitId', '')
-            if passed and head and pr.get('isDraft') and team_downtime.review_stage(text, pr_id, pr)[0] == 'review':
+            if passed and head and pr.get('isDraft') and stats_downtime.review_stage(text, pr_id, pr)[0] == 'review':
                 once[f'{pr_id}:{head[:10]}'] = (f"policy done: {entry} ({header['Owner']}): !{pr_id} {passed[0]} "
                                                 f"succeeded at {passed[1].astimezone():%H:%M}, no handoff since")
     return lines, once
@@ -272,7 +272,7 @@ def desc_lines(lists, dev):
     found, seen = {}, set()
     for entry, header, text in _work_wips(lists):
         try:
-            links = work_check.linked_prs(text) if header else []
+            links = work.linked_prs(text) if header else []
         except ValueError:
             continue
         for link in links:
@@ -280,21 +280,21 @@ def desc_lines(lists, dev):
                 continue
             seen.add(link[3])
             try:
-                ours = pr_descriptions.written(link[0], link[3])
-                read = team_downtime.read_threads(dev, *link) if ours else None
+                ours = descriptions.written(link[0], link[3])
+                read = stats_downtime.read_threads(dev, *link) if ours else None
                 # Read again after the live PR: a tooling write that landed between the two reads recorded its
                 # in-flight fingerprint before it wrote, so only this second read is sure to see it.
-                ours, titled = pr_descriptions.written(link[0], link[3]), pr_descriptions.titles(link[0], link[3])
+                ours, titled = descriptions.written(link[0], link[3]), descriptions.titles(link[0], link[3])
             except (OSError, ValueError, KeyError, TypeError):
                 continue
-            live = pr_descriptions.fingerprint(read[0].get('description')) if read else None
+            live = descriptions.fingerprint(read[0].get('description')) if read else None
             if live and live not in ours:
-                found[f'{link[3]}:{live[:12]}'] = (f"desc edited by {team_user.name()}: !{link[3]} ({entry}, "
+                found[f'{link[3]}:{live[:12]}'] = (f"desc edited by {user.name()}: !{link[3]} ({entry}, "
                                                    f"{header['Owner']}), no longer the tooling's last write; once "
                                                    f'reviewed, run dev pr desc --id {link[3]} --reviewed {live[:12]}')
-            title = pr_descriptions.fingerprint(read[0].get('title')) if read and titled else None
+            title = descriptions.fingerprint(read[0].get('title')) if read and titled else None
             if title and title not in titled:
-                found[f'{link[3]}:title:{title[:12]}'] = (f"title edited by {team_user.name()}: !{link[3]} ({entry}, "
+                found[f'{link[3]}:title:{title[:12]}'] = (f"title edited by {user.name()}: !{link[3]} ({entry}, "
                                                           f"{header['Owner']}), no longer the tooling's last write; "
                                                           f'once reviewed, run dev pr desc --id {link[3]} --reviewed '
                                                           f'{title[:12]}')
@@ -322,14 +322,14 @@ def final_look_lines(lists, now, dev=None):
     for entry, header, text in _work_wips(lists):
         if header is None:
             continue
-        for start, end in work_check.coverage_sections(text):
+        for start, end in work.coverage_sections(text):
             section = text[start:end]
-            handoffs = list(work_check.HANDED_OFF.finditer(section))
+            handoffs = list(work.HANDED_OFF.finditer(section))
             if not handoffs:
                 continue
             last = handoffs[-1]
             line = section[section.rfind('\n', 0, last.start()) + 1:].split('\n', 1)[0]
-            ready = team_user.pattern(team_downtime.READY, re.IGNORECASE)
+            ready = user.pattern(stats_downtime.READY, re.IGNORECASE)
             if ready.search(section, last.start()) or _ready_at(line, section, text):
                 continue
             stamp = HANDOFF_TIME.search(line)
@@ -350,11 +350,11 @@ def final_look_lines(lists, now, dev=None):
 def _ready_at(handoff, section, text):
     """Whether a Ready line in this section, or outside every coverage section, names the head the handoff line
     pins, wherever it sits: a look can be recorded before the handoff line is written."""
-    pinned = team_downtime.HEAD.search(handoff)
+    pinned = stats_downtime.HEAD.search(handoff)
     if not pinned:
         return False
-    outside = team_downtime.outside_coverage(text)
-    ready = team_user.pattern(team_downtime.READY, re.IGNORECASE)
+    outside = stats_downtime.outside_coverage(text)
+    ready = user.pattern(stats_downtime.READY, re.IGNORECASE)
     readies = ready.findall(section) + ready.findall(outside)
     return any(sha.startswith(pinned.group(1)) or pinned.group(1).startswith(sha) for sha in readies)
 
@@ -364,7 +364,7 @@ def _held(text, section, dev, owner):
     ("unknown", error) when it cannot be read, else (None, None): it waits on nothing else, is closed, or the section
     names no one PR."""
     try:
-        links = work_check.linked_prs(text)
+        links = work.linked_prs(text)
     except ValueError:
         return None, None
     first = section.splitlines()[0]
@@ -372,13 +372,13 @@ def _held(text, section, dev, owner):
     if len(links) != 1:
         return None, None
     try:
-        read = team_downtime.read_pr(dev, *links[0])
+        read = stats_downtime.read_pr(dev, *links[0])
     except (OSError, ValueError, KeyError, TypeError) as error:
         return 'unknown', str(error)
     if not read:
         return None, None
     pr, _, threads, evaluations = read
-    waits, reason = team_downtime.waits_on(pr, threads, evaluations, owner)
+    waits, reason = stats_downtime.waits_on(pr, threads, evaluations, owner)
     return (None, None) if waits == 'review' else ('held', f'!{links[0][3]} {reason}: {waits}')
 
 
@@ -392,25 +392,25 @@ def handoff_lines(lists, dev, now):
         if header is None or header.get('Waiting on'):
             continue
         try:
-            links = work_check.linked_prs(text)
+            links = work.linked_prs(text)
         except ValueError:
             continue  # user_lines reports the WIP
         for link in links:
             pr_id = link[3]
             try:
-                read = team_downtime.read_pr(dev, *link)
+                read = stats_downtime.read_pr(dev, *link)
             except (OSError, ValueError, KeyError, TypeError) as error:
                 unknown.append(f'handoff: unknown: !{pr_id}: {error}')
                 continue
             if not read or not read[0].get('isDraft'):
                 continue
             pr, iterations, threads, evaluations = read
-            idle = now - team_downtime.last_progress(pr, iterations, threads)
-            if (idle < STALL_HANDOFF or team_downtime.waits_on(pr, threads, evaluations, header['Owner'])[0] != 'review'
-                    or not team_downtime.handoff_due(text, pr_id, pr)):
+            idle = now - stats_downtime.last_progress(pr, iterations, threads)
+            waiting = stats_downtime.waits_on(pr, threads, evaluations, header['Owner'])[0]
+            if idle < STALL_HANDOFF or waiting != 'review' or not stats_downtime.handoff_due(text, pr_id, pr):
                 continue
             head = pr['lastMergeSourceCommit']['commitId'][:10]
-            quiet = team_downtime.duration(idle)
+            quiet = stats_downtime.duration(idle)
             found[f'{pr_id}:{head}'] = (f"handoff: !{pr_id} ({entry}) passes every cell at head {head} with green "
                                         f"checks, idle {quiet}, but has no final-look handoff: "
                                         f"{header['Owner']}")
@@ -423,10 +423,10 @@ def hourly_line(lists, dev, now):
     if not paths:
         return 'hourly: downtime unknown: no work list'
     try:
-        rows = team_downtime.tasks(paths[0], dev, now)
+        rows = stats_downtime.tasks(paths[0], dev, now)
     except (OSError, ValueError, KeyError, TypeError) as error:
         return f'hourly: downtime unknown: {error}'
-    worst = [' '.join(line.split()) for line in team_downtime.report([row for row in rows if row[0] is not None])
+    worst = [' '.join(line.split()) for line in stats_downtime.report([row for row in rows if row[0] is not None])
              if not line.startswith('waiting:')][:3]
     unknown = sum(row[1] == '?' for row in rows)
     tail = [f'{unknown} unknown'] if unknown else []
@@ -435,10 +435,10 @@ def hourly_line(lists, dev, now):
 
 def hourly_lines(hourly, now):
     """The work monitor's fallback for the user's hourly update: send it itself when none was recorded in the last 45
-    minutes and the team isn't at EOD. `hourly()` returns the `team_hourly.Hourly` that drafts and sends it."""
+    minutes and the team isn't at EOD. `hourly()` returns the `status_update.Hourly` that drafts and sends it."""
     try:
         updater = hourly()
-        if not team_hourly.due(now) or updater.at_eod():
+        if not status_update.due(now) or updater.at_eod():
             return []
         sent, detail = updater.send(now)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -529,22 +529,22 @@ def run(roster, options, agents, work_lists, expand, new=False, caller=None, dev
     """(the work monitor's lines, the user's newest PR action that only they take, or None). With `new`, the
     scheduled run: only its `caller` (`runner_problem`) consumes the hold record; `found` is a `team.live_survey` the
     caller already has."""
-    members = team.members(roster, agents, list(team.roster(roster)))
+    members = teammate.members(roster, agents, list(teammate.roster(roster)))
     valid_options(options, members)
     now = datetime.now(timezone.utc)
-    lists = work_check.configured(work_lists or {}, expand)
-    github = app_bridge.github_command()
+    lists = work.configured(work_lists or {}, expand)
+    github = app.github_command()
     if new:
         try:
-            found = found or team.live_survey(members, github, agents)
+            found = found or teammate.live_survey(members, github, agents)
             problem = runner_problem(members, found, caller, options.get('keepalive', False))
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             problem = f'could not verify the runner: {error}'
         if problem:
-            team_watchdog.log_refusal(now, caller, problem)
+            session_runtime.log_refusal(now, caller, problem)
             return [f'work-monitor: refused, nothing consumed: {problem}'], None
     idle = timedelta(minutes=options.get('idleMinutes', 30))
-    dev = team_downtime.ReadOnce(dev)
+    dev = stats_downtime.ReadOnce(dev)
     threads, unread, unknown, acted = user_lines(lists, dev, now - idle)
     lines = tick(members, {**options, 'state': expand(options['state'])}, agents, lists, github, now, found, acted)
     finals = final_look_lines(lists, now, dev)
@@ -552,7 +552,7 @@ def run(roster, options, agents, work_lists, expand, new=False, caller=None, dev
     policies, passed = policy_lines(lists, dev)
     descs = desc_lines(lists, dev)
     lines += unknown + missing + policies
-    record, path = None, team_watchdog.state_dir() / 'tick.json'
+    record, path = None, session_runtime.state_dir() / 'tick.json'
     if new:
         saved = _saved(path)
         last = _last_hourly(saved)
@@ -562,7 +562,7 @@ def run(roster, options, agents, work_lists, expand, new=False, caller=None, dev
                    if not owners.get(spec['name'].casefold())}
         lines, record = fresh(lines, now, path, jobless)
         # A user's thread stays flagged while its PR can't be read, so it doesn't flag again when the read recovers.
-        mine = f'{team_user.key()} '
+        mine = f'{user.key()} '
         unread_threads = {key[len(mine):] for key in saved
                           if key.startswith(mine) and int(key[len(mine):].split(':')[0]) in unread}
         for items, prefix, held in ((threads, mine, unread_threads), (finals, FINAL, ()), (handoffs, HANDOFF, ()),
@@ -574,10 +574,10 @@ def run(roster, options, agents, work_lists, expand, new=False, caller=None, dev
             lines.append(hourly_line(lists, dev, now))
             if metrics:
                 lines.append('hourly: metrics: ' + '; '.join(metrics(now)))
-            lines += team_order.lines_for_tick(expand(options['state']), lists, dev)
+            lines += blocked.lines_for_tick(expand(options['state']), lists, dev)
             last = now
         record[HOURLY] = last.isoformat()
-        lines += team_box.tick_lines()
+        lines += pop.tick_lines()
         if hourly:
             lines += hourly_lines(hourly, now)
     else:

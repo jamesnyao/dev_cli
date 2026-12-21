@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from dev_cli.dev import work as work_check
+from dev_cli.dev import work
 from dev_cli.dev.work import board as work_board
 
 
@@ -55,7 +55,7 @@ class TestWorkBoard(unittest.TestCase):
         outside = [_row(702, **{'System.State': 'Completed'})]
         self.az.side_effect = [LOGIN, TREE, board, outside]
         before = self.path.read_bytes()
-        findings = work_check.sync({self.path: 'work'}, board_check=self.check)
+        findings = work.sync({self.path: 'work'}, board_check=self.check)
         problems = [line.split(': BOARD ', 1)[1] for line in findings if ': BOARD ' in line]
         self.assertEqual(problems, ['work item 703 has no tracked entry', 'stale primary item 702 is Completed'])
         self.assertEqual(self.path.read_bytes(), before)
@@ -80,7 +80,7 @@ class TestWorkBoard(unittest.TestCase):
         for label, replies, diagnostic in cases:
             with self.subTest(label=label):
                 self.az.side_effect = replies
-                findings = work_check.sync({self.path: 'work'}, board_check=self.check)
+                findings = work.sync({self.path: 'work'}, board_check=self.check)
                 self.assertIn('not written:', findings[0])
                 self.assertIn(diagnostic, findings[0])
                 self.assertEqual(self.path.read_bytes(), before)

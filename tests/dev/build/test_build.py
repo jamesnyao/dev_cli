@@ -9,8 +9,8 @@ from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-from dev_cli.dev import build as builds
-from dev_cli.dev.build import progress as build_progress
+from dev_cli.dev import build as dev_build
+from dev_cli.dev.build import progress
 import dev
 from dev_cli.core import ado_client
 from dev_cli.core import terminal
@@ -38,7 +38,7 @@ class TestBuildCommands(unittest.TestCase):
     def run_command(self, *arguments):
         output = StringIO()
         with redirect_stdout(output):
-            status = builds.main([*arguments, '--project', PROJECT], self.cli)
+            status = dev_build.main([*arguments, '--project', PROJECT], self.cli)
         return status, output.getvalue()
 
     def test_show_reports_status_result_and_failed_timeline_records(self):
@@ -120,7 +120,7 @@ class TestBuildCommands(unittest.TestCase):
     def test_build_cli_dispatch_passes_subcommand_options_to_reader(self):
         with patch('sys.argv', ['dev', 'build', 'log', '701', '--step', 'Tests']), \
                 patch('dev.trust_claude_workspace'), patch('dev_cli.core.dev_config.get_base_path', return_value='.'), \
-                patch.object(builds, 'main', return_value=7) as dispatch:
+                patch.object(dev_build, 'main', return_value=7) as dispatch:
             self.assertEqual(dev.main(), 7)
         dispatch.assert_called_once_with(['log', '701', '--step', 'Tests'], ado_client)
 
@@ -207,7 +207,7 @@ class TestBuildProgress(unittest.TestCase):
         self.enterContext(patch.object(terminal, 'emit_error', self.cli.emit_error))
 
     def lines(self, build, reference=None, until=None):
-        return build_progress.lines(self.cli, ROOT, build, reference, until, now=NOW)
+        return progress.lines(self.cli, ROOT, build, reference, until, now=NOW)
 
     def test_the_headline_is_how_long_until_the_awaited_step_ends_by_the_latest_same_flavor_run(self):
         # The reference finished the compile 50 minutes after starting it, its tests 30 minutes later and the run
@@ -273,7 +273,7 @@ class TestBuildProgress(unittest.TestCase):
         steps = [record(name, 'Task', name, start=stamp(21, minute), result=result) for minute, (name, result) in
                  enumerate([('Signal whether tests were scheduled', 'succeeded'), ('Execute run_mb_gen', 'succeeded'),
                             ('Upload Autoninja summary', 'skipped'), ('Execute autoninja', None)])]
-        self.assertEqual([(build_progress._named(steps, query) or {}).get('name')  # pylint: disable=protected-access
+        self.assertEqual([(progress._named(steps, query) or {}).get('name')  # pylint: disable=protected-access
                           for query in ('gn', 'run_mb_gen', 'mb gen', 'AUTONINJA')],
                          [None, 'Execute run_mb_gen', 'Execute run_mb_gen', 'Execute autoninja'])
 
@@ -291,9 +291,9 @@ class TestBuildProgress(unittest.TestCase):
         self.assertEqual(self.lines(801), ['pr-build 801: queued 10 min'])
         output = StringIO()
         with redirect_stdout(output):
-            status = builds.main(['progress', '703', '803', '--project', PROJECT], self.cli)
+            status = dev_build.main(['progress', '703', '803', '--project', PROJECT], self.cli)
         self.assertEqual((status, output.getvalue()), (1, 'pr-build 703: succeeded, 110 min\n'))
         self.assertIn('Build 803 progress incomplete: HTTP 404', self.cli.emit_error.call_args.args[0])
         with patch('sys.stderr', new_callable=StringIO) as errors, self.assertRaises(SystemExit):
-            builds.main(['progress', '701:x', '--project', PROJECT], self.cli)
+            dev_build.main(['progress', '701:x', '--project', PROJECT], self.cli)
         self.assertIn('is not BUILD_ID or BUILD_ID:REF_ID', errors.getvalue())

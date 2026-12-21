@@ -19,7 +19,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from dev_cli.core import user as team_user
+from dev_cli.core import user
 from dev_cli.core.config import expand_config_path
 from dev_cli.dev import md
 from dev_cli.core import ado_client
@@ -86,9 +86,9 @@ def _pr_policy_summary(org, project_id, pr_id, exclude):
 
 def cmd_pr_list(args):
     """List all active PRs by the authenticated user in one Azure DevOps project."""
-    from dev_cli.dev import pipeline as pipelines  # pylint: disable=import-outside-toplevel
+    from dev_cli.dev import pipeline  # pylint: disable=import-outside-toplevel
     try:
-        org, project = pipelines.project(args)
+        org, project = pipeline.project(args)
         exclude = pr_policies.pr_policy_exclusions()
         entries = discover_authored_prs(org, project)
     except (OSError, ValueError) as error:
@@ -547,8 +547,8 @@ def cmd_pr_review_doc(args):
 def _pr_roll(org, repo, pr):
     """([(PR ID, title)], [(sha, subject)]) a roll PR brings in (`pr_rolls`), or None when `pr` moves no pinned ref
     that `pr.rolls` configures for `repo`. Raises ValueError or OSError when it can't tell."""
-    from dev_cli.dev.pr import rolls as pr_rolls  # pylint: disable=import-outside-toplevel
-    entries = pr_rolls.configured((dev_config.load_config().get('pr') or {}).get('rolls'), repo)
+    from dev_cli.dev.pr import rolls  # pylint: disable=import-outside-toplevel
+    entries = rolls.configured((dev_config.load_config().get('pr') or {}).get('rolls'), repo)
     if not entries:
         return None
     project = ((pr.get('repository') or {}).get('project') or {}).get('name')
@@ -571,7 +571,7 @@ def _pr_roll(org, repo, pr):
             raise
         return item.get('content') if isinstance(item, dict) else None
 
-    found = pr_rolls.detect(entries, read_file)
+    found = rolls.detect(entries, read_file)
     if not found:
         return None
     entry, old, new = found
@@ -589,17 +589,17 @@ def _pr_roll(org, repo, pr):
         found = ado_client.ado_request('GET', f'{pinned}/pullrequests/{pr_id}?api-version={ado_client.ADO_API_VERSION}')
         return found.get('title', '?') if isinstance(found, dict) else '?'
 
-    return pr_rolls.brought_in([(commit['commitId'], commit.get('comment', '')) for commit in reversed(data['value'])],
-                               title_of)
+    return rolls.brought_in([(commit['commitId'], commit.get('comment', '')) for commit in reversed(data['value'])],
+                            title_of)
 
 
 def _roll_warned(target, description, pr=None):
     """Warn when a roll PR's description doesn't list every PR it brings in, or when it can't tell. `target` is
     (org, project, repo, PR ID); the PR is read only when `pr.rolls` configures its repository."""
-    from dev_cli.dev.pr import rolls as pr_rolls  # pylint: disable=import-outside-toplevel
+    from dev_cli.dev.pr import rolls  # pylint: disable=import-outside-toplevel
     org, project, repo, pr_id = target
     try:
-        if not pr_rolls.configured((dev_config.load_config().get('pr') or {}).get('rolls'), repo):
+        if not rolls.configured((dev_config.load_config().get('pr') or {}).get('rolls'), repo):
             return
         pr = pr or fetch_pr(org, project, urllib.parse.quote(repo, safe=''), pr_id)
         if not isinstance(pr, dict):
@@ -609,7 +609,7 @@ def _roll_warned(target, description, pr=None):
         print(f"{terminal.Colors.YELLOW}[!]{terminal.Colors.NC} Description: could not tell whether this PR is a "
               f"roll: {error}")
         return
-    if roll and (absent := pr_rolls.missing(description, roll[0])):
+    if roll and (absent := rolls.missing(description, roll[0])):
         print(f"{terminal.Colors.YELLOW}[!]{terminal.Colors.NC} Description: this roll brings in {len(roll[0])} PRs, "
               "and "
               f"{len(absent)} aren't listed in a fenced block (first: {absent[0]}); `dev pr roll --id "
@@ -618,7 +618,7 @@ def _roll_warned(target, description, pr=None):
 
 def cmd_pr_roll(args):
     """Print the fenced list of PRs a roll PR brings in, for its description."""
-    from dev_cli.dev.pr import rolls as pr_rolls  # pylint: disable=import-outside-toplevel
+    from dev_cli.dev.pr import rolls  # pylint: disable=import-outside-toplevel
     target = _require_pr(args)
     if not target:
         return 1
@@ -635,7 +635,7 @@ def cmd_pr_roll(args):
     if roll is None:
         print(f"PR !{pr_id} moves no pinned ref that pr.rolls configures; it is not a roll")
         return 0
-    print(pr_rolls.block(*roll))
+    print(rolls.block(*roll))
     return 0
 
 
@@ -909,7 +909,7 @@ def _push_review_markdown(pr_id, link, pr, name, state):
                'not added to')
     else:
         tip = f"`{state['base'][:10]}`, fast-forwards"
-    lines = [f"- [ ] {team_user.name()} approves: push to PR {pr_id}, pin {state['base'][:10]}.."
+    lines = [f"- [ ] {user.name()} approves: push to PR {pr_id}, pin {state['base'][:10]}.."
              f"{state['tree'][:10]}, {commit}",
              '', f'# Push review: PR {pr_id}', '', link, '', '| | |', '| --- | --- |',
              f'| Repository | {name}, {branches} |', f"| State | {'draft' if pr.get('isDraft') else 'published'} |",
@@ -1219,8 +1219,8 @@ def _own_policy_run(org, project, repo, pr_id, pr=None):
 def _description_refused(description, own_run=None, names=False):
     """Print the description's rule problems (`pr_descriptions.problems`, and with `names` the teammate-names guard)
     and return True when one of them refuses it."""
-    from dev_cli.dev.pr import descriptions as pr_descriptions  # pylint: disable=import-outside-toplevel
-    refusals, warnings = pr_descriptions.problems(description, own_run)
+    from dev_cli.dev.pr import descriptions  # pylint: disable=import-outside-toplevel
+    refusals, warnings = descriptions.problems(description, own_run)
     if names and (found := public_names.named_teammates(description, public_names.teammate_names())):
         refusals.append(f"it names teammates ({', '.join(found)})")
     for warning in warnings:
@@ -1232,17 +1232,17 @@ def _description_refused(description, own_run=None, names=False):
 
 def _title_warned(title):
     """Print the title's warnings (`pr_descriptions.title_warnings`); a title is never refused."""
-    from dev_cli.dev.pr import descriptions as pr_descriptions  # pylint: disable=import-outside-toplevel
-    for warning in pr_descriptions.title_warnings(title):
+    from dev_cli.dev.pr import descriptions  # pylint: disable=import-outside-toplevel
+    for warning in descriptions.title_warnings(title):
         print(f"{terminal.Colors.YELLOW}[!]{terminal.Colors.NC} Title: {warning}")
 
 
 def _remember_pending(org, pr_id, description, title=None):
     """Record the description (and title) about to be written, so the team's check counts it as the tooling's own
     while the write is in flight."""
-    from dev_cli.dev.pr import descriptions as pr_descriptions  # pylint: disable=import-outside-toplevel
+    from dev_cli.dev.pr import descriptions  # pylint: disable=import-outside-toplevel
     try:
-        pr_descriptions.remember(org, pr_id, description, pending=True, title=title)
+        descriptions.remember(org, pr_id, description, pending=True, title=title)
     except (OSError, ValueError) as error:
         print(f"{terminal.Colors.YELLOW}[!]{terminal.Colors.NC} Could not record the description about to be written: "
               f"{error}")
@@ -1251,12 +1251,12 @@ def _remember_pending(org, pr_id, description, title=None):
 def _remember_description(org, project, repo, pr_id, written, title=None):  # pylint: disable=too-many-arguments
     """Record the PR's description and title after the tooling wrote one, as ADO stored them when they can be read
     back, so the team's check can tell a later edit made outside the tooling. Returns the PR read back, or None."""
-    from dev_cli.dev.pr import descriptions as pr_descriptions  # pylint: disable=import-outside-toplevel
+    from dev_cli.dev.pr import descriptions  # pylint: disable=import-outside-toplevel
     pr = fetch_pr(org, project, repo, pr_id)
     read = isinstance(pr, dict)
     try:
-        pr_descriptions.remember(org, pr_id, (pr.get('description') or '') if read else written,
-                                 title=pr.get('title') if read else title)
+        descriptions.remember(org, pr_id, (pr.get('description') or '') if read else written,
+                              title=pr.get('title') if read else title)
     except (OSError, ValueError) as error:
         print(f"{terminal.Colors.YELLOW}[!]{terminal.Colors.NC} Could not record the description written to !{pr_id}: "
               f"{error}")
@@ -1267,13 +1267,13 @@ def _record_reviewed(org, project, repo, pr_id, prints):  # pylint: disable=too-
     """Record the live description and title a reviewer reviewed after an edit outside the tooling, each named by
     the start of its fingerprint as the team's check prints it, as the tooling's own, so the check flags only later
     edits. Refuses, recording nothing, when one matches neither: the text changed after the review."""
-    from dev_cli.dev.pr import descriptions as pr_descriptions  # pylint: disable=import-outside-toplevel
+    from dev_cli.dev.pr import descriptions  # pylint: disable=import-outside-toplevel
     pr = fetch_pr(org, project, repo, pr_id)
     if not isinstance(pr, dict):
         terminal.emit_error(f"Failed to fetch PR !{pr_id}")
         return 1
     live = {'description': pr.get('description') or '', 'title': pr.get('title') or ''}
-    named = {part: pr_descriptions.fingerprint(text) for part, text in live.items()}
+    named = {part: descriptions.fingerprint(text) for part, text in live.items()}
     prints = [value.lower() for value in prints]
     stale = [value for value in prints if len(value) < 8 or not any(full.startswith(value) for full in named.values())]
     if stale:
@@ -1282,7 +1282,7 @@ def _record_reviewed(org, project, repo, pr_id, prints):  # pylint: disable=too-
         return 1
     chosen = {part: live[part] for part, full in named.items() if any(full.startswith(value) for value in prints)}
     try:
-        pr_descriptions.reviewed(org, pr_id, **chosen)
+        descriptions.reviewed(org, pr_id, **chosen)
     except (OSError, ValueError) as error:
         terminal.emit_error(f"Could not record the reviewed text of !{pr_id}: {error}")
         return 1

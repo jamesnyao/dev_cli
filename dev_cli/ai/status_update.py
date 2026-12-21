@@ -25,12 +25,12 @@ import subprocess
 import tempfile
 import time
 
-from dev_cli.ai import _commands as team_commands
-from dev_cli.ai import app as app_bridge
-from dev_cli.ai import blocked as team_order
-from dev_cli.core import user as team_user
-from dev_cli.ai import _session_runtime as team_watchdog
-from dev_cli.dev import work as work_check
+from dev_cli.ai import _commands as commands
+from dev_cli.ai import app
+from dev_cli.ai import blocked
+from dev_cli.core import user
+from dev_cli.ai import _session_runtime as session_runtime
+from dev_cli.dev import work as dev_work
 from dev_cli.core import ado_client
 from dev_cli.core import dev_config
 from dev_cli.core import terminal
@@ -51,11 +51,11 @@ AT_EOD = re.compile(r'^State: EOD\b', re.MULTILINE)
 MARKED = re.compile(r'^(\s*- )\S+ (?=Item |Done |Merged:|P\d)')
 # Every hourly opens with this: a message sent through the app's command line carries no sender, so the chat that
 # relays to the user tells the update from the user's own words by it.
-OPENING = team_watchdog.HOURLY_OPENING
+OPENING = session_runtime.HOURLY_OPENING
 
 
 def record_path():
-    return team_watchdog.state_dir() / 'hourly.json'
+    return session_runtime.state_dir() / 'hourly.json'
 
 
 def last_sent(path=None):
@@ -73,9 +73,9 @@ def due(now, path=None):
 
 def _link_prs(text, link):
     def one(match):
-        url = team_order.URL.search(link(match[0]) or '')
+        url = blocked.URL.search(link(match[0]) or '')
         return f'[{match[0]}]({url[1]})' if url else match[0]
-    return team_order.PR_ID.sub(one, text)
+    return blocked.PR_ID.sub(one, text)
 
 
 def _first_sentence(text):
@@ -130,8 +130,8 @@ def merged_prs(dev, since):
 def receipts(done, merged, new_entries, link, marks=None):
     """The update's landed lines: each ledger Done entry, after its owner's marker, then each merged PR no Done entry
     names (so neither is counted twice), then a pointer to newer log entries."""
-    named = {pr_id for _, text, _ in done for pr_id in team_order.PR_ID.findall(text)}
-    lines = [f'- {team_order.owner_marker(owner, marks)}Done ({item}): {_link_prs(text, link)}'
+    named = {pr_id for _, text, _ in done for pr_id in blocked.PR_ID.findall(text)}
+    lines = [f'- {blocked.owner_marker(owner, marks)}Done ({item}): {_link_prs(text, link)}'
              for item, text, owner in done]
     lines += [f"- Merged: {link(pr_id) or pr_id}" for pr_id in merged if pr_id not in named]
     if new_entries:
@@ -161,7 +161,7 @@ def work_items(text, link, marks=None):
             continue
         bullets = bullets or ['no status']
         status = bullets[-1] if bullets[-1] != 'active' or len(bullets) == 1 else f'active; {bullets[-2]}'
-        found.append(f'- {team_order.owner_marker(owner, marks)}P{priority} {title} ({owner}): '
+        found.append(f'- {blocked.owner_marker(owner, marks)}P{priority} {title} ({owner}): '
                      f'{_link_prs(_first_sentence(_twelve_hour(status)), link)}')
     p2 = sum(1 for item in items if item[0] == '2')
     return found + ([f"- P2: {p2} item{'s' if p2 != 1 else ''} in progress"] if p2 else [])
@@ -185,7 +185,7 @@ def ledger_items(text, link, marks=None):
     found = []
     for priority, title, owner, details in items:
         status = _first_sentence(_clock_times(_twelve_hour(details[-1] if details else 'no status')))
-        found.append(f'- {team_order.owner_marker(owner, marks)}P{priority} {title} ({owner}): '
+        found.append(f'- {blocked.owner_marker(owner, marks)}P{priority} {title} ({owner}): '
                      f'{_link_prs(status, link)}')
     return found
 
@@ -199,7 +199,7 @@ def _without_quote(title):
     for index in range(len(title) - 1, -1, -1):
         depth += {')': 1, '(': -1}.get(title[index], 0)
         if not depth:
-            return title[:index].rstrip() if title.startswith(f'({team_user.name()}', index) else title
+            return title[:index].rstrip() if title.startswith(f'({user.name()}', index) else title
     return title
 
 
@@ -239,10 +239,10 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
         self.state = Path(expand((ai.get('teamTick') or {}).get('state', '')))
         self.lint = expand(ai['briefLint']) if ai.get('briefLint') else None
         self.session = ((ai.get('team') or {}).get('cloud') or {}).get('session')
-        lists = work_check.configured(config.get('workLists') or {}, expand)
+        lists = dev_work.configured(config.get('workLists') or {}, expand)
         self.work = next((path for path, kind in lists.items() if kind == 'work'), None)
         self.ledger = next((path for path, kind in lists.items() if kind == 'ledger'), None)
-        self.marks = team_order.markers(ai.get('team'))
+        self.marks = blocked.markers(ai.get('team'))
 
     def at_eod(self):
         try:
@@ -270,11 +270,11 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
                               since if since.date() == local.date() else None)
         landed = ledger_done(self._read(self.ledger), since)
         done = receipts(landed, merged, new, self.dev.pr_link, self.marks) + unknown
-        _, section, _ = team_order.split_section(self._read(self.state))
-        read_pr = team_order.pr_reader(self.dev)
-        todo, _ = team_order.todo(section, self.dev.pr_link, 3, read_pr,
-                                  team_order.publish_hold(self.work, self.dev),
-                                  team_order.presence_reader(self.dev, read_pr), self.marks)
+        _, section, _ = blocked.split_section(self._read(self.state))
+        read_pr = blocked.pr_reader(self.dev)
+        todo, _ = blocked.todo(section, self.dev.pr_link, 3, read_pr,
+                               blocked.publish_hold(self.work, self.dev),
+                               blocked.presence_reader(self.dev, read_pr), self.marks)
         todo = [_first_sentence(line) if _unmarked(line).lstrip().startswith('- Item') else line for line in todo]
         work = work_items(self._read(self.work), self.dev.pr_link, self.marks)
         team = ledger_items(self._read(self.ledger), self.dev.pr_link, self.marks)
@@ -306,7 +306,7 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
             raise ValueError((result.stderr or result.stdout).strip() or f'the brief lint exited {result.returncode}')
         return result.stdout.strip() if result.returncode else ''
 
-    def send(self, now, text=None, *, send=app_bridge.send_message, sleep=time.sleep, path=None):
+    def send(self, now, text=None, *, send=app.send_message, sleep=time.sleep, path=None):
         """(sent, detail): send `text` (default: the draft, or the summary when the draft fails the lint) to proxy's
         chat, once more after RETRY_AFTER seconds if that fails, and record it."""
         if not self.session:
@@ -322,7 +322,7 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
             text, note = self.summary(now), ' (the summary: the full draft failed the brief lint)'
             if self.check(text):
                 return False, 'not sent: even the summary fails the brief lint'
-        github = app_bridge.github_command()
+        github = app.github_command()
         for attempt in (1, 2):
             result = send(github, self.session, text)
             if result.returncode == 0:
@@ -384,7 +384,7 @@ def show_at_pc(text, run=subprocess.run):
     Returns the completed process: nonzero when it can't show (not Windows, or toasts are off for `TOAST_APP`)."""
     if os.name != 'nt':
         return subprocess.CompletedProcess([], 1, '', 'toasts need Windows')
-    folder = team_watchdog.state_dir()
+    folder = session_runtime.state_dir()
     folder.mkdir(parents=True, exist_ok=True)
     full, xml = folder / 'update-latest.txt', folder / 'update-latest.xml'
     full.write_text(text, encoding='utf-8')
@@ -406,7 +406,7 @@ def at_pc_first(github, session, text):
         shown = show_at_pc(text)
     except (OSError, subprocess.SubprocessError) as error:
         shown = subprocess.CompletedProcess([], 1, '', str(error))
-    return shown if shown.returncode == 0 else app_bridge.send_message(github, session, text)
+    return shown if shown.returncode == 0 else app.send_message(github, session, text)
 
 
 UPDATE_USAGE = ('usage: ai status-update add "<text>": one plain line for the user, sent within 5 minutes while '
@@ -414,7 +414,7 @@ UPDATE_USAGE = ('usage: ai status-update add "<text>": one plain line for the us
 
 
 def updates_path():
-    return team_watchdog.state_dir() / 'updates.jsonl'
+    return session_runtime.state_dir() / 'updates.jsonl'
 
 
 def updates():
@@ -442,7 +442,7 @@ def update(hourly, text, now=None, lead=None):
     if text in ('-h', '--help'):
         print(UPDATE_USAGE)
         return 0
-    if lead is not None and (not (caller := os.environ.get(team_commands.SESSION_ENV)) or caller != lead()):
+    if lead is not None and (not (caller := os.environ.get(commands.SESSION_ENV)) or caller != lead()):
         # Only the lead curates what reaches the user; a teammate sends her the news instead.
         raise ValueError('only the lead records status lines for the user; send her your news instead')
     if not text or text.startswith('-'):
@@ -462,7 +462,7 @@ def update(hourly, text, now=None, lead=None):
 
 def status_update(arguments, hourly, lead=None, run_lint=None, now=None):
     """`ai status-update add|list|send|lint`: the lines in the user's 5- and 45-minute updates. `hourly()` gives the
-    `team_hourly.Hourly` that drafts and sends them, `lead()` the lead's live session (only it adds), and
+    `Hourly` that drafts and sends them, `lead()` the lead's live session (only it adds), and
     `run_lint(file)` runs the brief lint."""
     parser = argparse.ArgumentParser(prog='ai status-update', description="The lines in the user's 5- and 45-minute "
                                                                           'updates.')
@@ -487,7 +487,7 @@ def status_update(arguments, hourly, lead=None, run_lint=None, now=None):
         sent, detail = hourly().send(now, text)
         print(detail)
         return 0 if sent else 1
-    last = last_sent(team_watchdog.state_dir() / 'update-sent.json')
+    last = last_sent(session_runtime.state_dir() / 'update-sent.json')
     today = [(at, text) for at, text in updates() if at.astimezone().date() == now.astimezone().date()]
     for at, text in today:
         print(f"{clock(at)}  {'sent' if last and at <= last else 'queued'}  {text}")

@@ -12,10 +12,10 @@ import re
 import subprocess
 import sys
 
-from dev_cli.ai import stats_downtime as team_downtime
-from dev_cli.ai import _session_runtime as team_watchdog
+from dev_cli.ai import stats_downtime
+from dev_cli.ai import _session_runtime as session_runtime
 from dev_cli.ai._session_runtime import load_state, save_state
-from dev_cli.dev import work as work_check
+from dev_cli.dev import work
 
 HOURLY = timedelta(hours=1)
 REPLAY_AT, REPLAY_END = time(8), time(17)  # on hours only
@@ -30,7 +30,7 @@ CHECKS = (('discovery', False), ('rollouts', True), ('stale', True), ('tooling',
 
 def _dev(*arguments):
     """(exit code, output lines) of a `dev` command, run as this process's own dev.py."""
-    result = subprocess.run([sys.executable, str(team_watchdog.ENTRY.with_name('dev.py')), *arguments],
+    result = subprocess.run([sys.executable, str(session_runtime.ENTRY.with_name('dev.py')), *arguments],
                             capture_output=True, text=True, errors='replace', timeout=900, check=False,
                             stdin=subprocess.DEVNULL)
     return result.returncode, (result.stdout + result.stderr).splitlines()
@@ -68,7 +68,7 @@ def _discovery(state, lists, lead):
     messages = [(lead, f'PR discovery: {len(findings)} findings{change}; new:\n{_bullets(new)}')]
     owners = {}
     for path in _work_paths(lists):
-        for entry, header, _ in team_downtime.active_wips(path):
+        for entry, header, _ in stats_downtime.active_wips(path):
             owner = (header or {}).get('Owner', '').lower()
             if not owner or owner == lead:
                 continue
@@ -92,7 +92,7 @@ def _tooling(state, recipient):
 def _rollouts(state, lists, lead, now):
     """Rollout waits that started or ended since the last daily run, and each one older than `AGED`."""
     waits = {entry: (header.get('Owner', '?'), header.get('Waiting on', 'shipped; closeout pending'))
-             for path in _work_paths(lists) for entry, header in work_check.rollout_waits(path).items()}
+             for path in _work_paths(lists) for entry, header in work.rollout_waits(path).items()}
     previous = state.get('rollouts')
     state['rollouts'] = sorted(waits)
     lines = []
@@ -101,7 +101,7 @@ def _rollouts(state, lists, lead, now):
                   for entry in sorted(set(waits) - set(previous))]
         lines += [f'rollout wait ended: {entry}' for entry in sorted(set(previous) - set(waits))]
     for entry, (owner, waiting) in sorted(waits.items()):
-        match = work_check.WAITING_ON.fullmatch(waiting)
+        match = work.WAITING_ON.fullmatch(waiting)
         since = datetime.strptime(match[2], '%Y-%m-%d %H:%M').astimezone() if match else None
         if since and now - since >= AGED:
             lines.append(f'rollout wait aged: {entry} ({owner}) waiting on {waiting} ({(now - since).days} days)')

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from dev_cli.ai import summary_report as team_report
+from dev_cli.ai import summary_report
 
 LOG = """# 2026-12-16 log
 
@@ -65,11 +65,11 @@ class TestTeamReport(unittest.TestCase):
         (self.root / '2026-12-16-log.md').write_text(LOG, encoding='utf-8')
 
     def test_logs_after_the_newest_report_are_sorted_verbatim_and_none_is_dropped(self):
-        paths = team_report.logs_since(self.root)
+        paths = summary_report.logs_since(self.root)
         self.assertEqual([path.name for path in paths], ['2026-12-16-log.md'])
-        self.assertEqual([path.name for path in team_report.logs_since(self.root, date(2026, 12, 15))],
+        self.assertEqual([path.name for path in summary_report.logs_since(self.root, date(2026, 12, 15))],
                          ['2026-12-15-log.md', '2026-12-16-log.md'])
-        text = team_report.draft(paths, STATE, ['Ada', 'Bea', 'Cy'])
+        text = summary_report.draft(paths, STATE, ['Ada', 'Bea', 'Cy'])
         self.assertTrue(text.startswith('# Team EOD report: 2026-12-16\n'))
         for section, lines in (
                 ('## Shipped', ['- 10:31 Shipped: ExampleService is clean.\n  Task 66319096 completed.']),
@@ -88,14 +88,14 @@ class TestTeamReport(unittest.TestCase):
                 for line in lines:
                     self.assertIn(line, body)
         self.assertEqual(text.count('\n- 1'), 9)
-        two_days = team_report.draft(team_report.logs_since(self.root, date(2026, 12, 15)), STATE, ['Ada'])
+        two_days = summary_report.draft(summary_report.logs_since(self.root, date(2026, 12, 15)), STATE, ['Ada'])
         self.assertIn('# Team EOD report: 2026-12-15 to 2026-12-16', two_days)
         self.assertIn('- 12-15 22:00 Ada: late note.', two_days)
 
     def test_the_draft_adds_done_lines_commits_and_metrics_from_its_first_day(self):
         (self.root / 'ledger.txt').write_text(LEDGER, encoding='utf-8')
         (self.root / 'work.txt').write_text(WORK, encoding='utf-8')
-        done = team_report.done_since({str(self.root / 'ledger.txt'): 'ledger', str(self.root / 'work.txt'): 'work'},
+        done = summary_report.done_since({str(self.root / 'ledger.txt'): 'ledger', str(self.root / 'work.txt'): 'work'},
                                       '2026-12-16')
         self.assertEqual(done, ['- rule-diet: Done 12-16 14:00 (Ada): first cut shipped.',
                                 '- 2026-12-16 Tests run on the new runner. Impact: 205/205 - id: runner'])
@@ -104,9 +104,9 @@ class TestTeamReport(unittest.TestCase):
             if 'log' in command:
                 return CompletedProcess(command, 0, stdout='a' * 40 + ' Add a thing\n', stderr='')
             return CompletedProcess(command, 0, stdout='git@github.com-exampleuser:owner/tool.git\n', stderr='')
-        shipped = team_report.commits(['repo'], '2026-12-16', run)
+        shipped = summary_report.commits(['repo'], '2026-12-16', run)
         self.assertEqual(shipped, [f"- tool [aaaaaaa](https://github.com/owner/tool/commit/{'a' * 40}) Add a thing"])
-        text = team_report.draft(team_report.logs_since(self.root), STATE, ['Ada'], done, shipped, ['corrections 3'])
+        text = summary_report.draft(summary_report.logs_since(self.root), STATE, ['Ada'], done, shipped, ['corrections 3'])
         for section, line in (('### Done in the work lists', done[1]), ('### Commits', shipped[0]),
                               ('### Metrics now', '- corrections 3')):
             with self.subTest(section=section):
@@ -116,16 +116,16 @@ class TestTeamReport(unittest.TestCase):
         options = {'logs': str(self.root), 'state': str(self.root / 'state.md')}
         (self.root / 'state.md').write_text(STATE, encoding='utf-8')
         out = self.root / 'draft.md'
-        with patch.object(team_report.team, 'members', return_value={'ada': {'name': 'Ada'}}), \
-                patch.object(team_report.team, 'roster', return_value=['ada']), redirect_stdout(io.StringIO()):
-            self.assertEqual(team_report.main({}, options, [], str, ['draft', '--out', str(out)]), 0)
+        with patch.object(summary_report.teammate, 'members', return_value={'ada': {'name': 'Ada'}}), \
+                patch.object(summary_report.teammate, 'roster', return_value=['ada']), redirect_stdout(io.StringIO()):
+            self.assertEqual(summary_report.main({}, options, [], str, ['draft', '--out', str(out)]), 0)
             before = out.read_text(encoding='utf-8')
-            self.assertEqual(team_report.main({}, options, [], str, ['draft', '--out', str(out)]), 1)
+            self.assertEqual(summary_report.main({}, options, [], str, ['draft', '--out', str(out)]), 1)
         self.assertEqual(out.read_text(encoding='utf-8'), before)
         with self.assertRaisesRegex(ValueError, 'ai.teamReport'):
-            team_report.main({}, {'logs': str(self.root)}, [], str, ['draft'])
+            summary_report.main({}, {'logs': str(self.root)}, [], str, ['draft'])
         with self.assertRaisesRegex(ValueError, 'ai.teamReport'):
-            team_report.main({}, {**options, 'repos': 'one'}, [], str, ['draft'])
+            summary_report.main({}, {**options, 'repos': 'one'}, [], str, ['draft'])
 
 
 if __name__ == '__main__':

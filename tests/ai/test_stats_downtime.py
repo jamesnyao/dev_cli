@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from dev_cli.ai import stats_downtime as team_downtime
+from dev_cli.ai import stats_downtime
 
 NOW = datetime(2026, 12, 15, 20, 0, tzinfo=timezone.utc)
 PR = {'creationDate': '2026-12-14T10:00:00Z', 'isDraft': True}
@@ -30,11 +30,11 @@ def _policy(kind, status, blocking=True, name=None, build=None):
 
 class TestLastProgress(unittest.TestCase):
     def test_the_newest_push_or_comment_counts_and_creation_is_the_floor(self):
-        self.assertEqual(team_downtime.last_progress(PR, [{'createdDate': _stamp(90)}], [_thread(30)]),
+        self.assertEqual(stats_downtime.last_progress(PR, [{'createdDate': _stamp(90)}], [_thread(30)]),
                          NOW - timedelta(minutes=30))
-        self.assertEqual(team_downtime.last_progress(PR, [{'createdDate': _stamp(90)}], []),
+        self.assertEqual(stats_downtime.last_progress(PR, [{'createdDate': _stamp(90)}], []),
                          NOW - timedelta(minutes=90))
-        self.assertEqual(team_downtime.last_progress(PR, [], []), datetime(2026, 12, 14, 10, tzinfo=timezone.utc))
+        self.assertEqual(stats_downtime.last_progress(PR, [], []), datetime(2026, 12, 14, 10, tzinfo=timezone.utc))
 
 
 class TestUserAction(unittest.TestCase):
@@ -51,17 +51,17 @@ class TestUserAction(unittest.TestCase):
                    self.system(30, 'Bea Kim set auto-complete'),
                    {'comments': [{'commentType': 'text', 'content': 'Ann Lee set auto-complete',
                                   'publishedDate': '2026-12-17T00:31:00Z'}]}]
-        self.assertEqual(team_downtime.user_action(self.PR, threads),
+        self.assertEqual(stats_downtime.user_action(self.PR, threads),
                          datetime(2026, 12, 17, 0, 14, tzinfo=timezone.utc))
         threads.insert(3, self.system(20, 'Ann Lee cancelled auto-complete'))
-        self.assertEqual(team_downtime.user_action(self.PR, threads),
+        self.assertEqual(stats_downtime.user_action(self.PR, threads),
                          datetime(2026, 12, 17, 0, 27, tzinfo=timezone.utc))
-        self.assertIsNone(team_downtime.user_action({}, threads))
+        self.assertIsNone(stats_downtime.user_action({}, threads))
 
 
 class TestWaitsOn(unittest.TestCase):
     def waits(self, pr=None, threads=(), evaluations=()):
-        return team_downtime.waits_on(pr or PR, list(threads), list(evaluations), 'Gamma')[0]
+        return stats_downtime.waits_on(pr or PR, list(threads), list(evaluations), 'Gamma')[0]
 
     def test_a_running_build_waits_on_policy_but_a_pending_approval_does_not(self):
         self.assertEqual(self.waits(evaluations=[_policy('Build', 'running', name='RE Build and Test', build=5)]),
@@ -75,7 +75,7 @@ class TestWaitsOn(unittest.TestCase):
         immediate['context']['buildIsNotCurrent'] = True
         immediate['configuration']['settings'].update(queueOnSourceUpdateOnly=False, validDuration=0)
         for stale in (expired, immediate):
-            self.assertEqual(team_downtime.waits_on(PR, [], [stale], 'Gamma'),
+            self.assertEqual(stats_downtime.waits_on(PR, [], [stale], 'Gamma'),
                              ('Gamma', 'needs a fresh run (expired): pr_checks'))
         # A pass ADO still accepts on a newer target (a timed expiry that hasn't elapsed) waits on review, not a run.
         accepted = _policy('Build', 'approved', name='pr_checks', build=5)
@@ -98,16 +98,16 @@ class TestWaitsOn(unittest.TestCase):
         lapsed = _policy('Build', 'queued', name='pr_checks', build=5)
         lapsed['context'].update(isExpired=True, buildIsNotCurrent=True)
         for waiting in (no_run, lapsed):
-            self.assertEqual(team_downtime.waits_on(PR, [], [waiting], 'Gamma'),
+            self.assertEqual(stats_downtime.waits_on(PR, [], [waiting], 'Gamma'),
                              ('Gamma', 'waiting to queue (needs requeue): pr_checks'))
         running = _policy('Build', 'running', name='pr_checks', build=6)
         running['context'].update(isExpired=False, buildIsNotCurrent=False)
-        self.assertEqual(team_downtime.waits_on(PR, [], [running, lapsed], 'Gamma'),
+        self.assertEqual(stats_downtime.waits_on(PR, [], [running, lapsed], 'Gamma'),
                          ('policy', 'running: pr_checks'))
         not_current = _policy('Build', 'approved', name='pr_checks', build=5)
         not_current['context'].update(isExpired=False, buildIsNotCurrent=True)
         not_current['configuration']['settings'].update(queueOnSourceUpdateOnly=True, validDuration=720)
-        self.assertEqual(team_downtime.waits_on(PR, [], [not_current], 'Gamma'),
+        self.assertEqual(stats_downtime.waits_on(PR, [], [not_current], 'Gamma'),
                          ('review', 'draft with green checks'))
 
     def test_a_published_pr_waits_on_reviewers_unless_user_has_an_open_thread_or_a_requested_vote(self):
@@ -120,7 +120,7 @@ class TestWaitsOn(unittest.TestCase):
         self.assertEqual(self.waits(pr=published, evaluations=[_policy('Required reviewers', 'queued')]), 'reviewers')
         self.assertEqual(self.waits(pr=published, threads=[opened('Code-review-bot: noted')]), 'reviewers')
         self.assertEqual(self.waits(pr=published, threads=[opened('Why here?', status='fixed')]), 'reviewers')
-        self.assertEqual(team_downtime.waits_on(published, [opened('Why here?')], [], 'Gamma'),
+        self.assertEqual(stats_downtime.waits_on(published, [opened('Why here?')], [], 'Gamma'),
                          ('User', 'published, their thread 7 is open'))
         self.assertEqual(self.waits(pr={**published, 'reviewers': [{'id': 'user', 'vote': 0}]}), 'User')
         deleted = _thread(9)
@@ -138,21 +138,21 @@ class TestPoliciesDone(unittest.TestCase):
                 'creationDate': '2026-12-17T11:39:03Z'}
 
     def test_an_aggregate_status_or_every_blocking_policy_must_pass_on_the_newest_push(self):
-        done = team_downtime.policies_done([], [self.status('pending', number=1), self.status('succeeded', number=2)],
+        done = stats_downtime.policies_done([], [self.status('pending', number=1), self.status('succeeded', number=2)],
                                            self.ITERATIONS)
         self.assertEqual(done, ('Policy Service', datetime(2026, 12, 17, 11, 39, 3, tzinfo=timezone.utc)))
         for statuses in ([self.status('succeeded', number=1), self.status('pending', number=2)],
                          [self.status('succeeded', iteration=1)], []):
-            self.assertIsNone(team_downtime.policies_done([], statuses, self.ITERATIONS))
+            self.assertIsNone(stats_downtime.policies_done([], statuses, self.ITERATIONS))
         passed = _policy('Build', 'approved', name='pr_checks', build=5)
         passed['completedDate'] = '2026-12-17T10:14:00Z'
-        self.assertEqual(team_downtime.policies_done([passed, _policy('Build', 'running', blocking=False)], [],
+        self.assertEqual(stats_downtime.policies_done([passed, _policy('Build', 'running', blocking=False)], [],
                                                      self.ITERATIONS),
                          ('1 blocking policy', datetime(2026, 12, 17, 10, 14, tzinfo=timezone.utc)))
         expired = _policy('Build', 'approved', name='pr_checks', build=5)
         expired['context']['isExpired'] = True
         for blocking in (expired, _policy('Status', 'queued')):
-            self.assertIsNone(team_downtime.policies_done([passed, blocking], [], self.ITERATIONS))
+            self.assertIsNone(stats_downtime.policies_done([passed, blocking], [], self.ITERATIONS))
 
 
 class TestReviewStage(unittest.TestCase):
@@ -160,7 +160,7 @@ class TestReviewStage(unittest.TestCase):
     TABLE = '| Box | Check |\n| --- | --- |\n| Site | {} |\n'
 
     def stage(self, text, pr_id=5):
-        return team_downtime.review_stage(text, pr_id, self.PR)[0]
+        return stats_downtime.review_stage(text, pr_id, self.PR)[0]
 
     def test_open_cells_wait_on_review_and_a_passing_handoff_waits_on_the_final_look(self):
         section = '## Review coverage\n\n' + self.TABLE
@@ -193,8 +193,8 @@ class TestTask(unittest.TestCase):
     SECTION = '### Work items and PRs\n\n- https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/{}\n'
 
     def task(self, text, header=None, reads=None):
-        with patch.object(team_downtime, 'read_pr', side_effect=lambda dev, org, project, repo, pr_id: reads[pr_id]):
-            return team_downtime._task(text, header or self.HEADER, None, NOW)  # pylint: disable=protected-access
+        with patch.object(stats_downtime, 'read_pr', side_effect=lambda dev, org, project, repo, pr_id: reads[pr_id]):
+            return stats_downtime._task(text, header or self.HEADER, None, NOW)  # pylint: disable=protected-access
 
     def test_a_waiting_on_field_wins_and_an_upstream_wait_is_external(self):
         header = {**self.HEADER, 'Waiting on': 'upstream (next DirectX-Headers roll) since 2026-12-14 11:46'}
@@ -226,7 +226,7 @@ class TestTasks(unittest.TestCase):
                            ('under-loose', '# Under loose\n\nNested under loose.\n')):
             (root / 'wip' / f'wip-{name}.md').write_text(text, encoding='utf-8')
         found = {entry: (header and header['Owner'], text) for entry, header, text in
-                 team_downtime.active_wips(root / 'work.txt')}
+                 stats_downtime.active_wips(root / 'work.txt')}
         self.assertEqual({entry: owner for entry, (owner, _) in found.items()},
                          {'leaf': 'Ann', 'loop': None, 'lost': None, 'mid': 'Ann', 'top': 'Ann'})
         self.assertIn('leads to no WIP', found['lost'][1])
@@ -245,8 +245,8 @@ class TestTasks(unittest.TestCase):
                                                  encoding='utf-8')
         (root / 'wip' / 'wip-bad.md').write_text('# Bad\n\nNested under top.\n\n- Waiting on: Bea\n', encoding='utf-8')
         running = (PR, [], [], [_policy('Build', 'running', name='Build', build=5)])
-        with patch.object(team_downtime, 'read_pr', return_value=running):
-            rows = {row[2]: row[1:] for row in team_downtime.tasks(root / 'work.txt', None, NOW)}
+        with patch.object(stats_downtime, 'read_pr', return_value=running):
+            rows = {row[2]: row[1:] for row in stats_downtime.tasks(root / 'work.txt', None, NOW)}
         self.assertEqual(rows['top'][0], 'User')
         self.assertEqual(rows['leaf'][:3], ('policy', 'leaf', 'Ann'))
         self.assertEqual(rows['own'], ('Bea', 'own', 'Ann', 'Bea since 2026-12-15 16:40'))
@@ -257,7 +257,7 @@ class TestTasks(unittest.TestCase):
         (root / 'wip').mkdir()
         (root / 'wip' / 'wip-broken.md').write_text('# Broken\n\n## Work tracking\n\n- State: active\n',
                                                     encoding='utf-8')
-        rows = team_downtime.tasks(root / 'work.txt', None, NOW)
+        rows = stats_downtime.tasks(root / 'work.txt', None, NOW)
         self.assertEqual([row[:3] for row in rows], [(None, '?', 'broken')])
 
 
@@ -267,7 +267,7 @@ class TestReport(unittest.TestCase):
                 (None, '?', 'b', 'Theta', 'unknown: could not read PR 2'),
                 (timedelta(hours=26), 'policy', 'c', 'Zeta', '!3 running: Build'),
                 (timedelta(minutes=45), 'User', 'd', 'Eta', '!4 published')]
-        self.assertEqual(team_downtime.report(rows), [
+        self.assertEqual(stats_downtime.report(rows), [
             '  1d02h  policy    c (Zeta): !3 running: Build',
             '  0h45m  User      d (Eta): !4 published',
             '  0h30m  User      a (Gamma): !1 published',
@@ -294,16 +294,16 @@ class TestReadOnce(unittest.TestCase):
         dev = MagicMock(ADO_API_VERSION='7.1')
         dev.ado_request.side_effect = request  # pylint: disable=protected-access
         dev.fetch_pr_policy_evaluations.return_value = []  # pylint: disable=protected-access
-        reads = team_downtime.ReadOnce(dev)
-        with patch.object(team_downtime.time, 'sleep') as sleep:
-            self.assertEqual(team_downtime.read_threads(reads, 'o', 'p', 'r', 5), (pr, []))
-            self.assertEqual(team_downtime.read_pr(reads, 'o', 'p', 'r', 5), (pr, [], [], []))
+        reads = stats_downtime.ReadOnce(dev)
+        with patch.object(stats_downtime.time, 'sleep') as sleep:
+            self.assertEqual(stats_downtime.read_threads(reads, 'o', 'p', 'r', 5), (pr, []))
+            self.assertEqual(stats_downtime.read_pr(reads, 'o', 'p', 'r', 5), (pr, [], [], []))
             for _ in range(2):
                 with self.assertRaisesRegex(ValueError, r'^could not read PR 6 \(HTTP 429 TF400733\)$'):
-                    team_downtime.read_threads(reads, 'o', 'p', 'r', 6)
+                    stats_downtime.read_threads(reads, 'o', 'p', 'r', 6)
         self.assertEqual(sleep.call_count, 3)
         self.assertEqual(dev.ado_request.call_count, 7)  # pylint: disable=protected-access
-        self.assertEqual(team_downtime.failure(OSError('timed out')), 'OSError: timed out')
+        self.assertEqual(stats_downtime.failure(OSError('timed out')), 'OSError: timed out')
 
 
 if __name__ == '__main__':

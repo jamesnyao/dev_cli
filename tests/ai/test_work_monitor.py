@@ -11,8 +11,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from dev_cli.ai import teammate as team
-from dev_cli.ai import work_monitor as team_tick
+from dev_cli.ai import teammate
+from dev_cli.ai import work_monitor
 
 NOW = datetime(2026, 12, 14, 23, 47, tzinfo=timezone.utc)
 MEMBERS = {'delta': {'name': 'Delta'}, 'alfa': {'name': 'Alfa'}, 'gamma': {'name': 'Gamma'},
@@ -37,11 +37,11 @@ class TestTick(unittest.TestCase):
                               '- [open] Alfa: ship tick (User, 15:25)\n- [done] Gamma: old ask\n\n'
                               '## Waiting on User\n\n- [open] Gamma: not an ask\n', encoding='utf-8')
         self.write('delta', [])
-        self.enterContext(patch.object(team, 'session_root', return_value=self.root))
-        self.sessions = self.enterContext(patch.object(team_tick.app_bridge, 'list_sessions', return_value=[]))
-        self.survey = self.enterContext(patch.object(team, 'survey', return_value=SURVEY))
-        self.enterContext(patch.object(team_tick.work_check, 'check', return_value=[]))
-        self.owners = self.enterContext(patch.object(team_tick.work_check, 'active_owners',
+        self.enterContext(patch.object(teammate, 'session_root', return_value=self.root))
+        self.sessions = self.enterContext(patch.object(work_monitor.app, 'list_sessions', return_value=[]))
+        self.survey = self.enterContext(patch.object(teammate, 'survey', return_value=SURVEY))
+        self.enterContext(patch.object(work_monitor.work, 'check', return_value=[]))
+        self.owners = self.enterContext(patch.object(work_monitor.work, 'active_owners',
                                                      return_value=({'alfa': ['tick']}, [])))
         self.rows = {'delta': {'id': 'delta', 'mode': 'autopilot'}}
 
@@ -52,7 +52,7 @@ class TestTick(unittest.TestCase):
 
     def tick(self, now=NOW):
         options = {'state': str(self.state), 'presence': 'delta', 'via': ['lambda']}
-        return team_tick.tick(MEMBERS, options, [], {}, 'github', now)
+        return work_monitor.tick(MEMBERS, options, [], {}, 'github', now)
 
     def test_each_actionable_item_is_one_line_and_the_rest_is_silent(self):
         self.assertEqual(self.tick(), [
@@ -94,9 +94,9 @@ class TestTick(unittest.TestCase):
         wips = [('gated', {'State': 'waiting', 'Waiting on': 'User since 2026-12-14 09:00'}, ''),
                 ('review', {'State': 'waiting', 'Waiting on': 'reviewers since 2026-12-14 09:00'}, ''),
                 ('live', {'State': 'active'}, '')]
-        with patch.object(team_tick.team_downtime, 'active_wips', return_value=wips):
+        with patch.object(work_monitor.stats_downtime, 'active_wips', return_value=wips):
             options = {'state': str(self.state), 'presence': 'delta', 'via': ['lambda']}
-            lines = team_tick.tick(MEMBERS, options, [], {Path('work.txt'): 'work'}, 'github', NOW)
+            lines = work_monitor.tick(MEMBERS, options, [], {Path('work.txt'): 'work'}, 'github', NOW)
         self.assertIn('idle with no job: gamma', lines)
         self.assertFalse([line for line in lines if line.startswith('stalled: gamma')])
         self.assertIn('stalled: delta idle 75m with live', lines)
@@ -107,7 +107,7 @@ class TestTick(unittest.TestCase):
         (self.root / 'wip').mkdir()
         for entry, fields in (
                 ('instructions', f'- Priority: P3\n- Kind: requested\n- Owner: Gamma\n- State: review\n'
-                                 f'- Impact: unproven\n- {team_tick.work_check.waits_field()}: 17889433 since '
+                                 f'- Impact: unproven\n- {work_monitor.work.waits_field()}: 17889433 since '
                                  '2026-12-17 16:12\n'),
                 ('unstarted', '- Priority: P3\n- Kind: fix-squad\n- Owner: Gamma\n- State: shipped\n'
                               '- Impact: unproven\n'),
@@ -120,7 +120,7 @@ class TestTick(unittest.TestCase):
         self.write('6dbd86b4', [_event('assistant.turn_end', NOW - timedelta(minutes=75))])
         self.write('delta', [_event('assistant.turn_end', NOW - timedelta(minutes=75))])
         options = {'state': str(self.state), 'presence': 'delta', 'via': ['lambda']}
-        lines = team_tick.tick(MEMBERS, options, [], {self.root / 'work.txt': 'work'}, 'github', NOW)
+        lines = work_monitor.tick(MEMBERS, options, [], {self.root / 'work.txt': 'work'}, 'github', NOW)
         self.assertIn('idle with no job: gamma', lines)
         self.assertFalse([line for line in lines if line.startswith('stalled: gamma')])
         # A review with no PR at the user is still the owner's work, so its idle owner still flags.
@@ -134,9 +134,9 @@ class TestTick(unittest.TestCase):
         wips = [('trusted-pool', {'Owner': 'Gamma', 'State': 'waiting',
                                   'Waiting on': 'User since 2026-12-16 17:24'}, ''),
                 ('old-pool', {'Owner': 'Gamma', 'State': 'active'}, '')]
-        with patch.object(team_tick.team_downtime, 'active_wips', return_value=wips):
+        with patch.object(work_monitor.stats_downtime, 'active_wips', return_value=wips):
             options = {'state': str(self.state), 'presence': 'delta', 'via': ['lambda']}
-            lines = team_tick.tick(MEMBERS, options, [], {Path('work.txt'): 'work'}, 'github', NOW)
+            lines = work_monitor.tick(MEMBERS, options, [], {Path('work.txt'): 'work'}, 'github', NOW)
         # The P1 waits on User, so its idle owner isn't flagged; the old pool is Gamma's now, per its header.
         self.assertEqual([line for line in lines if line.startswith('ask:')],
                          ['ask: open, Gamma idle: retire the old pool (id: old-pool)',
@@ -148,46 +148,46 @@ class TestTick(unittest.TestCase):
         self.write('delta', [_event('assistant.turn_end', NOW - timedelta(minutes=75))])
         wips = [('trusted-pool', {'State': 'active', 'User waits': '17809434 since 2026-12-14 09:00'}, ''),
                 ('gated', {'State': 'waiting', 'Waiting on': 'User since 2026-12-14 09:00'}, '')]
-        with patch.object(team_tick.team_downtime, 'active_wips', return_value=wips):
+        with patch.object(work_monitor.stats_downtime, 'active_wips', return_value=wips):
             options = {'state': str(self.state), 'presence': 'delta', 'via': ['lambda']}
-            lines = team_tick.tick(MEMBERS, options, [], {Path('work.txt'): 'work'}, 'github', NOW)
+            lines = work_monitor.tick(MEMBERS, options, [], {Path('work.txt'): 'work'}, 'github', NOW)
         self.assertIn('stalled: gamma idle 75m with trusted-pool', lines)
         self.assertIn('idle with no job: delta', lines)
 
     def test_a_description_that_no_longer_matches_the_toolings_last_write_is_user_edit(self):
         record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'record.json'
-        team_tick.pr_descriptions.remember('o', 17936938, 'Replace the grants.', record)
-        team_tick.pr_descriptions.remember('o', 17935552, 'An older write.', record)
-        team_tick.pr_descriptions.remember('o', 17935552, 'Make the mock a list.', record, pending=True)
+        work_monitor.descriptions.remember('o', 17936938, 'Replace the grants.', record)
+        work_monitor.descriptions.remember('o', 17935552, 'An older write.', record)
+        work_monitor.descriptions.remember('o', 17935552, 'Make the mock a list.', record, pending=True)
         wips = [('trusted', {'Owner': 'Ada', 'State': 'active'}, 'a'), ('blink', {'Owner': 'Bea', 'State': 'review'}, 'b')]
         live = {17936938: 'Replace the grants with two group-scoped files.', 17935552: 'Make the mock a list.\r\n',
                 17000001: 'Never written by the tooling.'}
         links = {'a': [('o', 'p', 'r', 17936938)], 'b': [('o', 'p', 'r', 17935552), ('o', 'p', 'r', 17000001)]}
-        with patch.object(team_tick.pr_descriptions, 'RECORD', record), \
-                patch.object(team_tick, '_work_wips', return_value=wips), \
-                patch.object(team_tick.work_check, 'linked_prs', side_effect=lambda text: links[text]), \
-                patch.object(team_tick.team_downtime, 'read_threads',
+        with patch.object(work_monitor.descriptions, 'RECORD', record), \
+                patch.object(work_monitor, '_work_wips', return_value=wips), \
+                patch.object(work_monitor.work, 'linked_prs', side_effect=lambda text: links[text]), \
+                patch.object(work_monitor.stats_downtime, 'read_threads',
                              side_effect=lambda dev, *link: ({'description': live[link[3]]}, [])):
-            found = team_tick.desc_lines({}, None)
-        edited = team_tick.pr_descriptions.fingerprint(live[17936938])[:12]
+            found = work_monitor.desc_lines({}, None)
+        edited = work_monitor.descriptions.fingerprint(live[17936938])[:12]
         self.assertEqual(found, {f'17936938:{edited}': "desc edited by User: !17936938 (trusted, Ada), no longer "
                                                        "the tooling's last write; once reviewed, run dev pr desc --id "
                                                        f'17936938 --reviewed {edited}'})
 
     def test_a_title_that_no_longer_matches_the_recorded_one_is_user_edit_and_an_untitled_record_never_is(self):
         record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'record.json'
-        team_tick.pr_descriptions.remember('o', 17886617, 'Body.', record, title='[Area] Fix a, add b and c')
-        team_tick.pr_descriptions.remember('o', 17935552, 'Body.', record)
+        work_monitor.descriptions.remember('o', 17886617, 'Body.', record, title='[Area] Fix a, add b and c')
+        work_monitor.descriptions.remember('o', 17935552, 'Body.', record)
         wips = [('functions', {'Owner': 'Ada', 'State': 'review'}, 'a')]
         links = {'a': [('o', 'p', 'r', 17886617), ('o', 'p', 'r', 17935552)]}
         title = '[Area] Support private access'
-        with patch.object(team_tick.pr_descriptions, 'RECORD', record), \
-                patch.object(team_tick, '_work_wips', return_value=wips), \
-                patch.object(team_tick.work_check, 'linked_prs', side_effect=lambda text: links[text]), \
-                patch.object(team_tick.team_downtime, 'read_threads',
+        with patch.object(work_monitor.descriptions, 'RECORD', record), \
+                patch.object(work_monitor, '_work_wips', return_value=wips), \
+                patch.object(work_monitor.work, 'linked_prs', side_effect=lambda text: links[text]), \
+                patch.object(work_monitor.stats_downtime, 'read_threads',
                              side_effect=lambda dev, *link: ({'description': 'Body.', 'title': title}, [])):
-            found = team_tick.desc_lines({}, None)
-        key = f"17886617:title:{team_tick.pr_descriptions.fingerprint(title)[:12]}"
+            found = work_monitor.desc_lines({}, None)
+        key = f"17886617:title:{work_monitor.descriptions.fingerprint(title)[:12]}"
         self.assertEqual(found, {key: "title edited by User: !17886617 (functions, Ada), no longer the tooling's "
                                       f'last write; once reviewed, run dev pr desc --id 17886617 --reviewed '
                                       f'{key[-12:]}'})
@@ -197,44 +197,44 @@ class TestTick(unittest.TestCase):
         # because the record still held the 12:10 write.
         record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'record.json'
         ours = 'Resolve the gate.\n\nThe job ships disabled. I\'ll enable it once the pin includes resolve-passed.'
-        team_tick.pr_descriptions.remember('o', 17941879, ours, record)
+        work_monitor.descriptions.remember('o', 17941879, ours, record)
         live = {'description': 'Resolve the gate.'}
-        with patch.object(team_tick.pr_descriptions, 'RECORD', record), \
-                patch.object(team_tick, '_work_wips', return_value=[('images', {'Owner': 'Pia', 'State': 'review'},
+        with patch.object(work_monitor.descriptions, 'RECORD', record), \
+                patch.object(work_monitor, '_work_wips', return_value=[('images', {'Owner': 'Pia', 'State': 'review'},
                                                                       'a')]), \
-                patch.object(team_tick.work_check, 'linked_prs', return_value=[('o', 'p', 'r', 17941879)]), \
-                patch.object(team_tick.team_downtime, 'read_threads', side_effect=lambda dev, *link: (live, [])):
-            self.assertEqual(len(team_tick.desc_lines({}, None)), 1)
-            team_tick.pr_descriptions.reviewed('o', 17941879, description='Resolve the gate.', path=record)
-            self.assertEqual(team_tick.desc_lines({}, None), {})
+                patch.object(work_monitor.work, 'linked_prs', return_value=[('o', 'p', 'r', 17941879)]), \
+                patch.object(work_monitor.stats_downtime, 'read_threads', side_effect=lambda dev, *link: (live, [])):
+            self.assertEqual(len(work_monitor.desc_lines({}, None)), 1)
+            work_monitor.descriptions.reviewed('o', 17941879, description='Resolve the gate.', path=record)
+            self.assertEqual(work_monitor.desc_lines({}, None), {})
             live['description'] = 'Resolve the gate today.'
-            self.assertEqual(len(team_tick.desc_lines({}, None)), 1)
+            self.assertEqual(len(work_monitor.desc_lines({}, None)), 1)
 
     def test_a_tooling_write_landing_between_the_record_and_live_reads_is_ours(self):
         record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'record.json'
-        team_tick.pr_descriptions.remember('o', 17931979, 'Body.', record, title='[Pump] Old title')
+        work_monitor.descriptions.remember('o', 17931979, 'Body.', record, title='[Pump] Old title')
         wips = [('trusted', {'Owner': 'Ada', 'State': 'review'}, 'a')]
 
         def write_then_read(dev, *link):
             # The tooling records its write in flight and writes it while the check is reading the PR.
-            team_tick.pr_descriptions.remember('o', 17931979, 'New body.', record, pending=True, title='[Pump] New')
+            work_monitor.descriptions.remember('o', 17931979, 'New body.', record, pending=True, title='[Pump] New')
             return {'description': 'New body.', 'title': '[Pump] New'}, []
-        with patch.object(team_tick.pr_descriptions, 'RECORD', record), \
-                patch.object(team_tick, '_work_wips', return_value=wips), \
-                patch.object(team_tick.work_check, 'linked_prs', return_value=[('o', 'p', 'r', 17931979)]), \
-                patch.object(team_tick.team_downtime, 'read_threads', side_effect=write_then_read):
-            self.assertEqual(team_tick.desc_lines({}, None), {})
+        with patch.object(work_monitor.descriptions, 'RECORD', record), \
+                patch.object(work_monitor, '_work_wips', return_value=wips), \
+                patch.object(work_monitor.work, 'linked_prs', return_value=[('o', 'p', 'r', 17931979)]), \
+                patch.object(work_monitor.stats_downtime, 'read_threads', side_effect=write_then_read):
+            self.assertEqual(work_monitor.desc_lines({}, None), {})
 
     def test_an_unreadable_pr_names_its_failure_class_after_one_retry(self):
         class Rejected(ValueError):
             code = 401
-        dev = team_tick.team_downtime.ReadOnce(SimpleNamespace(ADO_API_VERSION='7.1', ado_request=Mock(
+        dev = work_monitor.stats_downtime.ReadOnce(SimpleNamespace(ADO_API_VERSION='7.1', ado_request=Mock(
             side_effect=Rejected('ADO GET failed (401): TF400813: The user is not authorized'))))
         wips = [('gated', {'Owner': 'Ada', 'State': 'active'}, 'text')]
-        with patch.object(team_tick, '_work_wips', return_value=wips), \
-                patch.object(team_tick.work_check, 'linked_prs', return_value=[('o', 'p', 'r', 17808172)]), \
-                patch.object(team_tick.team_downtime.time, 'sleep'):
-            unknown = team_tick.user_lines({}, dev)[2]
+        with patch.object(work_monitor, '_work_wips', return_value=wips), \
+                patch.object(work_monitor.work, 'linked_prs', return_value=[('o', 'p', 'r', 17808172)]), \
+                patch.object(work_monitor.stats_downtime.time, 'sleep'):
+            unknown = work_monitor.user_lines({}, dev)[2]
         self.assertEqual(unknown, ['user: unknown: !17808172: could not read PR 17808172 (HTTP 401 TF400813)'])
 
     def test_a_wip_waiting_on_policy_whose_checks_passed_wakes_its_owner(self):
@@ -246,14 +246,14 @@ class TestTick(unittest.TestCase):
         finished = datetime(2026, 12, 17, 3, 39).astimezone().isoformat()
         statuses = [{'id': 1, 'state': 'succeeded', 'iterationId': 1, 'context': {'name': 'Policy Service'},
                      'creationDate': finished}]
-        with patch.object(team_tick, '_work_wips', return_value=wips), \
-                patch.object(team_tick.work_check, 'linked_prs', return_value=[('o', 'p', 'r', 17936830)]), \
-                patch.object(team_tick.team_downtime, 'read_pr', return_value=({}, [{'id': 1}], [], [])), \
-                patch.object(team_tick.team_downtime, 'read_statuses', return_value=statuses) as read:
-            self.assertEqual(team_tick.policy_lines({}, None),
+        with patch.object(work_monitor, '_work_wips', return_value=wips), \
+                patch.object(work_monitor.work, 'linked_prs', return_value=[('o', 'p', 'r', 17936830)]), \
+                patch.object(work_monitor.stats_downtime, 'read_pr', return_value=({}, [{'id': 1}], [], [])), \
+                patch.object(work_monitor.stats_downtime, 'read_statuses', return_value=statuses) as read:
+            self.assertEqual(work_monitor.policy_lines({}, None),
                              (['policy done: annotation (Ada): !17936830 Policy Service succeeded at 03:39'], {}))
             read.side_effect = ValueError('could not read PR 17936830 statuses')
-            self.assertEqual(team_tick.policy_lines({}, None),
+            self.assertEqual(work_monitor.policy_lines({}, None),
                              (['policy: unknown: annotation: could not read PR 17936830 statuses'], {}))
 
     def test_a_reviewed_draft_whose_checks_passed_with_no_handoff_flags_once_for_its_head(self):
@@ -266,11 +266,11 @@ class TestTick(unittest.TestCase):
         statuses = [{'id': 1, 'state': 'pending', 'iterationId': 2, 'context': {'name': 'Policy Service'}},
                     {'id': 2, 'state': 'succeeded', 'iterationId': 2, 'context': {'name': 'Policy Service'},
                      'creationDate': finished}]
-        with patch.object(team_tick, '_work_wips', return_value=wips), \
-                patch.object(team_tick.work_check, 'linked_prs', return_value=[('o', 'p', 'r', 17935552)]), \
-                patch.object(team_tick.team_downtime, 'read_pr', return_value=(pr, [{'id': 1}, {'id': 2}], [], [])), \
-                patch.object(team_tick.team_downtime, 'read_statuses', return_value=statuses):
-            self.assertEqual(team_tick.policy_lines({}, None), ([], {'17935552:c6c1a0442c': (
+        with patch.object(work_monitor, '_work_wips', return_value=wips), \
+                patch.object(work_monitor.work, 'linked_prs', return_value=[('o', 'p', 'r', 17935552)]), \
+                patch.object(work_monitor.stats_downtime, 'read_pr', return_value=(pr, [{'id': 1}, {'id': 2}], [], [])), \
+                patch.object(work_monitor.stats_downtime, 'read_statuses', return_value=statuses):
+            self.assertEqual(work_monitor.policy_lines({}, None), ([], {'17935552:c6c1a0442c': (
                 'policy done: blink (Ada): !17935552 Policy Service succeeded at 00:55, no handoff since')}))
 
     def test_a_ledger_entry_waiting_on_a_trigger_is_not_stalled_work(self):
@@ -282,11 +282,11 @@ class TestTick(unittest.TestCase):
                    '  - Waiting on: the 12-18 15:00 read since 2026-12-14 09:00\n'
                    '- (P2) Later - id: later - owner: Gamma\n  - Scope: next\n\n# Backlog\n')
         ledger.write_text(entries, encoding='utf-8')
-        lines = team_tick.tick(MEMBERS, options, [], {ledger: 'ledger'}, 'github', NOW)
+        lines = work_monitor.tick(MEMBERS, options, [], {ledger: 'ledger'}, 'github', NOW)
         self.assertIn('stalled: gamma idle 75m with later', lines)
         ledger.write_text(entries.replace('  - Scope: next\n', '  - Waiting on: User since 2026-12-14 10:00\n'),
                           encoding='utf-8')
-        lines = team_tick.tick(MEMBERS, options, [], {ledger: 'ledger'}, 'github', NOW)
+        lines = work_monitor.tick(MEMBERS, options, [], {ledger: 'ledger'}, 'github', NOW)
         self.assertIn('idle with no job: gamma', lines)
         self.assertFalse([line for line in lines if line.startswith('stalled: gamma')])
 
@@ -310,10 +310,10 @@ class TestTick(unittest.TestCase):
         events = [_event('user.message', stepping_away, content='now im really stepping away'),
                   _event('session.mode_changed', switched, previousMode='interactive', newMode='autopilot')]
         self.write('delta', events)
-        self.assertIsNone(team_tick.presence('delta', self.rows['delta'], {}, self.root, NOW, timedelta(minutes=30)))
+        self.assertIsNone(work_monitor.presence('delta', self.rows['delta'], {}, self.root, NOW, timedelta(minutes=30)))
         back = switched + timedelta(minutes=20)
         self.write('delta', [*events, _event('user.message', back, content='hi')])
-        line = team_tick.presence('delta', self.rows['delta'], {}, self.root, NOW, timedelta(minutes=30))
+        line = work_monitor.presence('delta', self.rows['delta'], {}, self.root, NOW, timedelta(minutes=30))
         self.assertEqual(line, f'presence: User back (wrote {back.astimezone():%H:%M}): '
                                'set delta interactive and greet them')
 
@@ -321,11 +321,11 @@ class TestTick(unittest.TestCase):
         self.write('lambda', [_event('user.message', NOW - timedelta(minutes=31), content='relay this')])
         row = {'id': 'delta', 'mode': 'interactive'}
         idle = timedelta(minutes=30)
-        self.assertEqual(team_tick.presence('delta', row, {'lambda': 'Lambda'}, self.root, NOW, idle),
+        self.assertEqual(work_monitor.presence('delta', row, {'lambda': 'Lambda'}, self.root, NOW, idle),
                          'presence: User idle 31m: set delta to autopilot')
-        self.assertIsNone(team_tick.presence('delta', row, {'lambda': 'Lambda'}, self.root, NOW - timedelta(minutes=2), idle))
+        self.assertIsNone(work_monitor.presence('delta', row, {'lambda': 'Lambda'}, self.root, NOW - timedelta(minutes=2), idle))
 
-        self.assertIsNone(team_tick.presence('delta', row, {'lambda': 'Lambda'}, self.root, NOW, idle,
+        self.assertIsNone(work_monitor.presence('delta', row, {'lambda': 'Lambda'}, self.root, NOW, idle,
                                              NOW - timedelta(minutes=12)))
 
     def test_a_user_only_pr_action_after_autopilot_is_a_return(self):
@@ -334,10 +334,10 @@ class TestTick(unittest.TestCase):
                              _event('session.mode_changed', switched, previousMode='interactive', newMode='autopilot')])
         row = {**self.rows['delta'], 'mode': 'autopilot'}
         acted = NOW - timedelta(minutes=6)
-        self.assertEqual(team_tick.presence('delta', row, {}, self.root, NOW, timedelta(minutes=30), acted),
+        self.assertEqual(work_monitor.presence('delta', row, {}, self.root, NOW, timedelta(minutes=30), acted),
                          f'presence: User back (acted on a PR {acted.astimezone():%H:%M}): '
                          'set delta interactive and greet them')
-        self.assertIsNone(team_tick.presence('delta', row, {}, self.root, NOW, timedelta(minutes=30),
+        self.assertIsNone(work_monitor.presence('delta', row, {}, self.root, NOW, timedelta(minutes=30),
                                              NOW - timedelta(minutes=31)))
 
 
@@ -350,7 +350,7 @@ class TestHold(unittest.TestCase):
         idle, sticky = ['idle with no job: bea'], {'idle with no job: bea'}
 
         def run(lines, minutes, keep=sticky):
-            shown, record = team_tick.fresh(lines, NOW + timedelta(minutes=minutes), path, keep)
+            shown, record = work_monitor.fresh(lines, NOW + timedelta(minutes=minutes), path, keep)
             path.write_text(json.dumps(record), encoding='utf-8')
             return shown
         self.assertEqual(run(idle, 0), idle)
@@ -365,8 +365,8 @@ class TestHourlyLine(unittest.TestCase):
     LISTS = {Path('work.txt'): 'work'}
 
     def line(self, rows=None, error=None):
-        with patch.object(team_tick.team_downtime, 'tasks', return_value=rows, side_effect=error):
-            return team_tick.hourly_line(self.LISTS, None, NOW)
+        with patch.object(work_monitor.stats_downtime, 'tasks', return_value=rows, side_effect=error):
+            return work_monitor.hourly_line(self.LISTS, None, NOW)
 
     def test_it_names_the_three_longest_idle_tasks_and_counts_the_unknown(self):
         rows = [(timedelta(minutes=30), 'User', 'a', 'Gamma', '!1 published'),
@@ -381,7 +381,7 @@ class TestHourlyLine(unittest.TestCase):
     def test_it_still_prints_when_nothing_is_idle_or_nothing_can_be_read(self):
         self.assertEqual(self.line([]), 'hourly: downtime worst: no idle task')
         self.assertEqual(self.line(error=OSError('no wip folder')), 'hourly: downtime unknown: no wip folder')
-        self.assertEqual(team_tick.hourly_line({}, None, NOW), 'hourly: downtime unknown: no work list')
+        self.assertEqual(work_monitor.hourly_line({}, None, NOW), 'hourly: downtime unknown: no work list')
 
 
 class TestFresh(unittest.TestCase):
@@ -389,8 +389,8 @@ class TestFresh(unittest.TestCase):
         self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'state' / 'tick.json'
 
     def fresh(self, lines, minutes):
-        shown, record = team_tick.fresh(lines, NOW + timedelta(minutes=minutes), self.path)
-        self.assertIsNone(team_tick.remember(record, self.path))
+        shown, record = work_monitor.fresh(lines, NOW + timedelta(minutes=minutes), self.path)
+        self.assertIsNone(work_monitor.remember(record, self.path))
         return shown
 
     def test_an_unchanged_line_waits_an_hour_and_a_cleared_one_comes_back_at_once(self):
@@ -412,7 +412,7 @@ class TestFresh(unittest.TestCase):
 
     def test_an_unwritable_record_is_a_line_not_a_crash(self):
         self.path.parent.write_text('a file, not a folder', encoding='utf-8')
-        self.assertIn('could not record', team_tick.remember({'a': NOW.isoformat()}, self.path))
+        self.assertIn('could not record', work_monitor.remember({'a': NOW.isoformat()}, self.path))
 
 
 class TestUserLines(unittest.TestCase):
@@ -433,11 +433,11 @@ class TestUserLines(unittest.TestCase):
             if isinstance(reads[pr_id], Exception):
                 raise reads[pr_id]
             return reads[pr_id]
-        with patch.object(team_tick.team_downtime, 'active_wips', return_value=wips), \
-                patch.object(team_tick.work_check, 'linked_prs',
+        with patch.object(work_monitor.stats_downtime, 'active_wips', return_value=wips), \
+                patch.object(work_monitor.work, 'linked_prs',
                              side_effect=lambda text: [('o', 'p', 'r', int(pr_id)) for pr_id in text.split()]), \
-                patch.object(team_tick.team_downtime, 'read_threads', side_effect=read) as reader:
-            found, failed, unknown, _ = team_tick.user_lines(self.LISTS, None)
+                patch.object(work_monitor.stats_downtime, 'read_threads', side_effect=read) as reader:
+            found, failed, unknown, _ = work_monitor.user_lines(self.LISTS, None)
         self.assertEqual(found, {'1:7': 'user: new thread 7 on !1 for Bea (b): Should this be inside network.bicep?'})
         self.assertEqual((failed, unknown), ({2}, ['user: unknown: !2: timed out']))
         self.assertEqual(reader.call_count, 3)
@@ -448,8 +448,8 @@ class TestFinalLookLines(unittest.TestCase):
 
     def found(self, *texts):
         wips = [(f'w{index}', {'Owner': 'Ann'}, text) for index, text in enumerate(texts)]
-        with patch.object(team_tick.team_downtime, 'active_wips', return_value=wips):
-            return team_tick.final_look_lines({Path('work.txt'): 'work'}, self.NOW)
+        with patch.object(work_monitor.stats_downtime, 'active_wips', return_value=wips):
+            return work_monitor.final_look_lines({Path('work.txt'): 'work'}, self.NOW)
 
     def test_a_handoff_older_than_30_minutes_with_no_ready_line_is_flagged(self):
         section = '## Review coverage\n\n| Box | Check |\n| --- | --- |\n| Site | Pass |\n\n'
@@ -481,8 +481,8 @@ class TestFinalLookLines(unittest.TestCase):
         pr = {'isDraft': True, 'creationDate': '2026-12-15T10:00:00Z'}
 
         def run(read):
-            with patch.object(team_tick.work_check, 'linked_prs', return_value=[('o', 'p', 'r', 5)]), \
-                    patch.object(team_tick.team_downtime, 'read_pr', side_effect=read):
+            with patch.object(work_monitor.work, 'linked_prs', return_value=[('o', 'p', 'r', 5)]), \
+                    patch.object(work_monitor.stats_downtime, 'read_pr', side_effect=read):
                 return self.found(text)
         held = run(lambda *_: (pr, [], [], [stale]))
         self.assertEqual(list(held.values()), ['final look: w0 handed off since 12-15 10:28, held: !5 needs a fresh run '
@@ -498,11 +498,11 @@ class TestFinalLookLines(unittest.TestCase):
 
     def test_a_stall_flags_once_and_again_only_after_a_new_handoff(self):
         found = {'w0:Handed A': 'final look: w0 ...'}
-        new, record = team_tick._flag_once(found, {}, self.NOW, team_tick.FINAL)  # pylint: disable=protected-access
+        new, record = work_monitor._flag_once(found, {}, self.NOW, work_monitor.FINAL)  # pylint: disable=protected-access
         self.assertEqual(new, ['final look: w0 ...'])
-        self.assertEqual(team_tick._flag_once(found, record, self.NOW, team_tick.FINAL)[0], [])  # pylint: disable=protected-access
-        self.assertEqual(team_tick._flag_once({'w0:Handed B': 'again'}, record, self.NOW,  # pylint: disable=protected-access
-                                              team_tick.FINAL)[0], ['again'])
+        self.assertEqual(work_monitor._flag_once(found, record, self.NOW, work_monitor.FINAL)[0], [])  # pylint: disable=protected-access
+        self.assertEqual(work_monitor._flag_once({'w0:Handed B': 'again'}, record, self.NOW,  # pylint: disable=protected-access
+                                              work_monitor.FINAL)[0], ['again'])
 
 
 class TestHandoffLines(unittest.TestCase):
@@ -515,11 +515,11 @@ class TestHandoffLines(unittest.TestCase):
         pr = {'creationDate': (self.NOW - timedelta(minutes=progress)).isoformat(), 'isDraft': True,
               'lastMergeSourceCommit': {'commitId': self.HEAD + '1' * 29}, **(pr or {})}
         wips = [('w', {'Owner': 'Ann', **(header or {})}, text)]
-        with patch.object(team_tick.team_downtime, 'active_wips', return_value=wips), \
-                patch.object(team_tick.work_check, 'linked_prs', return_value=[('o', 'p', 'r', 5)]), \
-                patch.object(team_tick.team_downtime, 'read_pr',
+        with patch.object(work_monitor.stats_downtime, 'active_wips', return_value=wips), \
+                patch.object(work_monitor.work, 'linked_prs', return_value=[('o', 'p', 'r', 5)]), \
+                patch.object(work_monitor.stats_downtime, 'read_pr',
                              side_effect=read or (lambda *_: (pr, [], list(threads), list(evaluations)))):
-            return team_tick.handoff_lines({Path('work.txt'): 'work'}, None, self.NOW)
+            return work_monitor.handoff_lines({Path('work.txt'): 'work'}, None, self.NOW)
 
     def test_a_green_draft_passing_at_its_head_with_no_handoff_names_its_author(self):
         found, unknown = self.found(self.TABLE.format('abc1234'))
@@ -560,57 +560,57 @@ class _Clock(datetime):
 class TestMain(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.object(team_tick.team_watchdog, 'state_dir', return_value=self.folder))
-        self.enterContext(patch.object(team_tick.app_bridge, 'github_command', return_value='github'))
-        self.enterContext(patch.object(team_tick, 'tick', return_value=['check: delta: drift']))
-        self.enterContext(patch.object(team, 'roster', return_value=['delta']))
-        self.enterContext(patch.object(team_tick.work_check, 'configured', return_value={}))
-        self.enterContext(patch.object(team, 'members', return_value={'delta': {'name': 'Delta', 'scheduled': True}}))
-        self.enterContext(patch.object(team, 'live_survey', return_value={'members': {'delta': {'row': {'id': 'run-1'}}}}))
-        self.enterContext(patch.dict(team_tick.os.environ, {team_tick.RUNNER_ENV: 'run-1'}))
-        self.enterContext(patch.object(team_tick, 'hourly_line', return_value='hourly: downtime worst: a'))
-        self.order = self.enterContext(patch.object(team_tick.team_order, 'lines_for_tick', return_value=[]))
-        self.enterContext(patch.object(team_tick.team_box, 'tick_lines', return_value=[]))
-        self.user = self.enterContext(patch.object(team_tick, 'user_lines', return_value=({}, set(), [], None)))
-        self.enterContext(patch.object(team_tick, 'final_look_lines', return_value={}))
-        self.handoffs = self.enterContext(patch.object(team_tick, 'handoff_lines', return_value=({}, [])))
-        self.enterContext(patch.object(team_tick, 'datetime', _Clock))
+        self.enterContext(patch.object(work_monitor.session_runtime, 'state_dir', return_value=self.folder))
+        self.enterContext(patch.object(work_monitor.app, 'github_command', return_value='github'))
+        self.enterContext(patch.object(work_monitor, 'tick', return_value=['check: delta: drift']))
+        self.enterContext(patch.object(teammate, 'roster', return_value=['delta']))
+        self.enterContext(patch.object(work_monitor.work, 'configured', return_value={}))
+        self.enterContext(patch.object(teammate, 'members', return_value={'delta': {'name': 'Delta', 'scheduled': True}}))
+        self.enterContext(patch.object(teammate, 'live_survey', return_value={'members': {'delta': {'row': {'id': 'run-1'}}}}))
+        self.enterContext(patch.dict(work_monitor.os.environ, {work_monitor.RUNNER_ENV: 'run-1'}))
+        self.enterContext(patch.object(work_monitor, 'hourly_line', return_value='hourly: downtime worst: a'))
+        self.order = self.enterContext(patch.object(work_monitor.blocked, 'lines_for_tick', return_value=[]))
+        self.enterContext(patch.object(work_monitor.pop, 'tick_lines', return_value=[]))
+        self.user = self.enterContext(patch.object(work_monitor, 'user_lines', return_value=({}, set(), [], None)))
+        self.enterContext(patch.object(work_monitor, 'final_look_lines', return_value={}))
+        self.handoffs = self.enterContext(patch.object(work_monitor, 'handoff_lines', return_value=({}, [])))
+        self.enterContext(patch.object(work_monitor, 'datetime', _Clock))
         _Clock.moment = NOW.astimezone().replace(minute=50)
 
     def run_tick(self, *arguments):
         verb = ['run'] if '--new' in arguments else ['status']  # the scheduled pass, or the read-only one
         with redirect_stdout(io.StringIO()) as out:
-            status = team_tick.main({'delta': {}}, {'state': 's.md', 'presence': 'delta'}, [], {}, str, verb)
+            status = work_monitor.main({'delta': {}}, {'state': 's.md', 'presence': 'delta'}, [], {}, str, verb)
         return status, out.getvalue()
 
     def test_only_the_scheduled_members_live_session_consumes_the_scheduled_tick(self):
-        with patch.dict(team_tick.os.environ, {team_tick.RUNNER_ENV: 'old-host'}):
+        with patch.dict(work_monitor.os.environ, {work_monitor.RUNNER_ENV: 'old-host'}):
             status, out = self.run_tick('--new')
         self.assertEqual((status, out), (1, "work-monitor: refused, nothing consumed: session old-host is not delta's live "
                                             'session run-1\n'))
         self.assertFalse((self.folder / 'tick.json').exists())
         self.assertEqual(self.run_tick('--new'), (1, 'check: delta: drift\nhourly: downtime worst: a\n'))
-        with patch.dict(team_tick.os.environ, {team_tick.RUNNER_ENV: 'old-host'}):
+        with patch.dict(work_monitor.os.environ, {work_monitor.RUNNER_ENV: 'old-host'}):
             self.assertEqual(self.run_tick('--new')[0], 1)
         self.assertEqual(self.run_tick('--new'), (0, ''))
-        lines = team_tick.team_watchdog.refusals(_Clock.moment)
+        lines = work_monitor.session_runtime.refusals(_Clock.moment)
         self.assertEqual(len(lines), 1)
         self.assertIn('2 scheduled work-monitor run(s) refused in the last hour', lines[0])
         self.assertIn('from session old-host', lines[0])
-        with patch.dict(team_tick.os.environ, {}, clear=True):
+        with patch.dict(work_monitor.os.environ, {}, clear=True):
             self.assertIn('(COPILOT_AGENT_SESSION_ID is unset)', self.run_tick('--new')[1])
         self.assertEqual(self.run_tick(), (1, 'check: delta: drift\n'))
 
     def test_with_the_heartbeat_only_its_run_consumes_the_scheduled_pass(self):
-        self.assertIn('only with ai.teamTick keepalive', team_tick.run(
-            {'delta': {}}, {'state': 's.md', 'presence': 'delta'}, [], {}, str, True, team_tick.HEARTBEAT)[0][0])
+        self.assertIn('only with ai.teamTick keepalive', work_monitor.run(
+            {'delta': {}}, {'state': 's.md', 'presence': 'delta'}, [], {}, str, True, work_monitor.HEARTBEAT)[0][0])
         options = {'state': 's.md', 'presence': 'delta', 'keepalive': True}
         with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(team_tick.main({'delta': {}}, options, [], {}, str, ['run']), 1)
+            self.assertEqual(work_monitor.main({'delta': {}}, options, [], {}, str, ['run']), 1)
         self.assertIn('the session heartbeat runs the work monitor (ai.teamTick keepalive); use ai work-monitor '
                       'status here (caller run-1)', out.getvalue())
         self.assertFalse((self.folder / 'tick.json').exists())
-        self.assertEqual(team_tick.run({'delta': {}}, options, [], {}, str, True, team_tick.HEARTBEAT)[0],
+        self.assertEqual(work_monitor.run({'delta': {}}, options, [], {}, str, True, work_monitor.HEARTBEAT)[0],
                          ['check: delta: drift', 'hourly: downtime worst: a'])
         self.assertTrue((self.folder / 'tick.json').exists())
 
@@ -653,7 +653,7 @@ class TestMain(unittest.TestCase):
 
     def test_the_hourly_metrics_line_follows_the_downtime_line(self):
         with redirect_stdout(io.StringIO()) as out:
-            team_tick.main({'delta': {}}, {'state': 's.md', 'presence': 'delta'}, [], {}, str, ['run'],
+            work_monitor.main({'delta': {}}, {'state': 's.md', 'presence': 'delta'}, [], {}, str, ['run'],
                            metrics=lambda now: ['corrections 12-16 3', 'goals P1-P2 2: 2 confirmed'])
         self.assertEqual(out.getvalue(), 'check: delta: drift\nhourly: downtime worst: a\n'
                                          'hourly: metrics: corrections 12-16 3; goals P1-P2 2: 2 confirmed\n')

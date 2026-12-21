@@ -16,7 +16,7 @@ import sys
 import tarfile
 import time
 
-from dev_cli.ai import cli as ai
+from dev_cli.ai import cli
 from dev_cli.core.config import expand_config_path
 from dev_cli.core import ado_client
 from dev_cli.core import dev_config
@@ -1272,7 +1272,7 @@ def cmd_repo_sync(args):
         dev_config.save_config(config)
 
     try:
-        ai.update_plugins(config)
+        cli.update_plugins(config)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         terminal.emit_error(f"AI profile plugin update failed: {error}")
         failed += 1

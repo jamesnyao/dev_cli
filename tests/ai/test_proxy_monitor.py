@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from dev_cli.ai import proxy_monitor as team_calls
+from dev_cli.ai import proxy_monitor
 
 PROXY = 'proxy-session'
 PAT = 'pat-session'
@@ -34,27 +34,27 @@ class TestTeamCalls(unittest.TestCase):
         self.log = self.folder / 'calls.jsonl'
         self.posts, self.user = [], 'hi'
         self.agents = {PAT: 'pat', CORA: 'cora'}
-        run = self.enterContext(patch.object(team_calls.subprocess, 'run'))
+        run = self.enterContext(patch.object(proxy_monitor.subprocess, 'run'))
         run.side_effect = lambda command, **_: subprocess.CompletedProcess(command, 0, json.dumps(
             {'transcript': '(Showing the last 4 of 100 messages.)\n\n' + ''.join(
                 f'User:\n{self.user}\n\nAssistant:\n{reply(post)}\n\n{post[-1]}\n\n' for post in self.posts)}), '')
 
     def entry(self, minutes_ago, text=TEXT, to=PROXY, sender=PAT, speaker='P', body=None):
         at = (NOW - timedelta(minutes=minutes_ago)).isoformat().replace('+00:00', 'Z')
-        fields = {'sha256': team_calls.fingerprint(text), **({'bodySha256': team_calls.fingerprint(body)} if body else {})}
+        fields = {'sha256': proxy_monitor.fingerprint(text), **({'bodySha256': proxy_monitor.fingerprint(body)} if body else {})}
         with self.log.open('a', encoding='utf-8') as stream:
             stream.write(json.dumps({'at': at, 'from': sender, 'speaker': speaker, 'to': [to], **fields}) + '\n')
 
     def check(self):
-        return team_calls.mismatches('github', PROXY, NOW, log=self.log,
+        return proxy_monitor.mismatches('github', PROXY, NOW, log=self.log,
                                      settings=lambda sessions: {s: {'agent': self.agents.get(s)} for s in sessions})
 
     def test_status_counts_what_waits_and_consumes_nothing(self):
         self.entry(5)
         self.entry(1, text='🟧 P to all, 19:29: still settling')
         before = self.log.read_text(encoding='utf-8')
-        with patch.object(team_calls, 'log_path', return_value=self.log), redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(team_calls.main({}, ['status'], now=NOW), 0)
+        with patch.object(proxy_monitor, 'log_path', return_value=self.log), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(proxy_monitor.main({}, ['status'], now=NOW), 0)
         self.assertEqual(out.getvalue(), '2 logged send(s) waiting for a check, 1 still settling (under 2 minutes old)\n')
         self.assertEqual(self.log.read_text(encoding='utf-8'), before)
 
@@ -146,7 +146,7 @@ class TestTeamCalls(unittest.TestCase):
             self.entry(4, text='🟧 P to all, 19:26: appended mid-check')
             return {session: {'agent': 'pat'} for session in sessions}
 
-        self.assertEqual(team_calls.mismatches('github', PROXY, NOW, log=self.log, settings=appending), [])
+        self.assertEqual(proxy_monitor.mismatches('github', PROXY, NOW, log=self.log, settings=appending), [])
         self.assertEqual(self.check(), [f"call: P's {(NOW - timedelta(minutes=4)).astimezone():%H:%M} message never "
                                         "reached the user's chat"])
 
@@ -159,7 +159,7 @@ class TestTeamCalls(unittest.TestCase):
             raise ValueError('app database busy')
 
         with self.assertRaises(ValueError):
-            team_calls.mismatches('github', PROXY, NOW, log=self.log, settings=failing)
+            proxy_monitor.mismatches('github', PROXY, NOW, log=self.log, settings=failing)
         self.assertEqual(self.check(), [])
         self.assertEqual(self.check(), [])
 

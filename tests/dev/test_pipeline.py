@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import dev
-from dev_cli.dev import pipeline as pipelines
+from dev_cli.dev import pipeline as dev_pipeline
 from dev_cli.core import ado_client
 from dev_cli.core import dev_config
 from dev_cli.core import terminal
@@ -55,7 +55,7 @@ class PipelineTestCase(unittest.TestCase):
         self.enterContext(patch.object(terminal, 'emit_ok', self.dev.emit_ok))
         self.enterContext(patch.object(terminal, 'emit_error', self.dev.emit_error))
         self.origin = self.enterContext(patch.object(
-            pipelines.subprocess, 'run', return_value=subprocess.CompletedProcess([], 128, '', 'not a repo')))
+            dev_pipeline.subprocess, 'run', return_value=subprocess.CompletedProcess([], 128, '', 'not a repo')))
 
     @staticmethod
     def get(url, timeout=None):
@@ -68,41 +68,41 @@ class PipelineTestCase(unittest.TestCase):
     def run_command(self, *arguments):
         output = StringIO()
         with redirect_stdout(output):
-            status = pipelines.main(list(arguments), self.dev)
+            status = dev_pipeline.main(list(arguments), self.dev)
         return status, output.getvalue()
 
 
 class TestProject(PipelineTestCase):
     def test_explicit_then_origin_then_the_only_configured_project(self):
-        self.assertEqual(pipelines.project(SimpleNamespace(project='o/p')), ('o', 'p'))
+        self.assertEqual(dev_pipeline.project(SimpleNamespace(project='o/p')), ('o', 'p'))
         self.origin.return_value = subprocess.CompletedProcess([], 0, 'git@ssh.dev.azure.com:v3/x/Y/r\n', '')
-        self.assertEqual(pipelines.project(SimpleNamespace(project=None)), ('x', 'Y'))
+        self.assertEqual(dev_pipeline.project(SimpleNamespace(project=None)), ('x', 'Y'))
         self.origin.return_value = subprocess.CompletedProcess([], 128, '', '')
-        self.assertEqual(pipelines.project(SimpleNamespace(project=None)), ('org', 'Proj'))
+        self.assertEqual(dev_pipeline.project(SimpleNamespace(project=None)), ('org', 'Proj'))
 
     def test_ambiguous_or_invalid_project_is_an_error(self):
         self.dev.load_config.return_value = {'repos': [{'remoteUrl': 'https://dev.azure.com/o/A/_git/a'},
                                                        {'remoteUrl': 'https://dev.azure.com/o/B/_git/b'}]}
         with self.assertRaisesRegex(ValueError, 'o/A, o/B'):
-            pipelines.project(SimpleNamespace(project=None))
+            dev_pipeline.project(SimpleNamespace(project=None))
         for value in ('noslash', 'o/', 'o/p/x'):
             with self.subTest(value=value), self.assertRaises(ValueError):
-                pipelines.project(SimpleNamespace(project=value))
+                dev_pipeline.project(SimpleNamespace(project=value))
 
 
 class TestCommands(PipelineTestCase):
     def test_parameters_block_is_the_top_level_block_as_written(self):
-        block = pipelines.parameters_block(YAML)
+        block = dev_pipeline.parameters_block(YAML)
         self.assertTrue(block.startswith('parameters:\n  - name: Target   # where to run'))
         self.assertTrue(block.endswith('    type: object\n# a top-level comment'))
         self.assertNotIn('stages', block)
-        self.assertEqual(pipelines.parameters_block('steps:\n- script: echo\n'), '')
+        self.assertEqual(dev_pipeline.parameters_block('steps:\n- script: echo\n'), '')
 
     def test_a_parameters_line_with_trailing_space_or_comment_still_starts_the_block(self):
         for header in ('parameters: ', 'parameters:  # queue-time inputs'):
             with self.subTest(header=header):
                 text = YAML.replace('\nparameters:\n', f'\n{header}\n')
-                self.assertTrue(pipelines.parameters_block(text).startswith(header + '\n  - name: Target'))
+                self.assertTrue(dev_pipeline.parameters_block(text).startswith(header + '\n  - name: Target'))
 
     def test_show_reads_tags_as_tags_and_rejects_other_refs(self):
         self.run_command('show', '42', '--branch', 'refs/tags/v1')
@@ -160,8 +160,8 @@ stages:
         self.dev.ado_get_json.side_effect = lambda url, timeout=None: (  # pylint: disable=protected-access
             {'value': [{'id': 4698, 'name': 'mac-stateless'}]} if 'poolName=mac-stateless' in url
             else {'value': requests} if '/pools/4698/jobrequests' in url else None)
-        with patch.object(pipelines, 'datetime', wraps=pipelines.datetime) as clock:
-            clock.now.return_value = pipelines.datetime(2026, 12, 17, 22, 0, tzinfo=pipelines.timezone.utc)
+        with patch.object(dev_pipeline, 'datetime', wraps=dev_pipeline.datetime) as clock:
+            clock.now.return_value = dev_pipeline.datetime(2026, 12, 17, 22, 0, tzinfo=dev_pipeline.timezone.utc)
             status, output = self.run_command('run', '42', '--preview', '-b', 'main')
         self.assertEqual(status, 0)
         self.assertEqual(output.splitlines(), [
@@ -284,7 +284,7 @@ class TestAuthorization(QueueTestCase):
         self.register = folder / 'register.md'
         self.register.write_text(REGISTER, encoding='utf-8')
         self.dev.load_config.return_value = {**self.dev.load_config.return_value, 'pipelineRegister': '~/register.md'}
-        self.enterContext(patch.object(pipelines, 'expand_config_path', return_value=str(self.register)))
+        self.enterContext(patch.object(dev_pipeline, 'expand_config_path', return_value=str(self.register)))
 
     def test_allowed_names_the_covering_grant_and_its_condition(self):
         status, out = self.run_command('allowed', '43', '-b', 'refs/heads/user/x/probe', '--param', 'Query=anything')
@@ -381,7 +381,7 @@ class TestAuthorization(QueueTestCase):
 class TestDispatch(unittest.TestCase):
     def test_dev_pipeline_passes_its_arguments_to_the_pipeline_command(self):
         with patch.object(dev.sys, 'argv', ['dev', 'pipeline', 'run', '42', '--preview', '-b', 'main']), \
-                patch.object(pipelines, 'main', return_value=0) as command:
+                patch.object(dev_pipeline, 'main', return_value=0) as command:
             self.assertEqual(dev.main(), 0)
         self.assertEqual(command.call_args.args[0], ['run', '42', '--preview', '-b', 'main'])
 

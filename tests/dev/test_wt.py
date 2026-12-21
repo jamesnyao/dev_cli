@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-from dev_cli.dev import wt as worktrees
+from dev_cli.dev import wt
 
 LATER = datetime.now(timezone.utc) + timedelta(days=2)
 
@@ -57,7 +57,7 @@ class TestStaleWorktrees(unittest.TestCase):
         return found
 
     def survey(self, tracking=(), sessions=(), now=LATER):
-        items = worktrees.survey(self.wt, self.find_pr, list(tracking) if tracking is not None else None,
+        items = wt.survey(self.wt, self.find_pr, list(tracking) if tracking is not None else None,
                                  list(sessions) if sessions is not None else None, self.find_commit, now)
         return {item['name']: (item['verdict'], item['why']) for item in items}, items
 
@@ -104,7 +104,7 @@ class TestStaleWorktrees(unittest.TestCase):
         for name, state in (('later', 'backlog'), ('done', 'closed'), ('live', 'active')):
             (work.parent / 'wip' / f'wip-{name}.md').write_text(header.format(state), encoding='utf-8')
         (work.parent / 'wip' / 'wip-live-review-1.md').write_text('# Review\n', encoding='utf-8')
-        self.assertEqual([source for source, _ in worktrees._open_wips(work)], ['wip-later', 'wip-live'])
+        self.assertEqual([source for source, _ in wt._open_wips(work)], ['wip-later', 'wip-live'])
 
     def test_a_rebased_publish_counts_as_published_by_content(self):
         path = self.add('rebased', push=False)
@@ -124,7 +124,7 @@ class TestStaleWorktrees(unittest.TestCase):
         (dirty / 'new.txt').write_text('x', encoding='utf-8')
         (self.wt / 'leftover').mkdir()
         _, items = self.survey()
-        results = {item['name']: worktrees.remove(item) for item in items if item['verdict'] == 'remove'}
+        results = {item['name']: wt.remove(item) for item in items if item['verdict'] == 'remove'}
         self.assertEqual(results, {'done': 'removed; branch done deleted', 'kept': 'removed', 'pushed': 'removed',
                                    'leftover': 'removed'})
         self.assertFalse(done.exists() or (self.wt / 'leftover').exists())
@@ -142,7 +142,7 @@ class TestStaleWorktrees(unittest.TestCase):
         (moved / 'more.txt').write_text('x', encoding='utf-8')
         self.git(moved, 'add', '--all')
         self.git(moved, 'commit', '--quiet', '-m', 'more')
-        results = {item['name']: worktrees.remove(item) for item in items if item['verdict'] == 'remove'}
+        results = {item['name']: wt.remove(item) for item in items if item['verdict'] == 'remove'}
         self.assertEqual(results, {'edited': 'not removed: it has local changes since the survey; ask',
                                    'moved': 'not removed: its HEAD changed since the survey; ask'})
         self.assertTrue((edited / 'late.txt').exists())
@@ -160,7 +160,7 @@ class TestStaleWorktrees(unittest.TestCase):
         self.git(moved, 'add', '--all')
         self.git(moved, 'commit', '--quiet', '-m', 'late')
         folder = self.root / '_archive' / '2026-12-17'
-        results = {item['name']: worktrees.archive(item, folder) for item in items}
+        results = {item['name']: wt.archive(item, folder) for item in items}
         self.assertEqual(results, {'dirty': 'archived', 'orphan': 'archived',
                                    'moved': 'not archived: its HEAD changed since the survey; ask'})
         self.assertEqual((folder / 'dirty' / 'new.txt').read_text(encoding='utf-8'), 'keep me')
@@ -170,11 +170,11 @@ class TestStaleWorktrees(unittest.TestCase):
         self.assertTrue(moved.exists())
         now = datetime(2026, 12, 17, 12, tzinfo=timezone.utc)
         dirty_row = ('dirty', 'dirty', 'local changes: 0 tracked, 1 untracked', 'git worktree move')
-        worktrees.record(folder, [dirty_row], now)
-        worktrees.record(folder, [('temp/x', 'none', 'unchanged for 9 days, and nothing names it', 'plain move')], now)
+        wt.record(folder, [dirty_row], now)
+        wt.record(folder, [('temp/x', 'none', 'unchanged for 9 days, and nothing names it', 'plain move')], now)
         text = (folder / 'README.md').read_text(encoding='utf-8')
         self.assertIn('Claim an item by 2027-01-16', text)
-        self.assertEqual(text.count(worktrees.ROW), 1)
+        self.assertEqual(text.count(wt.ROW), 1)
         self.assertTrue(text.endswith(
             '| `dirty` | dirty | local changes: 0 tracked, 1 untracked | git worktree move |\n'
             '| `temp/x` | none | unchanged for 9 days, and nothing names it | plain move |\n'))
@@ -195,18 +195,18 @@ class TestStaleWorktrees(unittest.TestCase):
             for inner in [path, *path.rglob('*')]:
                 os.utime(inner, (stamp, stamp))
         tracking = [('ledger.txt', r'moved to D:\work\temp\old-handover until it retires')]
-        judged = {item['name']: (item['verdict'], item['why']) for item in worktrees.temp_survey(temp, tracking, now)}
+        judged = {item['name']: (item['verdict'], item['why']) for item in wt.temp_survey(temp, tracking, now)}
         self.assertEqual(judged, {'fresh.log': ('keep', 'it changed in the last 7 days'),
                                   'old-handover': ('keep', 'tracked work names it (ledger.txt)'),
                                   'review-old': ('archive', 'unchanged for 10 days, and nothing names it'),
                                   'validation': ('delete', 'unchanged for 40 days, and nothing names it'),
                                   'changed.txt': ('delete', 'unchanged for 40 days, and nothing names it')})
-        self.assertEqual(worktrees.temp_survey(temp, None, now)[0]['why'], "couldn't read tracked work")
+        self.assertEqual(wt.temp_survey(temp, None, now)[0]['why'], "couldn't read tracked work")
         (temp / 'changed.txt').write_text('new', encoding='utf-8')
-        entries = {item['name']: item for item in worktrees.temp_survey(temp, tracking, now)}
-        self.assertEqual(worktrees.delete_temp(entries['validation'], now), 'deleted')
+        entries = {item['name']: item for item in wt.temp_survey(temp, tracking, now)}
+        self.assertEqual(wt.delete_temp(entries['validation'], now), 'deleted')
         self.assertFalse((temp / 'validation').exists())
-        self.assertTrue(worktrees.delete_temp({'path': str(temp / 'changed.txt')}, now).startswith('not deleted'))
+        self.assertTrue(wt.delete_temp({'path': str(temp / 'changed.txt')}, now).startswith('not deleted'))
         self.assertTrue((temp / 'changed.txt').exists())
 
 
