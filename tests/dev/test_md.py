@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import dev
+from dev_cli.dev import init
 from dev_cli.dev import md
 
 
@@ -83,7 +84,7 @@ class TestCmdMd(unittest.TestCase):
         with patch('dev._markdownlint_command', return_value=None), patch('shutil.which', return_value='npm'), \
                 patch('subprocess.run', side_effect=subprocess.CalledProcessError(1, 'npm')) as fetch, \
                 patch('dev.emit_warn') as warn:
-            self.assertIsNone(dev._init_markdownlint())
+            self.assertIsNone(init._init_markdownlint())
         self.assertIn('--yes', fetch.call_args.args[0])
         self.assertNotIn('--offline', fetch.call_args.args[0])
         warn.assert_called_once()

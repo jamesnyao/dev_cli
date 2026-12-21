@@ -15,6 +15,7 @@ import unittest
 import ai
 import dev
 from dev_cli.core import terminal
+from dev_cli.dev import init
 from tests.core.test_checkouts import CheckoutTestCase
 from tests import ROOT
 
@@ -32,19 +33,19 @@ def _registered(profile, line):
 def _shells():
     """Yield (name, argv builder) for each installed shell that loads dev_cli."""
     if os.name == 'nt':
-        if _registered('.psrc.ps1', dev.PSRC_SOURCE_LINE):
+        if _registered('.psrc.ps1', init.PSRC_SOURCE_LINE):
             for shell in ('pwsh', 'powershell'):
                 if shutil.which(shell):
                     # -NoExit loads the interactive profile, as a terminal tab does.
                     yield shell, lambda command, shell=shell: [
                         shell, '-NoLogo', '-NoExit', '-Command', f'{command}; exit $LASTEXITCODE']
         bash = terminal._git_bash()  # pylint: disable=protected-access
-        if bash and _registered('.bashrc', dev.BASHRC_SOURCE_LINE):
+        if bash and _registered('.bashrc', init.BASHRC_SOURCE_LINE):
             yield 'git-bash', lambda command: [str(bash), '--login', '-i', '-c', command]
         return
-    if shutil.which('bash') and _registered('.bashrc', dev.BASHRC_SOURCE_LINE):
+    if shutil.which('bash') and _registered('.bashrc', init.BASHRC_SOURCE_LINE):
         yield 'bash', lambda command: ['bash', '--login', '-i', '-c', command]
-    if shutil.which('zsh') and _registered('.zshrc', dev.ZSHRC_SOURCE_LINE):
+    if shutil.which('zsh') and _registered('.zshrc', init.ZSHRC_SOURCE_LINE):
         yield 'zsh', lambda command: ['zsh', '-i', '-l', '-c', command]
 
 
@@ -231,12 +232,12 @@ class TestCheckoutShellProfiles(CheckoutTestCase):
 
     def check_generated_redirect(self, shell):
         source, name = {
-            'bash': (dev.BASHRC_SOURCE_LINE, '.bashrc'),
-            'zsh': (dev.ZSHRC_SOURCE_LINE, '.zshrc'),
-            'powershell': (dev.PSRC_SOURCE_LINE, '.psrc.ps1'),
+            'bash': (init.BASHRC_SOURCE_LINE, '.bashrc'),
+            'zsh': (init.ZSHRC_SOURCE_LINE, '.zshrc'),
+            'powershell': (init.PSRC_SOURCE_LINE, '.psrc.ps1'),
         }[shell]
         rc_file = self.checkout.private / name
-        dev._ensure_profile_source(rc_file, source)
+        init._ensure_profile_source(rc_file, source)
         if shell != 'powershell':
             self.assertNotIn(b'\r', rc_file.read_bytes())
         self.source_profile(shell, tool=self.checkout.paired, private=self.checkout.private,
