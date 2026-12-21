@@ -764,7 +764,7 @@ class TestCmdInit(unittest.TestCase):
 
     def _managed_tool_link(self, target):
         # Exercise the same junction fallback as installation on unprivileged Windows.
-        with patch('dev.checkouts.resolve_context', return_value=Mock(primary_root=target)):
+        with patch('dev_cli.dev.init.checkouts.resolve_context', return_value=Mock(primary_root=target)):
             self.assertEqual(init._init_tool_link(), 0)
         self.assertEqual((self.home / '.dev_cli').resolve(), target.resolve())
 
@@ -1137,7 +1137,7 @@ class TestCmdInitSelfHealing(unittest.TestCase):
         home_patch = patch('dev.Path.home', return_value=self.home)
         home_patch.start()
         self.addCleanup(home_patch.stop)
-        runtime_patch = patch('dev.runtime.ensure_python', return_value=Path(sys.executable))
+        runtime_patch = patch('dev_cli.dev.init.runtime.ensure_python', return_value=Path(sys.executable))
         runtime_patch.start()
         self.addCleanup(runtime_patch.stop)
         ai_patch = patch('dev.ai.setup_ai', return_value=0)
@@ -1210,7 +1210,7 @@ class TestCmdInitSelfHealing(unittest.TestCase):
         self.assertIn('export CUSTOM_RC=1', (self.home / '.zshrc').read_text())
 
     def test_python_failure_does_not_register_broken_profiles(self):
-        with patch('dev.runtime.ensure_python', side_effect=RuntimeError('download failed')):
+        with patch('dev_cli.dev.init.runtime.ensure_python', side_effect=RuntimeError('download failed')):
             with self.assertRaisesRegex(RuntimeError, 'download failed'):
                 init.cmd_init(None)
         self.assertFalse((self.home / '.zshrc').exists())

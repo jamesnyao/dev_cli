@@ -790,7 +790,7 @@ class TestCmdPrPolicy(unittest.TestCase):
     def test_wait_polls_until_blocking_builds_finish_and_ignores_reviewer_policies(self):
         reviewers = self._policy(9, 'queued')  # a non-build policy that only a person can change
         self.fetch.side_effect = [[self._build(1, 'running'), reviewers], [self._build(1, 'approved'), reviewers]]
-        with patch('dev.time.sleep') as sleep:
+        with patch('dev_cli.dev.pr.time.sleep') as sleep:
             self.assertEqual(pr_commands.cmd_pr_policy(self._wait_args()), 0)
         sleep.assert_called_once_with(pr_commands.PR_POLICY_WAIT_SECONDS)
         entries = json.loads(self.output.getvalue())
@@ -808,7 +808,7 @@ class TestCmdPrPolicy(unittest.TestCase):
         self.fetch.return_value = [self._build(1, 'approved', buildIsNotCurrent=True)]
         self.assertEqual(pr_commands.cmd_pr_policy(self._wait_args()), 0)
         self.fetch.return_value = [self._build(1, 'running')]
-        with patch('dev.time.sleep') as sleep, patch('dev.time.monotonic', side_effect=[0, 0, 300]):  # 5 min
+        with patch('dev_cli.dev.pr.time.sleep') as sleep, patch('dev_cli.dev.pr.time.monotonic', side_effect=[0, 0, 300]):  # 5 min
             self.assertEqual(pr_commands.cmd_pr_policy(self._wait_args(timeout=5)), 2)
         sleep.assert_called_once_with(pr_commands.PR_POLICY_WAIT_SECONDS)
         self.assertIn('Timed out after 5 min; still pending: Build 1', self.errors.getvalue())
@@ -819,7 +819,7 @@ class TestCmdPrPolicy(unittest.TestCase):
         unstarted['context'] = {}
         self.fetch.return_value = [unstarted]
         grace = pr_commands.PR_POLICY_START_GRACE_SECONDS
-        with patch('dev.time.sleep') as sleep, patch('dev.time.monotonic', side_effect=[0, 0, grace]):
+        with patch('dev_cli.dev.pr.time.sleep') as sleep, patch('dev_cli.dev.pr.time.monotonic', side_effect=[0, 0, grace]):
             self.assertEqual(pr_commands.cmd_pr_policy(self._wait_args()), 1)
         sleep.assert_called_once_with(pr_commands.PR_POLICY_WAIT_SECONDS)
         self.assertIn('failed or need a run: Build 1', self.errors.getvalue())
