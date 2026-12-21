@@ -25,8 +25,8 @@ import team_timers
 from dev_cli.ai import app as app_bridge
 from dev_cli.ai import stats_downtime as team_downtime
 from dev_cli.core import user as team_user
+from dev_cli.dev import work as work_check
 import team_watchdog
-import work_check
 
 START, END = time(8), time(17)
 IDLE = timedelta(minutes=60)  # 18:04: "end of day is ... like an hour after I go idle"

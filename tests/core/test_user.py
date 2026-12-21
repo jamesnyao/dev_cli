@@ -15,7 +15,7 @@ import dev
 from dev_cli.ai import blocked as team_order
 from dev_cli.ai import pop as team_box
 from dev_cli.core import user as team_user
-import work_check
+from dev_cli.dev import work as work_check
 from tests import ROOT
 
 

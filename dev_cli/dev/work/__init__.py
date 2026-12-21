@@ -1223,3 +1223,52 @@ def main(options, arguments, expand, *, fetch_pr=None, roster=None, board_check=
         print(finding)
     print(f"{len(findings)} finding{'s' if len(findings) != 1 else ''}")
     return 1 if findings else 0
+
+
+def register(subparsers):
+    work_parser = subparsers.add_parser('work', help='Check work lists and sync the active work view')
+    work_parser.add_argument('work_args', nargs=argparse.REMAINDER,
+                             help='check [--orphans] [--live]|sync|review --since YYYY-MM-DD')
+
+
+def run(args):
+    # Loaded here, not at import: the work monitor and status updates import this package without the dev CLI.
+    from dev_cli.dev import cli  # pylint: disable=import-outside-toplevel,cyclic-import
+    # The helpers every family shares stay in cli, some with private names, until they move to dev_cli.core.
+    # pylint: disable=protected-access
+    import team  # pylint: disable=import-outside-toplevel,cyclic-import
+    try:
+        config = cli.load_config()
+        def roster():
+            options = (config.get('ai') or {}).get('team', {})
+            profile = cli.ai.profiles_root() / cli.ai.DEFAULT_PROFILE
+            agents = [Path.home() / '.copilot' / 'agents', profile / '.github' / 'agents']
+            names = {member: alias for alias, member in team.aliases(options, agents).items() if alias != member}
+            return {member: {**spec, **({'name': names[member]} if member in names else {})}
+                    for member, spec in team.roster(options).items()}
+
+        board = config.get('workBoard')
+        board_check = join = None
+        if board is not None:
+            from dev_cli.dev.work import board as work_board, join as work_join  # pylint: disable=cyclic-import
+            identity = config.get('identity') or {}
+
+            def check_board(path, text):
+                if not isinstance(identity, dict):
+                    raise ValueError('workBoard needs identity.creatorEmail')
+                return work_board.check(path, text, board, identity.get('creatorEmail'))
+
+            excluded = work_join.excluded_prs(config.get('workExcludePRs', []))
+
+            def join_board(report, path):
+                org, _, project = board.partition('/')
+                work_join.check(report, path, org, project, cli._WorkReads(org, project, config.get('workBoardArea')),
+                                excluded=excluded)
+
+            board_check, join = check_board, join_board
+        return main(config.get('workLists', {}), args.work_args, cli.expand_config_path,
+                    fetch_pr=cli._fetch_pr, roster=roster, board_check=board_check, join=join,
+                    view=config.get('workView'))
+    except (OSError, ValueError) as error:
+        cli.emit_error(f"Work check failed: {error}")
+        return 1

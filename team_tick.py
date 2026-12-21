@@ -21,9 +21,9 @@ from dev_cli.ai import blocked as team_order
 from dev_cli.ai import pop as team_box
 from dev_cli.ai import stats_downtime as team_downtime
 from dev_cli.core import user as team_user
+from dev_cli.dev import work as work_check
 from dev_cli.dev.pr import descriptions as pr_descriptions
 import team_watchdog
-import work_check
 
 ASKS = "## {user}'s asks"  # with the user's name
 REPEAT = timedelta(hours=1)

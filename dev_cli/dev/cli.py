@@ -38,6 +38,7 @@ from dev_cli.dev import md
 from dev_cli.dev import pr as pr_commands
 from dev_cli.dev import python as python_cmd
 from dev_cli.dev import repo as dev_repo
+from dev_cli.dev import work
 from dev_cli.dev import wt
 
 # Ensure stdout/stderr can print unicode (e.g. arrows, checkmarks) on Windows
@@ -639,7 +640,7 @@ def fix_squad_reader(config):
         return None
 
     def read(work_path):
-        import work_join  # pylint: disable=import-outside-toplevel
+        from dev_cli.dev.work import join as work_join  # pylint: disable=import-outside-toplevel
         org, _, project = board.partition('/')
         return work_join.fix_squad(work_path, org, project, _WorkReads(org, project, config.get('workBoardArea')),
                                    work_join.excluded_prs(config.get('workExcludePRs', [])))
@@ -1078,9 +1079,7 @@ def _dispatch():
 
     wt.register(subparsers)
 
-    work_parser = subparsers.add_parser('work', help='Check work lists and sync the active work view')
-    work_parser.add_argument('work_args', nargs=argparse.REMAINDER,
-                             help='check [--orphans] [--live]|sync|review --since YYYY-MM-DD')
+    work.register(subparsers)
 
     dev_repo.register_background(subparsers)
 
@@ -1121,44 +1120,7 @@ def _dispatch():
     elif args.command == 'test':
         return cmd_test(args)
     elif args.command == 'work':
-        import team  # pylint: disable=import-outside-toplevel
-        import work_check  # pylint: disable=import-outside-toplevel
-        try:
-            config = load_config()
-            def roster():
-                options = (config.get('ai') or {}).get('team', {})
-                profile = ai.profiles_root() / ai.DEFAULT_PROFILE
-                agents = [Path.home() / '.copilot' / 'agents', profile / '.github' / 'agents']
-                names = {member: alias for alias, member in team.aliases(options, agents).items() if alias != member}
-                return {member: {**spec, **({'name': names[member]} if member in names else {})}
-                        for member, spec in team.roster(options).items()}
-
-            board = config.get('workBoard')
-            board_check = join = None
-            if board is not None:
-                import work_board  # pylint: disable=import-outside-toplevel
-                import work_join  # pylint: disable=import-outside-toplevel
-                identity = config.get('identity') or {}
-
-                def check_board(path, text):
-                    if not isinstance(identity, dict):
-                        raise ValueError('workBoard needs identity.creatorEmail')
-                    return work_board.check(path, text, board, identity.get('creatorEmail'))
-
-                excluded = work_join.excluded_prs(config.get('workExcludePRs', []))
-
-                def join_board(report, path):
-                    org, _, project = board.partition('/')
-                    work_join.check(report, path, org, project, _WorkReads(org, project, config.get('workBoardArea')),
-                                    excluded=excluded)
-
-                board_check, join = check_board, join_board
-            return work_check.main(config.get('workLists', {}), args.work_args, expand_config_path,
-                                   fetch_pr=_fetch_pr, roster=roster, board_check=board_check, join=join,
-                                   view=config.get('workView'))
-        except (OSError, ValueError) as error:
-            emit_error(f"Work check failed: {error}")
-            return 1
+        return work.run(args)
     elif args.command == 'wt':
         return wt.run(args)
     elif args.command == 'diff':

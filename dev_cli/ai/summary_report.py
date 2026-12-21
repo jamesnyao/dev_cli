@@ -14,7 +14,7 @@ import subprocess
 
 import team
 from dev_cli.core import user as team_user
-import work_check
+from dev_cli.dev import work as work_check
 
 LOG = re.compile(r'^(\d{4}-\d{2}-\d{2})-log\.md$')
 REPORT = re.compile(r'^(\d{4}-\d{2}-\d{2})\.md$')

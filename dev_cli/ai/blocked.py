@@ -19,7 +19,7 @@ import sys
 
 from dev_cli.ai import stats_downtime as team_downtime
 from dev_cli.core import user as team_user
-import work_check
+from dev_cli.dev import work as work_check
 
 HEADING = '## Review order'
 ITEM = re.compile(r'^(\d+)\. (.*)$')

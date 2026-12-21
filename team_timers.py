@@ -25,7 +25,7 @@ import team
 import team_commands
 import team_hourly
 import team_watchdog
-import work_check
+from dev_cli.dev import work as work_check
 
 TASK = 'session-heartbeat-pager'
 LEGACY_TASKS = ('dev_cli keepalive watch',)  # the task's name before the rename; install and uninstall remove it

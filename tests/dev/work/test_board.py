@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import work_board
-import work_check
+from dev_cli.dev import work as work_check
+from dev_cli.dev.work import board as work_board
 
 
 LOGIN = 'reader@example.test'
@@ -44,7 +44,7 @@ class TestWorkBoard(unittest.TestCase):
         (wips / 'wip-stale.md').write_text('# Stale\n\n#### Work items and PRs\n\n'
                                         f'- Work item: [Bug]({ITEM}702)\n', encoding='utf-8')
         (wips / 'wip-backlog.md').write_text(f'# Backlog\n\n- Work item: {ITEM}704\n', encoding='utf-8')
-        self.az = self.enterContext(patch('work_board._az'))
+        self.az = self.enterContext(patch('dev_cli.dev.work.board._az'))
         self.enterContext(patch.dict('os.environ', {'AZURE_DEVOPS_EXT_PAT': ''}))
 
     def check(self, path, text):

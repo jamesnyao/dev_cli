@@ -13,8 +13,8 @@ import re
 
 from dev_cli.ai import stats_downtime as team_downtime
 from dev_cli.core import user as team_user
-import work_check
-import work_join
+from dev_cli.dev import work as work_check
+from dev_cli.dev.work import join as work_join
 
 LOGS = ('corrections', 'handbacks', 'manualAsks')
 DAY = re.compile(r'^## (\d{4}-\d{2}-\d{2})\b')

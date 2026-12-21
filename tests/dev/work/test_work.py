@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-import work_check
+from dev_cli.dev import work as work_check
 
 WIP = '# x\n\n## Design and goals\n\n**Problem statement:** p\n\n**Brief description:** d\n\n### Invariants\n\n- i\n'
 WORK = '''# Work In Progress
@@ -531,7 +531,7 @@ Shipped the old thing. Impact: unproven - id: old-thing
         findings = work_check.check({path: 'work'}, generated=True)
         self.assertEqual(rules(findings), ['HEADER'])
         self.assertIn('Milestones bullets must be', findings[0])
-        with patch('work_check._revise', side_effect=['first\n', 'second\n']), \
+        with patch('dev_cli.dev.work._revise', side_effect=['first\n', 'second\n']), \
              redirect_stdout(io.StringIO()):
             findings = work_check.sync({path: 'work'}, dry_run=True)
         self.assertEqual(rules(findings), ['VIEW'])
@@ -762,7 +762,7 @@ Shipped the old thing. Impact: unproven - id: old-thing
         options = {'workLists': {str(self.root / 'work.txt'): 'work'}}
         with patch('dev.trust_claude_workspace'), patch('dev.load_config', return_value=options), \
                 patch('dev._fetch_pr', return_value={'pullRequestId': 11, 'status': 'active'}) as fetch, \
-                patch('work_join.check') as join, redirect_stdout(io.StringIO()), \
+                patch('dev_cli.dev.work.join.check') as join, redirect_stdout(io.StringIO()), \
                 patch('sys.stderr', new_callable=io.StringIO) as errors:
             with patch('sys.argv', ['dev', 'work', 'check']):
                 dev.main()

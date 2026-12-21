@@ -8,8 +8,8 @@ import shutil
 import subprocess
 import urllib.parse
 
-import work_check
-from work_check import ENTRY_ID, KEBAB, PRIORITY, WORK_HEADINGS
+from dev_cli.dev import work as work_check
+from dev_cli.dev.work import ENTRY_ID, KEBAB, PRIORITY, WORK_HEADINGS
 
 
 _ITEM_LINK = re.compile(r'https://(?:dev\.azure\.com/([^/\s]+)/'

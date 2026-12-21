@@ -639,7 +639,7 @@ def event_time(stamp):
 def _jobs(team, work_lists, expand):
     """Each member's active entry IDs, from the work lists' owner fields (her first name); empty when unreadable,
     since a wake still goes out without them."""
-    import work_check  # pylint: disable=import-outside-toplevel
+    from dev_cli.dev import work as work_check  # pylint: disable=import-outside-toplevel
     try:
         owners, _ = work_check.active_owners(work_check.configured(work_lists, expand)) if work_lists else ({}, [])
     except ValueError:
@@ -1000,7 +1000,7 @@ def main(command, options, arguments, workspace, agents, work_lists=None, expand
     if args.action == 'team':
         now = datetime.now(timezone.utc)
         root = session_root()
-        import work_check  # pylint: disable=import-outside-toplevel
+        from dev_cli.dev import work as work_check  # pylint: disable=import-outside-toplevel
         owners, unread = work_check.active_owners(work_check.configured(work_lists, expand)) if work_lists else (
             None, [])
         lines = metrics(now) if metrics else []

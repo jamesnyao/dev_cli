@@ -9,8 +9,8 @@ from pathlib import Path
 import re
 import urllib.parse
 
-import work_board
-import work_check
+from dev_cli.dev import work as work_check
+from dev_cli.dev.work import board as work_board
 
 NESTED_UNDER = re.compile(r'^Nested under ([a-z0-9]+(?:-[a-z0-9]+)*)\b', re.MULTILINE)
 # A deliberate stack across efforts: the upper effort's WIP names the effort whose PRs it is stacked on.

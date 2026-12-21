@@ -22,8 +22,8 @@ import time
 from dev_cli.ai import app as app_bridge
 from dev_cli.ai import blocked as team_order
 from dev_cli.core import user as team_user
+from dev_cli.dev import work as work_check
 import team_watchdog
-import work_check
 
 DUE = timedelta(minutes=45)
 RETRY_AFTER = 30

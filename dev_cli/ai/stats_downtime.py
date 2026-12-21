@@ -20,8 +20,8 @@ import urllib.parse
 
 from dev_cli.dev.pr import policies as pr_policies
 from dev_cli.core import user as team_user
-import work_check
-from work_join import NESTED_UNDER
+from dev_cli.dev import work as work_check
+from dev_cli.dev.work.join import NESTED_UNDER
 
 MACHINE = ('Build', 'Status')
 RUNNING = ('queued', 'running')

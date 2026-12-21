@@ -5,8 +5,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import work_check
-import work_join
+from dev_cli.dev import work as work_check
+from dev_cli.dev.work import join as work_join
 
 TODAY = date(2026, 12, 15)
 CURRENT = 'Platform\\26-C5\\S6'

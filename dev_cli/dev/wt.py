@@ -29,6 +29,7 @@ import urllib.parse
 
 from dev_cli.core.config import expand_config_path
 from dev_cli.dev import cli  # pylint: disable=cyclic-import
+from dev_cli.dev import work
 # The helpers every family shares stay in cli, some with private names, until they move to dev_cli.core.
 # pylint: disable=protected-access
 
@@ -430,13 +431,12 @@ def _worktree_commit(url, sha):
 def _open_wips(work_path):
     """(source, text) for each WIP beside the work list that isn't closed, backlog included; one whose header can't
     be read counts as open."""
-    import work_check  # pylint: disable=import-outside-toplevel
     for path in sorted((Path(work_path).parent / 'wip').glob('wip-*.md')):
         if '-review-' in path.name:
             continue
         text = path.read_text(encoding='utf-8-sig')
         try:
-            header = work_check._tracking_header(text)  # pylint: disable=protected-access
+            header = work._tracking_header(text)  # pylint: disable=protected-access
         except ValueError:
             header = None
         if not header or header.get('State') != 'closed':
@@ -446,9 +446,8 @@ def _open_wips(work_path):
 def _tracking_text(config):
     """Tracked work as (source, text): the work lists, up to a heading that names done work (`# Done`, `# Work Done
     since ...`), every WIP that isn't closed, and the team state file."""
-    import work_check  # pylint: disable=import-outside-toplevel
     parts = []
-    for path, kind in work_check.configured(config.get('workLists') or {}, expand_config_path).items():
+    for path, kind in work.configured(config.get('workLists') or {}, expand_config_path).items():
         text = Path(path).read_text(encoding='utf-8-sig')
         parts.append((Path(path).name, re.split(r'(?m)^# .*\bDone\b.*$', text)[0]))
         if kind == 'work':
