@@ -184,7 +184,7 @@ def tick(members, options, agents, lists, github, now, found=None, acted=None): 
             lines.append(f"ask: open, {owner} {'idle' if member else 'is not on the roster'}: {text}")
     row = rows.get(options['presence'])
     if row:
-        channels = {rows[name]['id']: members[name]['name'] for name in options.get('via', []) if rows.get(name)}
+        channels = team_watchdog.user_channels(rows, members, options.get('via', []))
         lines.append(presence(options['presence'], row, channels, team.session_root(), now,
                               timedelta(minutes=options.get('idleMinutes', 30)), acted))
     return [line for line in lines if line]

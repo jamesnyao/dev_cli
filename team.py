@@ -942,7 +942,7 @@ def main(command, options, arguments, workspace, agents, work_lists=None, expand
         sessions = newest_sessions(github, [args.member, *args.via], team)
         if not sessions[args.member]:
             raise ValueError(f'No app session runs agent {args.member!r}.')
-        channels = {sessions[name]['id']: team[name]['name'] for name in args.via if sessions[name]}
+        channels = team_watchdog.user_channels(sessions, team, args.via)
         action = 'away' if args.away else 'switch' if args.switch else None
         on_back = (lambda: greet(team, greeting, github)) if greeting else None
         return team_watchdog.presence(github, args.member, sessions[args.member], channels, session_root(),

@@ -251,6 +251,16 @@ class TestPresence(unittest.TestCase):
                           (20, 'agent-c1', 'Cloud: User sent a screenshot'), (25, 'agent-x9', 'teammate')])
         self.assertIn('User last wrote 25m ago: present', self.presence(35)[1])
 
+    def test_a_read_chat_whose_member_relays_nothing_counts_only_what_user_types_there(self):
+        # 12-21 08:08: a teammate's own report to the lead read as User's words, because `via` lists her chat.
+        members = {'cloud': {'name': 'Cloud', 'location': 'cloud'}, 'beta': {'name': 'Beta'}}
+        channels = team_watchdog.user_channels({'cloud': {'id': 'c1'}, 'beta': {'id': 'p1'}, 'lead': {'id': 'l1'}},
+                                               members, ['cloud', 'beta'])
+        self.assertEqual(channels, {'c1': 'Cloud', 'p1': None})
+        self.write('l1', [(0, None, 'hi'), (30, 'agent-p1', '🟥 L, the sprint rollover is done')])
+        self.write('p1', [(10, None, 'deploy it')])
+        self.assertEqual(team_watchdog.user_last({'id': 'l1'}, channels, self.root), NOW + timedelta(minutes=10))
+
     def test_his_lines_a_relay_forwards_count_when_he_wrote_them(self):
         def at(minute):
             return f'{(NOW + timedelta(minutes=minute)).astimezone():%H:%M}'

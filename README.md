@@ -755,9 +755,12 @@ retried once after 3 seconds, and its outcome is kept for the run.
 It needs `ai.teamTick`: `{"state": "<path>", "presence": "<member>", "via":
 ["<member>"], "idleMinutes": 30}`, and optionally `"keepalive": true` (see
 `session-heartbeat`) and `"offHoursScope": "p1-in-flight"` or `"queue"` (see
-`off-hours`). `presence` is the lead and `via` the relay that reaches the
-user. `state` is a Markdown file whose `## <user>'s asks` section lists asks
-as `- [open] Owner: text`, where Owner is a roster first name.
+`off-hours`). `presence` is the lead and `via` the chats besides hers where
+the user writes: a cloud member among them is the relay that reaches the user,
+whose messages carry the user's words; in any other member's chat only what the
+user types there counts. `state` is a Markdown file whose `## <user>'s asks`
+section lists asks as `- [open] Owner: text`, where Owner is a roster first
+name.
 
 Only one host may make the scheduled run. `run` first reads the calling
 session from `COPILOT_AGENT_SESSION_ID` and checks it against the live session

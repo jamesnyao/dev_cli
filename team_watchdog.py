@@ -434,9 +434,19 @@ def user_last(row, channels, root):
                default=None)
 
 
+def user_channels(rows, members, via):
+    """{session ID: name or None} for each `via` member with a live session (`rows`): the chats besides the member's
+    own where the user's messages count. A relay (a cloud member, such as proxy) passes on the user's words, so her
+    messages count under her name (`relay_headers`); in any other member's chat (None) only what the user types there
+    counts, never her own messages to others."""
+    return {rows[name]['id']: members[name]['name'] if members[name].get('location') == 'cloud' else None
+            for name in via if rows.get(name)}
+
+
 def relay_headers(channels):
-    """The `last_user_message` relays for channels mapping session ID to member name: each name, then a colon."""
-    return {session: f'{name}:' for session, name in channels.items()}
+    """The `last_user_message` relays for channels mapping session ID to a relay's name, or None for a chat that only
+    holds the user's own messages: each relay's name, then a colon."""
+    return {session: f'{name}:' for session, name in channels.items() if name}
 
 
 def set_mode_logged(github, member, session, mode, now):

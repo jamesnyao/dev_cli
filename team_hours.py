@@ -263,7 +263,7 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         github, via = app_bridge.github_command(), self.options.get('via', [])
         rows = {member: row for member, row in team.newest_sessions(github, list(self.members), self.members).items()
                 if row}
-        channels = {rows[name]['id']: self.members[name]['name'] for name in via if rows.get(name)}
+        channels = team_watchdog.user_channels(rows, self.members, via)
         user = user_activity(rows.values(), channels, team.session_root())
         record = team_watchdog.state_dir() / 'update-sent.json'
         last = team_hourly.last_sent(record)
@@ -301,8 +301,7 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         github, state = app_bridge.github_command(), {} if dry else self.saved()
         found = team.live_survey(self.members, github, self.agents)
         rows = {member: entry['row'] for member, entry in found['members'].items() if entry['row']}
-        channels = {rows[name]['id']: self.members[name]['name']
-                    for name in self.options.get('via', []) if rows.get(name)}
+        channels = team_watchdog.user_channels(rows, self.members, self.options.get('via', []))
         eod = team_watchdog.ledger_state(self.work_lists, self.dev.expand_config_path) == 'EOD'
         user = user_activity(rows.values(), channels, team.session_root())
         on, reason = (False, 'dry run: the start of off hours') if dry else hours(now, user, eod)
