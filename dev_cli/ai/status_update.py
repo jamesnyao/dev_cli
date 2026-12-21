@@ -455,10 +455,10 @@ def update(hourly, text, now=None, lead=None):
     return 0
 
 
-def status_update(arguments, hourly, lead=None, lint=None, now=None):
+def status_update(arguments, hourly, lead=None, run_lint=None, now=None):
     """`ai status-update add|list|send|lint`: the lines in the user's 5- and 45-minute updates. `hourly()` gives the
     `team_hourly.Hourly` that drafts and sends them, `lead()` the lead's live session (only it adds), and
-    `lint(file)` runs the brief lint."""
+    `run_lint(file)` runs the brief lint."""
     parser = argparse.ArgumentParser(prog='ai status-update', description="The lines in the user's 5- and 45-minute "
                                                                           'updates.')
     actions = parser.add_subparsers(dest='action', required=True)
@@ -476,7 +476,7 @@ def status_update(arguments, hourly, lead=None, lint=None, now=None):
     if args.action == 'add':
         return update(hourly, ' '.join(args.text), now, lead)
     if args.action == 'lint':
-        return lint(args.file)
+        return run_lint(args.file)
     if args.action == 'send':
         text = Path(args.file).read_text(encoding='utf-8-sig') if args.file else None
         sent, detail = hourly().send(now, text)

@@ -303,8 +303,8 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         "No changes since" line, so a quiet cycle still shows they missed nothing. Returns 1 when a send failed."""
         now = now or datetime.now(timezone.utc)
         github, via = app_bridge.github_command(), self.options.get('via', [])
-        rows = {member: row for member, row in teammate.newest_sessions(github, list(self.members), self.members).items()
-                if row}
+        rows = {member: row for member, row
+                in teammate.newest_sessions(github, list(self.members), self.members).items() if row}
         channels = session_runtime.user_channels(rows, self.members, via)
         user = user_activity(rows.values(), channels, teammate.session_root())
         typed = typed_at_pc(rows.values(), teammate.session_root())

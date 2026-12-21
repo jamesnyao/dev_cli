@@ -318,7 +318,7 @@ def _team_command(config, arguments, workspace, dev):  # pylint: disable=too-man
         from dev_cli.ai import status_update as team_hourly  # pylint: disable=import-outside-toplevel
         return team_hourly.status_update(rest, _hourly(config, dev),
                                          lead=lambda: _heartbeat(config, dev, workspace, always=True).lead_session(),
-                                         lint=lambda file: team_hourly.lint(ai.get('briefLint'), file, dev))
+                                         run_lint=lambda file: team_hourly.lint(ai.get('briefLint'), file, dev))
     if name == 'blocked':
         from dev_cli.ai import blocked as team_order  # pylint: disable=import-outside-toplevel
         return team_order.main(ai.get('teamTick'), work_lists, expand, rest, dev, ai.get('team'))
