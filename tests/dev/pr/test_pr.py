@@ -16,6 +16,13 @@ import dev
 from dev_cli.dev import pr as pr_commands
 
 
+def setUpModule():
+    # Commands here run the real load_config(), which sets the configured user name; later modules expect the default.
+    restore = patch.dict('dev_cli.core.user._STATE')
+    restore.start()
+    unittest.addModuleCleanup(restore.stop)
+
+
 class TestRequirePr(unittest.TestCase):
 
     def require(self, context):
