@@ -12,8 +12,8 @@ from unittest.mock import patch
 
 import ai
 import dev
-import team_box
 from dev_cli.ai import blocked as team_order
+from dev_cli.ai import pop as team_box
 from dev_cli.core import user as team_user
 import work_check
 from tests import ROOT
@@ -71,8 +71,10 @@ class TestUserName(unittest.TestCase):
         _, copy = team_box.arm(source, home / 'files', state / 'approval-boxes.json', home / '.copilot' / 'session-state')
         copy.write_text('- [x] Alice approves: push to PR 7\n\n# Push review\n', encoding='utf-8', newline='\n')
         env = {**os.environ, 'HOME': str(home), 'USERPROFILE': str(home), 'DEV_CONFIG_OVERRIDE': str(config)}
-        result = subprocess.run([sys.executable, '-X', 'utf8', team_box.__file__, 'check'], capture_output=True,
-                                text=True, encoding='utf-8', env=env, timeout=120, check=False)
+        # The way arm starts its watcher: as a module, from the checkout.
+        result = subprocess.run([sys.executable, '-X', 'utf8', '-m', 'dev_cli.ai.pop', 'check'], capture_output=True,
+                                cwd=team_box.CHECKOUT, text=True, encoding='utf-8', env=env, timeout=120,
+                                check=False)
         self.assertIn('box 1 APPROVED by Alice: push to PR 7', result.stdout, result.stderr)
 
     def test_every_module_run_as_a_script_gets_the_name(self):
@@ -82,8 +84,9 @@ class TestUserName(unittest.TestCase):
         scripts = {path.relative_to(root).as_posix() for path in [*root.glob('*.py'), *root.glob('dev_cli/**/*.py')]
                    if not path.name.startswith('test_')
                    and re.search(r"^if __name__ == '__main__':", path.read_text(encoding='utf-8'), re.MULTILINE)}
-        self.assertEqual(scripts, {'dev.py', 'team_box.py', 'team_watchdog.py', 'runtime.py', 'dev_cli/dev/test.py'})
-        self.assertIn('team_user.configure_from_files()', (root / 'team_box.py').read_text(encoding='utf-8'))
+        self.assertEqual(scripts, {'dev.py', 'dev_cli/ai/pop.py', 'team_watchdog.py', 'runtime.py',
+                                   'dev_cli/dev/test.py'})
+        self.assertIn('team_user.configure_from_files()', (root / 'dev_cli/ai/pop.py').read_text(encoding='utf-8'))
         self.assertIn("runpy.run_path(dev, run_name='__main__')", (root / 'team_watchdog.py').read_text(encoding='utf-8'))
         for name in ('runtime.py', 'dev_cli/dev/test.py'):
             self.assertNotIn('team_user', (root / name).read_text(encoding='utf-8'))

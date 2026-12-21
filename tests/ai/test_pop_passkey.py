@@ -16,8 +16,8 @@ try:
 except ImportError:  # only passkey approvals need it
     ec = None
 
-import team_box
-import team_passkey
+from dev_cli.ai import _pop_passkey as team_passkey
+from dev_cli.ai import pop as team_box
 
 HOST = 'owner.github.io'
 PAGE = f'https://{HOST}/approve/'

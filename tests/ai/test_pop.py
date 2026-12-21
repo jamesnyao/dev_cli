@@ -4,10 +4,13 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
-import team_box
+from dev_cli.ai import pop as team_box
 
 PIN = 'a' * 40 + '..' + 'b' * 40
 DOC = f'- [ ] User approves: push to PR 7, pin aaaaaaaaaa..bbbbbbbbbb\n\n# Push review\n\nPin: `{PIN}`\n'
@@ -146,6 +149,19 @@ class TestTeamBox(unittest.TestCase):
         team_box.arm(self.source, self.root / 'files', self.record, self.sessions)
         states = {number: box['state'] for number, box in json.loads(self.record.read_text()).items()}
         self.assertEqual(states, {'1': 'superseded', '2': 'open'})
+
+    def test_the_watcher_runs_as_a_module_from_the_checkout(self):
+        # A module in the package can't run by its path, so arm's watcher is `python -m dev_cli.ai.pop`, from the
+        # checkout, and that entry still parses `watch`.
+        with patch.object(team_box, 'RECORD', self.record), patch.object(team_box.subprocess, 'Popen') as popen:
+            popen.return_value.pid = 42
+            self.assertEqual(team_box._spawn('7', 's1'), 42)  # pylint: disable=protected-access
+        self.assertEqual(popen.call_args.args[0],
+                         [sys.executable, '-m', 'dev_cli.ai.pop', 'watch', '7', '--notify', 's1'])
+        self.assertEqual(popen.call_args.kwargs['cwd'], team_box.CHECKOUT)
+        started = subprocess.run([sys.executable, '-m', 'dev_cli.ai.pop', 'watch', '-h'], cwd=team_box.CHECKOUT,
+                                 capture_output=True, text=True, check=False)
+        self.assertEqual(started.returncode, 0, started.stderr)
 
 
 if __name__ == '__main__':

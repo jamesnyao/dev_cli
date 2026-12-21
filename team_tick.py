@@ -16,10 +16,10 @@ import subprocess
 
 import pr_descriptions
 import team
-import team_box
 import team_hourly  # imported here, not when the hourly is due, so a run that spans an install never mixes versions
 from dev_cli.ai import app as app_bridge
 from dev_cli.ai import blocked as team_order
+from dev_cli.ai import pop as team_box
 from dev_cli.ai import stats_downtime as team_downtime
 from dev_cli.core import user as team_user
 import team_watchdog

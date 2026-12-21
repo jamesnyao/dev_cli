@@ -32,6 +32,7 @@ import time
 
 from dev_cli.core import user as team_user
 
+CHECKOUT = Path(__file__).resolve().parents[2]  # the checkout: dev_cli/ai/pop.py
 RECORD = Path.home() / '.dev_temp' / 'dev_cli' / 'approval-boxes.json'
 SESSIONS = Path.home() / '.copilot' / 'session-state'
 BOX = r'- \[([ xX])\] {user} approves: (.+)'  # with `team_user.pattern`
@@ -234,7 +235,7 @@ def verify(number, pin, path=None, sessions=SESSIONS, now=None):
 
 def approval_text(number, box):
     """The canonical text a passkey signs to approve box `number`."""
-    import team_passkey  # pylint: disable=import-outside-toplevel
+    from dev_cli.ai import _pop_passkey as team_passkey  # pylint: disable=import-outside-toplevel
     return team_passkey.canonical(number, box['action'], box['pin'], box['nonce'], box['expires'])
 
 
@@ -243,7 +244,7 @@ def approve(number, code, path=None, keys_path=None, now=None, page=None):  # py
     open, armed with a passkey challenge, unexpired, and a push box (`team_passkey.approvable`), and the key must be
     for approval page `page` when one is configured. Records every attempt on the box; raises ValueError on a
     refusal."""
-    import team_passkey  # pylint: disable=import-outside-toplevel
+    from dev_cli.ai import _pop_passkey as team_passkey  # pylint: disable=import-outside-toplevel
     now = now or datetime.now(timezone.utc)
     boxes = _read(path)
     box = boxes.get(str(number))
@@ -326,16 +327,17 @@ def _spawn(number, session):
     log.parent.mkdir(parents=True, exist_ok=True)
     hidden = ({'creationflags': subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt'
               else {'start_new_session': True})
+    # A module in the package can't run by its path, so the watcher runs as one, from the checkout.
     with open(log, 'w', encoding='utf-8') as output:
-        return subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'watch', number, '--notify', session],  # pylint: disable=consider-using-with
-                                stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, close_fds=True,
-                                **hidden).pid
+        return subprocess.Popen([sys.executable, '-m', 'dev_cli.ai.pop', 'watch', number, '--notify', session],  # pylint: disable=consider-using-with
+                                cwd=CHECKOUT, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                                close_fds=True, **hidden).pid
 
 
 def _print_link(number, page):
     """Print box `number`'s passkey approval link on `page`, when a key is registered for it and the box may be
     approved away from the PC."""
-    import team_passkey  # pylint: disable=import-outside-toplevel
+    from dev_cli.ai import _pop_passkey as team_passkey  # pylint: disable=import-outside-toplevel
     box = _read()[str(number)]
     try:
         keys = [entry for entry in team_passkey.read_keys().values() if not entry['revoked'] and entry['page'] == page]
@@ -350,7 +352,7 @@ def _print_link(number, page):
 
 
 def _commit():
-    found = subprocess.run(['git', '-C', str(Path(__file__).resolve().parent), 'rev-parse', '--short', 'HEAD'],
+    found = subprocess.run(['git', '-C', str(CHECKOUT), 'rev-parse', '--short', 'HEAD'],
                            capture_output=True, text=True, check=False)
     return found.stdout.strip() or 'unknown'
 
@@ -419,7 +421,7 @@ def main(arguments, page=None):
             box = verify(args.number, args.pin)
             print(f"box {args.number} verified and spent: {box['action']}")
         elif args.action == 'key':
-            import team_passkey  # pylint: disable=import-outside-toplevel
+            from dev_cli.ai import _pop_passkey as team_passkey  # pylint: disable=import-outside-toplevel
             if args.key_action == 'add':
                 chosen = args.page or page
                 if not chosen or page and chosen != page:
@@ -445,6 +447,6 @@ def main(arguments, page=None):
 
 
 if __name__ == '__main__':
-    # `arm` starts the watcher as this script, not through dev, so it reads the user's name itself.
+    # `arm` starts the watcher as this module, not through dev, so it reads the user's name itself.
     team_user.configure_from_files()
     sys.exit(main(sys.argv[1:]))

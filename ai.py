@@ -315,7 +315,7 @@ def _team_command(config, arguments, workspace, dev):  # pylint: disable=too-man
         from dev_cli.ai import blocked as team_order  # pylint: disable=import-outside-toplevel
         return team_order.main(ai.get('teamTick'), work_lists, expand, rest, dev, ai.get('team'))
     if name == 'pop':
-        import team_box  # pylint: disable=import-outside-toplevel
+        from dev_cli.ai import pop as team_box  # pylint: disable=import-outside-toplevel
         return team_box.main(rest, ai.get('approvalPage'))
     from dev_cli.ai import summary_report as team_report  # pylint: disable=import-outside-toplevel
     return team_report.main(ai.get('team', {}), ai.get('teamReport'), agents, expand, rest, work_lists,
