@@ -15,6 +15,7 @@ import time
 from dev_cli.ai import _commands as team_commands
 from dev_cli.ai import _session_runtime as team_watchdog
 from dev_cli.ai import app as app_bridge
+from dev_cli.ai import session_heartbeat
 from dev_cli.core import user as team_user
 
 MEMBER_FIELDS = ('contextTier', 'kickoff')
@@ -960,7 +961,8 @@ def main(command, options, arguments, workspace, agents, work_lists=None, expand
     if command == 'session-heartbeat' and args.action != 'run':
         # With the heartbeat's work monitor, the task runs every minute for the status updates; the full run stays
         # 5-minutely.
-        return team_watchdog.watchdog(args.action, workspace, getattr(args, 'escalate', None), 1 if heartbeat else 5)
+        return session_heartbeat.task_action(args.action, workspace, getattr(args, 'escalate', None),
+                                             1 if heartbeat else 5)
     if args.action == 'downtime':
         return downtime()
     if args.action == 'wake':

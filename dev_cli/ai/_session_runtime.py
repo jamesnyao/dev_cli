@@ -19,7 +19,6 @@ import runpy
 import shutil
 import subprocess
 import sys
-import tempfile
 
 from dev_cli.ai import app as app_bridge
 from dev_cli.core import user as team_user
@@ -551,55 +550,6 @@ def mark_checked(now):
     folder = state_dir()
     folder.mkdir(parents=True, exist_ok=True)
     (folder / 'last-check.txt').write_text(now.isoformat(), encoding='utf-8')
-
-
-def _status(result, now):
-    """One line: not installed, or installed with its state and when a scheduled check last finished; exit 0 only
-    when the task is enabled and a check finished within the last 25 minutes (it runs every 5). A run that crashes
-    leaves no completion stamp, whatever exit code Task Scheduler records."""
-    if result.returncode:
-        print(f'{TASK}: not installed ({(result.stderr or result.stdout).strip()})')
-        return 1
-    state = next((line.partition(':')[2].strip() for line in result.stdout.splitlines()
-                  if line.partition(':')[0].strip() == 'Scheduled Task State'), '?')
-    finished = last_checked()
-    age = f"{int((now - finished).total_seconds() // 60)}m ago" if finished else 'never'
-    print(f'{TASK}: installed, {state}; last completed check {age}')
-    return 0 if state == 'Enabled' and finished and now - finished <= timedelta(minutes=25) else 1
-
-
-def watchdog(action, workspace, escalate=None, every=5):
-    """Install, uninstall, or show the scheduled task that runs `ai session-heartbeat run` every `every` minutes
-    and at logon, windowless through pythonw. Install records the installing shell's `CONTEXT`, which the task replays
-    through `scheduled`, since a scheduled run gets none of a dev shell's environment."""
-    if not WINDOWS:
-        raise ValueError('ai session-heartbeat install uses Windows Task Scheduler; elsewhere, schedule '
-                         '`ai session-heartbeat run` with cron.')
-    if action == 'status':
-        return _status(_schtasks('/Query', '/TN', TASK, '/V', '/FO', 'LIST'), datetime.now(timezone.utc))
-    left = ()
-    if action == 'uninstall':
-        result = _schtasks('/Delete', '/TN', TASK, '/F')
-        left = _remove_legacy()
-    else:
-        python = Path(sys.executable)
-        command = python.with_name('pythonw.exe') if python.with_name('pythonw.exe').is_file() else python
-        missing = [name for name in CONTEXT if not os.environ.get(name)]
-        if missing:
-            raise ValueError(f"Install the heartbeat from a dev shell; {', '.join(missing)} is not set.")
-        # A trailing backslash would escape the closing quote in Windows argv parsing.
-        context = ' '.join(f'--env "{name}={os.environ[name].rstrip(chr(92))}"' for name in CONTEXT)
-        arguments = (f'"{ENTRY}" {context} ai session-heartbeat run'
-                     + (f' --escalate {escalate}' if escalate else ''))
-        user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}".lstrip('\\')
-        with tempfile.TemporaryDirectory() as folder:
-            definition = Path(folder) / 'task.xml'
-            definition.write_text(_task_xml(str(command), arguments, workspace, user, every), encoding='utf-16')
-            result = _schtasks('/Create', '/TN', TASK, '/XML', str(definition), '/F')
-        if result.returncode == 0:
-            left = _remove_legacy()
-    print((result.stdout or result.stderr).strip())
-    return result.returncode or (1 if left else 0)
 
 
 def _remove_legacy(names=LEGACY_TASKS):
