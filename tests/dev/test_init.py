@@ -17,6 +17,9 @@ from dev_cli.core import checkouts
 import dev
 from dev_cli.dev import init
 from tests import ROOT
+from dev_cli.ai import cli as ai
+
+SETUP_AI = ai.setup_ai  # the real setup, which TestInitAI replaces
 from tests.dev.test_cli import _isolate_config
 
 
@@ -1118,6 +1121,14 @@ class TestInitAI(unittest.TestCase):
         self.setup.assert_not_called()
         self.error.assert_called_once()
 
+    def test_the_provider_setup_reports_through_the_dev_module_it_is_handed(self):
+        self.config['ai']['provider'] = 'none'
+        self.interactive.return_value = False
+        self.setup.side_effect = SETUP_AI
+        with patch('sys.stdout', new_callable=io.StringIO) as out:
+            self.assertEqual(init._init_ai(), 0)
+        self.assertIn('AI setup disabled (ai.provider: none).', out.getvalue())
+
     def test_closed_prompt_uses_suggested_provider(self):
         self.answer.side_effect = EOFError
         self.assertEqual(init._init_ai(), 0)
@@ -1222,7 +1233,7 @@ class TestCmdInitSelfHealing(unittest.TestCase):
     @patch('dev_cli.core.terminal.setup_windows_terminal', return_value=0)
     @patch('sys.stdin')
     def test_bash_tools_are_provisioned_only_for_registered_platforms(
-            self, stdin, _terminal, _windows, _ai):
+            self, stdin, terminal, _windows, _ai):
         stdin.isatty.return_value = False
         for system, shell, expected in (
                 ('windows', 'system', 0), ('windows', 'bash', 1),
@@ -1235,6 +1246,7 @@ class TestCmdInitSelfHealing(unittest.TestCase):
                 self.assertEqual(init.cmd_init(None), 0)
                 self.assertEqual(self.bash_tools.call_count, expected)
                 self.assertEqual(self.user_path.call_count, int(system == 'windows'))
+        self.assertIs(terminal.call_args.args[1], dev)  # it reports through the dev helpers
 
     @patch('dev_cli.dev.init._init_ai')
     @patch('dev.get_os_type', return_value='linux')

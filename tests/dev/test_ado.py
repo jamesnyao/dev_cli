@@ -229,6 +229,12 @@ class TestCmdAdoWiUpdate(unittest.TestCase):
         self.request.side_effect = stores_entities
         self.assertEqual(self.update(description_file=self.write('d.md', text)), 0)
 
+    def test_without_project_the_repository_origin_names_it(self):
+        origin = subprocess.CompletedProcess([], 0, 'https://dev.azure.com/contoso/Platform/_git/repo\n', '')
+        with patch('dev_cli.dev.pipeline.subprocess.run', return_value=origin):
+            self.assertEqual(self.update(comment='Done', project=None), 0)
+        self.assertTrue(self.calls[0][1].startswith('https://dev.azure.com/contoso/Platform/'), self.calls[0][1])
+
     def test_inputs_are_checked_before_any_request(self):
         empty = self.write('e.md', '  \n')
         for options, message in (({}, 'Nothing to update'), ({'comment': ' '}, '--comment is empty'),

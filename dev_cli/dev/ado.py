@@ -225,7 +225,7 @@ def cmd_ado_file(args):
         kind, version = _ado_item_ref(args.ref) if args.ref is not None else (None, None)
         if kind:
             params.update({'versionDescriptor.version': version, 'versionDescriptor.versionType': kind})
-        org, project = pipelines.project(args, sys.modules[__name__])
+        org, project = pipelines.project(args, cli)
         root = '/'.join(urllib.parse.quote(part, safe='') for part in (org, project))
         repo = urllib.parse.quote(args.repository, safe='')
         item = cli._ado_request('GET', f'https://dev.azure.com/{root}/_apis/git/repositories/{repo}/items?'
@@ -272,7 +272,7 @@ def cmd_ado_wi(args):
         return cmd_ado_wi_update(args)
     from dev_cli.dev import pipeline as pipelines  # pylint: disable=import-outside-toplevel
     try:
-        org, project = pipelines.project(args, sys.modules[__name__])
+        org, project = pipelines.project(args, cli)
         if args.wi_command == 'query':
             if not 1 <= args.top <= 1000:
                 raise ValueError('--top must be between 1 and 1000')
@@ -372,7 +372,7 @@ def cmd_ado_wi_update(args):
         cli.emit_error('--comment is empty')
         return 1
     try:
-        org, project = pipelines.project(args, sys.modules[__name__])
+        org, project = pipelines.project(args, cli)
         texts = {flag: _wi_text_file(path, f'--{flag}-file') for flag, path in texts.items()}
         if cli._refuse_teammate_names(*texts.values(), args.comment):
             return 1

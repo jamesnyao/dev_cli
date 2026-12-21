@@ -184,6 +184,17 @@ class TestBootstrapSync(BootstrapFixture):
         self.assertFalse(self.workspace.exists())
         self.assertEqual(result.stdout.count('z-bootstrap (updated during bootstrap)'), 1)
 
+    def test_profile_plugins_are_refreshed_and_reported_after_the_repositories(self):
+        self.set_config({'workspaceRoots': {'fixture': str(self.root)}, 'repos': [{'path': 'bootstrap', 'bootstrap': True}]})
+        profiles, plugin = self.root / 'dev_ai', self.root / 'plugin'
+        (profiles / 'default').mkdir(parents=True)
+        plugin.mkdir()
+        (profiles / 'default' / 'plugins.json').write_text(json.dumps({'plugins': [str(plugin)]}), encoding='utf-8')
+        with patch('dev_cli.ai.cli.profiles_root', return_value=profiles), \
+                patch('sys.stdout', new_callable=io.StringIO) as out:
+            self.assertEqual(self.sync(), 0)
+        self.assertIn(f'default plugin ready: {plugin}', out.getvalue())
+
     def test_bootstrap_checkout_can_be_native_to_the_workspace(self):
         self.set_config({
             'workspaceRoots': {'fixture': str(self.root)},

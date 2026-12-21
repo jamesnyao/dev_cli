@@ -85,7 +85,7 @@ def cmd_pr_list(args):
     """List all active PRs by the authenticated user in one Azure DevOps project."""
     from dev_cli.dev import pipeline as pipelines  # pylint: disable=import-outside-toplevel
     try:
-        org, project = pipelines.project(args, sys.modules[__name__])
+        org, project = pipelines.project(args, cli)
         exclude = cli._pr_policy_exclusions()
         entries = cli._discover_authored_prs(org, project)
     except (OSError, ValueError) as error:

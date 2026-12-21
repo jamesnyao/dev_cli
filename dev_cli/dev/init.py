@@ -354,7 +354,7 @@ def _init_ai():
         override = load_jsonc(cli.OVERRIDE_CONFIG_FILE) if cli.OVERRIDE_CONFIG_FILE.is_file() else {}
         override['ai'] = {**override.get('ai', {}), 'provider': provider}
         cli.save_config(override)
-    return ai.setup_ai(selected, sys.modules[__name__])
+    return ai.setup_ai(selected, cli)
 
 
 def cmd_init(args):
@@ -378,7 +378,7 @@ def cmd_init(args):
         rc = _init_user_path()
         if rc != 0:
             return rc
-        rc = terminal.setup_windows_terminal(config, sys.modules[__name__])
+        rc = terminal.setup_windows_terminal(config, cli)
         if rc != 0:
             return rc
         if config.get('defaultShell', 'system') == 'bash':

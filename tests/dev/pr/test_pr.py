@@ -1035,6 +1035,14 @@ class TestCmdPrList(unittest.TestCase):
                          [(42, None), (41, {'running': 1})])
         self.assertIn('PR 42 policy summary unavailable: policy page timed out', self.errors.getvalue())
 
+    def test_without_project_the_repository_origin_names_it(self):
+        self.args.project = None
+        self.request.side_effect = [self.identity, {'value': []}]
+        origin = subprocess.CompletedProcess([], 0, 'https://dev.azure.com/contoso/Platform/_git/repo\n', '')
+        with patch('dev_cli.dev.pipeline.subprocess.run', return_value=origin):
+            self.assertEqual(pr_commands.cmd_pr_list(self.args), 0)
+        self.assertIn('https://dev.azure.com/contoso/Platform/', self.request.call_args_list[1].args[1])
+
     def test_empty_list_distinguishes_verified_no_owned_prs(self):
         self.request.side_effect = [self.identity, {'value': []}]
         self.assertEqual(pr_commands.cmd_pr_list(self.args), 0)

@@ -1263,7 +1263,7 @@ def cmd_repo_sync(args):
         cli.save_config(config)
 
     try:
-        ai.update_plugins(config, sys.modules[__name__])
+        ai.update_plugins(config, cli)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         cli.emit_error(f"AI profile plugin update failed: {error}")
         failed += 1
