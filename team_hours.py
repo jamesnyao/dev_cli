@@ -212,9 +212,13 @@ def poll(item, dev):
 
 
 def _key(line):
-    """A wake line's identity: a can't-see line is the run it names, not its error text, which can change each poll."""
+    """A wake line's identity, without error text, which can change each run: a can't-see line is the run it names,
+    and a can't-repair line the repair that failed."""
     where, sep, rest = line.partition(": can't see ")
-    return where + sep + rest.split(':')[0] if sep else line
+    if sep:
+        return where + sep + rest.split(':')[0]
+    where, sep, rest = line.partition("can't repair ")
+    return where + sep + rest.partition(' failed')[0] if sep else line
 
 
 def _taken(path, since):
@@ -432,7 +436,7 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
                 # A wake that didn't reach the lead is the stuck-lead case: the user hears it now, and the lead's wake
                 # is tried again next run (S-KA-2).
                 urgent += [f"couldn't reach the lead: {line}" for line in fresh
-                           if f"couldn't reach the lead: {line}" not in state.get('told', {})]
+                           if _key(f"couldn't reach the lead: {line}") not in state.get('told', {})]
             stuck = state.get('leadWake')
             if stuck and not stuck.get('escalated') and now - datetime.fromisoformat(stuck['at']) >= STUCK:
                 path = team.session_root() / (rows.get(self.lead) or {}).get('id', '-') / 'events.jsonl'
@@ -440,12 +444,12 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
                     urgent.append(f"the lead hasn't taken this in 10 minutes: {stuck['text']}")
                 stuck['escalated'] = True
             told = state.get('told', {})
-            urgent = [line for line in urgent if line not in told]
+            urgent = [line for line in urgent if _key(line) not in told]
             note = f'for {team_user.name()}, off hours:\n' + '\n'.join(f'- {line}' for line in urgent)
             sent = [deliver(None, note, session)
                     for session in self.proxies] if urgent else []
             if any(sent):
-                told.update({line: now.isoformat() for line in urgent})
+                told.update({_key(line): now.isoformat() for line in urgent})
             held = state.get('held', [])
             held += [line for line in lines + calls if not line.startswith(CURRENT) and line not in held]
             state.update(on=False, reason=reason, woken=woken, held=held, told=told)

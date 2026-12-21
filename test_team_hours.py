@@ -380,6 +380,24 @@ class TestHeartbeat(unittest.TestCase):
         self.run_at(*FRIDAY, 17, 15)
         self.assertEqual(self.sent, [])
 
+    def test_a_repair_failing_with_new_error_text_each_run_wakes_the_lead_and_tells_user_once(self):
+        self.run_at(*FRIDAY, 17, 0)
+        reached = {'L1': False}
+        self.heartbeat.send = lambda github, session, text, opening=None: (self.sent.append((session, text))
+                                                             or subprocess.CompletedProcess([], 0 if reached.get(
+                                                                 session, True) else 1))
+        sessions = []
+        for minute, member, error in ((5, 'lead', 'host_failed'), (10, 'lead', 'timed out'),
+                                      (15, 'cloud', 'host_failed'), (20, 'cloud', 'timed out')):
+            reached['L1'] = member != 'lead'
+            failed = [['t', member, 'resume', 's1', f'failed: {error}']]
+            with patch.object(team_hours, '_failed_repairs', return_value=failed):
+                self.run_at(*FRIDAY, 17, minute)
+            sessions.append([session for session, _ in self.sent])
+        # The lead can't be resumed: each run tries her again, and the user hears it once; then the relay can't be
+        # resumed: the lead is woken once.
+        self.assertEqual(sessions, [['L1', 'P1'], ['L1'], ['L1'], []])
+
     def test_held_lines_stay_until_the_morning_send_reaches_the_runner(self):
         self.tick.return_value = (['idle with no job: delta'], None)
         self.run_at(*FRIDAY, 17, 0)

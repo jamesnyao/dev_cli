@@ -82,13 +82,16 @@ class TestRepair(unittest.TestCase):
         self.assertIn(f'last ran at {datetime.fromtimestamp(ran).strftime("%H:%M")}', self.send.call_args_list[0].args[2])
 
     def test_a_failed_resume_is_tried_again_on_the_next_run_and_a_resumed_cloud_chat_gets_no_message(self):
-        self.resume.return_value = subprocess.CompletedProcess([], 1, '', 'recovery failed')
+        self.resume.return_value = subprocess.CompletedProcess([], 1, '', '\nError:\thost_failed:  no host\n  at x\n')
         self.repair({'proxy': row('p1', 'offline')}, 0, {'proxy'})
         self.resume.return_value = OK
         for minutes in (10, 20):
             self.repair({'proxy': row('p1', 'offline')}, minutes, {'proxy'})
         self.assertEqual(self.resume.call_count, 2)
         self.send.assert_not_called()
+        # The log says why it failed, on one line its reader still splits into five fields.
+        self.assertEqual([fields[4] for _, fields in team_watchdog.repairs()],
+                         ['failed: Error: host_failed: no host', 'ok'])
 
     def test_a_cloud_chat_whose_host_connection_is_not_available_is_resumed_silently(self):
         def chat(connection):

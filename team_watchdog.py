@@ -75,6 +75,14 @@ def _log(now, member, action, session, result):
     print('  '.join(['repair', member, action, session, result]))
 
 
+def _failed(result):
+    """`failed` and the first line of the command's error output, on one line without tabs, so the repair log says
+    why."""
+    output = (result.stderr or result.stdout or '').splitlines()
+    line = next((' '.join(text.split()) for text in output if text.strip()), '')
+    return f'failed: {line[:160]}' if line else 'failed'
+
+
 def log_refusal(now, session, reason):
     """Record a scheduled work-monitor run that a session other than the runner's tried to make."""
     folder = state_dir()
@@ -236,8 +244,9 @@ def repair(github, primaries, escalate, now, held=(), jobs=None, runner=None, as
         if activity == 'offline' or (member in held and connection not in (None, 'available')):
             attention += 1
             if _due(entry, 'resumeAt', now):
-                done = app_bridge.resume(github, row['id']).returncode == 0
-                _log(now, member, 'resume', row['id'], 'ok' if done else 'failed')
+                resumed = app_bridge.resume(github, row['id'])
+                done = resumed.returncode == 0
+                _log(now, member, 'resume', row['id'], 'ok' if done else _failed(resumed))
                 # Only a resume that took waits out GAP; a failed one (its host still down) is tried again next run.
                 if done:
                     entry['resumeAt'] = now.isoformat()
