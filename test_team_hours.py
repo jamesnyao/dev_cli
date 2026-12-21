@@ -210,9 +210,23 @@ class TestHeartbeat(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.tick.return_value = ([], None)
         self.run_at(*MONDAY, 8, 0)
-        self.assertEqual(self.sent, [('L1', 'held off hours:\n- idle with no job: delta\n- heartbeat gap: no run from '
-                                            '5:16 PM to 6:00 PM\n- heartbeat gap: no run from 6:00 PM to 8:00 AM')])
+        self.assertEqual(self.sent, [('L1', 'held off hours:\n- idle with no job: delta (5 times)\n- heartbeat gap: no '
+                                            'run from 5:16 PM to 6:00 PM\n- heartbeat gap: no run from 6:00 PM to 8:00 AM')])
         self.assertEqual(self.heartbeat.saved()['on'], True)
+
+    def test_a_held_line_repeated_but_for_its_durations_keeps_only_the_newest_counted(self):
+        # The 12-21 morning message carried 53 "stalled:" lines that differed only in the idle minutes.
+        for minute in range(0, 15, 5):
+            self.tick.return_value = ([f'stalled: alfa idle {61 + minute}m with a, b', 'order: item 3: PR 12 has merge '
+                                       'conflicts', f'order: item {minute}: PR 12 has merge conflicts'], None)
+            self.run_at(*FRIDAY, 17, minute)
+        self.tick.return_value = ([], None)
+        self.run_at(*MONDAY, 8, 0)
+        self.assertEqual(self.sent[0][1].splitlines(), [
+            'held off hours:', '- stalled: alfa idle 71m with a, b (3 times)',
+            '- order: item 3: PR 12 has merge conflicts (3 times)', '- order: item 0: PR 12 has merge conflicts',
+            '- order: item 5: PR 12 has merge conflicts', '- order: item 10: PR 12 has merge conflicts',
+            '- heartbeat gap: no run from 5:10 PM to 8:00 AM'])
 
     def test_a_lead_who_took_the_wake_is_not_escalated_and_user_back_wakes_her(self):
         self.run_at(*FRIDAY, 17, 0)

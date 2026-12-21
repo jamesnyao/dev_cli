@@ -40,6 +40,7 @@ WAIT = re.compile(r'^(rollout|policy) \((.*)\) since ')
 IN_FLIGHT = work_check.IN_FLIGHT_ITEM  # one item of a WIP header's `In flight:` field
 FAILED = ('failed', 'canceled', 'partiallySucceeded')
 CURRENT = ('hourly', 'presence:')  # tick lines about the moment, not news for the morning
+DURATION = re.compile(r'\b\d+[dhm](?:\d+[hm])*\b')  # "idle 61m", "4d18h": what a repeated line changes each run
 ACTIVE = timedelta(minutes=10)  # actively chatting with the team
 EVERY = timedelta(minutes=5)  # 18:17: "So when I'm active every five minutes, when I'm not every forty five minutes"
 # At the PC, an update shows as a toast under Windows PowerShell's app ID, which Windows shows toasts for out of the
@@ -211,6 +212,24 @@ def poll(item, dev):
     return None
 
 
+def _hold(held, lines):
+    """`held` with `lines` added, each entry [line, times]: a line that repeats a held one but for its durations
+    replaces it, so only the newest stays, counted. A plain line from older state counts once."""
+    held = [entry if isinstance(entry, list) else [entry, 1] for entry in held]
+    for line in lines:
+        same = next((entry for entry in held if DURATION.sub('#', entry[0]) == DURATION.sub('#', line)), None)
+        if same:
+            same[:] = [line, same[1] + 1]
+        else:
+            held.append([line, 1])
+    return held
+
+
+def _shown(held):
+    """The held lines as the morning message lists them, each repeated one with its count."""
+    return [f'{line} ({times} times)' if times > 1 else line for line, times in _hold(held, [])]
+
+
 def _key(line):
     """A wake line's identity, without error text, which can change each run: a can't-see line is the run it names,
     and a can't-repair line the repair that failed."""
@@ -378,8 +397,8 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         if was is False and state.get('lastRun'):
             last = datetime.fromisoformat(state['lastRun'])
             if now - last > GAP:
-                state.setdefault('held', []).append(f'heartbeat gap: no run from {team_hourly.clock(last)} to '
-                                                    f'{team_hourly.clock(now)}')
+                state['held'] = _hold(state.get('held', []), [f'heartbeat gap: no run from {team_hourly.clock(last)} '
+                                                              f'to {team_hourly.clock(now)}'])
 
         def deliver(member, text, session=None, opening=team_watchdog.WORK):
             nonlocal failed
@@ -400,7 +419,8 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         calls = [] if dry else self.calls(github, now)
         if on:
             held = state.get('held', [])
-            if held and not deliver(self.lead, 'held off hours:\n' + '\n'.join(f'- {line}' for line in held)):
+            shown = '\n'.join(f'- {line}' for line in _shown(held))
+            if held and not deliver(self.lead, f'held off hours:\n{shown}'):
                 state['held'] = held  # kept until it reaches her
             else:
                 state.pop('held', None)
@@ -450,11 +470,11 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
                     for session in self.proxies] if urgent else []
             if any(sent):
                 told.update({_key(line): now.isoformat() for line in urgent})
-            held = state.get('held', [])
-            held += [line for line in lines + calls if not line.startswith(CURRENT) and line not in held]
+            held = _hold(state.get('held', []), [line for line in lines + calls if not line.startswith(CURRENT)])
             state.update(on=False, reason=reason, woken=woken, held=held, told=told)
             if dry:
-                print(f"would hold for the morning: {len(held)} line(s)" + ''.join(f'\n  {line}' for line in held))
+                shown = ''.join(f'\n  {line}' for line in _shown(held))
+                print(f'would hold for the morning: {len(held)} line(s){shown}')
         state['lastRun'] = now.isoformat()
         if not dry:
             self._save(state)
