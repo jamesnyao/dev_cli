@@ -681,6 +681,8 @@ class TestCmdRepoPublish(unittest.TestCase):
         self.git(self.work, 'rebase', '-q', '--exec', 'git commit --amend --no-edit --reset-author', 'origin/main')
         self.assertEqual(self.publish(), 0)
         self.assertEqual(self.published(), ['mine', 'initial'])
+        self.assertEqual(dev_repo._check_identity(self.work, ''), 2)
+        self.assertEqual(dev_repo._check_identity(self.work, 'no-such-revision'), 2)
 
     def test_changed_markdown_may_keep_older_lint_findings_but_never_gains_one(self):
         lint = self.tmp / 'lint.py'

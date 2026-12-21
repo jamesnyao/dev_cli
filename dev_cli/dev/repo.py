@@ -1828,8 +1828,15 @@ def _check_identity(root, base):
     if not match:
         terminal.emit_error(f"publishIdentities sets {identity!r} for this repository, not 'Name <email>'")
         return 2
-    log = _publish_git(root, 'log', '--format=%h%x00%an <%ae>%x00%cn <%ce>', f'{base}..HEAD').stdout
-    wrong = [fields for fields in (line.split('\0') for line in log.splitlines()) if fields[1:] != [identity] * 2]
+    if not base:
+        terminal.emit_error("Can't check the commits' identity: no base revision")
+        return 2
+    log = _publish_git(root, 'log', '--format=%h%x00%an <%ae>%x00%cn <%ce>', f'{base}..HEAD')
+    if log.returncode:
+        terminal.emit_error(f"Can't check the commits' identity: git log failed: {log.stderr.strip()}")
+        return 2
+    wrong = [fields for fields in (line.split('\0') for line in log.stdout.splitlines())
+             if fields[1:] != [identity] * 2]
     for sha, author, committer in wrong:
         print(f'{sha} author {author}, committer {committer}', file=sys.stderr)
     if wrong:
