@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-import checkouts
+from dev_cli.core import checkouts
 
 
 def expand_config_path(value):
@@ -65,7 +65,7 @@ def _load_file(path):
 def load_config(sample=None, override=None):
     """Merge bundled defaults with the private override; arrays replace wholesale."""
     if sample is None:
-        sample = Path(__file__).resolve().parent / 'dev_config.json'
+        sample = Path(__file__).resolve().parents[2] / 'dev_config.json'
     if override is None:
         override = resolve_override_config_file(sample.parent)
     config = _load_file(sample) if sample.is_file() else {}

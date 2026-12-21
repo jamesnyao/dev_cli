@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 
 import team_downtime
-import team_user
+from dev_cli.core import user as team_user
 import work_check
 import work_join
 

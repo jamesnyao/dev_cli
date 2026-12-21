@@ -10,7 +10,7 @@ import os
 import re
 from typing import Callable, TypedDict
 
-from configuration import expand_config_path
+from dev_cli.core.config import expand_config_path
 
 SHELLS = ('pwsh', 'bash', 'zsh')
 _NAME = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')

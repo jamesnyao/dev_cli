@@ -10,8 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import checkouts
-import configuration
+from dev_cli.core import checkouts
+from dev_cli.core import config as configuration
 from tests import ROOT
 
 
@@ -74,12 +74,12 @@ class CheckoutFixture:
         self.git(path, 'commit', '-m', 'Create local fixture')
 
     def copy_modules(self, target):
-        for name in ('dev.py', 'ai.py', 'checkouts.py', 'configuration.py', 'runtime.py',
-                     'diff_view.py', 'environments.py', 'terminal.py', 'app_bridge.py', 'team.py',
-                     'team_commands.py', 'team_dispatch.py', 'team_user.py',
-                     'team_downtime.py', 'team_tick.py', 'team_watchdog.py',
+        for name in ('dev.py', 'ai.py', 'runtime.py', 'diff_view.py', 'app_bridge.py', 'team.py',
+                     'team_commands.py', 'team_dispatch.py', 'team_downtime.py', 'team_tick.py', 'team_watchdog.py',
                      'dev_config.json'):
             shutil.copyfile(ROOT / name, target / name)
+        shutil.copytree(ROOT / 'dev_cli', target / 'dev_cli', ignore=shutil.ignore_patterns('__pycache__'),
+                        dirs_exist_ok=True)
 
     def standalone_pair(self):
         primary = self.root / 'standalone installation' / 'tool'
@@ -135,7 +135,7 @@ class TestCheckoutContext(CheckoutTestCase):
     def test_metadata_helpers_cannot_consume_command_input(self):
         script = (
             'import json, subprocess, sys\nfrom pathlib import Path\n'
-            'sys.path.insert(0, sys.argv[1])\nimport checkouts\n'
+            'sys.path.insert(0, sys.argv[1])\nfrom dev_cli.core import checkouts\n'
             'real_run = subprocess.run\n'
             'def probe(command, **kwargs):\n'
             '    return real_run([sys.executable, "-c", '

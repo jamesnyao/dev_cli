@@ -15,7 +15,7 @@ import time
 import app_bridge
 import team_commands
 import team_watchdog
-import team_user
+from dev_cli.core import user as team_user
 
 MEMBER_FIELDS = ('contextTier', 'kickoff')
 HOST = 'app'  # ai.teamHost: the GitHub Copilot app, or 'vscode', the VS Code agent host

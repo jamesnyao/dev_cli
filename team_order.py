@@ -18,7 +18,7 @@ import re
 import sys
 
 import team_downtime
-import team_user
+from dev_cli.core import user as team_user
 import work_check
 
 HEADING = '## Review order'

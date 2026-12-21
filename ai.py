@@ -10,9 +10,9 @@ import subprocess
 import sys
 import urllib.request
 
-import environments
-import checkouts
-from configuration import load_jsonc
+from dev_cli.core import environments
+from dev_cli.core import checkouts
+from dev_cli.core.config import load_jsonc
 import app_bridge
 import team
 import team_commands

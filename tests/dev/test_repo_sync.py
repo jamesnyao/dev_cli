@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import dev
+from tests import ROOT
 
 
 class BootstrapFixture(unittest.TestCase):
@@ -51,29 +52,15 @@ class BootstrapFixture(unittest.TestCase):
             'workspaceRoots': {'fixture': str(self.workspace)},
             'repos': [{'path': 'z-bootstrap', 'pathLinksTo': str(self.tool), 'bootstrap': True}],
         }
-        source_path = Path(dev.__file__)
-        source = source_path.read_text(encoding='utf-8')
-        self.seed, self.remote, _ = self.make_repo('bootstrap', {
-            'dev.py': source,
-            'dev_config.json': json.dumps(self.config),
-            '.gitignore': (source_path.parent / '.gitignore').read_text(encoding='utf-8'),
-            'ai.py': (source_path.parent / 'ai.py').read_text(encoding='utf-8'),
-            'checkouts.py': (source_path.parent / 'checkouts.py').read_text(encoding='utf-8'),
-            'configuration.py': (source_path.parent / 'configuration.py').read_text(encoding='utf-8'),
-            'diff_view.py': (source_path.parent / 'diff_view.py').read_text(encoding='utf-8'),
-            'environments.py': (source_path.parent / 'environments.py').read_text(encoding='utf-8'),
-            'terminal.py': (source_path.parent / 'terminal.py').read_text(encoding='utf-8'),
-            'app_bridge.py': (source_path.parent / 'app_bridge.py').read_text(encoding='utf-8'),
-            'team.py': (source_path.parent / 'team.py').read_text(encoding='utf-8'),
-            'team_commands.py': (source_path.parent / 'team_commands.py').read_text(encoding='utf-8'),
-            'team_user.py': (source_path.parent / 'team_user.py').read_text(encoding='utf-8'),
-            'team_dispatch.py': (source_path.parent / 'team_dispatch.py').read_text(encoding='utf-8'),
-            'team_downtime.py': (source_path.parent / 'team_downtime.py').read_text(encoding='utf-8'),
-            'team_tick.py': (source_path.parent / 'team_tick.py').read_text(encoding='utf-8'),
-            'team_watchdog.py': (source_path.parent / 'team_watchdog.py').read_text(encoding='utf-8'),
-            # Provisioning has its own suite; sync fixtures never install a runtime.
-            'runtime.py': self.RUNTIME,
-        })
+        files = {name: (ROOT / name).read_text(encoding='utf-8')
+                 for name in ('dev.py', '.gitignore', 'ai.py', 'diff_view.py', 'app_bridge.py', 'team.py',
+                              'team_commands.py', 'team_dispatch.py', 'team_downtime.py', 'team_tick.py',
+                              'team_watchdog.py')}
+        files.update({path.relative_to(ROOT).as_posix(): path.read_text(encoding='utf-8')
+                      for path in (ROOT / 'dev_cli').rglob('*.py')})
+        # Provisioning has its own suite; sync fixtures never install a runtime.
+        files.update({'dev_config.json': json.dumps(self.config), 'runtime.py': self.RUNTIME})
+        self.seed, self.remote, _ = self.make_repo('bootstrap', files)
         for patcher in (
                 patch('dev.SCRIPT_DIR', self.tool),
                 patch('dev.SAMPLE_CONFIG_FILE', self.tool / 'dev_config.json'),
@@ -136,7 +123,8 @@ class TestBootstrapSync(BootstrapFixture):
         ordinary_head = self.commit(ordinary_seed, 'file.txt', 'updated by refreshed code\n')
         self.git(ordinary_seed, 'push', 'origin', 'main')
         trace = self.root / 'execution.log'
-        source = (self.seed / 'dev.py').read_text(encoding='utf-8')
+        cli = self.seed / 'dev_cli' / 'dev' / 'cli.py'
+        source = cli.read_text(encoding='utf-8')
         update_signature = 'def _self_update(repo_path):\n'
         sync_signature = 'def _sync_repo_latest(repo_path, default_branch=None):\n'
         self.assertIn(update_signature, source)
@@ -164,7 +152,7 @@ class TestBootstrapSync(BootstrapFixture):
             "    runpy.run_path(str(root / 'dev.py'), run_name='__main__')\n"
         )
         self.config['pythonVersion'] = '3.12.10'
-        (self.seed / 'dev.py').write_text(old_source, encoding='utf-8')
+        cli.write_text(old_source, encoding='utf-8')
         (self.seed / 'runtime.py').write_text(runtime.replace('VERSION', 'old'), encoding='utf-8')
         self.commit(self.seed, 'dev_config.json', json.dumps(self.config))
         self.git(self.seed, 'push', 'origin', 'main')
@@ -179,7 +167,7 @@ class TestBootstrapSync(BootstrapFixture):
         new_workspace = self.root / 'refreshed-workspace'
         self.config['workspaceRoots']['fixture'] = str(new_workspace)
         self.config['repos'].insert(0, {'path': 'a-ordinary', 'pathLinksTo': str(ordinary)})
-        (self.seed / 'dev.py').write_text(refreshed, encoding='utf-8')
+        cli.write_text(refreshed, encoding='utf-8')
         (self.seed / 'runtime.py').write_text(runtime.replace('VERSION', 'new'), encoding='utf-8')
         remote_head = self.commit(self.seed, 'dev_config.json', json.dumps(self.config))
         self.git(self.seed, 'push', 'origin', 'main')

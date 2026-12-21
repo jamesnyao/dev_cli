@@ -15,9 +15,9 @@ import time
 import unittest
 from unittest.mock import patch
 
-import configuration
-import runtime
-import terminal
+from dev_cli.core import config as configuration
+from dev_cli.core import runtime
+from dev_cli.core import terminal
 from tests.core.test_checkouts import CheckoutTestCase
 from tests import ROOT
 
@@ -30,7 +30,7 @@ class RuntimeTests(unittest.TestCase):
         self.addCleanup(self.scratch.cleanup)
         self.home = Path(self.scratch.name) / 'home with spaces \u00e9!'
         self.root = self.home / '.dev_temp' / 'dev_cli'
-        self.home_patch = patch('runtime.Path.home', return_value=self.home)
+        self.home_patch = patch('dev_cli.core.runtime.Path.home', return_value=self.home)
         self.home_patch.start()
         self.addCleanup(self.home_patch.stop)
         self.enterContext(patch.object(runtime.checkouts, '_git', return_value=None))
@@ -51,7 +51,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(runtime.configured_version(self.pin), '3.12.10')
 
     def test_invalid_pin_does_not_install_anything(self):
-        with patch('runtime._install_uv') as install, self.assertRaises(ValueError):
+        with patch('dev_cli.core.runtime._install_uv') as install, self.assertRaises(ValueError):
             runtime.ensure_python({'pythonVersion': '3.12'})
         install.assert_not_called()
         self.assertFalse(self.root.exists())
@@ -62,7 +62,7 @@ class RuntimeTests(unittest.TestCase):
         self.home.mkdir(parents=True)
         sample.write_text('{\n// sample\n"pythonVersion":"3.12.10"\n}', encoding='utf-8')
         override.write_text('{\n/* local */ "pythonVersion":"3.13.2"\n}', encoding='utf-8')
-        with patch.object(configuration, '__file__', str(self.home / 'configuration.py')), \
+        with patch.object(configuration, '__file__', str(self.home / 'dev_cli' / 'core' / 'config.py')), \
                 patch.dict(os.environ, {'DEV_CONFIG_OVERRIDE': str(override)}):
             self.assertEqual(runtime.configured_version(), '3.13.2')
 
@@ -103,9 +103,9 @@ class RuntimeTests(unittest.TestCase):
             if arguments[0] == 'venv':
                 self.create_python()
 
-        with patch('runtime._install_uv') as install, \
-                patch('runtime._run_uv', side_effect=run_uv) as uv, \
-                patch('runtime._check_environment', return_value=True):
+        with patch('dev_cli.core.runtime._install_uv') as install, \
+                patch('dev_cli.core.runtime._run_uv', side_effect=run_uv) as uv, \
+                patch('dev_cli.core.runtime._check_environment', return_value=True):
             self.assertEqual(runtime.ensure_python(self.pin), self.python)
             self.assertEqual(runtime.ensure_python(self.pin), self.python)
             self.assertEqual(runtime.python_bin(self.pin), self.python.parent)
@@ -120,8 +120,8 @@ class RuntimeTests(unittest.TestCase):
 
     def test_cached_environment_never_needs_uv_or_system_python(self):
         self.create_python()
-        with patch('runtime._install_uv') as install, patch('runtime._run_uv') as uv, \
-                patch('runtime._check_environment', return_value=True), \
+        with patch('dev_cli.core.runtime._install_uv') as install, patch('dev_cli.core.runtime._run_uv') as uv, \
+                patch('dev_cli.core.runtime._check_environment', return_value=True), \
                 patch('shutil.which', side_effect=AssertionError('must not look for system Python')):
             self.assertEqual(runtime.ensure_python(self.pin), self.python)
         install.assert_not_called()
@@ -129,7 +129,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_failed_install_is_propagated(self):
         error = subprocess.CalledProcessError(17, ['uv', 'python', 'install'])
-        with patch('runtime._install_uv') as install, patch('runtime._run_uv', side_effect=error) as uv, \
+        with patch('dev_cli.core.runtime._install_uv') as install, patch('dev_cli.core.runtime._run_uv', side_effect=error) as uv, \
                 self.assertRaises(subprocess.CalledProcessError) as failure:
             runtime.ensure_python(self.pin)
         self.assertEqual(failure.exception.returncode, 17)
@@ -151,9 +151,9 @@ class RuntimeTests(unittest.TestCase):
             if arguments[0] == 'venv':
                 self.create_python()
 
-        with patch('runtime.configuration.load_config', return_value=override), \
-                patch('runtime._install_uv') as install, patch('runtime._run_uv', side_effect=run_uv), \
-                patch('runtime._check_environment', return_value=True):
+        with patch('dev_cli.core.runtime.configuration.load_config', return_value=override), \
+                patch('dev_cli.core.runtime._install_uv') as install, patch('dev_cli.core.runtime._run_uv', side_effect=run_uv), \
+                patch('dev_cli.core.runtime._check_environment', return_value=True):
             self.assertEqual(runtime.ensure_python(), self.python)
         self.assertEqual(attempts[:2], [
             ('python', 'install', '--no-bin', '--no-registry', '3.13.2')] * 2)
@@ -164,36 +164,36 @@ class RuntimeTests(unittest.TestCase):
 
     def test_failed_interpreter_is_propagated(self):
         self.create_python()
-        with patch('runtime._check_environment', side_effect=subprocess.CalledProcessError(19, ['python'])), \
+        with patch('dev_cli.core.runtime._check_environment', side_effect=subprocess.CalledProcessError(19, ['python'])), \
                 self.assertRaises(subprocess.CalledProcessError):
             runtime.ensure_python(self.pin)
 
     def test_installer_failure_and_missing_binary_are_not_hidden(self):
-        with patch('runtime.subprocess.run', side_effect=subprocess.CalledProcessError(7, ['installer'])), \
+        with patch('dev_cli.core.runtime.subprocess.run', side_effect=subprocess.CalledProcessError(7, ['installer'])), \
                 self.assertRaises(subprocess.CalledProcessError) as result:
             runtime._install_uv(self.root)
         self.assertEqual(result.exception.returncode, 7)
-        with patch('runtime.subprocess.run'), self.assertRaisesRegex(RuntimeError, 'did not create'):
+        with patch('dev_cli.core.runtime.subprocess.run'), self.assertRaisesRegex(RuntimeError, 'did not create'):
             runtime._install_uv(self.root)
 
     def test_cached_uv_is_not_downloaded_again(self):
         uv = runtime._uv_path(self.root)
         uv.parent.mkdir(parents=True)
         uv.touch()
-        with patch('runtime.subprocess.run') as run:
+        with patch('dev_cli.core.runtime.subprocess.run') as run:
             self.assertEqual(runtime._install_uv(self.root), uv)
         run.assert_not_called()
 
     def test_missing_pip_is_repaired_in_managed_venv(self):
         self.create_python()
-        with patch('runtime.subprocess.run') as run, \
-                patch('runtime._check_environment', side_effect=[False, True]):
+        with patch('dev_cli.core.runtime.subprocess.run') as run, \
+                patch('dev_cli.core.runtime._check_environment', side_effect=[False, True]):
             self.assertEqual(runtime.ensure_python(self.pin), self.python)
         self.assertEqual(run.call_args.args[0], [str(self.python), '-I', '-m', 'ensurepip', '--upgrade'])
         self.assertTrue(run.call_args.kwargs['check'])
 
     def test_uv_command_has_no_project_or_path_discovery(self):
-        with patch('runtime.subprocess.run') as run:
+        with patch('dev_cli.core.runtime.subprocess.run') as run:
             runtime._run_uv(self.root, 'python', 'find', '--system', '--managed-python', '3.12.10')
         command = run.call_args.args[0]
         self.assertEqual(command[0], str(runtime._uv_path(self.root)))
@@ -210,14 +210,14 @@ class RuntimeTests(unittest.TestCase):
         for change in ({'version': '3.12.11'}, {'base': str(self.home / 'system-python')},
                        {'prefix': str(self.home / 'other-venv')}):
             result = subprocess.CompletedProcess([], 0, json.dumps({**good, **change}))
-            with patch('runtime.subprocess.run', return_value=result), self.assertRaises(RuntimeError):
+            with patch('dev_cli.core.runtime.subprocess.run', return_value=result), self.assertRaises(RuntimeError):
                 runtime._check_environment(self.python, '3.12.10', self.root)
-        with patch('runtime.subprocess.run', return_value=subprocess.CompletedProcess([], 0, json.dumps(good))):
+        with patch('dev_cli.core.runtime.subprocess.run', return_value=subprocess.CompletedProcess([], 0, json.dumps(good))):
             self.assertTrue(runtime._check_environment(self.python, '3.12.10', self.root))
 
     def test_update_refreshes_uv_without_mutating_pin(self):
-        with patch('runtime._install_uv') as install, \
-                patch('runtime.ensure_python', return_value=self.python) as ensure:
+        with patch('dev_cli.core.runtime._install_uv') as install, \
+                patch('dev_cli.core.runtime.ensure_python', return_value=self.python) as ensure:
             self.assertEqual(runtime.update_python(self.pin), self.python)
         install.assert_called_once_with(self.root, refresh=True)
         ensure.assert_called_once_with(self.pin)
@@ -227,12 +227,12 @@ class RuntimeTests(unittest.TestCase):
         for arguments in (['--dev', 'python', 'update'], ['--dev', '--no-color', 'python', 'update']):
             events = []
             with self.subTest(arguments=arguments), \
-                    patch('runtime.configuration.load_config', return_value=self.pin), \
-                    patch('runtime._install_uv', side_effect=lambda *a, **k: events.append('refresh')) as install, \
-                    patch('runtime.ensure_python', side_effect=lambda *a, **k: (
+                    patch('dev_cli.core.runtime.configuration.load_config', return_value=self.pin), \
+                    patch('dev_cli.core.runtime._install_uv', side_effect=lambda *a, **k: events.append('refresh')) as install, \
+                    patch('dev_cli.core.runtime.ensure_python', side_effect=lambda *a, **k: (
                         events.append('ensure'), self.python)[1]), \
-                    patch('runtime.subprocess.run', return_value=subprocess.CompletedProcess([], 0)), \
-                    patch('runtime.os.execve', side_effect=SystemExit):
+                    patch('dev_cli.core.runtime.subprocess.run', return_value=subprocess.CompletedProcess([], 0)), \
+                    patch('dev_cli.core.runtime.os.execve', side_effect=SystemExit):
                 if os.name == 'nt':
                     self.assertEqual(runtime.main(arguments), 0)
                 else:
@@ -243,10 +243,10 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(self.pin['pythonVersion'], '3.12.10')
 
     def test_failed_explicit_update_never_provisions_or_dispatches(self):
-        with patch('runtime.configuration.load_config', return_value=self.pin), \
-                patch('runtime._install_uv', side_effect=subprocess.CalledProcessError(19, ['installer'])), \
-                patch('runtime.ensure_python') as ensure, patch('runtime.subprocess.run') as run, \
-                patch('runtime.os.execve') as execute, self.assertRaises(subprocess.CalledProcessError) as failure:
+        with patch('dev_cli.core.runtime.configuration.load_config', return_value=self.pin), \
+                patch('dev_cli.core.runtime._install_uv', side_effect=subprocess.CalledProcessError(19, ['installer'])), \
+                patch('dev_cli.core.runtime.ensure_python') as ensure, patch('dev_cli.core.runtime.subprocess.run') as run, \
+                patch('dev_cli.core.runtime.os.execve') as execute, self.assertRaises(subprocess.CalledProcessError) as failure:
             runtime.main(['--dev', 'python', 'update'])
         self.assertEqual(failure.exception.returncode, 19)
         ensure.assert_not_called()
@@ -255,9 +255,9 @@ class RuntimeTests(unittest.TestCase):
 
     def test_python_arguments_and_exit_status(self):
         arguments = ['-c', 'print("hello")', '', 'space and \u00e9!', 'ending\\', '"quoted"']
-        with patch('runtime.ensure_python', return_value=self.python), \
-                patch('runtime.subprocess.run', return_value=subprocess.CompletedProcess([], 23)) as run, \
-                patch('runtime.os.execve', side_effect=SystemExit(23)) as execute:
+        with patch('dev_cli.core.runtime.ensure_python', return_value=self.python), \
+                patch('dev_cli.core.runtime.subprocess.run', return_value=subprocess.CompletedProcess([], 23)) as run, \
+                patch('dev_cli.core.runtime.os.execve', side_effect=SystemExit(23)) as execute:
             if os.name == 'nt':
                 self.assertEqual(runtime.main(['--python', *arguments]), 23)
                 command = run.call_args.args[0]
@@ -271,9 +271,9 @@ class RuntimeTests(unittest.TestCase):
     def test_encoded_arguments_preserve_windows_quoting(self):
         arguments = ['--python', '-c', 'print("quoted")', '', 'space \u00e9!', 'ending\\']
         encoded = base64.b64encode(json.dumps(arguments).encode('utf-8')).decode('ascii')
-        with patch('runtime.ensure_python', return_value=self.python), \
-                patch('runtime.subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as run, \
-                patch('runtime.os.execve', side_effect=SystemExit) as execute:
+        with patch('dev_cli.core.runtime.ensure_python', return_value=self.python), \
+                patch('dev_cli.core.runtime.subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as run, \
+                patch('dev_cli.core.runtime.os.execve', side_effect=SystemExit) as execute:
             if os.name == 'nt':
                 self.assertEqual(runtime.main(['--encoded-args', encoded]), 0)
                 command = run.call_args.args[0]
@@ -284,9 +284,9 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(command, [str(self.python), '-X', 'utf8', *arguments[1:]])
 
     def test_dev_uses_isolated_interpreter_not_path(self):
-        with patch('runtime.ensure_python', return_value=self.python), \
-                patch('runtime.subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as run, \
-                patch('runtime.os.execve', side_effect=SystemExit) as execute:
+        with patch('dev_cli.core.runtime.ensure_python', return_value=self.python), \
+                patch('dev_cli.core.runtime.subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as run, \
+                patch('dev_cli.core.runtime.os.execve', side_effect=SystemExit) as execute:
             if os.name == 'nt':
                 runtime.main(['--dev', 'config', 'get', 'pythonVersion'])
                 command = run.call_args.args[0]

@@ -20,7 +20,7 @@ def configure(config):
 
 def configure_from_files():
     """Take the name from the dev config files, for a module run as its own script rather than through dev."""
-    import configuration  # pylint: disable=import-outside-toplevel
+    from dev_cli.core import config as configuration  # pylint: disable=import-outside-toplevel
     configure(configuration.load_config())
 
 

@@ -10,7 +10,7 @@ import re
 import tempfile
 import urllib.parse
 
-import team_user
+from dev_cli.core import user as team_user
 
 FORMATS = ('work', 'ledger')
 WORK_HEADINGS = ('Work In Progress', 'Work Done since')

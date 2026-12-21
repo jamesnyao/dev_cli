@@ -14,7 +14,7 @@ import unittest
 
 import ai
 import dev
-import terminal
+from dev_cli.core import terminal
 from tests.core.test_checkouts import CheckoutTestCase
 from tests import ROOT
 

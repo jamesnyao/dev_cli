@@ -6,7 +6,7 @@ from pathlib import Path
 import platform
 import uuid
 
-from configuration import load_jsonc
+from dev_cli.core.config import load_jsonc
 
 
 GIT_BASH_GUID = '{00000000-0000-0000-ba54-000000000002}'

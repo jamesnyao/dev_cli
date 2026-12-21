@@ -13,7 +13,7 @@ import re
 import subprocess
 
 import team
-import team_user
+from dev_cli.core import user as team_user
 import work_check
 
 LOG = re.compile(r'^(\d{4}-\d{2}-\d{2})-log\.md$')

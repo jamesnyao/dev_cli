@@ -14,8 +14,9 @@ import ai
 import dev
 import team_box
 import team_order
-import team_user
+from dev_cli.core import user as team_user
 import work_check
+from tests import ROOT
 
 
 class TestUserName(unittest.TestCase):
@@ -77,7 +78,7 @@ class TestUserName(unittest.TestCase):
     def test_every_module_run_as_a_script_gets_the_name(self):
         # A module run as its own script never passes through dev.load_config, so each must configure the name
         # itself or hand off to dev.py; a new script entry point fails here until it does one or the other.
-        root = Path(dev.__file__).parent
+        root = ROOT
         scripts = {path.relative_to(root).as_posix() for path in [*root.glob('*.py'), *root.glob('dev_cli/**/*.py')]
                    if not path.name.startswith('test_')
                    and re.search(r"^if __name__ == '__main__':", path.read_text(encoding='utf-8'), re.MULTILINE)}

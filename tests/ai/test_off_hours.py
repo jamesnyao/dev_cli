@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 
 import team
 import team_hours
-import team_user
+from dev_cli.core import user as team_user
 import team_watchdog
 from tests import ROOT
 
@@ -68,6 +68,26 @@ class TestHours(unittest.TestCase):
             self.assertEqual(team_watchdog.last_user_message(path), at + timedelta(minutes=5))
 
 
+def _senders(root):
+    """(path, function) for each function in the checkout's code, at the root or in the dev_cli package, that calls
+    send_message itself."""
+    found = set()
+    for path in [*root.glob('*.py'), *root.glob('dev_cli/**/*.py')]:
+        if path.name.startswith('test_'):
+            continue
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        for function in ast.walk(tree):
+            if isinstance(function, ast.FunctionDef):
+                for node in ast.iter_child_nodes(function):
+                    for call in ast.walk(node):
+                        if (isinstance(call, ast.Call) and isinstance(call.func, (ast.Attribute, ast.Name))
+                                and getattr(call.func, 'attr', getattr(call.func, 'id', None)) == 'send_message'
+                                and not any(isinstance(inner, ast.FunctionDef) and call in ast.walk(inner)
+                                            for inner in ast.walk(node) if inner is not node)):
+                            found.add((path.relative_to(root).as_posix(), function.name))
+    return found
+
+
 class TestSend(unittest.TestCase):
     def test_every_code_sender_opens_with_a_code_opening(self):
         # Each call site that sends a session message, and the opening that keeps it from counting as User: the
@@ -77,24 +97,17 @@ class TestSend(unittest.TestCase):
         # by a person, so its message is that person's.
         allowed = {('team_watchdog.py', 'send'), ('team.py', 'kickoff'), ('team.py', 'probe'),
                    ('team_box.py', 'notify'), ('app_bridge.py', 'main'), ('team_hours.py', '_at_pc_first')}
-        found = set()
-        for path in ROOT.glob('*.py'):
-            if path.name.startswith('test_'):
-                continue
-            tree = ast.parse(path.read_text(encoding='utf-8'))
-            for function in ast.walk(tree):
-                if isinstance(function, ast.FunctionDef):
-                    for node in ast.iter_child_nodes(function):
-                        for call in ast.walk(node):
-                            if (isinstance(call, ast.Call) and isinstance(call.func, (ast.Attribute, ast.Name))
-                                    and getattr(call.func, 'attr', getattr(call.func, 'id', None)) == 'send_message'
-                                    and not any(isinstance(inner, ast.FunctionDef) and call in ast.walk(inner)
-                                                for inner in ast.walk(node) if inner is not node)):
-                                found.add((path.name, function.name))
-        self.assertEqual(found, allowed)
+        self.assertEqual(_senders(ROOT), allowed)
         not_user = team_user.pattern(team_watchdog.NOT_USER)
         self.assertTrue(not_user.match(team.RELOAD_LEAD.format(name='proxy', user=team_user.name())))
         self.assertIsNone(not_user.match('This is for Alfa: ship it'))
+
+    def test_the_audit_reads_the_package_as_well_as_the_root(self):
+        with tempfile.TemporaryDirectory() as folder:
+            planted = Path(folder) / 'dev_cli' / 'ai' / 'planted.py'
+            planted.parent.mkdir(parents=True)
+            planted.write_text('def tell(github):\n    app_bridge.send_message(github, "s1", "hi")\n', encoding='utf-8')
+            self.assertEqual(_senders(Path(folder)), {('dev_cli/ai/planted.py', 'tell')})
 
     def test_the_helper_opens_every_message_with_its_services_name(self):
         with patch.object(team_watchdog.app_bridge, 'send_message') as send:

@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import dev
-import environments
+from dev_cli.core import environments
 from tests import ROOT
 
 POWERSHELL = shutil.which('pwsh') or shutil.which('powershell')

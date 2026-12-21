@@ -21,7 +21,7 @@ import time
 
 import app_bridge
 import team_order
-import team_user
+from dev_cli.core import user as team_user
 import team_watchdog
 import work_check
 

@@ -21,7 +21,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
-import checkouts
+from dev_cli.core import checkouts
 import dev
 from tests.core.test_checkouts import CheckoutTestCase
 from tests import ROOT
@@ -775,9 +775,12 @@ class TestCmdRepoPublish(unittest.TestCase):
         tool = self.tmp / 'tool'
         self.git(tool, 'config', 'user.email', 'dev@example.com')
         self.git(tool, 'config', 'user.name', 'Dev')
-        (tool / 'configuration.py').write_text(
+        (tool / 'dev_cli' / 'core').mkdir(parents=True)
+        for package in ('dev_cli', 'dev_cli/core'):
+            (tool / package / '__init__.py').write_text('')
+        (tool / 'dev_cli' / 'core' / 'config.py').write_text(
             'import json\ndef load_config(sample, override):\n    return json.loads(override.read_text())\n')
-        self.git(tool, 'add', 'configuration.py')
+        self.git(tool, 'add', 'dev_cli')
         self.commit(tool, 'ai.py', 'def provider_name(config):\n'
                     '    if set(config["ai"]) - {"team"}:\n        raise ValueError("unknown ai key")\n', 'tool')
         pin = self.git(tool, 'rev-parse', 'HEAD')
@@ -1219,14 +1222,14 @@ class TestShellWorkspace(unittest.TestCase):
         self.home = Path(self.temp.name)
         tool = self.home / 'dev_cli'
         (tool / 'shell').mkdir(parents=True)
-        for name in ('dev', 'dev.py', 'configuration.py', 'checkouts.py', 'diff_view.py', 'environments.py', 'terminal.py',
-                     'team_commands.py', 'team_dispatch.py', 'team_user.py',
+        for name in ('dev', 'dev.py', 'diff_view.py', 'team_commands.py', 'team_dispatch.py',
                      'team.py', 'team_watchdog.py', 'app_bridge.py', 'dev_config.json',
                      'shell/zsh.sh', 'shell/context.sh'):
             shutil.copy2(ROOT / name, tool / name)
+        shutil.copytree(ROOT / 'dev_cli', tool / 'dev_cli', ignore=shutil.ignore_patterns('__pycache__'))
         (tool / 'dev').write_text(
             f'#!/bin/sh\nexec "{sys.executable}" "{tool / "dev.py"}" "$@"\n')
-        (tool / 'runtime.py').write_text(
+        (tool / 'dev_cli' / 'core' / 'runtime.py').write_text(
             'from pathlib import Path\nimport sys\n'
             'def ensure_python(): return Path(sys.executable)\n'
             'def python_bin(): return Path(sys.executable).parent\n')

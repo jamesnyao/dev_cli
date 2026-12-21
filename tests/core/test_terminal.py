@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-import terminal
+from dev_cli.core import terminal
 from tests import ROOT
 
 

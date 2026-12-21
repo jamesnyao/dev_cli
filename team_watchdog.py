@@ -22,7 +22,7 @@ import sys
 import tempfile
 
 import app_bridge
-import team_user
+from dev_cli.core import user as team_user
 
 GAP = timedelta(minutes=30)
 WAKE_LIMIT = 2

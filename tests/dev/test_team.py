@@ -12,6 +12,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import dev
+from tests import ROOT
 
 
 class TeamTests(unittest.TestCase):
@@ -185,7 +186,7 @@ class TeamWorkflow(unittest.TestCase):
         import subprocess
         entry = ("import sys;sys.path.insert(0,sys.argv.pop(1));import dev,team_dispatch;"
                  "team_dispatch._command=lambda:[sys.executable,'app.py'];sys.exit(dev.main())")
-        result = subprocess.run([sys.executable, '-B', '-c', entry, str(Path(dev.__file__).parent), 'team', *args],
+        result = subprocess.run([sys.executable, '-B', '-c', entry, str(ROOT), 'team', *args],
                                 env=self.env, cwd=self.home, text=True, capture_output=True, timeout=15)
         self.assertEqual(result.returncode, code, result.stderr)
         for row in self.members:

@@ -24,7 +24,7 @@ import team_downtime
 import team_hourly
 import team_tick
 import team_timers
-import team_user
+from dev_cli.core import user as team_user
 import team_watchdog
 import work_check
 

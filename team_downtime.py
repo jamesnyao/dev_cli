@@ -19,7 +19,7 @@ import time
 import urllib.parse
 
 import pr_policies
-import team_user
+from dev_cli.core import user as team_user
 import work_check
 from work_join import NESTED_UNDER
 

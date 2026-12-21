@@ -30,7 +30,7 @@ import sys
 import tempfile
 import time
 
-import team_user
+from dev_cli.core import user as team_user
 
 RECORD = Path.home() / '.dev_temp' / 'dev_cli' / 'approval-boxes.json'
 SESSIONS = Path.home() / '.copilot' / 'session-state'
