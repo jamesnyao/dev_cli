@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import team_calls
+from dev_cli.ai import proxy_monitor as team_calls
 
 PROXY = 'proxy-session'
 PAT = 'pat-session'

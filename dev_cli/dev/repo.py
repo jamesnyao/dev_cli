@@ -16,7 +16,7 @@ import sys
 import tarfile
 import time
 
-import ai
+from dev_cli.ai import cli as ai
 from dev_cli.dev import cli  # pylint: disable=cyclic-import
 
 # The helpers every family shares stay in cli, some with private names, until they move to dev_cli.core.
@@ -1712,10 +1712,11 @@ def _check_pinned_config(root, _base):
         # A pin from before the dev_cli package keeps its loader at the root.
         packaged = (Path(pinned) / 'dev_cli' / 'core' / 'config.py').is_file()
         loader = 'dev_cli.core.config' if packaged else 'configuration'
+        ai_module = 'dev_cli.ai.cli' if (Path(pinned) / 'dev_cli' / 'ai' / 'cli.py').is_file() else 'ai'
         result = subprocess.run(
-            [sys.executable, '-c', 'import importlib, sys, ai; from pathlib import Path; '
-             'ai.provider_name(importlib.import_module(sys.argv[2]).load_config(Path("dev_config.json"), '
-             'Path(sys.argv[1])))', str(root / 'dev_config.json'), loader],
+            [sys.executable, '-c', 'import importlib, sys; from pathlib import Path; '
+             'importlib.import_module(sys.argv[3]).provider_name(importlib.import_module(sys.argv[2]).load_config('
+             'Path("dev_config.json"), Path(sys.argv[1])))', str(root / 'dev_config.json'), loader, ai_module],
             cwd=pinned, capture_output=True, text=True, check=False)
     if result.returncode:
         cli.emit_error(f"dev_config.json fails with the dev_cli it pins ({pin[:12]}): "

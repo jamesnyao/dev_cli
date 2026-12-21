@@ -184,7 +184,7 @@ class TeamWorkflow(unittest.TestCase):
 
     def cli(self, *args, code=0):
         import subprocess
-        entry = ("import sys;sys.path.insert(0,sys.argv.pop(1));import dev,team_dispatch;"
+        entry = ("import sys;sys.path.insert(0,sys.argv.pop(1));import dev;from dev_cli.dev import team as team_dispatch;"
                  "team_dispatch._command=lambda:[sys.executable,'app.py'];sys.exit(dev.main())")
         result = subprocess.run([sys.executable, '-B', '-c', entry, str(ROOT), 'team', *args],
                                 env=self.env, cwd=self.home, text=True, capture_output=True, timeout=15)

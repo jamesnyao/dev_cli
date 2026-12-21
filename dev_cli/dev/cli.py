@@ -25,9 +25,9 @@ from datetime import date, datetime, timezone
 from functools import partial
 from pathlib import Path
 
-import ai
-import team_commands
-import team_dispatch
+from dev_cli.ai import cli as ai
+from dev_cli.ai import _commands as team_commands
+from dev_cli.dev import team as team_dispatch
 from dev_cli.core import checkouts, runtime
 from dev_cli.core import config as configuration
 from dev_cli.core import user as team_user

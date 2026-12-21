@@ -17,16 +17,16 @@ import subprocess
 import types
 import urllib.parse
 
-import team
-import team_calls
-import team_hourly
-import team_tick
-import team_timers
+from dev_cli.ai import teammate as team
+from dev_cli.ai import proxy_monitor as team_calls
+from dev_cli.ai import status_update as team_hourly
+from dev_cli.ai import work_monitor as team_tick
+from dev_cli.ai import session_heartbeat_pager as team_timers
 from dev_cli.ai import app as app_bridge
 from dev_cli.ai import stats_downtime as team_downtime
 from dev_cli.core import user as team_user
+from dev_cli.ai import _session_runtime as team_watchdog
 from dev_cli.dev import work as work_check
-import team_watchdog
 
 START, END = time(8), time(17)
 IDLE = timedelta(minutes=60)  # 18:04: "end of day is ... like an hour after I go idle"

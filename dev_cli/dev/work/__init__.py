@@ -1236,7 +1236,7 @@ def run(args):
     from dev_cli.dev import cli  # pylint: disable=import-outside-toplevel,cyclic-import
     # The helpers every family shares stay in cli, some with private names, until they move to dev_cli.core.
     # pylint: disable=protected-access
-    import team  # pylint: disable=import-outside-toplevel,cyclic-import
+    from dev_cli.ai import teammate as team  # pylint: disable=import-outside-toplevel,cyclic-import
     try:
         config = cli.load_config()
         def roster():

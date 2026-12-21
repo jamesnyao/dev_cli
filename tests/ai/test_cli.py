@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import MagicMock, Mock, patch
 import urllib.error
 
-import ai
+from dev_cli.ai import cli as ai
 import dev
 from tests.core.test_checkouts import CheckoutTestCase
 from tests import ROOT
@@ -823,7 +823,7 @@ class TestCheckoutAI(CheckoutTestCase):
 
     def test_private_profiles_follow_parent_worktree_but_plugin_cache_stays_home(self):
         result = self.checkout.module_python(
-            'import ai\nprint(json.dumps([str(ai.profiles_root()), str(ai.plugin_cache())]))\n',
+            'from dev_cli.ai import cli as ai\nprint(json.dumps([str(ai.profiles_root()), str(ai.plugin_cache())]))\n',
             cwd=self.checkout.private)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), [
@@ -832,7 +832,7 @@ class TestCheckoutAI(CheckoutTestCase):
 
     def test_bundled_skill_link_targets_stable_primary_from_linked_tool(self):
         result = self.checkout.module_python(
-            'import ai\nfrom unittest.mock import Mock, patch\n'
+            'from dev_cli.ai import cli as ai\nfrom unittest.mock import Mock, patch\n'
             'with patch.object(ai, "_create_directory_link") as link:\n'
             '    ai._link_skills(Mock())\n'
             '    print(json.dumps([[str(path) for path in call.args] for call in link.call_args_list]))\n',
@@ -847,7 +847,7 @@ class TestCheckoutAI(CheckoutTestCase):
     def test_managed_ai_launch_uses_private_profile_without_moving_copilot_home(self):
         copilot_home = self.checkout.home / 'custom copilot state'
         result = self.checkout.module_python(
-            'import ai, subprocess\nfrom unittest.mock import Mock, patch\n'
+            'import subprocess\nfrom dev_cli.ai import cli as ai\nfrom unittest.mock import Mock, patch\n'
             'real_run = subprocess.run\nlaunches = []\n'
             'def run(command, **kwargs):\n'
             '    if command[0] == "fixture-copilot":\n'
@@ -899,7 +899,7 @@ class TestChatCommand(unittest.TestCase):
         self.assertEqual(team_main.call_args.args[:3], ('teammate', {}, ['list']))
         self.assertEqual(team_main.call_args.args[5:], (['work.txt'], dev.expand_config_path, ['team.md'],
                                                         {'message': 'hi'}, dev.OVERRIDE_CONFIG_FILE))
-        with patch('team_tick.main', return_value=0) as tick_main:
+        with patch('dev_cli.ai.work_monitor.main', return_value=0) as tick_main:
             self.assertEqual(ai.run_chat(config, ['work-monitor', 'status'], str(Path.cwd()), dev), 0)
         self.assertEqual(tick_main.call_args.args[1], {'state': 's.md'})
 

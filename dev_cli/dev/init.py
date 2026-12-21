@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 
-import ai
+from dev_cli.ai import cli as ai
 from dev_cli.core import checkouts, runtime, terminal
 from dev_cli.core.config import load_jsonc
 from dev_cli.dev import cli  # pylint: disable=cyclic-import

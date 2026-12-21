@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 
-import team
+from dev_cli.ai import teammate as team
 from dev_cli.core import user as team_user
 from dev_cli.dev import work as work_check
 

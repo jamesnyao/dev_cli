@@ -20,7 +20,7 @@ import subprocess
 import time
 
 from dev_cli.ai import app as app_bridge
-import team_commands
+from dev_cli.ai import _commands as team_commands
 
 SETTLE = timedelta(minutes=2)
 # Older entries may have left the 100 messages the app prints, so they are dropped unchecked, with a line.

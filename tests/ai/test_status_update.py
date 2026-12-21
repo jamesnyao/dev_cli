@@ -8,8 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import team_hourly
-import team_tick
+from dev_cli.ai import status_update as team_hourly
+from dev_cli.ai import work_monitor as team_tick
 
 NOW = datetime(2026, 12, 17, 18, 0, tzinfo=timezone.utc)
 URL = 'https://dev.azure.com/o/p/_git/r/pullrequest/17809434'

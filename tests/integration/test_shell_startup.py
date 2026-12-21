@@ -12,7 +12,7 @@ import subprocess
 import time
 import unittest
 
-import ai
+from dev_cli.ai import cli as ai
 import dev
 from dev_cli.core import terminal
 from dev_cli.dev import init

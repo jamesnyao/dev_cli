@@ -6,10 +6,10 @@ import io
 import unittest
 from unittest.mock import patch
 
-import team
-import team_calls
-import team_commands
-import team_timers
+from dev_cli.ai import teammate as team
+from dev_cli.ai import proxy_monitor as team_calls
+from dev_cli.ai import _commands as team_commands
+from dev_cli.ai import session_heartbeat_pager as team_timers
 
 
 class TestTranslate(unittest.TestCase):

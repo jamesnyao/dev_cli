@@ -998,9 +998,7 @@ class TestShellWorkspace(unittest.TestCase):
         self.home = Path(self.temp.name)
         tool = self.home / 'dev_cli'
         (tool / 'shell').mkdir(parents=True)
-        for name in ('dev', 'dev.py', 'team_commands.py', 'team_dispatch.py',
-                     'team.py', 'team_watchdog.py', 'dev_config.json',
-                     'shell/zsh.sh', 'shell/context.sh'):
+        for name in ('dev', 'dev.py', 'team_watchdog.py', 'dev_config.json', 'shell/zsh.sh', 'shell/context.sh'):
             shutil.copy2(ROOT / name, tool / name)
         shutil.copytree(ROOT / 'dev_cli', tool / 'dev_cli', ignore=shutil.ignore_patterns('__pycache__'))
         (tool / 'dev').write_text(
@@ -1009,7 +1007,7 @@ class TestShellWorkspace(unittest.TestCase):
             'from pathlib import Path\nimport sys\n'
             'def ensure_python(): return Path(sys.executable)\n'
             'def python_bin(): return Path(sys.executable).parent\n')
-        (tool / 'ai.py').write_text(
+        (tool / 'dev_cli' / 'ai' / 'cli.py').write_text(
             "PROVIDERS = {'ghcopilot': None, 'claude': None, 'none': None}\n"
             "def provider_name(config): return config.get('ai', {}).get('provider', 'ghcopilot')\n"
             'def setup_ai(config, reporter): return 0\n')

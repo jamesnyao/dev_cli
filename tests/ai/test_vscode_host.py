@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import vscode_host
+from dev_cli.ai import _vscode_host as vscode_host
 
 
 class TestSessions(unittest.TestCase):

@@ -12,8 +12,8 @@ import shutil
 import subprocess
 import time
 
-import team_commands
-import team_watchdog
+from dev_cli.ai import _commands as team_commands
+from dev_cli.ai import _session_runtime as team_watchdog
 from dev_cli.ai import app as app_bridge
 from dev_cli.core import user as team_user
 
@@ -501,7 +501,7 @@ def survey_vscode(team, host, agents=(), rows_by_file=None):
 def live_survey(team, github, agents=(), rows_by_file=None):
     """`survey` of whichever host runs the team's sessions (`HOST`)."""
     if HOST == 'vscode':
-        import vscode_host  # pylint: disable=import-outside-toplevel
+        from dev_cli.ai import _vscode_host as vscode_host  # pylint: disable=import-outside-toplevel
         return survey_vscode(team, vscode_host, agents, rows_by_file)
     return survey(team, app_bridge.list_sessions(github), github, agents, rows_by_file)
 

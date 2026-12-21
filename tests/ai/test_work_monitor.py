@@ -11,8 +11,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-import team
-import team_tick
+from dev_cli.ai import teammate as team
+from dev_cli.ai import work_monitor as team_tick
 
 NOW = datetime(2026, 12, 14, 23, 47, tzinfo=timezone.utc)
 MEMBERS = {'delta': {'name': 'Delta'}, 'alfa': {'name': 'Alfa'}, 'gamma': {'name': 'Gamma'},

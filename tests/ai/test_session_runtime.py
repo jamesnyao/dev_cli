@@ -13,9 +13,9 @@ import unittest
 import unittest.mock
 from unittest.mock import patch
 
-import team
-import team_commands
-import team_watchdog
+from dev_cli.ai import teammate as team
+from dev_cli.ai import _commands as team_commands
+from dev_cli.ai import _session_runtime as team_watchdog
 
 NOW = datetime(2026, 12, 14, 22, 0, tzinfo=timezone.utc)
 OK = subprocess.CompletedProcess([], 0, '', '')

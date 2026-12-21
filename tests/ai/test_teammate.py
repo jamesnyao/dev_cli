@@ -12,9 +12,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-import ai
-import team
-import vscode_host
+from dev_cli.ai import cli as ai
+from dev_cli.ai import teammate as team
+from dev_cli.ai import _vscode_host as vscode_host
 
 ALFA = {'contextTier': 'long_context', 'kickoff': 'Hi Alfa; say "hi" and continue.'}
 BETA = {'contextTier': 'default', 'kickoff': 'Hi Beta.'}

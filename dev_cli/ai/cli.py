@@ -14,8 +14,8 @@ from dev_cli.core import environments
 from dev_cli.core import checkouts
 from dev_cli.core.config import load_jsonc
 from dev_cli.ai import app as app_bridge
-import team
-import team_commands
+from dev_cli.ai import teammate as team
+from dev_cli.ai import _commands as team_commands
 
 
 MODE_FLAGS = {'--mode', '--autopilot', '--plan'}
@@ -164,12 +164,12 @@ def _link_skills(dev):
 
 def bundled_skills():
     """Skills shipped in the stable primary tool checkout."""
-    return checkouts.resolve_context(Path(__file__).parent).primary_root / 'skills'
+    return checkouts.resolve_context(Path(__file__).resolve().parents[2]).primary_root / 'skills'
 
 
 def profiles_root():
     """Directory holding one tracked configuration folder per AI profile."""
-    return checkouts.resolve_context(Path(__file__).parent).private_root / 'dev_ai'
+    return checkouts.resolve_context(Path(__file__).resolve().parents[2]).private_root / 'dev_ai'
 
 
 def plugin_cache():
@@ -276,7 +276,7 @@ def _heartbeat(config, dev, workspace, always=False):
     `ai status-update`); else None."""
     if not (always or ((config.get('ai') or {}).get('teamTick') or {}).get('keepalive')):
         return None
-    import team_hours  # pylint: disable=import-outside-toplevel
+    from dev_cli.ai import off_hours as team_hours  # pylint: disable=import-outside-toplevel
     return team_hours.Heartbeat(config, dev, _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
                                 _team_metrics(config, dev), _hourly(config, dev))
 
@@ -295,17 +295,17 @@ def _team_command(config, arguments, workspace, dev):  # pylint: disable=too-man
                          metrics=_team_metrics(config, dev), heartbeat=_heartbeat(config, dev, workspace),
                          downtime=lambda: team_downtime.main(work_lists, expand, dev))
     if name == 'session-heartbeat-pager':
-        import team_timers  # pylint: disable=import-outside-toplevel
+        from dev_cli.ai import session_heartbeat_pager as team_timers  # pylint: disable=import-outside-toplevel
         return team_timers.main(config, rest)
     if name == 'work-monitor':
-        import team_tick  # pylint: disable=import-outside-toplevel
+        from dev_cli.ai import work_monitor as team_tick  # pylint: disable=import-outside-toplevel
         return team_tick.main(ai.get('team', {}), ai.get('teamTick'), agents, work_lists, expand, rest, dev,
                               metrics=_team_metrics(config, dev), hourly=_hourly(config, dev))
     if name == 'proxy-monitor':
-        import team_calls  # pylint: disable=import-outside-toplevel
+        from dev_cli.ai import proxy_monitor as team_calls  # pylint: disable=import-outside-toplevel
         return team_calls.main(config, rest)
     if name in ('off-hours', 'status-update'):
-        import team_hours  # pylint: disable=import-outside-toplevel
+        from dev_cli.ai import off_hours as team_hours  # pylint: disable=import-outside-toplevel
         if name == 'off-hours':
             return team_hours.main(_heartbeat(config, dev, workspace, always=True), rest)
         return team_hours.status_update(rest, _hourly(config, dev),
@@ -325,7 +325,7 @@ def _team_command(config, arguments, workspace, dev):  # pylint: disable=too-man
 def _hourly(config, dev):
     """Build the user's hourly update and send it to the relay's chat."""
     def build():
-        import team_hourly  # pylint: disable=import-outside-toplevel
+        from dev_cli.ai import status_update as team_hourly  # pylint: disable=import-outside-toplevel
         return team_hourly.Hourly(config, dev)
     return build
 

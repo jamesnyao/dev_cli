@@ -15,7 +15,7 @@ import time
 import sys
 from uuid import UUID
 
-import team
+from dev_cli.ai import teammate as team
 
 
 def use_codex(app, arguments):

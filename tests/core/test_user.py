@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import ai
+from dev_cli.ai import cli as ai
 import dev
 from dev_cli.ai import blocked as team_order
 from dev_cli.ai import pop as team_box
@@ -87,7 +87,7 @@ class TestUserName(unittest.TestCase):
         self.assertEqual(scripts, {'dev.py', 'dev_cli/ai/pop.py', 'team_watchdog.py', 'runtime.py',
                                    'dev_cli/dev/test.py'})
         self.assertIn('team_user.configure_from_files()', (root / 'dev_cli/ai/pop.py').read_text(encoding='utf-8'))
-        self.assertIn("runpy.run_path(dev, run_name='__main__')", (root / 'team_watchdog.py').read_text(encoding='utf-8'))
+        self.assertIn("runpy.run_path(dev, run_name='__main__')", (root / 'dev_cli' / 'ai' / '_session_runtime.py').read_text(encoding='utf-8'))
         for name in ('runtime.py', 'dev_cli/dev/test.py'):
             self.assertNotIn('team_user', (root / name).read_text(encoding='utf-8'))
 

@@ -14,16 +14,17 @@ from pathlib import Path
 import re
 import subprocess
 
-import team
-import team_hourly  # imported here, not when the hourly is due, so a run that spans an install never mixes versions
+from dev_cli.ai import teammate as team
+# Imported here, not when the hourly is due, so a run that spans an install never mixes versions.
+from dev_cli.ai import status_update as team_hourly
 from dev_cli.ai import app as app_bridge
 from dev_cli.ai import blocked as team_order
 from dev_cli.ai import pop as team_box
 from dev_cli.ai import stats_downtime as team_downtime
 from dev_cli.core import user as team_user
+from dev_cli.ai import _session_runtime as team_watchdog
 from dev_cli.dev import work as work_check
 from dev_cli.dev.pr import descriptions as pr_descriptions
-import team_watchdog
 
 ASKS = "## {user}'s asks"  # with the user's name
 REPEAT = timedelta(hours=1)

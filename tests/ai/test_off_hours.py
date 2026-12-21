@@ -12,10 +12,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-import team
-import team_hours
+from dev_cli.ai import teammate as team
+from dev_cli.ai import off_hours as team_hours
 from dev_cli.core import user as team_user
-import team_watchdog
+from dev_cli.ai import _session_runtime as team_watchdog
 from tests import ROOT
 
 
@@ -95,8 +95,9 @@ class TestSend(unittest.TestCase):
         # approval box's watcher ("pop:"). The hourly sends through its `send` parameter and refuses text
         # without its opening; the status update's PC-first transport is one such parameter. `ai app send` is run
         # by a person, so its message is that person's.
-        allowed = {('team_watchdog.py', 'send'), ('team.py', 'kickoff'), ('team.py', 'probe'),
-                   ('dev_cli/ai/pop.py', 'notify'), ('dev_cli/ai/app.py', 'main'), ('team_hours.py', '_at_pc_first')}
+        allowed = {('dev_cli/ai/_session_runtime.py', 'send'), ('dev_cli/ai/teammate.py', 'kickoff'),
+                   ('dev_cli/ai/teammate.py', 'probe'), ('dev_cli/ai/pop.py', 'notify'), ('dev_cli/ai/app.py', 'main'),
+                   ('dev_cli/ai/off_hours.py', '_at_pc_first')}
         self.assertEqual(_senders(ROOT), allowed)
         not_user = team_user.pattern(team_watchdog.NOT_USER)
         self.assertTrue(not_user.match(team.RELOAD_LEAD.format(name='proxy', user=team_user.name())))

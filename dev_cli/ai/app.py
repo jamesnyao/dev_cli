@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-import team_commands
+from dev_cli.ai import _commands as team_commands
 
 
 def github_command():

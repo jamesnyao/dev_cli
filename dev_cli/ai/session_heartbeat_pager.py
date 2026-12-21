@@ -21,10 +21,10 @@ import tempfile
 
 from dev_cli.ai import app as app_bridge
 from dev_cli.ai import stats_downtime as team_downtime
-import team
-import team_commands
-import team_hourly
-import team_watchdog
+from dev_cli.ai import teammate as team
+from dev_cli.ai import _commands as team_commands
+from dev_cli.ai import status_update as team_hourly
+from dev_cli.ai import _session_runtime as team_watchdog
 from dev_cli.dev import work as work_check
 
 TASK = 'session-heartbeat-pager'
@@ -58,7 +58,7 @@ def save_state(name, state):
 
 def _dev(*arguments):
     """(exit code, output lines) of a `dev` command, run as this process's own dev.py."""
-    result = subprocess.run([sys.executable, str(Path(__file__).with_name('dev.py')), *arguments],
+    result = subprocess.run([sys.executable, str(team_watchdog.ENTRY.with_name('dev.py')), *arguments],
                             capture_output=True, text=True, errors='replace', timeout=900, check=False,
                             stdin=subprocess.DEVNULL)
     return result.returncode, (result.stdout + result.stderr).splitlines()
@@ -251,7 +251,7 @@ def main(config, arguments):
         python = Path(sys.executable)
         command = python.with_name('pythonw.exe') if python.with_name('pythonw.exe').is_file() else python
         context = ' '.join(f'--env "{name}={os.environ[name].rstrip(chr(92))}"' for name in team_watchdog.CONTEXT)
-        arguments = f'"{Path(team_watchdog.__file__).resolve()}" {context} ai session-heartbeat-pager run'
+        arguments = f'"{team_watchdog.ENTRY}" {context} ai session-heartbeat-pager run'
         user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}".lstrip('\\')
         with tempfile.TemporaryDirectory() as folder:
             definition = Path(folder) / 'task.xml'

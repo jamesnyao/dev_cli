@@ -74,9 +74,7 @@ class CheckoutFixture:
         self.git(path, 'commit', '-m', 'Create local fixture')
 
     def copy_modules(self, target):
-        for name in ('dev.py', 'ai.py', 'runtime.py', 'team.py',
-                     'team_commands.py', 'team_dispatch.py', 'team_tick.py', 'team_watchdog.py',
-                     'dev_config.json'):
+        for name in ('dev.py', 'runtime.py', 'team_watchdog.py', 'dev_config.json'):
             shutil.copyfile(ROOT / name, target / name)
         shutil.copytree(ROOT / 'dev_cli', target / 'dev_cli', ignore=shutil.ignore_patterns('__pycache__'),
                         dirs_exist_ok=True)

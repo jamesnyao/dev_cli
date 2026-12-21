@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-import team_timers
+from dev_cli.ai import session_heartbeat_pager as team_timers
 
 OPTIONS = {'lead': 'alfa', 'replay': 'bravo', 'tooling': 'charlie', 'stale': ['alfa', 'delta']}
 HEADER = ('# {entry}\n\n## Work tracking\n\n- Priority: P2\n- Owner: {owner}\n- State: {state}\n- Impact: unproven\n'
@@ -25,12 +25,12 @@ def local(*parts):
 class TestTimers(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch('team_watchdog.state_dir', return_value=self.root / 'state'))
+        self.enterContext(patch('dev_cli.ai._session_runtime.state_dir', return_value=self.root / 'state'))
         (self.root / 'wip').mkdir()
         (self.root / 'work.txt').write_text('# Work In Progress\n', encoding='utf-8')
         self.lists = {self.root / 'work.txt': 'work'}
         self.outputs = {'work': (0, ['0 findings']), 'repo': (0, ['Up to date']), 'wt': CLEAN_STALE}
-        self.dev = self.enterContext(patch('team_timers._dev',
+        self.dev = self.enterContext(patch('dev_cli.ai.session_heartbeat_pager._dev',
                                            side_effect=lambda *arguments: self.outputs[arguments[0]]))
 
     def wip(self, entry, owner='Delta', state='active', extra=''):
@@ -131,28 +131,28 @@ class TestTimers(unittest.TestCase):
         cases = [('Enabled', timedelta(minutes=5), 0), ('Enabled', timedelta(minutes=20), 1),
                  ('Enabled', None, 1), ('Disabled', timedelta(minutes=5), 1)]
         for state, age, status in cases:
-            with self.subTest(state=state, age=age), patch('team_watchdog.WINDOWS', True), \
-                    patch('team_watchdog._schtasks', return_value=subprocess.CompletedProcess([], 0, listing.format(state))), \
-                    patch('team_watchdog.last_checked', return_value=now - age if age else None), \
+            with self.subTest(state=state, age=age), patch('dev_cli.ai._session_runtime.WINDOWS', True), \
+                    patch('dev_cli.ai._session_runtime._schtasks', return_value=subprocess.CompletedProcess([], 0, listing.format(state))), \
+                    patch('dev_cli.ai._session_runtime.last_checked', return_value=now - age if age else None), \
                     redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(team_timers.main({}, ['status']), status)
             self.assertEqual('(stale)' in out.getvalue(), not age or age > team_timers.STALE)
 
     def test_the_watch_alerts_once_per_stale_stretch_and_again_after_a_failed_send(self):
         now = local(2026, 12, 18, 19, 30)
-        with patch('team_watchdog.last_checked', return_value=now - timedelta(minutes=10)):
+        with patch('dev_cli.ai._session_runtime.last_checked', return_value=now - timedelta(minutes=10)):
             self.assertIsNone(team_timers.watch(now))
-        with patch('team_watchdog.last_checked', return_value=now - timedelta(minutes=16)):
+        with patch('dev_cli.ai._session_runtime.last_checked', return_value=now - timedelta(minutes=16)):
             self.assertIn('16 minutes ago', team_timers.watch(now))
             self.assertIsNone(team_timers.watch(now + timedelta(minutes=5)))
-        with patch('team_watchdog.last_checked', return_value=None):
+        with patch('dev_cli.ai._session_runtime.last_checked', return_value=None):
             self.assertIn('no finished run on record', team_timers.watch(now))
-        with patch('team_watchdog.last_checked', return_value=now), patch('team_watchdog.send') as send, \
-                patch('team.newest_sessions', return_value={'alfa': {'id': 'lead-session'}}), \
+        with patch('dev_cli.ai._session_runtime.last_checked', return_value=now), patch('dev_cli.ai._session_runtime.send') as send, \
+                patch('dev_cli.ai.teammate.newest_sessions', return_value={'alfa': {'id': 'lead-session'}}), \
                 patch('dev_cli.ai.app.github_command', return_value=['gh']):
             self.assertIsNone(team_timers.watch(now + timedelta(minutes=1)))
             config = {'ai': {'teamTimers': {'lead': 'alfa'}, 'team': {}}}
-            with patch('team_watchdog.last_checked', return_value=datetime.now(timezone.utc) - timedelta(minutes=20)), \
+            with patch('dev_cli.ai._session_runtime.last_checked', return_value=datetime.now(timezone.utc) - timedelta(minutes=20)), \
                     patch.dict('os.environ', {'COPILOT_AGENT_SESSION_ID': ''}):
                 send.return_value = Mock(returncode=1)
                 self.assertEqual(team_timers.main(config, ['run']), 1)
