@@ -17,6 +17,7 @@ is 30 days unchanged, and archived in between.
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import re
@@ -24,6 +25,12 @@ import shutil
 import stat
 import subprocess
 import sys
+import urllib.parse
+
+from dev_cli.core.config import expand_config_path
+from dev_cli.dev import cli  # pylint: disable=cyclic-import
+# The helpers every family shares stay in cli, some with private names, until they move to dev_cli.core.
+# pylint: disable=protected-access
 
 CLOSED = ('completed', 'abandoned')
 RECENT = timedelta(hours=24)
@@ -375,3 +382,166 @@ def describe(item):
                f"{item['tracked']} tracked, {item['untracked']} untracked" + (', ignored' if item['ignored'] else ''))
     return (f"{item['verdict']:<7}  {item['name']}  {item.get('branch') or '-'}  {pr_text}  [{changes}]  "
             f"{item['why']}")
+
+
+def _worktree_pr(url, branch):
+    """The PR whose source is `branch` in the ADO repository at `url`: its active one, else its newest, as
+    {id, status, source}; None when it has none or `url` isn't an ADO repository. Raises ValueError or OSError when
+    ADO can't be read."""
+    remote = cli._parse_ado_remote(url)
+    if not remote:
+        return None
+    org, project, repo = remote
+    query = urllib.parse.urlencode({'searchCriteria.sourceRefName': f'refs/heads/{branch}',
+                                    'searchCriteria.status': 'all', '$top': 20, 'api-version': cli.ADO_API_VERSION})
+    try:
+        data = cli._ado_request('GET', f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/'
+                                   f'{urllib.parse.quote(repo, safe="")}/pullrequests?{query}')
+    except cli.AdoError as error:
+        raise ValueError(str(error)) from error
+    if not isinstance(data, dict) or not isinstance(data.get('value'), list):
+        raise ValueError('unexpected PR search response')
+    prs = [pr for pr in data['value'] if isinstance(pr, dict) and pr.get('pullRequestId')]
+    if not prs:
+        return None
+    pr = next((pr for pr in prs if pr.get('status') == 'active'), None) or max(
+        prs, key=lambda pr: pr.get('creationDate') or '')
+    return {'id': pr['pullRequestId'], 'status': pr.get('status'),
+            'source': (pr.get('lastMergeSourceCommit') or {}).get('commitId')}
+
+
+def _worktree_commit(url, sha):
+    """Whether the ADO repository at `url` has commit `sha`; None when `url` isn't an ADO repository. Raises
+    ValueError or OSError when ADO can't be read."""
+    remote = cli._parse_ado_remote(url)
+    if not remote:
+        return None
+    org, project, repo = remote
+    try:
+        cli._ado_request('GET', f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/'
+                            f'{urllib.parse.quote(repo, safe="")}/commits/{sha}?api-version={cli.ADO_API_VERSION}')
+    except cli.AdoError as error:
+        if error.code == 404:
+            return False
+        raise
+    return True
+
+
+def _open_wips(work_path):
+    """(source, text) for each WIP beside the work list that isn't closed, backlog included; one whose header can't
+    be read counts as open."""
+    import work_check  # pylint: disable=import-outside-toplevel
+    for path in sorted((Path(work_path).parent / 'wip').glob('wip-*.md')):
+        if '-review-' in path.name:
+            continue
+        text = path.read_text(encoding='utf-8-sig')
+        try:
+            header = work_check._tracking_header(text)  # pylint: disable=protected-access
+        except ValueError:
+            header = None
+        if not header or header.get('State') != 'closed':
+            yield path.stem, text
+
+
+def _tracking_text(config):
+    """Tracked work as (source, text): the work lists, up to a heading that names done work (`# Done`, `# Work Done
+    since ...`), every WIP that isn't closed, and the team state file."""
+    import work_check  # pylint: disable=import-outside-toplevel
+    parts = []
+    for path, kind in work_check.configured(config.get('workLists') or {}, expand_config_path).items():
+        text = Path(path).read_text(encoding='utf-8-sig')
+        parts.append((Path(path).name, re.split(r'(?m)^# .*\bDone\b.*$', text)[0]))
+        if kind == 'work':
+            parts += list(_open_wips(path))
+    state = ((config.get('ai') or {}).get('teamTick') or {}).get('state')
+    if state:
+        path = Path(expand_config_path(state))
+        parts.append((path.name, path.read_text(encoding='utf-8-sig')))
+    return parts
+
+
+def cmd_wt_stale(args):
+    """List every worktree under the workspace's `_wt` folder (or --root) and every entry in its temp folder (or
+    --temp) with a verdict. --remove removes the `remove` worktrees and deletes the `delete` temp entries; --archive
+    moves the `archive` ones into a dated `_archive` folder whose README lists them and the claim-by date."""
+    from dev_cli.ai import app as app_bridge  # pylint: disable=import-outside-toplevel
+    config = cli.load_config()
+    base = Path(cli.get_base_path(config))
+    root = Path(args.root) if args.root else base / '_wt'
+    temp = Path(args.temp) if args.temp else base / 'temp'
+    if not root.is_dir():
+        cli.emit_error(f'No worktree folder at {root}')
+        return 1
+    try:
+        tracking = _tracking_text(config)
+    except (OSError, ValueError) as error:
+        cli.emit_warn(f'Tracked work unknown, so nothing is removed for lack of it: {error}')
+        tracking = None
+    try:
+        sessions = [row['path'] for row in app_bridge.list_sessions(app_bridge.github_command()) if row.get('path')]
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        cli.emit_warn(f'App sessions unknown, so nothing is removed for lack of them: {error}')
+        sessions = None
+    cli.get_ado_token()
+    items = survey(root, _worktree_pr, tracking, sessions, _worktree_commit)
+    entries = temp_survey(temp, tracking) if temp.is_dir() else []
+    if args.json:
+        print(json.dumps({'worktrees': items, 'temp': entries}, indent=1))
+    else:
+        for item in items:
+            print(describe(item))
+        for item in entries:
+            print(f"{item['verdict']:<7}  temp/{item['name']}  {item['why']}")
+    def tally(found, verdicts):
+        return ', '.join(f"{sum(item['verdict'] == verdict for item in found)} {verdict}" for verdict in verdicts)
+    print(f"{len(items)} folders under {root}: {tally(items, ('remove', 'archive', 'ask', 'keep'))}")
+    if temp.is_dir():
+        print(f"{len(entries)} entries in {temp}: {tally(entries, ('delete', 'archive', 'ask', 'keep'))}")
+    failed = 0
+    if args.remove:
+        for item in (item for item in items if item['verdict'] == 'remove'):
+            result = remove(item)
+            print(f"{item['name']}: {result}")
+            failed += result.startswith('not removed')
+        for item in (item for item in entries if item['verdict'] == 'delete'):
+            result = delete_temp(item)
+            print(f"temp/{item['name']}: {result}")
+            failed += result.startswith('not deleted')
+    if args.archive:
+        folder, rows = base / '_archive' / f'{datetime.now():%Y-%m-%d}', []
+        for item, into, name in ([(item, folder, item['name']) for item in items] +
+                                 [(item, folder / 'temp', f"temp/{item['name']}") for item in entries]):
+            if item['verdict'] != 'archive':
+                continue
+            result = archive(item, into)
+            print(f'{name}: {result}')
+            failed += result.startswith('not archived')
+            if result == 'archived':
+                rows.append((name, item.get('branch') or 'none', item['why'],
+                             'git worktree move' if item.get('main') else 'plain move'))
+        if rows:
+            record(folder, rows)
+            print(f"Recorded {len(rows)} in {folder / 'README.md'}")
+    return 1 if failed else 0
+
+
+def register(subparsers):
+    """Add `dev wt` and its `stale` command to the dev parser."""
+    wt_parser = subparsers.add_parser('wt', help='Worktrees under the workspace\'s _wt folder')
+    wt_sub = wt_parser.add_subparsers(dest='wt_command', required=True)
+    stale_p = wt_sub.add_parser('stale', help='Judge every worktree keep, remove, archive, or ask, and every temp '
+                                              'entry keep, archive, delete, or ask; a dry run without --remove or '
+                                              '--archive')
+    stale_p.add_argument('--remove', action='store_true',
+                         help='Remove the worktrees judged remove and delete the temp entries judged delete')
+    stale_p.add_argument('--archive', action='store_true',
+                         help='Move the worktrees and temp entries judged archive into <workspace>/_archive/<date>')
+    stale_p.add_argument('--root', help='Folder of worktrees (default: <workspace>/_wt)')
+    stale_p.add_argument('--temp', help='Temp folder (default: <workspace>/temp)')
+    stale_p.add_argument('--json', action='store_true',
+                         help='Print every worktree\'s and temp entry\'s details as JSON')
+
+
+def run(args):
+    """Run the parsed `dev wt` command."""
+    return cmd_wt_stale(args)

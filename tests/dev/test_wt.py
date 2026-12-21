@@ -9,8 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-import dev
-import worktrees
+from dev_cli.dev import wt as worktrees
 
 LATER = datetime.now(timezone.utc) + timedelta(days=2)
 
@@ -105,7 +104,7 @@ class TestStaleWorktrees(unittest.TestCase):
         for name, state in (('later', 'backlog'), ('done', 'closed'), ('live', 'active')):
             (work.parent / 'wip' / f'wip-{name}.md').write_text(header.format(state), encoding='utf-8')
         (work.parent / 'wip' / 'wip-live-review-1.md').write_text('# Review\n', encoding='utf-8')
-        self.assertEqual([source for source, _ in dev._open_wips(work)], ['wip-later', 'wip-live'])
+        self.assertEqual([source for source, _ in worktrees._open_wips(work)], ['wip-later', 'wip-live'])
 
     def test_a_rebased_publish_counts_as_published_by_content(self):
         path = self.add('rebased', push=False)
