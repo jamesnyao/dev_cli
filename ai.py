@@ -265,7 +265,7 @@ def _team_metrics(config, dev):
     """`now -> lines` of the team's improvement metrics (`team_metrics`), from `ai.teamLogs`, the work lists, and the
     live fix-squad reader."""
     def collect(now):
-        import team_metrics  # pylint: disable=import-outside-toplevel
+        from dev_cli.ai import stats as team_metrics  # pylint: disable=import-outside-toplevel
         return team_metrics.collect(config.get('workLists'), config.get('ai', {}).get('teamLogs'),
                                     dev.expand_config_path, dev.fix_squad_reader(config), now)
     return collect
@@ -289,7 +289,7 @@ def _team_command(config, arguments, workspace, dev):  # pylint: disable=too-man
     if name == 'app':
         return app_bridge.main(rest, dev, team.aliases(ai.get('team', {}), agents))
     if name in ('teammate', 'stats', 'session-heartbeat'):
-        import team_downtime  # pylint: disable=import-outside-toplevel
+        from dev_cli.ai import stats_downtime as team_downtime  # pylint: disable=import-outside-toplevel
         return team.main(name, ai.get('team', {}), rest, workspace, agents, work_lists, expand,
                          ai.get('teamTables'), ai.get('teamGreeting'), dev.OVERRIDE_CONFIG_FILE,
                          metrics=_team_metrics(config, dev), heartbeat=_heartbeat(config, dev, workspace),

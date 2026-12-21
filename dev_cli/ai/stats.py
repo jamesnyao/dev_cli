@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
 
-import team_downtime
+from dev_cli.ai import stats_downtime as team_downtime
 from dev_cli.core import user as team_user
 import work_check
 import work_join

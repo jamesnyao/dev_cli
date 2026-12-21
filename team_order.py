@@ -17,7 +17,7 @@ import io
 import re
 import sys
 
-import team_downtime
+from dev_cli.ai import stats_downtime as team_downtime
 from dev_cli.core import user as team_user
 import work_check
 

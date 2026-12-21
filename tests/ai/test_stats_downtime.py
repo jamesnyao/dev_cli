@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-import team_downtime
+from dev_cli.ai import stats_downtime as team_downtime
 
 NOW = datetime(2026, 12, 15, 20, 0, tzinfo=timezone.utc)
 PR = {'creationDate': '2026-12-14T10:00:00Z', 'isDraft': True}

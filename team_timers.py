@@ -20,9 +20,9 @@ import sys
 import tempfile
 
 from dev_cli.ai import app as app_bridge
+from dev_cli.ai import stats_downtime as team_downtime
 import team
 import team_commands
-import team_downtime
 import team_hourly
 import team_watchdog
 import work_check

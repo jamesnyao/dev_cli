@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import team_metrics
+from dev_cli.ai import stats as team_metrics
 
 NOW = datetime(2026, 12, 16, 20, 0, tzinfo=timezone.utc)
 TODAY = NOW.astimezone().date()
