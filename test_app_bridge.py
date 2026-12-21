@@ -24,6 +24,7 @@ SESSIONS = [
 class TestAppBridge(unittest.TestCase):
     def setUp(self):
         self.dev = SimpleNamespace(emit_ok=Mock())
+        self.enterContext(patch.dict(app_bridge.os.environ, {'COPILOT_AGENT_SESSION_ID': ''}))
         self.enterContext(patch.object(app_bridge.shutil, 'which', return_value='github'))
         self.run = self.enterContext(patch.object(app_bridge.subprocess, 'run'))
         self.run.side_effect = self.fake_run
@@ -43,6 +44,13 @@ class TestAppBridge(unittest.TestCase):
                 self.assertEqual(app_bridge.main(['send', target, 'hello', 'there'], self.dev), 0)
                 self.assertEqual(self.last_command(), ['github', 'session', 'send', session, 'hello there'])
         self.assertIn('Sent to', self.dev.emit_ok.call_args.args[0])
+
+    def test_an_agent_session_cant_send_since_the_message_would_read_as_the_user(self):
+        with patch.dict(app_bridge.os.environ, {'COPILOT_AGENT_SESSION_ID': 'agent-1'}):
+            with self.assertRaisesRegex(ValueError, r'agent session \(agent-1\).*send_session_message'):
+                app_bridge.main(['send', 'Anna', 'hi'], self.dev)
+            self.run.assert_not_called()
+            self.assertEqual(app_bridge.main(['log', 'Anna'], self.dev), 0)
 
     def test_titled_labels_match_their_name_after_an_exact_match(self):
         rows = [{'id': 'p-beta', 'name': 'Researcher - Beta'}, {'id': 'p-alfa', 'name': 'Infra Engineer - Alfa'},

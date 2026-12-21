@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 
+import team_commands
+
 
 def github_command():
     """The app's command-line tool: `github` on PATH, else the Windows install location."""
@@ -185,6 +187,11 @@ def main(arguments, dev, members=None):
     log.add_argument('target', help='Session or chat ID, team member, or name')
     log.add_argument('--last', type=int, help='How many messages to print (the app allows up to 100)')
     args = parser.parse_args(arguments)
+    session = os.environ.get(team_commands.SESSION_ENV)
+    if args.action == 'send' and session:
+        # The app's command line carries no sender, so a message sent here reads as the user's own.
+        raise ValueError(f"ai app send's message reads as the user's own, so an agent session ({session}) can't send "
+                         'one; message a teammate with send_session_message, which carries your session')
     github = github_command()
     if args.action == 'list':
         sessions = list_sessions(github)

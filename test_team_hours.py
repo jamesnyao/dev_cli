@@ -72,9 +72,10 @@ class TestSend(unittest.TestCase):
         # Each call site that sends a session message, and the opening that keeps it from counting as User: the
         # services' helper (each service's name), a reload ("This is for"), a roster probe ("Roster probe:"), and the
         # approval box's watcher ("pop:"). The hourly sends through its `send` parameter and refuses text
-        # without its opening. `ai app send` is run by a person, so its message is that person's.
+        # without its opening; the status update's PC-first transport is one such parameter. `ai app send` is run
+        # by a person, so its message is that person's.
         allowed = {('team_watchdog.py', 'send'), ('team.py', 'kickoff'), ('team.py', 'probe'),
-                   ('team_box.py', 'notify'), ('app_bridge.py', 'main')}
+                   ('team_box.py', 'notify'), ('app_bridge.py', 'main'), ('team_hours.py', '_at_pc_first')}
         found = set()
         for path in Path(__file__).parent.glob('*.py'):
             if path.name.startswith('test_'):
@@ -172,6 +173,7 @@ class TestHeartbeat(unittest.TestCase):
         self.enterContext(patch.object(team_watchdog, 'ledger_state', return_value='running'))
         self.enterContext(patch.object(team_watchdog, 'power_lines', return_value=[]))
         self.user = self.enterContext(patch.object(team_hours, 'user_activity', return_value=None))
+        self.typed = self.enterContext(patch.object(team_hours, 'typed_at_pc', return_value=None))
         self.tick = self.enterContext(patch.object(team_hours.team_tick, 'run', return_value=([], None)))
         self.flight = self.enterContext(patch.object(team_hours, 'in_flight', return_value=([], [])))
         self.poll = self.enterContext(patch.object(team_hours, 'poll', return_value=None))
@@ -228,10 +230,12 @@ class TestHeartbeat(unittest.TestCase):
     def hourly(self):
         sent = []
 
-        def send(now, text, path=None):
+        def send(now, text, path=None, send=None):
             Path(path).write_text(json.dumps({'sent': now.isoformat()}), encoding='utf-8')
             sent.append((now, text))
+            self.transports.append(send)
             return True, 'sent'
+        self.transports = []
         updater = Mock(check=Mock(return_value=''), send=Mock(side_effect=send))
         self.heartbeat.hourly = lambda: updater
         self.enterContext(patch.object(team, 'newest_sessions', return_value={
@@ -259,6 +263,27 @@ class TestHeartbeat(unittest.TestCase):
         self.assertEqual(sent[-1], (local(*FRIDAY, 18, 12),
                                     "Here's where the team stands at 6:12 PM. No changes since 6:07 PM.\n"))
         self.assertNotIn('No changes', sent[0][1] + sent[1][1])
+
+    def test_an_update_shows_at_the_pc_only_while_users_newest_message_was_typed_there(self):
+        _, sent = self.hourly()
+        self.user.return_value = self.typed.return_value = local(*FRIDAY, 18, 0)
+        self.heartbeat.status(local(*FRIDAY, 18, 2))
+        self.typed.return_value = local(*FRIDAY, 17, 58)
+        self.heartbeat.status(local(*FRIDAY, 18, 7))
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(self.transports, [team_hours._at_pc_first,  # pylint: disable=protected-access
+                                           team_hours.app_bridge.send_message])
+
+    def test_an_update_the_pc_cant_show_goes_to_the_relay(self):
+        relay = self.enterContext(patch.object(team_hours.app_bridge, 'send_message',
+                                               return_value=subprocess.CompletedProcess([], 0)))
+        outcomes = (subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 3),
+                    subprocess.TimeoutExpired('powershell.exe', 60), OSError('disk full'))
+        for outcome in outcomes:
+            with self.subTest(outcome=outcome), patch.object(team_hours, 'show_at_pc', side_effect=[outcome]):
+                relay.reset_mock()
+                self.assertEqual(team_hours._at_pc_first('github', 'P1', 'update').returncode, 0)  # pylint: disable=protected-access
+                self.assertEqual(relay.call_count, 0 if outcome is outcomes[0] else 1)
 
     def test_a_quiet_first_cycle_says_no_changes_since_ten_minutes_ago(self):
         _, sent = self.hourly()

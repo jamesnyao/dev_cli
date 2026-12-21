@@ -264,6 +264,11 @@ without an exact match, a "Title - Name" label also matches its Name. An unknown
 or ambiguous name fails and lists the available ones. The app retitles chats on
 its own, so use the ID in scripts.
 
+The app's command line carries no sender, so a message `ai app send` delivers
+reads as the user's own. An agent session (`COPILOT_AGENT_SESSION_ID` set)
+can't send one: agents message each other with the app's
+`send_session_message`, which carries their session.
+
 ### Team commands
 
 The team commands run a roster of Copilot agents, each in her own GitHub
@@ -834,11 +839,16 @@ ai status-update lint [file]       # lint a brief (stdin without a file)
 plain line for the user, stamped from the clock, after the brief lint passes,
 in `updates.jsonl` beside the repair log. While the user is active (within 10
 minutes of their last activity, as defined by off hours), the heartbeat sends
-the lines recorded since the last send to the relay's chat at most every 5
-minutes, opening "Here's where the team stands at" and the time, through the
-hourly update's lint and send path; with no new lines, one short line goes
-instead, "No changes since" the last send's time, so a quiet cycle still shows
-nothing was missed. The full update goes out every 45 minutes on hours.
+the lines recorded since the last send at most every 5 minutes, opening
+"Here's where the team stands at" and the time, through the hourly update's
+lint and send path; with no new lines, one short line goes instead, "No changes
+since" the last send's time, so a quiet cycle still shows nothing was missed.
+When the user's newest message was typed straight into a member's session, so
+they're at the PC, the update shows there as a silent Windows notification that
+replaces the previous one and opens the full text when clicked; it writes
+nothing into any session. Otherwise, or when Windows won't show it, the update
+goes to the relay's chat. The full update goes out every 45 minutes on hours,
+through the relay.
 
 `ai status-update list` prints today's lines, each marked `sent` or `queued`,
 then the 45-minute draft: what landed since the last recorded update (or the

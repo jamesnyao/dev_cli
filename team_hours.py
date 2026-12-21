@@ -6,7 +6,9 @@ messages the lead only for a wake line. Every message goes through `team_watchdo
 service's name: code, never the user, never an approval."""
 
 import argparse
+import base64
 from datetime import datetime, time, timedelta, timezone
+import html
 import json
 import os
 from pathlib import Path
@@ -40,6 +42,22 @@ FAILED = ('failed', 'canceled', 'partiallySucceeded')
 CURRENT = ('hourly', 'presence:')  # tick lines about the moment, not news for the morning
 ACTIVE = timedelta(minutes=10)  # actively chatting with the team
 EVERY = timedelta(minutes=5)  # 18:17: "So when I'm active every five minutes, when I'm not every forty five minutes"
+# At the PC, an update shows as a toast under Windows PowerShell's app ID, which Windows shows toasts for out of the
+# box; a toast writes nothing into any session, so it starts no turn.
+TOAST_APP = r'{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+TOAST = """$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{app}')
+if ([int]$notifier.Setting -ne 0) {{ [Console]::Error.Write("toasts are $($notifier.Setting)"); exit 3 }}
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+$xml.LoadXml([IO.File]::ReadAllText('{xml}', [Text.Encoding]::UTF8))
+$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+$toast.Tag = 'status'
+$toast.Group = 'team'
+$notifier.Show($toast)
+"""
 API = '7.1'
 
 
@@ -67,6 +85,43 @@ def user_activity(rows, channels, root, acted=None):
     headers = team_watchdog.relay_headers(channels)
     stamps = [team_watchdog.last_user_message(root / row['id'] / 'events.jsonl', headers) for row in rows]
     return max(filter(None, [*stamps, acted]), default=None)
+
+
+def typed_at_pc(rows, root):
+    """When the user last typed straight into a member's session, which only happens at the PC, or None; their relay's
+    messages and code's never count."""
+    return max(filter(None, (team_watchdog.last_user_message(root / row['id'] / 'events.jsonl') for row in rows)),
+               default=None)
+
+
+def show_at_pc(text, run=subprocess.run):
+    """Show `text` at the PC as a silent toast that replaces the last update's; clicking it opens the full text.
+    Returns the completed process: nonzero when it can't show (not Windows, or toasts are off for `TOAST_APP`)."""
+    if os.name != 'nt':
+        return subprocess.CompletedProcess([], 1, '', 'toasts need Windows')
+    folder = team_watchdog.state_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    full, xml = folder / 'update-latest.txt', folder / 'update-latest.xml'
+    full.write_text(text, encoding='utf-8')
+    title, _, body = text.strip().partition('\n')
+    lines = f'<text>{html.escape(title)}</text>' + (f'<text>{html.escape(body.strip())}</text>' if body.strip() else '')
+    xml.write_text(f'<toast activationType="protocol" launch="{html.escape(full.as_uri())}"><visual>'
+                   f'<binding template="ToastGeneric">{lines}</binding></visual><audio silent="true"/></toast>',
+                   encoding='utf-8')
+    script = TOAST.format(app=TOAST_APP, xml=str(xml).replace("'", "''"))
+    return run(['powershell.exe', '-NoProfile', '-NonInteractive', '-EncodedCommand',
+                base64.b64encode(script.encode('utf-16-le')).decode('ascii')], capture_output=True, text=True,
+               errors='replace', timeout=60, check=False, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
+
+def _at_pc_first(github, session, text):
+    """`Hourly.send`'s transport while the user is at the PC: the toast, or the relay's chat when it can't show,
+    including when PowerShell times out or a file can't be written."""
+    try:
+        shown = show_at_pc(text)
+    except (OSError, subprocess.SubprocessError) as error:
+        shown = subprocess.CompletedProcess([], 1, '', str(error))
+    return shown if shown.returncode == 0 else app_bridge.send_message(github, session, text)
 
 
 def in_flight(lists):
@@ -256,15 +311,17 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
 
     def status(self, now=None):
         """Every minute, while the user is active (`user_activity` within 10 minutes): send them the lines written
-        with `ai status-update add` since the last send, at most every 5 minutes, through their relay with the
-        hourly's lint and send path, opening like the hourly. No new lines: one short "No changes since" line, so a
-        quiet cycle still shows they missed nothing. Returns 1 when a send failed."""
+        with `ai status-update add` since the last send, at most every 5 minutes, with the hourly's lint and send
+        path, opening like the hourly: as a toast at the PC when their newest message was typed there
+        (`typed_at_pc`), otherwise, or when the toast can't show, through their relay. No new lines: one short
+        "No changes since" line, so a quiet cycle still shows they missed nothing. Returns 1 when a send failed."""
         now = now or datetime.now(timezone.utc)
         github, via = app_bridge.github_command(), self.options.get('via', [])
         rows = {member: row for member, row in team.newest_sessions(github, list(self.members), self.members).items()
                 if row}
         channels = team_watchdog.user_channels(rows, self.members, via)
         user = user_activity(rows.values(), channels, team.session_root())
+        typed = typed_at_pc(rows.values(), team.session_root())
         record = team_watchdog.state_dir() / 'update-sent.json'
         last = team_hourly.last_sent(record)
         if not user or now - user >= ACTIVE or (last and now - last < EVERY) or not self.hourly:
@@ -276,7 +333,8 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
             text = '\n'.join([opening, '', *(f'- {team_hourly.clock(at)}: {line}' for at, line in lines)]) + '\n'
         else:
             text = f'{opening} No changes since {team_hourly.clock(since)}.\n'
-        sent, detail = self.hourly().send(now, text, path=record)
+        transport = _at_pc_first if typed and typed >= user else app_bridge.send_message
+        sent, detail = self.hourly().send(now, text, path=record, send=transport)
         if not sent:
             print(f'status update: {detail}')
         return 0 if sent else 1
