@@ -4,6 +4,7 @@ The live smoke test runs only from the installed checkout; disposable profile
 tests use local command stubs and never load real hooks or install anything.
 """
 
+import functools
 import os
 from pathlib import Path
 import json
@@ -53,8 +54,23 @@ def _shells():
 def _fixture_shell_path(path):
     value = Path(path).as_posix()
     if os.name == 'nt':
+        # Git Bash mounts the user's temp folder at /tmp, so a fixture under %TEMP% reads back as /tmp/...
+        temp = _git_bash_tmp()
+        if temp and value.lower().startswith(temp.lower() + '/'):
+            return '/tmp' + value[len(temp):]
         return '/' + value[0].lower() + value[2:]
     return value
+
+
+@functools.cache
+def _git_bash_tmp():
+    """The Windows folder Git Bash mounts at /tmp, as C:/..., or None without Git Bash."""
+    bash = _fixture_bash()
+    if not bash:
+        return None
+    result = subprocess.run([bash, '--noprofile', '--norc', '-c', 'cygpath -m /tmp'], capture_output=True,
+                            text=True, encoding='utf-8', check=False, timeout=30)
+    return result.stdout.strip().rstrip('/') or None
 
 
 def _fixture_bash():
