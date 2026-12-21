@@ -1,9 +1,9 @@
 """The name of the person the team works for, as the team's formats write it ("Ready for <name>:", "Done by <name>:"),
 from `ai.user` in dev_config.json, `DEFAULT` when unset.
 
-`configure` sets it once the config is read: `dev_config.load_config` does for everything run through dev, and a module run
-directly as a script calls `configure_from_files` first. The patterns that hold the name are built on first use and
-cached per name, so a module can use them without the config at import.
+`configure` sets it once the config is read: `dev_config.load_config` does for everything run through dev, and a
+module run directly as a script calls `configure_from_files` first. The patterns that hold the name are built on first
+use and cached per name, so a module can use them without the config at import.
 """
 
 import functools

@@ -1024,7 +1024,7 @@ class TestShellWorkspace(unittest.TestCase):
         (tool / 'dev_cli' / 'ai' / 'cli.py').write_text(
             "PROVIDERS = {'ghcopilot': None, 'claude': None, 'none': None}\n"
             "def provider_name(config): return config.get('ai', {}).get('provider', 'ghcopilot')\n"
-            'def setup_ai(config, reporter): return 0\n')
+            'def setup_ai(config): return 0\n')
         tools = self.home / 'bin'
         tools.mkdir()
         uname = tools / 'uname'
