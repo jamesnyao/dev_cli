@@ -404,7 +404,7 @@ def main(arguments, page=None):
             else:
                 print('Not watched: give --notify to have a session messaged when it is saved')
         elif args.action == 'watch':
-            import app_bridge  # pylint: disable=import-outside-toplevel
+            from dev_cli.ai import app as app_bridge  # pylint: disable=import-outside-toplevel
             github = app_bridge.github_command()
 
             def notify(text):

@@ -53,7 +53,7 @@ class BootstrapFixture(unittest.TestCase):
             'repos': [{'path': 'z-bootstrap', 'pathLinksTo': str(self.tool), 'bootstrap': True}],
         }
         files = {name: (ROOT / name).read_text(encoding='utf-8')
-                 for name in ('dev.py', '.gitignore', 'ai.py', 'app_bridge.py', 'team.py',
+                 for name in ('dev.py', '.gitignore', 'ai.py', 'team.py',
                               'team_commands.py', 'team_dispatch.py', 'team_downtime.py', 'team_tick.py',
                               'team_watchdog.py')}
         files.update({path.relative_to(ROOT).as_posix(): path.read_text(encoding='utf-8')

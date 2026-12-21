@@ -19,7 +19,7 @@ import re
 import subprocess
 import time
 
-import app_bridge
+from dev_cli.ai import app as app_bridge
 import team_commands
 
 SETTLE = timedelta(minutes=2)

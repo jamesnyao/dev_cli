@@ -149,7 +149,7 @@ class TestTimers(unittest.TestCase):
             self.assertIn('no finished run on record', team_timers.watch(now))
         with patch('team_watchdog.last_checked', return_value=now), patch('team_watchdog.send') as send, \
                 patch('team.newest_sessions', return_value={'alfa': {'id': 'lead-session'}}), \
-                patch('app_bridge.github_command', return_value=['gh']):
+                patch('dev_cli.ai.app.github_command', return_value=['gh']):
             self.assertIsNone(team_timers.watch(now + timedelta(minutes=1)))
             config = {'ai': {'teamTimers': {'lead': 'alfa'}, 'team': {}}}
             with patch('team_watchdog.last_checked', return_value=datetime.now(timezone.utc) - timedelta(minutes=20)), \

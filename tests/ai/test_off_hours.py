@@ -96,7 +96,7 @@ class TestSend(unittest.TestCase):
         # without its opening; the status update's PC-first transport is one such parameter. `ai app send` is run
         # by a person, so its message is that person's.
         allowed = {('team_watchdog.py', 'send'), ('team.py', 'kickoff'), ('team.py', 'probe'),
-                   ('team_box.py', 'notify'), ('app_bridge.py', 'main'), ('team_hours.py', '_at_pc_first')}
+                   ('team_box.py', 'notify'), ('dev_cli/ai/app.py', 'main'), ('team_hours.py', '_at_pc_first')}
         self.assertEqual(_senders(ROOT), allowed)
         not_user = team_user.pattern(team_watchdog.NOT_USER)
         self.assertTrue(not_user.match(team.RELOAD_LEAD.format(name='proxy', user=team_user.name())))

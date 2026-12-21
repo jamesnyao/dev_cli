@@ -12,9 +12,9 @@ import shutil
 import subprocess
 import time
 
-import app_bridge
 import team_commands
 import team_watchdog
+from dev_cli.ai import app as app_bridge
 from dev_cli.core import user as team_user
 
 MEMBER_FIELDS = ('contextTier', 'kickoff')

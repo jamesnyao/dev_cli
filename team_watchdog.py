@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 
-import app_bridge
+from dev_cli.ai import app as app_bridge
 from dev_cli.core import user as team_user
 
 GAP = timedelta(minutes=30)

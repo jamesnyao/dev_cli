@@ -4084,7 +4084,7 @@ def cmd_wt_stale(args):
     """List every worktree under the workspace's `_wt` folder (or --root) and every entry in its temp folder (or
     --temp) with a verdict. --remove removes the `remove` worktrees and deletes the `delete` temp entries; --archive
     moves the `archive` ones into a dated `_archive` folder whose README lists them and the claim-by date."""
-    import app_bridge  # pylint: disable=import-outside-toplevel
+    from dev_cli.ai import app as app_bridge  # pylint: disable=import-outside-toplevel
     import worktrees  # pylint: disable=import-outside-toplevel
     config = load_config()
     base = Path(get_base_path(config))

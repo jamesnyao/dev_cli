@@ -1131,7 +1131,7 @@ class TestShellWorkspace(unittest.TestCase):
         tool = self.home / 'dev_cli'
         (tool / 'shell').mkdir(parents=True)
         for name in ('dev', 'dev.py', 'team_commands.py', 'team_dispatch.py',
-                     'team.py', 'team_watchdog.py', 'app_bridge.py', 'dev_config.json',
+                     'team.py', 'team_watchdog.py', 'dev_config.json',
                      'shell/zsh.sh', 'shell/context.sh'):
             shutil.copy2(ROOT / name, tool / name)
         shutil.copytree(ROOT / 'dev_cli', tool / 'dev_cli', ignore=shutil.ignore_patterns('__pycache__'))

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-import app_bridge
+from dev_cli.ai import app as app_bridge
 
 SESSIONS = [
     {'type': 'chat', 'id': 'chat-1', 'title': 'Anna'},

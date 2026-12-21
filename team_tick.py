@@ -14,13 +14,13 @@ from pathlib import Path
 import re
 import subprocess
 
-import app_bridge
 import pr_descriptions
 import team
 import team_downtime
 import team_box
 import team_hourly  # imported here, not when the hourly is due, so a run that spans an install never mixes versions
 import team_order
+from dev_cli.ai import app as app_bridge
 from dev_cli.core import user as team_user
 import team_watchdog
 import work_check

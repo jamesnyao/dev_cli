@@ -17,13 +17,13 @@ import subprocess
 import types
 import urllib.parse
 
-import app_bridge
 import team
 import team_calls
 import team_downtime
 import team_hourly
 import team_tick
 import team_timers
+from dev_cli.ai import app as app_bridge
 from dev_cli.core import user as team_user
 import team_watchdog
 import work_check

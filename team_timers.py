@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 
-import app_bridge
+from dev_cli.ai import app as app_bridge
 import team
 import team_commands
 import team_downtime

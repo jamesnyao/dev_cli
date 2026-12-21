@@ -13,7 +13,7 @@ import urllib.request
 from dev_cli.core import environments
 from dev_cli.core import checkouts
 from dev_cli.core.config import load_jsonc
-import app_bridge
+from dev_cli.ai import app as app_bridge
 import team
 import team_commands
 
