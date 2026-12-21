@@ -11,30 +11,31 @@ from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 import dev
 from dev_cli.dev import ado
+from dev_cli.core import ado_client
 
 
 class TestAdoGit(unittest.TestCase):
 
-    @patch('dev.get_ado_token', return_value=None)
+    @patch('dev_cli.core.ado_client.get_ado_token', return_value=None)
     def test_no_token_returns_error(self, mock_token):
         args = argparse.Namespace(git_args=['pull'])
         result = ado.cmd_ado_git(args)
         self.assertEqual(result, 1)
 
-    @patch('dev.get_ado_token', return_value='test-token')
+    @patch('dev_cli.core.ado_client.get_ado_token', return_value='test-token')
     def test_no_git_args_returns_error(self, mock_token):
         args = argparse.Namespace(git_args=[])
         result = ado.cmd_ado_git(args)
         self.assertEqual(result, 1)
 
-    @patch('dev.get_ado_token', return_value='test-token')
+    @patch('dev_cli.core.ado_client.get_ado_token', return_value='test-token')
     def test_strips_leading_doubledash(self, mock_token):
         args = argparse.Namespace(git_args=['--'])
         result = ado.cmd_ado_git(args)
         self.assertEqual(result, 1)
 
     @patch('subprocess.run')
-    @patch('dev.get_ado_token', return_value='test-bearer-token')
+    @patch('dev_cli.core.ado_client.get_ado_token', return_value='test-bearer-token')
     def test_runs_git_with_bearer_token(self, mock_token, mock_run):
         mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout='', stderr='')
         args = argparse.Namespace(git_args=['pull'])
@@ -48,7 +49,7 @@ class TestAdoGit(unittest.TestCase):
         self.assertIn('pull', call_args)
 
     @patch('subprocess.run')
-    @patch('dev.get_ado_token', return_value='test-bearer-token')
+    @patch('dev_cli.core.ado_client.get_ado_token', return_value='test-bearer-token')
     def test_passes_extra_git_args(self, mock_token, mock_run):
         mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout='', stderr='')
         args = argparse.Namespace(git_args=['pull', '--rebase'])
@@ -59,7 +60,7 @@ class TestAdoGit(unittest.TestCase):
         self.assertIn('--rebase', call_args)
 
     @patch('subprocess.run')
-    @patch('dev.get_ado_token', return_value='test-bearer-token')
+    @patch('dev_cli.core.ado_client.get_ado_token', return_value='test-bearer-token')
     def test_clone_with_url(self, mock_token, mock_run):
         mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout='', stderr='')
         args = argparse.Namespace(git_args=['clone', 'https://dev.azure.com/org/proj/_git/repo'])
@@ -73,13 +74,13 @@ class TestAdoGit(unittest.TestCase):
 class TestAdoGitCli(unittest.TestCase):
 
     def setUp(self):
-        self.token = self.enterContext(patch('dev.get_ado_token', return_value='parser-test-token'))
+        self.token = self.enterContext(patch('dev_cli.core.ado_client.get_ado_token', return_value='parser-test-token'))
         self.enterContext(patch('dev_cli.dev.ado._heal_ado_auth', return_value=None))
         self.enterContext(patch('dev.trust_claude_workspace'))
-        self.enterContext(patch('dev.get_base_path', return_value='.'))
-        self.colors = self.enterContext(patch('dev.Colors.configure'))
+        self.enterContext(patch('dev_cli.core.dev_config.get_base_path', return_value='.'))
+        self.colors = self.enterContext(patch('dev_cli.core.terminal.Colors.configure'))
         self.run = self.enterContext(patch(
-            'dev.subprocess.run', return_value=subprocess.CompletedProcess([], 19)))
+            'subprocess.run', return_value=subprocess.CompletedProcess([], 19)))
 
     def test_cli_forwards_git_arguments_unchanged(self):
         cases = (
@@ -171,7 +172,7 @@ class TestCmdAdoWiUpdate(unittest.TestCase):
                 return {'id': 55, 'text': body['text']}
             return json.loads(json.dumps(self.item))
 
-        self.request = self.enterContext(patch('dev._ado_request', side_effect=request))
+        self.request = self.enterContext(patch('dev_cli.core.ado_client.ado_request', side_effect=request))
 
     def update(self, **options):
         return ado.cmd_ado_wi(argparse.Namespace(**({
@@ -247,7 +248,7 @@ class TestCmdAdoWiUpdate(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_text_naming_a_teammate_is_refused_before_any_request(self):
-        with patch('dev.load_config', return_value={'ai': {'team': {'blake': {}}}}), \
+        with patch('dev_cli.core.dev_config.load_config', return_value={'ai': {'team': {'blake': {}}}}), \
                 patch('dev_cli.dev.pipeline.project', return_value=('contoso', 'Team Project')):
             self.assertEqual(self.update(description_file=self.write('d.md', 'Blake found it\n')), 1)
             self.assertEqual(self.update(comment='Over to blake'), 1)
@@ -255,7 +256,7 @@ class TestCmdAdoWiUpdate(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_ado_rejections_are_reported_with_their_detail(self):
-        self.request.side_effect = dev.AdoError("ADO PATCH failed (400): TF401320: Rule Error for field Resolved "
+        self.request.side_effect = ado_client.AdoError("ADO PATCH failed (400): TF401320: Rule Error for field Resolved "
                                                 "Reason", 400)
         self.assertEqual(self.update(state='Resolved'), 1)
         self.assertIn('Work item 7 not updated: ADO PATCH failed (400): TF401320', self.errors.getvalue())
@@ -264,7 +265,7 @@ class TestCmdAdoWiUpdate(unittest.TestCase):
 class TestCmdAdoWi(unittest.TestCase):
 
     def setUp(self):
-        self.request = self.enterContext(patch('dev._ado_request'))
+        self.request = self.enterContext(patch('dev_cli.core.ado_client.ado_request'))
         self.output = self.enterContext(patch('sys.stdout', new_callable=StringIO))
         self.errors = self.enterContext(patch('sys.stderr', new_callable=StringIO))
         self.item = {'id': 7, 'fields': {
@@ -284,9 +285,9 @@ class TestCmdAdoWi(unittest.TestCase):
     def test_text_is_plain_description_and_for_a_bug_also_repro_steps(self):
         fields = {'System.WorkItemType': 'Bug', 'System.Description': '<p>Seen &amp; logged</p>',
                   'Microsoft.VSTS.TCM.ReproSteps': '<div>Open\n<b>it</b></div>'}
-        self.assertEqual(dev._work_item_text(fields), 'Seen & logged Open it')
-        self.assertEqual(dev._work_item_text({**fields, 'System.WorkItemType': 'Deliverable'}), 'Seen & logged')
-        self.assertEqual(dev._work_item_text({'System.WorkItemType': 'Bug'}), '')
+        self.assertEqual(ado._work_item_text(fields), 'Seen & logged Open it')
+        self.assertEqual(ado._work_item_text({**fields, 'System.WorkItemType': 'Deliverable'}), 'Seen & logged')
+        self.assertEqual(ado._work_item_text({'System.WorkItemType': 'Bug'}), '')
 
     def test_show_reads_relations_and_reports_unreadable_ids(self):
         self.request.return_value = {'value': [self.item, None]}
@@ -317,7 +318,7 @@ class TestCmdAdoWi(unittest.TestCase):
     def test_cli_rejects_ids_ado_would_fail_the_batch_for(self):
         for bad in ('0', '99999999999', 'x'):
             with self.subTest(bad=bad), patch('sys.argv', ['dev', 'ado', 'wi', 'show', '7', bad]), \
-                    patch('dev.trust_claude_workspace'), patch('dev.get_base_path', return_value='.'), \
+                    patch('dev.trust_claude_workspace'), patch('dev_cli.core.dev_config.get_base_path', return_value='.'), \
                     self.assertRaises(SystemExit) as exit_:
                 dev.main()
             self.assertEqual(exit_.exception.code, 2)
@@ -328,7 +329,7 @@ class TestCmdAdoWi(unittest.TestCase):
 class TestCmdAdoFile(unittest.TestCase):
 
     def setUp(self):
-        self.request = self.enterContext(patch('dev._ado_request'))
+        self.request = self.enterContext(patch('dev_cli.core.ado_client.ado_request'))
         self.output = self.enterContext(patch('sys.stdout', new_callable=StringIO))
         self.errors = self.enterContext(patch('sys.stderr', new_callable=StringIO))
         self.commit = 'a' * 40
@@ -350,7 +351,7 @@ class TestCmdAdoFile(unittest.TestCase):
         return parse_qs(parsed.query)
 
     def test_reads_text_without_checkout_using_the_remote_default_when_ref_omitted(self):
-        with patch('dev.subprocess.run') as subprocess_run:
+        with patch('subprocess.run') as subprocess_run:
             self.assertEqual(self.read(), 0)
         subprocess_run.assert_not_called()
         self.assertEqual(self.output.getvalue(), 'first\nsecond')
@@ -411,7 +412,7 @@ class TestCmdAdoFile(unittest.TestCase):
     def test_ado_file_dispatches_repo_path_and_options(self):
         with patch('sys.argv', ['dev', 'ado', 'file', 'repo', '/item', '--ref', 'main',
                                '--project', 'contoso/Project', '--json']), \
-                patch('dev.trust_claude_workspace'), patch('dev.get_base_path', return_value='.'), \
+                patch('dev.trust_claude_workspace'), patch('dev_cli.core.dev_config.get_base_path', return_value='.'), \
                 patch('dev_cli.dev.ado.cmd_ado_file', return_value=7) as dispatch:
             self.assertEqual(dev.main(), 7)
         args = dispatch.call_args.args[0]

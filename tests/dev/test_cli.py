@@ -22,12 +22,25 @@ from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 from dev_cli.core import checkouts
+import urllib.error
+import http.client
+from dev_cli.core import config as configuration
+from dev_cli.core.config import expand_config_path
 import dev
 from dev_cli.dev import init
 from dev_cli.dev import pr as pr_commands
 from dev_cli.dev import repo as dev_repo
 from tests.core.test_checkouts import CheckoutTestCase
 from tests import ROOT
+from dev_cli.core import ado_client
+from dev_cli.core import dev_config
+from dev_cli.core import git_tools
+from dev_cli.core import public_names
+from dev_cli.core import terminal
+from dev_cli.dev import test as dev_test
+import ast
+from dev_cli.ai import cli as ai_cli
+from dev_cli.dev.build import progress as build_progress
 
 
 def _sanitize_environment():
@@ -71,7 +84,7 @@ def _isolate_config(test, sample_name):
     temp_dir = test.enterContext(tempfile.TemporaryDirectory())
     config_dir = Path(temp_dir) / 'repoconfig'
     test.enterContext(patch.multiple(
-        dev, CONFIG_DIR=config_dir, OVERRIDE_CONFIG_FILE=config_dir / 'dev_config.json',
+        dev_config, CONFIG_DIR=config_dir, OVERRIDE_CONFIG_FILE=config_dir / 'dev_config.json',
         SAMPLE_CONFIG_FILE=Path(temp_dir) / sample_name))
     return temp_dir
 
@@ -84,74 +97,74 @@ class TestConfig(unittest.TestCase):
 
     def test_load_config_defaults_to_empty(self):
         """load_config should return {} when neither sample nor override exists"""
-        self.assertEqual(dev.load_config(), {})
+        self.assertEqual(dev_config.load_config(), {})
     
     def test_save_and_load_config(self):
         """Config should round-trip correctly"""
         config = {
             'repos': [{'path': 'test-repo', 'remoteUrl': 'https://example.com/test.git'}]
         }
-        dev.save_config(config)
-        loaded = dev.load_config()
+        dev_config.save_config(config)
+        loaded = dev_config.load_config()
         self.assertEqual(loaded['repos'][0]['path'], 'test-repo')
 
     def test_save_never_writes_sample_file(self):
         """save_config only ever writes OVERRIDE_CONFIG_FILE, never the sample."""
-        dev.SAMPLE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        dev.SAMPLE_CONFIG_FILE.write_text(json.dumps({'identity': {'gitEmail': 'sample@example.com'}}))
-        dev.save_config({'repos': []})
-        sample = json.loads(dev.SAMPLE_CONFIG_FILE.read_text())
+        dev_config.SAMPLE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        dev_config.SAMPLE_CONFIG_FILE.write_text(json.dumps({'identity': {'gitEmail': 'sample@example.com'}}))
+        dev_config.save_config({'repos': []})
+        sample = json.loads(dev_config.SAMPLE_CONFIG_FILE.read_text())
         self.assertEqual(sample, {'identity': {'gitEmail': 'sample@example.com'}})
 
     def test_saved_config_has_stable_line_endings(self):
-        dev.save_config({'repos': [{'path': 'home', 'pathLinksTo': '~'}]})
-        contents = dev.OVERRIDE_CONFIG_FILE.read_bytes()
+        dev_config.save_config({'repos': [{'path': 'home', 'pathLinksTo': '~'}]})
+        contents = dev_config.OVERRIDE_CONFIG_FILE.read_bytes()
         self.assertIn(b'\n', contents)
         self.assertNotIn(b'\r', contents)
-        dev.save_config(dev.load_config())
-        self.assertEqual(dev.OVERRIDE_CONFIG_FILE.read_bytes(), contents)
+        dev_config.save_config(dev_config.load_config())
+        self.assertEqual(dev_config.OVERRIDE_CONFIG_FILE.read_bytes(), contents)
 
     def test_override_wins_on_shared_dict_key(self):
         """Override values win per-key within a shared dict (e.g. identity)."""
-        dev.SAMPLE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        dev.SAMPLE_CONFIG_FILE.write_text(json.dumps({
+        dev_config.SAMPLE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        dev_config.SAMPLE_CONFIG_FILE.write_text(json.dumps({
             'identity': {'gitEmail': 'sample@example.com', 'branchPrefix': 'user/sample/'},
             'repos': [{'path': 'sample-repo'}],
         }))
-        dev.OVERRIDE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        dev.OVERRIDE_CONFIG_FILE.write_text(json.dumps({
+        dev_config.OVERRIDE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        dev_config.OVERRIDE_CONFIG_FILE.write_text(json.dumps({
             'identity': {'gitEmail': 'real@example.com'},
             'repos': [{'path': 'real-repo'}],
         }))
-        config = dev.load_config()
+        config = dev_config.load_config()
         self.assertEqual(config['identity']['gitEmail'], 'real@example.com')
         self.assertEqual(config['identity']['branchPrefix'], 'user/sample/')
         self.assertEqual(config['repos'], [{'path': 'real-repo'}])
 
     def test_override_absent_falls_back_to_sample(self):
-        dev.SAMPLE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        dev.SAMPLE_CONFIG_FILE.write_text(json.dumps({'identity': {'gitEmail': 'sample@example.com'}}))
-        config = dev.load_config()
+        dev_config.SAMPLE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        dev_config.SAMPLE_CONFIG_FILE.write_text(json.dumps({'identity': {'gitEmail': 'sample@example.com'}}))
+        config = dev_config.load_config()
         self.assertEqual(config['identity']['gitEmail'], 'sample@example.com')
 
     def test_load_jsonc_preserves_comment_like_strings(self):
-        dev.SAMPLE_CONFIG_FILE.write_text(
+        dev_config.SAMPLE_CONFIG_FILE.write_text(
             '// Leading comment\n'
             '{"remoteUrl": "https://example.com//repo", '
             '"note": "/* literal */", /* block\ncomment */ "value": true}')
-        self.assertEqual(dev.load_config(), {
+        self.assertEqual(dev_config.load_config(), {
             'remoteUrl': 'https://example.com//repo',
             'note': '/* literal */',
             'value': True,
         })
 
     def test_load_jsonc_rejects_unterminated_comment(self):
-        dev.SAMPLE_CONFIG_FILE.write_text('{"value": /* unfinished')
+        dev_config.SAMPLE_CONFIG_FILE.write_text('{"value": /* unfinished')
         with self.assertRaises(json.JSONDecodeError):
-            dev.load_config()
+            dev_config.load_config()
 
     @patch('dev_cli.dev.repo._sync_repo_dir')
-    @patch('dev.get_base_path')
+    @patch('dev_cli.core.dev_config.get_base_path')
     def test_bootstrap_path_uses_linked_sync_repository(self, mock_base, mock_sync_root):
         tool = Path(self.temp_dir) / 'dev_cli'
         tool.mkdir()
@@ -166,7 +179,7 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(dev_repo._bootstrap_repo_path(config), tool)
 
     @patch('dev_cli.dev.repo._sync_repo_dir')
-    @patch('dev.get_base_path')
+    @patch('dev_cli.core.dev_config.get_base_path')
     def test_duplicate_bootstrap_entries_fail_before_sync(self, mock_base, mock_sync_root):
         mock_base.return_value = self.temp_dir
         mock_sync_root.return_value = Path(self.temp_dir)
@@ -197,7 +210,7 @@ class TestConfig(unittest.TestCase):
             with self.subTest(target=target), patch('sys.stderr', new_callable=StringIO) as errors:
                 self.assertEqual(dev_repo.cmd_repo_add(argparse.Namespace(path=str(target))), 1)
                 self.assertIn('Not a Git repository', errors.getvalue())
-        self.assertFalse(dev.OVERRIDE_CONFIG_FILE.exists())
+        self.assertFalse(dev_config.OVERRIDE_CONFIG_FILE.exists())
         self.assertEqual(file.read_text(), 'keep this file')
 
     def test_repo_tracking_preserves_checkout(self):
@@ -208,13 +221,13 @@ class TestConfig(unittest.TestCase):
                        check=True, capture_output=True)
         marker = repo / 'note.txt'
         marker.write_text('keep this file')
-        dev.save_config({'repos': []})
-        with patch('dev.get_base_path', return_value=self.temp_dir):
+        dev_config.save_config({'repos': []})
+        with patch('dev_cli.core.dev_config.get_base_path', return_value=self.temp_dir):
             self.assertEqual(dev_repo.cmd_repo_add(argparse.Namespace(path=str(repo))), 0)
-        self.assertEqual(dev.load_config(), {
+        self.assertEqual(dev_config.load_config(), {
             'repos': [{'path': 'project', 'remoteUrl': url}]})
         self.assertEqual(dev_repo.cmd_repo_remove(argparse.Namespace(name='project')), 0)
-        self.assertEqual(dev.load_config(), {'repos': []})
+        self.assertEqual(dev_config.load_config(), {'repos': []})
         self.assertEqual(marker.read_text(), 'keep this file')
 
     @unittest.skipUnless(os.name == 'nt', 'requires Windows link metadata')
@@ -224,13 +237,13 @@ class TestConfig(unittest.TestCase):
         link = home / 'project'
         subprocess.run(['git', 'init', str(repo)], check=True, capture_output=True)
         dev_repo._ensure_link(link, repo)
-        dev.save_config({'repos': []})
-        with patch('dev.get_base_path', return_value=str(home)), \
+        dev_config.save_config({'repos': []})
+        with patch('dev_cli.core.dev_config.get_base_path', return_value=str(home)), \
              patch('dev.Path.home', return_value=home), \
              patch.object(Path, 'lstat', side_effect=PermissionError('fixture access denied')), \
-             patch.object(dev, 'emit_warn') as warn:
+             patch.object(terminal, 'emit_warn') as warn:
             self.assertEqual(dev_repo.cmd_repo_add(argparse.Namespace(path=str(link))), 0)
-        self.assertEqual(dev.load_config()['repos'][0]['pathLinksTo'], '$HOME/target')
+        self.assertEqual(dev_config.load_config()['repos'][0]['pathLinksTo'], '$HOME/target')
         self.assertTrue(any('fixture access denied' in call.args[0] for call in warn.call_args_list))
 
     def test_registering_home_link_preserves_destination_and_bootstrap(self):
@@ -245,13 +258,13 @@ class TestConfig(unittest.TestCase):
         (workspace / '.gclient').touch()
         for existing in ([], [{'path': 'home', 'bootstrap': True, 'skipOn': ['other-machine']}]):
             with self.subTest(existing=bool(existing)):
-                dev.save_config({'repos': existing})
-                with patch('dev.get_base_path', return_value=str(workspace)), \
+                dev_config.save_config({'repos': existing})
+                with patch('dev_cli.core.dev_config.get_base_path', return_value=str(workspace)), \
                      patch('dev.Path.home', return_value=home):
                     self.assertEqual(dev_repo.cmd_repo_add(argparse.Namespace(path=str(link))), 0)
                 expected = dict(existing[0]) if existing else {}
                 expected.update(path='home', remoteUrl=url, pathLinksTo='~')
-                self.assertEqual(dev.load_config()['repos'], [expected])
+                self.assertEqual(dev_config.load_config()['repos'], [expected])
         self.assertEqual(link.resolve(), home.resolve())
 
 
@@ -297,23 +310,23 @@ class TestGetBasePath(unittest.TestCase):
     @patch.dict(os.environ, {'DEVCONFIG': ''})
     def test_missing_devconfig_raises(self):
         with self.assertRaises(ValueError):
-            dev.get_base_path(config={})
+            dev_config.get_base_path(config={})
 
     @patch.dict(os.environ, {'DEVCONFIG': 'unknown-machine'})
     def test_unknown_devconfig_raises(self):
         config = {'workspaceRoots': {'mac-box': '/Users/test'}}
         with self.assertRaises(ValueError):
-            dev.get_base_path(config=config)
+            dev_config.get_base_path(config=config)
 
     @patch.dict(os.environ, {'DEVCONFIG': 'mac-box'})
     def test_uses_workspace_root_from_config(self):
         config = {'workspaceRoots': {'mac-box': '/Users/test'}}
-        self.assertEqual(dev.get_base_path(config=config), '/Users/test')
+        self.assertEqual(dev_config.get_base_path(config=config), '/Users/test')
 
     @patch.dict(os.environ, {'DEVCONFIG': 'mac-box', 'DEV': '/fallback'})
     def test_config_takes_priority_over_dev_env(self):
         config = {'workspaceRoots': {'mac-box': '/from-config'}}
-        self.assertEqual(dev.get_base_path(config=config), '/from-config')
+        self.assertEqual(dev_config.get_base_path(config=config), '/from-config')
 
 
 class TestResolveOverrideConfigFile(unittest.TestCase):
@@ -323,22 +336,22 @@ class TestResolveOverrideConfigFile(unittest.TestCase):
 
     def setUp(self):
         self.temp_dir = Path(tempfile.mkdtemp()).resolve()
-        self.orig_script_dir = dev.SCRIPT_DIR
-        dev.SCRIPT_DIR = self.temp_dir / 'dev_cli'
-        dev.SCRIPT_DIR.mkdir()
+        self.orig_script_dir = dev_config.SCRIPT_DIR
+        dev_config.SCRIPT_DIR = self.temp_dir / 'dev_cli'
+        dev_config.SCRIPT_DIR.mkdir()
 
     def tearDown(self):
-        dev.SCRIPT_DIR = self.orig_script_dir
+        dev_config.SCRIPT_DIR = self.orig_script_dir
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     @patch.dict(os.environ, {'DEV_CONFIG_OVERRIDE': '/explicit/override.json'})
     def test_env_override_wins(self):
-        self.assertEqual(dev._resolve_override_config_file(), Path('/explicit/override.json').resolve())
+        self.assertEqual(dev_config._resolve_override_config_file(), Path('/explicit/override.json').resolve())
 
     @patch.dict(os.environ, {}, clear=False)
     def test_defaults_to_parent_of_dev_cli(self):
         os.environ.pop('DEV_CONFIG_OVERRIDE', None)
-        self.assertEqual(dev._resolve_override_config_file(), self.temp_dir / 'dev_config.json')
+        self.assertEqual(dev_config._resolve_override_config_file(), self.temp_dir / 'dev_config.json')
 
 
 class TestExpandConfigPath(unittest.TestCase):
@@ -348,26 +361,26 @@ class TestExpandConfigPath(unittest.TestCase):
         with patch.dict(os.environ):
             os.environ.pop('HOME', None)
             expected = str(Path('/home/tester')) + '/projects'
-            self.assertEqual(dev.expand_config_path('$HOME/projects'), expected)
-            self.assertEqual(dev.expand_config_path('${HOME}/projects'), expected)
+            self.assertEqual(expand_config_path('$HOME/projects'), expected)
+            self.assertEqual(expand_config_path('${HOME}/projects'), expected)
 
     @patch('dev.Path.home', return_value=Path('/home/tester'))
     @patch.dict(os.environ, {'HOME_ARCHIVE': '/archive'})
     def test_does_not_replace_other_variable_names(self, mock_home):
-        self.assertEqual(dev.expand_config_path('$HOME_ARCHIVE/projects'), '/archive/projects')
+        self.assertEqual(expand_config_path('$HOME_ARCHIVE/projects'), '/archive/projects')
 
     @patch('dev.Path.home', return_value=Path('/home/tester'))
     @patch.dict(os.environ, {'DEVCONFIG': 'example-machine'})
     def test_sample_workspace_uses_real_home(self, mock_home):
         with patch.dict(os.environ):
             os.environ.pop('HOME', None)
-            self.assertEqual(dev.get_base_path({
+            self.assertEqual(dev_config.get_base_path({
                 'workspaceRoots': {'example-machine': '$HOME'}}), str(Path('/home/tester')))
 
     @patch('dev.Path.home', return_value=Path('/home/tester'))
     @patch.dict(os.environ, {'DEV_CONFIG_OVERRIDE': '$HOME/config/settings.json'})
     def test_override_path_expands_home(self, mock_home):
-        self.assertEqual(dev._resolve_override_config_file(), Path('/home/tester/config/settings.json').resolve())
+        self.assertEqual(dev_config._resolve_override_config_file(), Path('/home/tester/config/settings.json').resolve())
 
 
 class TestRepoStatusConfig(unittest.TestCase):
@@ -375,10 +388,10 @@ class TestRepoStatusConfig(unittest.TestCase):
 
     def setUp(self):
         _isolate_config(self, 'no-sample-here.json')
-        dev.CONFIG_DIR.mkdir(parents=True)
+        dev_config.CONFIG_DIR.mkdir(parents=True)
 
     def test_a_missing_workspace_root_names_the_setting_and_the_file_for_any_command(self):
-        dev.OVERRIDE_CONFIG_FILE.write_text(json.dumps({
+        dev_config.OVERRIDE_CONFIG_FILE.write_text(json.dumps({
             'workspaceRoots': {'elsewhere': '/x'},
             'repos': [{'name': 'tool', 'path': 'tool', 'url': 'https://example.invalid/tool.git'}]}))
         for command in (['repo', 'status'], ['repo', 'list']):
@@ -387,7 +400,7 @@ class TestRepoStatusConfig(unittest.TestCase):
                     patch('sys.argv', ['dev', *command]), patch('sys.stdout', out), patch('sys.stderr', err):
                 self.assertEqual(dev.main(), 1)
                 self.assertIn("No workspaceRoot found for DEVCONFIG='nowhere'", err.getvalue())
-                self.assertIn(str(dev.OVERRIDE_CONFIG_FILE), err.getvalue())
+                self.assertIn(str(dev_config.OVERRIDE_CONFIG_FILE), err.getvalue())
                 self.assertNotIn('Traceback', out.getvalue() + err.getvalue())
 
 
@@ -401,10 +414,11 @@ class TestCheckoutConfigCommand(CheckoutTestCase):
     def test_credentials_and_comment_history_stay_in_actual_home(self):
         result = self.checkout.module_python(
             'import dev\n'
-            'from dev_cli.dev import pr as pr_commands\n'
+            'from dev_cli.core import ado_client, dev_config\n'
+            'from dev_cli.dev import ado, pr as pr_commands\n'
             'ctx = ("https://example.invalid", "project", "repo", "branch", 17)\n'
-            'print(json.dumps([str(dev.DEV_TEMP_DIR), str(dev.ADO_PAT_FILE), '
-            'str(dev.ADO_TOKEN_CACHE_FILE), str(pr_commands._pr_comment_history_path(ctx).parent)]))\n',
+            'print(json.dumps([str(dev_config.DEV_TEMP_DIR), str(ado.ADO_PAT_FILE), '
+            'str(ado_client.ADO_TOKEN_CACHE_FILE), str(pr_commands._pr_comment_history_path(ctx).parent)]))\n',
             cwd=self.checkout.private,
             environment={'DEV_CONFIG_OVERRIDE': str(self.checkout.private / 'dev_config.json')})
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -462,19 +476,19 @@ class TestCmdRepoOldIdentity(unittest.TestCase):
     def _args(self, prefix=None, days=30, delete=False):
         return argparse.Namespace(path=str(self.repo_path), prefix=prefix, days=days, delete=delete)
 
-    @patch('dev.get_remote_url', return_value='')
+    @patch('dev_cli.core.git_tools.get_remote_url', return_value='')
     @patch('dev_cli.dev.repo._scan_old_branches_git', return_value=[])
     @patch('dev_cli.dev.repo._git_config_value', return_value='')
-    @patch('dev.load_config', return_value={})
+    @patch('dev_cli.core.dev_config.load_config', return_value={})
     def test_no_email_anywhere_errors(self, mock_load, mock_git_cfg, mock_scan, mock_remote):
         rc = dev_repo.cmd_repo_old(self._args())
         self.assertEqual(rc, 1)
         mock_scan.assert_not_called()
 
-    @patch('dev.get_remote_url', return_value='')
+    @patch('dev_cli.core.git_tools.get_remote_url', return_value='')
     @patch('dev_cli.dev.repo._scan_old_branches_git', return_value=[])
     @patch('dev_cli.dev.repo._git_config_value', return_value='someone@example.com')
-    @patch('dev.load_config', return_value={})
+    @patch('dev_cli.core.dev_config.load_config', return_value={})
     def test_falls_back_to_environment_and_git_email(self, mock_load, mock_git_cfg, mock_scan, mock_remote):
         rc = dev_repo.cmd_repo_old(self._args())
         self.assertEqual(rc, 0)
@@ -482,38 +496,38 @@ class TestCmdRepoOldIdentity(unittest.TestCase):
         self.assertEqual(email_arg, 'someone@example.com')
         self.assertEqual(prefix_arg, 'user/windows-user/')
 
-    @patch('dev.get_remote_url', return_value='')
+    @patch('dev_cli.core.git_tools.get_remote_url', return_value='')
     @patch('dev_cli.dev.repo._scan_old_branches_git', return_value=[])
     @patch('dev_cli.dev.repo._git_config_value', return_value='someone@example.com')
-    @patch('dev.load_config', return_value={})
+    @patch('dev_cli.core.dev_config.load_config', return_value={})
     def test_unix_username_fallback(self, mock_load, mock_git_cfg, mock_scan, mock_remote):
         os.environ.pop('USERNAME', None)
         self.assertEqual(dev_repo.cmd_repo_old(self._args()), 0)
         self.assertEqual(mock_scan.call_args.args[1], 'user/unix-user/')
 
-    @patch('dev.get_remote_url', return_value='')
+    @patch('dev_cli.core.git_tools.get_remote_url', return_value='')
     @patch('dev_cli.dev.repo._scan_old_branches_git', return_value=[])
     @patch('dev_cli.dev.repo._git_config_value', return_value='someone@example.com')
-    @patch('dev.load_config', return_value={'identity': {'username': 'configured-user'}})
+    @patch('dev_cli.core.dev_config.load_config', return_value={'identity': {'username': 'configured-user'}})
     def test_configured_username_overrides_environment(self, mock_load, mock_git_cfg, mock_scan, mock_remote):
         self.assertEqual(dev_repo.cmd_repo_old(self._args()), 0)
         self.assertEqual(mock_scan.call_args.args[1], 'user/configured-user/')
 
     @patch('dev_cli.dev.repo.getpass.getuser', return_value='login-user')
-    @patch('dev.get_remote_url', return_value='')
+    @patch('dev_cli.core.git_tools.get_remote_url', return_value='')
     @patch('dev_cli.dev.repo._scan_old_branches_git', return_value=[])
     @patch('dev_cli.dev.repo._git_config_value', return_value='someone@example.com')
-    @patch('dev.load_config', return_value={})
+    @patch('dev_cli.core.dev_config.load_config', return_value={})
     def test_login_fallback_without_environment(self, mock_load, mock_git_cfg, mock_scan, mock_remote, mock_user):
         os.environ.pop('USERNAME', None)
         os.environ.pop('USER', None)
         self.assertEqual(dev_repo.cmd_repo_old(self._args()), 0)
         self.assertEqual(mock_scan.call_args.args[1], 'user/login-user/')
 
-    @patch('dev.get_remote_url', return_value='')
+    @patch('dev_cli.core.git_tools.get_remote_url', return_value='')
     @patch('dev_cli.dev.repo._scan_old_branches_git', return_value=[])
     @patch('dev_cli.dev.repo._git_config_value', return_value='')
-    @patch('dev.load_config', return_value={'identity': {'branchPrefix': 'user/alice/',
+    @patch('dev_cli.core.dev_config.load_config', return_value={'identity': {'branchPrefix': 'user/alice/',
                                                           'creatorEmail': 'alice@example.com'}})
     def test_identity_config_used_when_present(self, mock_load, mock_git_cfg, mock_scan, mock_remote):
         rc = dev_repo.cmd_repo_old(self._args())
@@ -522,10 +536,10 @@ class TestCmdRepoOldIdentity(unittest.TestCase):
         self.assertEqual(prefix_arg, 'user/alice/')
         self.assertEqual(email_arg, 'alice@example.com')
 
-    @patch('dev.get_remote_url', return_value='')
+    @patch('dev_cli.core.git_tools.get_remote_url', return_value='')
     @patch('dev_cli.dev.repo._scan_old_branches_git', return_value=[])
     @patch('dev_cli.dev.repo._git_config_value', return_value='')
-    @patch('dev.load_config', return_value={'identity': {'creatorEmail': 'alice@example.com'}})
+    @patch('dev_cli.core.dev_config.load_config', return_value={'identity': {'creatorEmail': 'alice@example.com'}})
     def test_explicit_prefix_flag_overrides_identity(self, mock_load, mock_git_cfg, mock_scan, mock_remote):
         rc = dev_repo.cmd_repo_old(self._args(prefix='user/explicit/'))
         self.assertEqual(rc, 0)
@@ -534,14 +548,14 @@ class TestCmdRepoOldIdentity(unittest.TestCase):
 
     @patch('builtins.input', return_value='yes')
     @patch('dev_cli.dev.repo._delete_ado_branch', return_value=(True, ''))
-    @patch('dev._ado_get_json', return_value=None)
-    @patch('dev.get_ado_token', return_value='tok')
-    @patch('dev.get_remote_url', return_value='https://dev.azure.com/org/proj/_git/repo')
+    @patch('dev_cli.core.ado_client.ado_get_json', return_value=None)
+    @patch('dev_cli.core.ado_client.get_ado_token', return_value='tok')
+    @patch('dev_cli.core.git_tools.get_remote_url', return_value='https://dev.azure.com/org/proj/_git/repo')
     @patch('dev_cli.dev.repo._scan_old_branches_ado', return_value=[('origin/user/alice/x', datetime(2026, 1, 1), 300)])
-    @patch('dev.load_config', return_value={'identity': {'creatorEmail': 'alice@example.com'}})
+    @patch('dev_cli.core.dev_config.load_config', return_value={'identity': {'creatorEmail': 'alice@example.com'}})
     def test_delete_stops_before_confirming_when_a_pr_lookup_fails(self, *mocks):
         confirm, delete = mocks[-1], mocks[-2]
-        with patch('sys.stdout', new_callable=StringIO) as out, patch('dev.emit_error') as error:
+        with patch('sys.stdout', new_callable=StringIO) as out, patch('dev_cli.core.terminal.emit_error') as error:
             self.assertEqual(dev_repo.cmd_repo_old(self._args(delete=True)), 1)
         self.assertIn('PR lookup failed', out.getvalue())
         self.assertIn('nothing was deleted', error.call_args.args[0])
@@ -643,7 +657,7 @@ class TestCmdRepoPublish(unittest.TestCase):
         self.assertEqual(dev_repo._publish_checks(self.work, None), [dev_repo._check_markdown])
         # Either layout's test runner marks a dev_cli checkout: the package, or the root path older installs check.
         for runner in ('dev_cli/dev/test.py', 'parallel_tests.py'):
-            with self.subTest(runner=runner), patch('dev.get_os_type', return_value='windows'):
+            with self.subTest(runner=runner), patch('dev_cli.core.terminal.get_os_type', return_value='windows'):
                 (self.work / runner).parent.mkdir(parents=True, exist_ok=True)
                 (self.work / runner).write_text('')
                 self.assertEqual(dev_repo._publish_checks(self.work, None),
@@ -659,8 +673,8 @@ class TestCmdRepoPublish(unittest.TestCase):
                         '            print(f"{name}:{number}:1 error MD999/bad", file=sys.stderr)\n'
                         '            found += 1\n'
                         'sys.exit(1 if found else 0)\n')
-        self.enterContext(patch('dev.load_config', return_value={}))
-        self.enterContext(patch('dev._markdownlint_command', return_value=[sys.executable, str(lint)]))
+        self.enterContext(patch('dev_cli.core.dev_config.load_config', return_value={}))
+        self.enterContext(patch('dev_cli.core.terminal.markdownlint_command', return_value=[sys.executable, str(lint)]))
         self.commit(self.work, 'notes.md', 'BAD old\n', 'old finding')
         self.git(self.work, 'push', '-q', 'origin', 'HEAD:main')
         self.commit(self.work, 'notes.md', 'BAD old\nfine\n', 'keeps the old finding')
@@ -675,7 +689,7 @@ class TestCmdRepoPublish(unittest.TestCase):
         self.assertIn('docs/new.md has 1, 0 at origin; moved.md has 2, 1 at origin', self.stderr.getvalue())
         self.assertIn('moved.md:3:1 error MD999/bad', self.stderr.getvalue())
         self.assertEqual(self.published()[0], 'renamed with its old finding')
-        with patch('dev._markdownlint_command', return_value=None):
+        with patch('dev_cli.core.terminal.markdownlint_command', return_value=None):
             self.assertEqual(self.publish(), 1)
         self.assertIn("Markdown lint can't run: no installed markdownlint", self.stderr.getvalue())
         self.assertEqual(self.published()[0], 'renamed with its old finding')
@@ -706,7 +720,7 @@ class TestCmdRepoPublish(unittest.TestCase):
         self.assertEqual(dev_repo._publish_checks(self.work, ['make'])[1:3], [dev_repo._check_pinned_config, dev_repo._check_private])
         self.assertEqual(dev_repo._check_private(self.work, 'abc123'), 3)
         (self.work / 'checks.py').unlink()
-        with patch('dev.SCRIPT_DIR', tool):
+        with patch('dev_cli.core.dev_config.SCRIPT_DIR', tool):
             self.assertEqual(self.publish(self.command('-c', 'pass')), 1)
             self.assertIn(f'fails with the dev_cli it pins ({pin[:12]}): ValueError: unknown ai key',
                           self.stderr.getvalue())
@@ -786,54 +800,54 @@ class TestNormalizeGithubUrl(unittest.TestCase):
     def test_https_personal_account(self):
         """HTTPS URL for an aliased personal account should use its alias"""
         url = 'https://github.com/exampleuser/dotfiles.git'
-        self.assertEqual(dev.normalize_github_url(url, self.ALIASES),
+        self.assertEqual(git_tools.normalize_github_url(url, self.ALIASES),
                           'git@github.com-exampleuser:exampleuser/dotfiles.git')
 
     def test_https_second_org(self):
         """HTTPS URL for a second aliased org should use its own alias"""
         url = 'https://github.com/acme-corp/acme-tools.git'
-        self.assertEqual(dev.normalize_github_url(url, self.ALIASES),
+        self.assertEqual(git_tools.normalize_github_url(url, self.ALIASES),
                           'git@github.com-acme:acme-corp/acme-tools.git')
 
     def test_https_without_git_suffix(self):
         """HTTPS URL without .git suffix should still work"""
         url = 'https://github.com/exampleuser/dotfiles'
-        self.assertEqual(dev.normalize_github_url(url, self.ALIASES),
+        self.assertEqual(git_tools.normalize_github_url(url, self.ALIASES),
                           'git@github.com-exampleuser:exampleuser/dotfiles.git')
 
     def test_ssh_personal_account(self):
         """SSH URL with github.com should be converted to its aliased host"""
         url = 'git@github.com:exampleuser/dotfiles.git'
-        self.assertEqual(dev.normalize_github_url(url, self.ALIASES),
+        self.assertEqual(git_tools.normalize_github_url(url, self.ALIASES),
                           'git@github.com-exampleuser:exampleuser/dotfiles.git')
 
     def test_ssh_second_org(self):
         """SSH URL with github.com should be converted to the second org's alias"""
         url = 'git@github.com:acme-corp/acme-tools.git'
-        self.assertEqual(dev.normalize_github_url(url, self.ALIASES),
+        self.assertEqual(git_tools.normalize_github_url(url, self.ALIASES),
                           'git@github.com-acme:acme-corp/acme-tools.git')
 
     def test_unknown_org_uses_default_host(self):
         """Org with no configured alias should use plain github.com"""
         url = 'https://github.com/unknown-org/some-repo.git'
-        self.assertEqual(dev.normalize_github_url(url, self.ALIASES),
+        self.assertEqual(git_tools.normalize_github_url(url, self.ALIASES),
                           'git@github.com:unknown-org/some-repo.git')
 
     def test_no_aliases_configured_uses_default_host(self):
         """With no alias map at all, every org falls back to plain github.com"""
         url = 'https://github.com/exampleuser/dotfiles.git'
-        self.assertEqual(dev.normalize_github_url(url), 'git@github.com:exampleuser/dotfiles.git')
+        self.assertEqual(git_tools.normalize_github_url(url), 'git@github.com:exampleuser/dotfiles.git')
 
     def test_non_github_url_unchanged(self):
         """Non-GitHub URLs should be returned unchanged"""
         url = 'https://dev.azure.com/contoso/Platform/_git/internal.service'
-        self.assertEqual(dev.normalize_github_url(url), url)
+        self.assertEqual(git_tools.normalize_github_url(url), url)
 
 
 class TestRunGit(unittest.TestCase):
     
     def test_run_git_on_invalid_path(self):
-        success, output = dev.run_git('/nonexistent_path_for_test', 'status')
+        success, output = git_tools.run_git('/nonexistent_path_for_test', 'status')
         self.assertFalse(success)
 
 
@@ -842,14 +856,14 @@ class TestBuildCommitMessage(unittest.TestCase):
 
     def setUp(self):
         self.temp_dir = tempfile.mkdtemp()
-        self.orig_script_dir = dev.SCRIPT_DIR
-        dev.SCRIPT_DIR = Path(self.temp_dir)
+        self.orig_script_dir = dev_config.SCRIPT_DIR
+        dev_config.SCRIPT_DIR = Path(self.temp_dir)
         subprocess.run(['git', 'init'], cwd=self.temp_dir, capture_output=True)
         subprocess.run(['git', 'config', 'user.email', 'test@test.com'], cwd=self.temp_dir, capture_output=True)
         subprocess.run(['git', 'config', 'user.name', 'Test'], cwd=self.temp_dir, capture_output=True)
 
     def tearDown(self):
-        dev.SCRIPT_DIR = self.orig_script_dir
+        dev_config.SCRIPT_DIR = self.orig_script_dir
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def test_mixed_changes(self):
@@ -895,14 +909,14 @@ class TestAdoTokenCache(unittest.TestCase):
 
     def test_decode_jwt_exp_returns_claim(self):
         token = self._make_jwt(1234567890)
-        self.assertEqual(dev._decode_jwt_exp(token), 1234567890.0)
+        self.assertEqual(ado_client._decode_jwt_exp(token), 1234567890.0)
 
     def test_decode_jwt_exp_handles_garbage(self):
-        self.assertIsNone(dev._decode_jwt_exp(''))
-        self.assertIsNone(dev._decode_jwt_exp(None))
-        self.assertIsNone(dev._decode_jwt_exp('not-a-jwt'))
-        self.assertIsNone(dev._decode_jwt_exp('only.two'))
-        self.assertIsNone(dev._decode_jwt_exp('a.@@notbase64@@.c'))
+        self.assertIsNone(ado_client._decode_jwt_exp(''))
+        self.assertIsNone(ado_client._decode_jwt_exp(None))
+        self.assertIsNone(ado_client._decode_jwt_exp('not-a-jwt'))
+        self.assertIsNone(ado_client._decode_jwt_exp('only.two'))
+        self.assertIsNone(ado_client._decode_jwt_exp('a.@@notbase64@@.c'))
 
     def test_cache_uses_jwt_exp_when_available(self):
         now = datetime.now(timezone.utc).timestamp()
@@ -910,23 +924,23 @@ class TestAdoTokenCache(unittest.TestCase):
         token = self._make_jwt(token_exp)
         with tempfile.TemporaryDirectory() as tmp:
             cache_file = Path(tmp) / 'ado_token_cache.json'
-            with patch('dev.ADO_TOKEN_CACHE_FILE', cache_file), \
-                 patch('dev.CONFIG_DIR', Path(tmp)):
-                dev._cache_ado_token(token)
+            with patch('dev_cli.core.ado_client.ADO_TOKEN_CACHE_FILE', cache_file), \
+                 patch('dev_cli.core.dev_config.CONFIG_DIR', Path(tmp)):
+                ado_client._cache_ado_token(token)
                 cache = json.loads(cache_file.read_text())
-            self.assertAlmostEqual(cache['expires'], token_exp - dev.ADO_TOKEN_EXPIRY_BUFFER, places=2)
+            self.assertAlmostEqual(cache['expires'], token_exp - ado_client.ADO_TOKEN_EXPIRY_BUFFER, places=2)
 
     def test_cache_falls_back_to_heuristic_for_opaque_token(self):
         now = datetime.now(timezone.utc).timestamp()
         with tempfile.TemporaryDirectory() as tmp:
             cache_file = Path(tmp) / 'ado_token_cache.json'
-            with patch('dev.ADO_TOKEN_CACHE_FILE', cache_file), \
-                 patch('dev.CONFIG_DIR', Path(tmp)):
-                dev._cache_ado_token('not-a-jwt')
+            with patch('dev_cli.core.ado_client.ADO_TOKEN_CACHE_FILE', cache_file), \
+                 patch('dev_cli.core.dev_config.CONFIG_DIR', Path(tmp)):
+                ado_client._cache_ado_token('not-a-jwt')
                 cache = json.loads(cache_file.read_text())
             # Should be ~now + ADO_TOKEN_CACHE_SECONDS, allow some scheduling slack.
-            self.assertGreaterEqual(cache['expires'], now + dev.ADO_TOKEN_CACHE_SECONDS - 5)
-            self.assertLessEqual(cache['expires'], now + dev.ADO_TOKEN_CACHE_SECONDS + 5)
+            self.assertGreaterEqual(cache['expires'], now + ado_client.ADO_TOKEN_CACHE_SECONDS - 5)
+            self.assertLessEqual(cache['expires'], now + ado_client.ADO_TOKEN_CACHE_SECONDS + 5)
 
     def test_get_cached_rejects_expired_jwt_even_when_cache_says_valid(self):
         """Regression: az can hand us a token already past its exp; trust the JWT."""
@@ -938,8 +952,8 @@ class TestAdoTokenCache(unittest.TestCase):
                 'token': token,
                 'expires': now + 600,  # cache thinks it's still good
             }))
-            with patch('dev.ADO_TOKEN_CACHE_FILE', cache_file):
-                self.assertIsNone(dev._get_cached_ado_token())
+            with patch('dev_cli.core.ado_client.ADO_TOKEN_CACHE_FILE', cache_file):
+                self.assertIsNone(ado_client._get_cached_ado_token())
 
     def test_get_cached_returns_valid_token(self):
         now = datetime.now(timezone.utc).timestamp()
@@ -950,8 +964,8 @@ class TestAdoTokenCache(unittest.TestCase):
                 'token': token,
                 'expires': now + 500,
             }))
-            with patch('dev.ADO_TOKEN_CACHE_FILE', cache_file):
-                self.assertEqual(dev._get_cached_ado_token(), token)
+            with patch('dev_cli.core.ado_client.ADO_TOKEN_CACHE_FILE', cache_file):
+                self.assertEqual(ado_client._get_cached_ado_token(), token)
 
     def test_get_cached_returns_none_when_cache_expiry_passed(self):
         now = datetime.now(timezone.utc).timestamp()
@@ -962,30 +976,30 @@ class TestAdoTokenCache(unittest.TestCase):
                 'token': token,
                 'expires': now - 1,
             }))
-            with patch('dev.ADO_TOKEN_CACHE_FILE', cache_file):
-                self.assertIsNone(dev._get_cached_ado_token())
+            with patch('dev_cli.core.ado_client.ADO_TOKEN_CACHE_FILE', cache_file):
+                self.assertIsNone(ado_client._get_cached_ado_token())
 
 
 class TestParseAdoRemote(unittest.TestCase):
 
     def test_devazure_with_user_prefix(self):
-        result = dev._parse_ado_remote('https://contoso@dev.azure.com/contoso/Platform/_git/internal.service')
+        result = ado_client.parse_ado_remote('https://contoso@dev.azure.com/contoso/Platform/_git/internal.service')
         self.assertEqual(result, ('contoso', 'Platform', 'internal.service'))
 
     def test_devazure_without_user_prefix(self):
-        result = dev._parse_ado_remote('https://dev.azure.com/contoso/Platform/_git/internal.service.ui')
+        result = ado_client.parse_ado_remote('https://dev.azure.com/contoso/Platform/_git/internal.service.ui')
         self.assertEqual(result, ('contoso', 'Platform', 'internal.service.ui'))
 
     def test_visualstudio_format(self):
-        result = dev._parse_ado_remote('https://contoso.visualstudio.com/DefaultCollection/Platform/_git/bigrepo.tools')
+        result = ado_client.parse_ado_remote('https://contoso.visualstudio.com/DefaultCollection/Platform/_git/bigrepo.tools')
         self.assertEqual(result, ('contoso', 'Platform', 'bigrepo.tools'))
 
     def test_github_url_returns_none(self):
-        result = dev._parse_ado_remote('git@github.com-acme:acme-corp/acme-tools.git')
+        result = ado_client.parse_ado_remote('git@github.com-acme:acme-corp/acme-tools.git')
         self.assertIsNone(result)
 
     def test_with_dot_git_suffix(self):
-        result = dev._parse_ado_remote('https://dev.azure.com/org/proj/_git/repo.git')
+        result = ado_client.parse_ado_remote('https://dev.azure.com/org/proj/_git/repo.git')
         self.assertEqual(result, ('org', 'proj', 'repo'))
 
 
@@ -1102,7 +1116,7 @@ class TestShellWorkspace(unittest.TestCase):
                         'https://example.com/dev_cli.git'], check=True, capture_output=True)
         sample_bytes = (tool / 'dev_config.json').read_bytes()
         shutil.copy2(tool / 'dev_config.json', self.home / 'dev_config.json')
-        config = dev.configuration.load_jsonc(tool / 'dev_config.json')
+        config = configuration.load_jsonc(tool / 'dev_config.json')
         self.assertEqual(config['workspaceRoots']['example-machine'], '$HOME')
         self.assertEqual(config['repos'], [
             {'path': 'dev_cli', 'pathLinksTo': '$HOME/dev_cli', 'bootstrap': True}])
@@ -1125,14 +1139,14 @@ class TestShellWorkspace(unittest.TestCase):
 class TestSelfUpdate(unittest.TestCase):
 
     def setUp(self):
-        self.repo_path = dev.SCRIPT_DIR
+        self.repo_path = dev_config.SCRIPT_DIR
         for target, value in (('_sync_submodules', True),
                               ('_sync_upstream', 'origin/main')):
             patcher = patch(f'dev_cli.dev.repo.{target}', return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    @patch('dev.run_git')
+    @patch('dev_cli.core.git_tools.run_git')
     def test_no_update_when_hash_unchanged(self, mock_git):
         def side_effect(path, *args):
             if args[0] == 'rev-parse':
@@ -1146,7 +1160,7 @@ class TestSelfUpdate(unittest.TestCase):
         self.assertIn(('rev-parse', 'HEAD'), calls)
         self.assertNotIn('rebase', str(calls))
 
-    @patch('dev.run_git')
+    @patch('dev_cli.core.git_tools.run_git')
     def test_skips_when_fetch_fails(self, mock_git):
         def side_effect(path, *args):
             if args[0] == 'fetch':
@@ -1157,8 +1171,8 @@ class TestSelfUpdate(unittest.TestCase):
         mock_git.side_effect = side_effect
         self.assertFalse(dev_repo._self_update(self.repo_path))
 
-    @patch('dev.emit_error')
-    @patch('dev.run_git')
+    @patch('dev_cli.core.terminal.emit_error')
+    @patch('dev_cli.core.git_tools.run_git')
     def test_commit_failure_stops_both_callers(self, mock_git, mock_error):
         callers = {'_self_update': lambda: dev_repo._self_update(self.repo_path),
                    'sync_rcfiles_push': dev_repo.sync_rcfiles_push}
@@ -1177,7 +1191,7 @@ class TestSelfUpdate(unittest.TestCase):
 
     @patch('subprocess.run')
     @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
-    @patch('dev.run_git')
+    @patch('dev_cli.core.git_tools.run_git')
     def test_sets_pulled_rcfiles_on_remote_rebase(self, mock_git, mock_branch, mock_subprocess):
         """_self_update sets _DEV_PULLED_RCFILES only when remote commits are pulled."""
         call_count = [0]
@@ -1206,7 +1220,7 @@ class TestSelfUpdate(unittest.TestCase):
 
     @patch('subprocess.run')
     @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
-    @patch('dev.run_git')
+    @patch('dev_cli.core.git_tools.run_git')
     def test_no_pulled_rcfiles_on_local_commit_only(self, mock_git, mock_branch, mock_subprocess):
         """_self_update does NOT set _DEV_PULLED_RCFILES for local-only commits."""
         call_count = [0]
@@ -1240,12 +1254,12 @@ class TestSyncSubmodules(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
-    @patch('dev.run_git')
+    @patch('dev_cli.core.git_tools.run_git')
     def test_noop_without_gitmodules(self, mock_git):
         self.assertTrue(dev_repo._sync_submodules(self.base_path))
         mock_git.assert_not_called()
 
-    @patch('dev.run_git')
+    @patch('dev_cli.core.git_tools.run_git')
     def test_update_failure_skips_commit(self, mock_git):
         (self.base_path / '.gitmodules').write_text('[submodule "dev_cli"]\n')
 
@@ -1292,7 +1306,7 @@ class TestSplitRepositorySync(unittest.TestCase):
         self.git(self.parent, 'remote', 'add', 'origin', str(self.parent_remote))
         self.git(self.parent, 'fetch', 'origin')
         self.git(self.parent, 'branch', '--set-upstream-to=origin/main')
-        for patcher in (patch('dev.SCRIPT_DIR', self.child),
+        for patcher in (patch('dev_cli.core.dev_config.SCRIPT_DIR', self.child),
                         patch.dict(os.environ, {'GIT_ALLOW_PROTOCOL': 'file'})):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -1304,7 +1318,7 @@ class TestSplitRepositorySync(unittest.TestCase):
 
     def test_sync_root_is_parent_not_workspace(self):
         self.assertEqual(dev_repo._sync_repo_dir().resolve(), self.parent.resolve())
-        with patch('dev.SCRIPT_DIR', self.tool):
+        with patch('dev_cli.core.dev_config.SCRIPT_DIR', self.tool):
             self.assertEqual(dev_repo._sync_repo_dir().resolve(), self.tool.resolve())
 
     def test_updates_detached_submodule_without_committing_parent_edits(self):
@@ -1363,11 +1377,11 @@ class TestSplitRepositorySync(unittest.TestCase):
         }]}
         with patch('dev_cli.dev.repo._self_update', return_value=True), \
              patch('dev_cli.dev.repo.sync_rcfiles_push', return_value=True), \
-             patch('dev.load_config', return_value=config), \
-             patch('dev.get_base_path', return_value=str(self.parent)), \
+             patch('dev_cli.core.dev_config.load_config', return_value=config), \
+             patch('dev_cli.core.dev_config.get_base_path', return_value=str(self.parent)), \
              patch('dev_cli.dev.repo._sync_repo_latest') as repo_sync, \
              patch('dev_cli.dev.repo._ensure_link'), \
-             patch('dev.emit_ok') as success:
+             patch('dev_cli.core.terminal.emit_ok') as success:
             self.assertEqual(dev_repo.cmd_repo_sync(argparse.Namespace()), 0)
         success.assert_called_once_with('home (updated during bootstrap)')
         repo_sync.assert_not_called()
@@ -1376,8 +1390,8 @@ class TestSplitRepositorySync(unittest.TestCase):
         workspace = self.base / 'workspace'
         config = {'repos': [{'path': 'home', 'pathLinksTo': '$HOME', 'bootstrap': True}]}
         with patch('dev.Path.home', return_value=self.parent), \
-             patch('dev.load_config', return_value=config), \
-             patch('dev.get_base_path', return_value=str(workspace)):
+             patch('dev_cli.core.dev_config.load_config', return_value=config), \
+             patch('dev_cli.core.dev_config.get_base_path', return_value=str(workspace)):
             self.assertEqual(dev_repo.cmd_repo_sync(argparse.Namespace()), 0)
         self.assertEqual((workspace / 'home').resolve(), self.parent.resolve())
         self.assertEqual(dev_repo._sync_repo_dir().resolve(), self.parent.resolve())
@@ -1390,9 +1404,9 @@ class TestSplitRepositorySync(unittest.TestCase):
             'path': 'home', 'pathLinksTo': '$HOME', 'remoteUrl': str(self.parent_remote),
         }]}
         with patch('dev.Path.home', return_value=home), \
-             patch('dev.load_config', return_value=config), \
-             patch('dev.get_base_path', return_value=str(workspace)), \
-             patch('dev.confirm', return_value=True):
+             patch('dev_cli.core.dev_config.load_config', return_value=config), \
+             patch('dev_cli.core.dev_config.get_base_path', return_value=str(workspace)), \
+             patch('dev_cli.core.terminal.confirm', return_value=True):
             self.assertEqual(dev_repo.cmd_repo_sync(argparse.Namespace()), 0)
         self.assertTrue((home / '.git').is_dir())
         self.assertEqual((workspace / 'home').resolve(), home.resolve())
@@ -1412,9 +1426,9 @@ class TestSplitRepositorySync(unittest.TestCase):
             }]}
             with self.subTest(bootstrap=bootstrap), \
                  patch('dev.Path.home', return_value=home), \
-                 patch('dev.load_config', return_value=config), \
-                 patch('dev.get_base_path', return_value=str(workspace)), \
-                 patch('dev.confirm') as confirm, \
+                 patch('dev_cli.core.dev_config.load_config', return_value=config), \
+                 patch('dev_cli.core.dev_config.get_base_path', return_value=str(workspace)), \
+                 patch('dev_cli.core.terminal.confirm') as confirm, \
                  patch('sys.stderr', new_callable=StringIO) as errors:
                 self.assertEqual(dev_repo.cmd_repo_sync(argparse.Namespace()), 1)
                 self.assertIn(str(home), errors.getvalue())
@@ -1444,7 +1458,7 @@ class TestEnsureLink(unittest.TestCase):
 
         dev_repo._ensure_link(link_path, repo_path)
 
-        self.assertTrue(dev._is_dir_link(link_path))
+        self.assertTrue(terminal.is_dir_link(link_path))
         self.assertEqual(link_path.resolve(), repo_path.resolve())
 
     def test_no_symlink_when_same_path(self):
@@ -1469,7 +1483,7 @@ class TestEnsureLink(unittest.TestCase):
 
         dev_repo._ensure_link(link_path, new_target)
 
-        self.assertTrue(dev._is_dir_link(link_path))
+        self.assertTrue(terminal.is_dir_link(link_path))
         self.assertEqual(link_path.resolve(), new_target.resolve())
 
     def test_skips_when_real_dir_exists(self):
@@ -1494,7 +1508,7 @@ class TestEnsureLink(unittest.TestCase):
 
         dev_repo._ensure_link(link_path, repo_path)
 
-        self.assertTrue(dev._is_dir_link(link_path))
+        self.assertTrue(terminal.is_dir_link(link_path))
         self.assertEqual(link_path.resolve(), repo_path.resolve())
 
 
@@ -1539,7 +1553,7 @@ class TestNormalizeUrlForComparison(unittest.TestCase):
     def test_sync_skips_non_ado_repos(self):
         """_parse_ado_remote returns None for non-ADO URLs, so sync won't fix them."""
         github_url = 'git@github.com-exampleuser:exampleuser/dotfiles.git'
-        self.assertIsNone(dev._parse_ado_remote(github_url))
+        self.assertIsNone(ado_client.parse_ado_remote(github_url))
 
 
 class TestResolvePrContextById(unittest.TestCase):
@@ -1550,23 +1564,23 @@ class TestResolvePrContextById(unittest.TestCase):
         {'remoteUrl': 'https://dev.azure.com/contoso/Tools/_git/tools'},
     ]}
 
-    @patch('dev.get_ado_token', return_value='fake-token')
-    @patch('dev.load_config', return_value=CONFIG)
+    @patch('dev_cli.core.ado_client.get_ado_token', return_value='fake-token')
+    @patch('dev_cli.core.dev_config.load_config', return_value=CONFIG)
     def test_finds_pr_in_unlisted_repo_of_known_project(self, _config, _token):
         pr = {'repository': {'name': 'unlisted'}, 'sourceRefName': 'refs/heads/user/me/fix'}
         args = argparse.Namespace(id=42)
-        with patch('dev._ado_get_json', side_effect=[None, pr]) as get:
-            context = dev._resolve_pr_context(args)
+        with patch('dev_cli.core.ado_client.ado_get_json', side_effect=[None, pr]) as get:
+            context = pr_commands.resolve_pr_context(args)
         self.assertEqual(context[:5], ('contoso', 'Tools', 'unlisted', 'user/me/fix', 42))
         self.assertIs(args.resolved_pr, pr)
         self.assertEqual([call.args[0].split('/_apis/')[0] for call in get.call_args_list],
                          ['https://dev.azure.com/contoso/Platform', 'https://dev.azure.com/contoso/Tools'])
 
-    @patch('dev.get_ado_token', return_value='fake-token')
-    @patch('dev.load_config', return_value=CONFIG)
+    @patch('dev_cli.core.ado_client.get_ado_token', return_value='fake-token')
+    @patch('dev_cli.core.dev_config.load_config', return_value=CONFIG)
     def test_reports_pr_missing_from_known_projects(self, _config, _token):
-        with patch('dev._ado_get_json', return_value=None), patch('dev.emit_error') as error:
-            self.assertIsNone(dev._resolve_pr_context(argparse.Namespace(id=42)))
+        with patch('dev_cli.core.ado_client.ado_get_json', return_value=None), patch('dev_cli.core.terminal.emit_error') as error:
+            self.assertIsNone(pr_commands.resolve_pr_context(argparse.Namespace(id=42)))
         error.assert_called_once_with('PR !42 not found in known projects')
 
 
@@ -1574,18 +1588,18 @@ class TestTeammateNameGuard(unittest.TestCase):
     """Public text never names a member of the private `ai.team` roster."""
 
     def setUp(self):
-        self.enterContext(patch('dev.load_config', return_value={'ai': {
+        self.enterContext(patch('dev_cli.core.dev_config.load_config', return_value={'ai': {
             'team': {'Avery': {}, 'blake': {}, 'harbor': {}}, 'publicNameExempt': ['Harbor']}}))
         self.stderr = self.enterContext(patch('sys.stderr', new_callable=StringIO))
         self.run = self.enterContext(patch('subprocess.run', return_value=Mock(returncode=0)))
 
     def test_roster_names_are_casefolded_whole_words_minus_exemptions(self):
-        self.assertEqual(dev._teammate_names(), ['avery', 'blake'])
-        self.assertEqual(dev._named_teammates('Thanks AVERY; blakely and harbor', ['avery', 'blake']), ['avery'])
-        self.assertEqual(dev._named_teammates(r"session = blake_id; log('\tavery\twake')", ['avery', 'blake']),
+        self.assertEqual(public_names.teammate_names(), ['avery', 'blake'])
+        self.assertEqual(public_names.named_teammates('Thanks AVERY; blakely and harbor', ['avery', 'blake']), ['avery'])
+        self.assertEqual(public_names.named_teammates(r"session = blake_id; log('\tavery\twake')", ['avery', 'blake']),
                          ['avery', 'blake'])
 
-    @patch('dev._resolve_pr_context', return_value=('contoso', 'Platform', 'repo', 'main', 42, 'az', None))
+    @patch('dev_cli.dev.pr.resolve_pr_context', return_value=('contoso', 'Platform', 'repo', 'main', 42, 'az', None))
     def test_description_naming_a_teammate_is_not_sent(self, _ctx):
         self.assertEqual(pr_commands.cmd_pr_desc(argparse.Namespace(
             description=['Reviewed by Blake'], repo=None, branch=None, id=None)), 1)
@@ -1594,7 +1608,7 @@ class TestTeammateNameGuard(unittest.TestCase):
 
     def test_pr_create_checks_the_commit_subject_it_would_use_as_the_title(self):
         git = Mock(return_value=(0, 'Fix the cache for Avery'))
-        with patch('dev._resolve_pr_context', return_value=(
+        with patch('dev_cli.dev.pr.resolve_pr_context', return_value=(
                 'contoso', 'Platform', 'repo', 'feature', None, 'az', git)):
             self.assertEqual(pr_commands.cmd_pr_create(argparse.Namespace(
                 title=None, description_file=None, repo=None, branch=None, id=None, draft=True)), 1)
@@ -1602,14 +1616,14 @@ class TestTeammateNameGuard(unittest.TestCase):
 
     def test_pr_create_checks_the_source_branch_shown_on_the_pr(self):
         git = Mock(return_value=(0, 'Fix the cache'))
-        with patch('dev._resolve_pr_context', return_value=(
+        with patch('dev_cli.dev.pr.resolve_pr_context', return_value=(
                 'contoso', 'Platform', 'repo', 'user/dev/blake-fix', None, 'az', git)):
             self.assertEqual(pr_commands.cmd_pr_create(argparse.Namespace(
                 title=None, description_file=None, repo=None, branch=None, id=None, draft=True)), 1)
         self.run.assert_not_called()
 
     def test_comment_naming_a_teammate_is_not_posted(self):
-        with patch('dev._ado_post_json') as post:
+        with patch('dev_cli.core.ado_client.ado_post_json') as post:
             self.assertEqual(pr_commands._post_pr_comment(
                 'contoso', 'Platform', 'repo', 42, argparse.Namespace(), 'Over to avery'), 1)
         post.assert_not_called()
@@ -1638,15 +1652,15 @@ class TestPublicNameScan(unittest.TestCase):
         git('commit', '-q', '-m', 'Thanks Avery')
 
     def test_reports_tracked_lines_branch_and_unpublished_messages_only(self):
-        self.assertEqual(dev._public_name_findings(self.root, ['avery', 'blake']), [
+        self.assertEqual(dev_test._public_name_findings(self.root, ['avery', 'blake']), [
             'notes.md:2: blake', 'branch: avery', 'unpublished commit messages: avery'])
 
     def test_check_fails_on_findings_and_skips_without_a_roster(self):
-        with patch('dev.load_config', return_value={'ai': {'team': {'blake': {}}}}), \
+        with patch('dev_cli.core.dev_config.load_config', return_value={'ai': {'team': {'blake': {}}}}), \
              patch('sys.stdout', new_callable=StringIO), patch('sys.stderr', new_callable=StringIO):
-            self.assertEqual(dev._check_public_names(self.root), 1)
-        with patch('dev.load_config', return_value={}):
-            self.assertEqual(dev._check_public_names(self.root), 0)
+            self.assertEqual(dev_test._check_public_names(self.root), 1)
+        with patch('dev_cli.core.dev_config.load_config', return_value={}):
+            self.assertEqual(dev_test._check_public_names(self.root), 0)
 
 
 class TestSyncStateHelpers(unittest.TestCase):
@@ -1863,24 +1877,24 @@ class TestConfirm(unittest.TestCase):
 
     @patch('builtins.input', return_value='')
     def test_empty_takes_default(self, _i):
-        self.assertTrue(dev.confirm('q? ', default_yes=True))
-        self.assertFalse(dev.confirm('q? ', default_yes=False))
+        self.assertTrue(terminal.confirm('q? ', default_yes=True))
+        self.assertFalse(terminal.confirm('q? ', default_yes=False))
 
     @patch('builtins.input', return_value='N')
     def test_explicit_no(self, _i):
-        self.assertFalse(dev.confirm('q? ', default_yes=True))
+        self.assertFalse(terminal.confirm('q? ', default_yes=True))
 
     @patch('builtins.input', return_value='Y')
     def test_explicit_yes(self, _i):
-        self.assertTrue(dev.confirm('q? ', default_yes=False))
+        self.assertTrue(terminal.confirm('q? ', default_yes=False))
 
     @patch('builtins.input', side_effect=EOFError)
     def test_eof_is_no(self, _i):
-        self.assertFalse(dev.confirm('q? ', default_yes=True))
+        self.assertFalse(terminal.confirm('q? ', default_yes=True))
 
     @patch('builtins.input', side_effect=AssertionError('should not prompt'))
     def test_assume_yes_skips_prompt(self, _i):
-        self.assertTrue(dev.confirm('q? ', default_yes=False, assume_yes=True))
+        self.assertTrue(terminal.confirm('q? ', default_yes=False, assume_yes=True))
 
 
 class TestCheckStaleBranchForce(unittest.TestCase):
@@ -1912,8 +1926,8 @@ class TestCheckStaleBranchForce(unittest.TestCase):
         dev_repo.check_stale_branch(Path('/tmp/repo'), 'team/src')
         mock_run.assert_not_called()
 
-    @patch('dev.emit_ok')
-    @patch('dev.emit_error')
+    @patch('dev_cli.core.terminal.emit_ok')
+    @patch('dev_cli.core.terminal.emit_error')
     @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
     @patch('dev_cli.dev.repo.get_branch_age_days', return_value=30)
     @patch('dev_cli.dev.repo.get_current_branch', return_value='user/x/old')
@@ -1950,7 +1964,7 @@ class TestClearPinnedIndexBits(unittest.TestCase):
                    'S pinned/skip.ts\n'
                    'h assumed.props\n'
                    'H other.txt\n')
-        with patch('dev.run_git', return_value=(True, listing)), \
+        with patch('dev_cli.core.git_tools.run_git', return_value=(True, listing)), \
              patch('subprocess.run') as mock_run:
             mock_run.return_value = type('R', (), {'returncode': 0})()
             cleared = dev_repo._clear_pinned_index_bits(Path('/tmp/repo'))
@@ -1963,7 +1977,7 @@ class TestClearPinnedIndexBits(unittest.TestCase):
         self.assertEqual(second[-3:], ['--no-assume-unchanged', '--', 'assumed.props'])
 
     def test_only_skip_worktree_runs_one_command(self):
-        with patch('dev.run_git', return_value=(True, 'H a.txt\nS b.ts\n')), \
+        with patch('dev_cli.core.git_tools.run_git', return_value=(True, 'H a.txt\nS b.ts\n')), \
              patch('subprocess.run') as mock_run:
             mock_run.return_value = type('R', (), {'returncode': 0})()
             cleared = dev_repo._clear_pinned_index_bits(Path('/tmp/repo'))
@@ -1972,13 +1986,13 @@ class TestClearPinnedIndexBits(unittest.TestCase):
         self.assertIn('--no-skip-worktree', mock_run.call_args[0][0])
 
     def test_no_pinned_files_runs_nothing(self):
-        with patch('dev.run_git', return_value=(True, 'H a.txt\nH b.txt\n')), \
+        with patch('dev_cli.core.git_tools.run_git', return_value=(True, 'H a.txt\nH b.txt\n')), \
              patch('subprocess.run') as mock_run:
             self.assertEqual(dev_repo._clear_pinned_index_bits(Path('/tmp/repo')), [])
             mock_run.assert_not_called()
 
     def test_failed_update_index_reports_nothing_cleared(self):
-        with patch('dev.run_git', return_value=(True, 'S a.txt\n')), \
+        with patch('dev_cli.core.git_tools.run_git', return_value=(True, 'S a.txt\n')), \
              patch('subprocess.run') as mock_run:
             mock_run.return_value = type('R', (), {'returncode': 1})()
             self.assertEqual(dev_repo._clear_pinned_index_bits(Path('/tmp/repo')), [])
@@ -1988,13 +2002,13 @@ class TestStashBeforeSwitch(unittest.TestCase):
     """A forced checkout must park uncommitted work first."""
 
     def test_clean_tree_stashes_nothing(self):
-        with patch('dev.run_git', return_value=(True, '')), \
+        with patch('dev_cli.core.git_tools.run_git', return_value=(True, '')), \
              patch('subprocess.run') as mock_run:
             self.assertIsNone(dev_repo._stash_before_switch(Path('/tmp/repo'), 'user/x/old'))
             mock_run.assert_not_called()
 
     def test_dirty_tree_is_stashed_with_label(self):
-        with patch('dev.run_git', return_value=(True, ' M a.txt')), \
+        with patch('dev_cli.core.git_tools.run_git', return_value=(True, ' M a.txt')), \
              patch('subprocess.run') as mock_run:
             mock_run.return_value = type('R', (), {'returncode': 0})()
             label = dev_repo._stash_before_switch(Path('/tmp/repo'), 'user/x/old')
@@ -2005,7 +2019,7 @@ class TestStashBeforeSwitch(unittest.TestCase):
         self.assertIn('--include-untracked', argv)
 
     def test_failed_stash_returns_none(self):
-        with patch('dev.run_git', return_value=(True, ' M a.txt')), \
+        with patch('dev_cli.core.git_tools.run_git', return_value=(True, ' M a.txt')), \
              patch('subprocess.run') as mock_run:
             mock_run.return_value = type('R', (), {'returncode': 1})()
             self.assertIsNone(dev_repo._stash_before_switch(Path('/tmp/repo'), 'user/x/old'))
@@ -2047,7 +2061,7 @@ class TestSyncRepoLatest(unittest.TestCase):
     @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
     def test_on_default_clean_behind_resets(self, _d, _c):
         with patch('subprocess.run', side_effect=self._subproc()), \
-             patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
+             patch('dev_cli.core.git_tools.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
             status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
         self.assertEqual((status, default), ('updated', 'main'))
 
@@ -2055,7 +2069,7 @@ class TestSyncRepoLatest(unittest.TestCase):
     @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
     def test_on_default_up_to_date_is_current(self, _d, _c):
         with patch('subprocess.run', side_effect=self._subproc()), \
-             patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='aaa')):
+             patch('dev_cli.core.git_tools.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='aaa')):
             status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
         self.assertEqual((status, default), ('current', 'main'))
 
@@ -2072,7 +2086,7 @@ class TestSyncRepoLatest(unittest.TestCase):
 
         with patch('subprocess.run', side_effect=se), \
              patch('dev_cli.dev.repo.get_dirty_age_days', return_value=1), \
-             patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
+             patch('dev_cli.core.git_tools.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
             status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
         self.assertEqual((status, default), ('dirty', 'main'))
         self.assertEqual(reset_called['n'], 0)
@@ -2089,7 +2103,7 @@ class TestSyncRepoLatest(unittest.TestCase):
 
         with patch('subprocess.run', side_effect=se), \
              patch('dev_cli.dev.repo.get_dirty_age_days', return_value=dev_repo.STALE_DAYS), \
-             patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
+             patch('dev_cli.core.git_tools.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
             status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
         self.assertEqual((status, default), ('reset', 'main'))
         stash = [c for c in calls if 'stash' in c]
@@ -2112,7 +2126,7 @@ class TestSyncRepoLatest(unittest.TestCase):
 
         with patch('subprocess.run', side_effect=se), \
              patch('dev_cli.dev.repo.get_dirty_age_days', return_value=99), \
-             patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='aaa')):
+             patch('dev_cli.core.git_tools.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='aaa')):
             status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
         self.assertEqual((status, default), ('reset', 'main'))
         self.assertEqual(len([c for c in calls if 'stash' in c]), 1)
@@ -2130,7 +2144,7 @@ class TestSyncRepoLatest(unittest.TestCase):
 
         with patch('subprocess.run', side_effect=se), \
              patch('dev_cli.dev.repo.get_dirty_age_days', return_value=99), \
-             patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
+             patch('dev_cli.core.git_tools.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
             status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
 
         self.assertEqual((status, default), ('stash-incomplete', 'main'))
@@ -2145,7 +2159,7 @@ class TestSyncRepoLatest(unittest.TestCase):
             with self.subTest(changes=changes), \
                  patch('subprocess.run', side_effect=self._subproc()) as mock_run, \
                  patch('dev_cli.dev.repo.get_dirty_age_days', return_value=99), \
-                 patch('dev.run_git', side_effect=self._rungit()):
+                 patch('dev_cli.core.git_tools.run_git', side_effect=self._rungit()):
                 self.changes.side_effect = changes
                 self.assertEqual(dev_repo._sync_repo_latest(Path('/tmp/repo')), ('failed', 'main'))
                 self.assertFalse(any('reset' in c.args[0] or 'drop' in c.args[0]
@@ -2164,7 +2178,7 @@ class TestSyncRepoLatest(unittest.TestCase):
 
         with patch('subprocess.run', side_effect=se), \
              patch('dev_cli.dev.repo.get_dirty_age_days', return_value=99), \
-             patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
+             patch('dev_cli.core.git_tools.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
             status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
         self.assertEqual((status, default), ('stash-failed', 'main'))
         self.assertEqual(len([c for c in calls if 'reset' in c]), 0)
@@ -2181,7 +2195,7 @@ class TestSyncRepoLatest(unittest.TestCase):
 
         with patch('subprocess.run', side_effect=se), \
              patch('dev_cli.dev.repo.get_dirty_age_days', return_value=None), \
-             patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
+             patch('dev_cli.core.git_tools.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
             status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
         self.assertEqual((status, default), ('dirty-unknown', 'main'))
         self.assertEqual(len([c for c in calls if 'reset' in c or 'stash' in c]), 0)
@@ -2190,7 +2204,7 @@ class TestSyncRepoLatest(unittest.TestCase):
     @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
     def test_on_feature_fastforwards_default(self, _d, _c):
         with patch('subprocess.run', side_effect=self._subproc(ff=0)), \
-             patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
+             patch('dev_cli.core.git_tools.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
             status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
         self.assertEqual((status, default), ('updated', 'main'))
 
@@ -2198,7 +2212,7 @@ class TestSyncRepoLatest(unittest.TestCase):
     @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
     def test_on_feature_nonff_is_diverged(self, _d, _c):
         with patch('subprocess.run', side_effect=self._subproc(ff=1)), \
-             patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
+             patch('dev_cli.core.git_tools.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
             status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
         self.assertEqual((status, default), ('diverged', 'main'))
 
@@ -2211,7 +2225,7 @@ class TestSyncRepoLatest(unittest.TestCase):
     @patch('dev_cli.dev.repo.get_current_branch', return_value='mirror/main')
     def test_configured_default_is_passed_through(self, _c):
         with patch('subprocess.run', side_effect=self._subproc()), \
-             patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')), \
+             patch('dev_cli.core.git_tools.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')), \
              patch('dev_cli.dev.repo.get_default_branch', return_value='mirror/main') as mock_default:
             status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'), 'mirror/main')
         self.assertEqual((status, default), ('updated', 'mirror/main'))
@@ -2222,7 +2236,7 @@ class TestGetDirtyPaths(unittest.TestCase):
     def _inspect(self, status, raw_sha='abc'):
         result = subprocess.CompletedProcess([], 0, os.fsencode(status), b'')
         with patch('subprocess.run', return_value=result), \
-             patch('dev.run_git', side_effect=lambda repo, *args:
+             patch('dev_cli.core.git_tools.run_git', side_effect=lambda repo, *args:
                    (True, '' if args[0] == 'rev-parse' else raw_sha)):
             return dev_repo.get_dirty_paths(Path('/tmp/repo'))
 
@@ -2261,7 +2275,7 @@ class TestGetDirtyPaths(unittest.TestCase):
         result = subprocess.CompletedProcess(
             [], 0, os.fsencode(f'1 .M N... 100644 100644 100644 abc abc {path}\0'), b'')
         with patch('subprocess.run', return_value=result), \
-             patch('dev.run_git', side_effect=[(True, ''), (True, 'abc')]) as mock_git:
+             patch('dev_cli.core.git_tools.run_git', side_effect=[(True, ''), (True, 'abc')]) as mock_git:
             self.assertEqual(dev_repo.get_dirty_paths(Path('/tmp/repo')), [])
         mock_git.assert_any_call(
             Path('/tmp/repo'), 'hash-object', '--no-filters', '--', path)
@@ -2274,7 +2288,7 @@ class TestGetDirtyPaths(unittest.TestCase):
         ]
         for result in failures:
             with self.subTest(result=result), patch('subprocess.run', return_value=result), \
-                 patch('dev.run_git', return_value=(True, '')), \
+                 patch('dev_cli.core.git_tools.run_git', return_value=(True, '')), \
                  patch('sys.stderr', new_callable=StringIO) as output:
                 self.assertIsNone(dev_repo.get_dirty_paths(Path('/tmp/repo')))
                 self.assertIn('[X]', output.getvalue())
@@ -2287,7 +2301,7 @@ class TestGetDirtyPaths(unittest.TestCase):
         result = subprocess.CompletedProcess(
             [], 0, b'1 .M N... 100644 100644 100644 abc abc file.cs\0', b'')
         with patch('subprocess.run', return_value=result), \
-             patch('dev.run_git', side_effect=[(True, ''), (False, '')]), \
+             patch('dev_cli.core.git_tools.run_git', side_effect=[(True, ''), (False, '')]), \
              patch('sys.stderr', new_callable=StringIO):
             self.assertIsNone(dev_repo.get_dirty_paths(Path('/tmp/repo')))
 
@@ -2403,8 +2417,8 @@ class TestNormalizationSync(unittest.TestCase):
     def test_repo_sync_command_reports_success_and_specific_skip_reasons(self):
         config = {'repos': [{'path': 'repo', 'remoteUrl': str(self.upstream)}]}
         with patch('dev_cli.dev.repo._self_update'), patch('dev_cli.dev.repo.sync_rcfiles_push'), \
-             patch('dev.load_config', return_value=config), \
-             patch('dev.get_base_path', return_value=str(self.root)), \
+             patch('dev_cli.core.dev_config.load_config', return_value=config), \
+             patch('dev_cli.core.dev_config.get_base_path', return_value=str(self.root)), \
              patch('dev_cli.dev.repo._report_background_sync_status', return_value=False), \
              patch('sys.argv', ['dev', 'repo', 'sync']), \
              patch('sys.stdout', new_callable=StringIO) as output:
@@ -2430,8 +2444,8 @@ class TestNormalizationSync(unittest.TestCase):
     def test_repo_sync_command_returns_failure_for_failed_update(self):
         config = {'repos': [{'path': 'repo', 'remoteUrl': str(self.upstream)}]}
         with patch('dev_cli.dev.repo.sync_rcfiles_push', return_value=True), \
-             patch('dev.load_config', return_value=config), \
-             patch('dev.get_base_path', return_value=str(self.root)), \
+             patch('dev_cli.core.dev_config.load_config', return_value=config), \
+             patch('dev_cli.core.dev_config.get_base_path', return_value=str(self.root)), \
              patch('dev_cli.dev.repo._report_background_sync_status', return_value=False), \
              patch('dev_cli.dev.repo._sync_repo_latest', return_value=('failed', None)), \
              patch('dev_cli.dev.repo.check_stale_branch'), \
@@ -2442,11 +2456,11 @@ class TestNormalizationSync(unittest.TestCase):
     def test_repo_sync_command_returns_failure_for_failed_clone(self):
         config = {'repos': [{'path': 'missing', 'remoteUrl': str(self.upstream)}]}
         with patch('dev_cli.dev.repo.sync_rcfiles_push', return_value=True), \
-             patch('dev.load_config', return_value=config), \
-             patch('dev.get_base_path', return_value=str(self.root)), \
+             patch('dev_cli.core.dev_config.load_config', return_value=config), \
+             patch('dev_cli.core.dev_config.get_base_path', return_value=str(self.root)), \
              patch('dev_cli.dev.repo._report_background_sync_status', return_value=False), \
-             patch('dev.confirm', return_value=True), \
-             patch('dev.subprocess.run', return_value=subprocess.CompletedProcess([], 1)), \
+             patch('dev_cli.core.terminal.confirm', return_value=True), \
+             patch('subprocess.run', return_value=subprocess.CompletedProcess([], 1)), \
              patch('sys.stdout', new_callable=StringIO) as output:
             self.assertEqual(dev_repo.cmd_repo_sync(argparse.Namespace()), 1)
             self.assertIn('Synced: 0 | Skipped: 0 | Failed: 1', output.getvalue())
@@ -2519,28 +2533,28 @@ class TestGetDefaultBranch(unittest.TestCase):
         return se
 
     def test_configured_branch_wins_over_origin_head(self):
-        with patch('dev.run_git', side_effect=self._rungit({'master', 'main', 'mirror/main'})):
+        with patch('dev_cli.core.git_tools.run_git', side_effect=self._rungit({'master', 'main', 'mirror/main'})):
             self.assertEqual(dev_repo.get_default_branch(Path('/tmp/repo'), 'mirror/main'), 'mirror/main')
 
     def test_missing_configured_branch_falls_back_to_origin_head(self):
-        with patch('dev.run_git', side_effect=self._rungit({'master'})):
+        with patch('dev_cli.core.git_tools.run_git', side_effect=self._rungit({'master'})):
             self.assertEqual(dev_repo.get_default_branch(Path('/tmp/repo'), 'mirror/main'), 'master')
 
     def test_no_configured_branch_uses_origin_head(self):
-        with patch('dev.run_git', side_effect=self._rungit({'master'})):
+        with patch('dev_cli.core.git_tools.run_git', side_effect=self._rungit({'master'})):
             self.assertEqual(dev_repo.get_default_branch(Path('/tmp/repo')), 'master')
 
     def test_falls_back_to_main_when_no_origin_head(self):
-        with patch('dev.run_git', side_effect=self._rungit({'main'}, origin_head='')):
+        with patch('dev_cli.core.git_tools.run_git', side_effect=self._rungit({'main'}, origin_head='')):
             self.assertEqual(dev_repo.get_default_branch(Path('/tmp/repo')), 'main')
 
     def test_stale_origin_head_falls_back_to_existing_branch(self):
-        with patch('dev.run_git', side_effect=self._rungit(
+        with patch('dev_cli.core.git_tools.run_git', side_effect=self._rungit(
                 {'master'}, origin_head='refs/remotes/origin/main')):
             self.assertEqual(dev_repo.get_default_branch(Path('/tmp/repo')), 'master')
 
     def test_stale_origin_head_without_fallback_returns_none(self):
-        with patch('dev.run_git', side_effect=self._rungit(set())):
+        with patch('dev_cli.core.git_tools.run_git', side_effect=self._rungit(set())):
             self.assertIsNone(dev_repo.get_default_branch(Path('/tmp/repo')))
 
 
@@ -2589,7 +2603,7 @@ class TestCheckStaleBranchConfiguredDefault(unittest.TestCase):
 
 class TestAdoGetJson(unittest.TestCase):
 
-    @patch('dev.get_ado_token', return_value='tok')
+    @patch('dev_cli.core.ado_client.get_ado_token', return_value='tok')
     def test_returns_parsed_json(self, _tok):
         payload = json.dumps({'a': 1}).encode()
         resp = type('R', (), {
@@ -2598,18 +2612,18 @@ class TestAdoGetJson(unittest.TestCase):
             '__exit__': lambda *a: None,
         })()
         with patch('urllib.request.urlopen', return_value=resp):
-            self.assertEqual(dev._ado_get_json('http://x'), {'a': 1})
+            self.assertEqual(ado_client.ado_get_json('http://x'), {'a': 1})
 
-    @patch('dev.get_ado_token', return_value='tok')
+    @patch('dev_cli.core.ado_client.get_ado_token', return_value='tok')
     def test_returns_none_on_httperror(self, _tok):
         import urllib.error
         err = urllib.error.HTTPError('http://x', 404, 'nf', {}, None)
         with patch('urllib.request.urlopen', side_effect=err):
-            self.assertIsNone(dev._ado_get_json('http://x'))
+            self.assertIsNone(ado_client.ado_get_json('http://x'))
 
-    @patch('dev.get_ado_token', return_value=None)
+    @patch('dev_cli.core.ado_client.get_ado_token', return_value=None)
     def test_returns_none_without_token(self, _tok):
-        self.assertIsNone(dev._ado_get_json('http://x'))
+        self.assertIsNone(ado_client.ado_get_json('http://x'))
 
 
 class TestAdoRequest(unittest.TestCase):
@@ -2620,47 +2634,47 @@ class TestAdoRequest(unittest.TestCase):
         return type('R', (), {'read': read, '__enter__': lambda self: self, '__exit__': lambda *a: None})()
 
     def setUp(self):
-        self.enterContext(patch('dev.get_ado_token', return_value='tok'))
-        self.error = self.enterContext(patch('dev.emit_error'))
+        self.enterContext(patch('dev_cli.core.ado_client.get_ado_token', return_value='tok'))
+        self.error = self.enterContext(patch('dev_cli.core.terminal.emit_error'))
 
     def rejection(self, code, detail=b'{"message": "conflict"}'):
-        return dev.urllib.error.HTTPError('http://x', code, 'no', {}, BytesIO(detail))
+        return urllib.error.HTTPError('http://x', code, 'no', {}, BytesIO(detail))
 
     def test_a_read_that_times_out_mid_body_is_unavailable(self):
         def read(_self):
             raise TimeoutError('timed out')
         with patch('urllib.request.urlopen', return_value=self.response(read)):
-            self.assertIsNone(dev._ado_get_json('http://x'))
+            self.assertIsNone(ado_client.ado_get_json('http://x'))
 
     def test_writes_keep_the_rejection_and_let_a_lost_response_propagate(self):
         with patch('urllib.request.urlopen', side_effect=self.rejection(409)) as urlopen:
-            self.assertIsNone(dev._ado_patch_json('http://x', {'status': 'cancelling'}))
+            self.assertIsNone(ado_client.ado_patch_json('http://x', {'status': 'cancelling'}))
         self.assertEqual(urlopen.call_args.kwargs['timeout'], 30)
         self.assertIn('ADO PATCH failed (409): {"message": "conflict"}', self.error.call_args.args[0])
-        for write in (dev._ado_post_json, dev._ado_patch_json):
+        for write in (ado_client.ado_post_json, ado_client.ado_patch_json):
             with self.subTest(write=write.__name__), patch('urllib.request.urlopen', side_effect=TimeoutError()), \
                     self.assertRaises(OSError):
                 write('http://x', {})
 
     def test_a_response_cut_short_or_not_json_is_unavailable_to_reads_and_uncertain_to_writes(self):
         def cut(*_):
-            raise dev.http.client.IncompleteRead(b'{"id"', 10)
+            raise http.client.IncompleteRead(b'{"id"', 10)
         for read in (cut, lambda _self: b'<html>'):
             with self.subTest(read=read), patch('urllib.request.urlopen', return_value=self.response(read)):
-                self.assertIsNone(dev._ado_get_json('http://x'))
+                self.assertIsNone(ado_client.ado_get_json('http://x'))
                 with self.assertRaises(OSError):
-                    dev._ado_post_json('http://x', {})
+                    ado_client.ado_post_json('http://x', {})
         # A rejection keeps its status even when its detail is cut short.
-        rejection = dev.urllib.error.HTTPError('http://x', 409, 'no', {}, Mock(read=Mock(side_effect=cut)))
+        rejection = urllib.error.HTTPError('http://x', 409, 'no', {}, Mock(read=Mock(side_effect=cut)))
         with patch('urllib.request.urlopen', side_effect=rejection):
-            self.assertIsNone(dev._ado_patch_json('http://x', {}))
+            self.assertIsNone(ado_client.ado_patch_json('http://x', {}))
         self.assertIn('ADO PATCH failed (409)', self.error.call_args.args[0])
 
     def test_plain_text_reads_negotiate_content_and_reject_html_or_bad_encoding(self):
         response = self.response(lambda _self: 'build log\n'.encode('utf-8-sig'))
         response.headers = {'Content-Type': 'text/plain; charset=utf-8'}
         with patch('urllib.request.urlopen', return_value=response) as urlopen:
-            self.assertEqual(dev._ado_request('GET', 'https://example.test/log', text=True), 'build log\n')
+            self.assertEqual(ado_client.ado_request('GET', 'https://example.test/log', text=True), 'build log\n')
         self.assertEqual(urlopen.call_args.args[0].get_header('Accept'), 'text/plain')
         for label, content_type, body, diagnostic in (
                 ('html sign-in', 'text/html', b'<html>', 'not plain text'),
@@ -2669,16 +2683,16 @@ class TestAdoRequest(unittest.TestCase):
                 response = self.response(lambda _self: body)
                 response.headers = {'Content-Type': content_type}
                 with patch('urllib.request.urlopen', return_value=response), self.assertRaisesRegex(OSError, diagnostic):
-                    dev._ado_request('GET', 'https://example.test/log', text=True)
+                    ado_client.ado_request('GET', 'https://example.test/log', text=True)
 
     def test_callers_keep_their_return_shapes(self):
         with patch('urllib.request.urlopen', return_value=self.response(lambda _self: b'')):
             pr_commands._delete_pr_tag('http://x')  # an empty successful body is not an error
             self.assertTrue(dev_repo._abandon_ado_pr(('org', 'proj', 'repo'), 7))
         with patch('urllib.request.urlopen', side_effect=self.rejection(403)), \
-                patch('dev.subprocess.run', return_value=subprocess.CompletedProcess([], 0, 'abc\n', '')):
+                patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, 'abc\n', '')):
             self.assertEqual(dev_repo._delete_ado_branch(('org', 'proj', 'repo'), 'b', '.'), (False, 'HTTP 403'))
-        with patch('urllib.request.urlopen', side_effect=dev.urllib.error.URLError('down')):
+        with patch('urllib.request.urlopen', side_effect=urllib.error.URLError('down')):
             self.assertFalse(dev_repo._abandon_ado_pr(('org', 'proj', 'repo'), 7))
             with self.assertRaises(OSError):
                 pr_commands._delete_pr_tag('http://x')
@@ -2687,22 +2701,22 @@ class TestAdoRequest(unittest.TestCase):
 class TestColorsAndEmit(unittest.TestCase):
 
     def tearDown(self):
-        dev.Colors.configure(dev._color_default_enabled())
+        terminal.Colors.configure(terminal._color_default_enabled())
 
     def test_configure_toggles_codes(self):
-        dev.Colors.configure(True)
-        self.assertTrue(dev.Colors.RED)
-        dev.Colors.configure(False)
-        self.assertEqual(dev.Colors.RED, '')
-        self.assertEqual(dev.Colors.NC, '')
+        terminal.Colors.configure(True)
+        self.assertTrue(terminal.Colors.RED)
+        terminal.Colors.configure(False)
+        self.assertEqual(terminal.Colors.RED, '')
+        self.assertEqual(terminal.Colors.NC, '')
 
     def test_emit_helpers_route_to_expected_streams(self):
-        dev.Colors.configure(False)
+        terminal.Colors.configure(False)
         out, err = StringIO(), StringIO()
         with patch('sys.stdout', out), patch('sys.stderr', err):
-            dev.emit_ok('good')
-            dev.emit_error('bad')
-            dev.emit_warn('careful')
+            terminal.emit_ok('good')
+            terminal.emit_error('bad')
+            terminal.emit_warn('careful')
         self.assertIn('[OK] good', out.getvalue())
         self.assertIn('[X] bad', err.getvalue())
         self.assertIn('[WARN] careful', err.getvalue())
@@ -2710,6 +2724,48 @@ class TestColorsAndEmit(unittest.TestCase):
 
     def test_version_is_semver(self):
         self.assertRegex(dev.__version__, r'^\d+\.\d+\.\d+$')
+
+
+class TestInjectedReaders(unittest.TestCase):
+    """What a module reads through an injected `dev` must exist on the readers it is handed; a family that handed its
+    own module over (sys.modules[__name__]) or a reader renamed without its callers fails here, not at run time."""
+
+    @staticmethod
+    def reads(path):
+        """Each `dev.X` read in a function taking `dev`, and each `self.dev.X` or `self._dev.X` in a class."""
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        found = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and \
+                    'dev' in {a.arg for a in node.args.args + node.args.kwonlyargs}:
+                found |= {sub.attr for sub in ast.walk(node) if isinstance(sub, ast.Attribute)
+                          and isinstance(sub.value, ast.Name) and sub.value.id == 'dev'}
+            elif isinstance(node, ast.ClassDef):
+                found |= {sub.attr for sub in ast.walk(node) if isinstance(sub, ast.Attribute)
+                          and isinstance(sub.value, ast.Attribute) and sub.value.attr in ('dev', '_dev')
+                          and isinstance(sub.value.value, ast.Name) and sub.value.value.id == 'self'}
+        return found
+
+    def test_every_read_through_dev_is_on_the_readers_it_is_handed(self):
+        package = ROOT / 'dev_cli'
+        for path in sorted(package.rglob('*.py')):
+            rel = path.relative_to(package).as_posix()
+            for name in sorted(self.reads(path)):
+                with self.subTest(path=rel, name=name):
+                    if rel.startswith('ai/'):
+                        self.assertIn(name, ai_cli.Reads.HOMES)
+                    else:
+                        self.assertTrue(hasattr(ado_client, name))
+                    if rel == 'dev/build/progress.py':
+                        self.assertTrue(hasattr(build_progress._Reads, name))  # pylint: disable=protected-access
+        for name, home in ai_cli.Reads.HOMES.items():
+            with self.subTest(home=home.__name__, name=name):
+                self.assertTrue(callable(getattr(home, name)))
+
+    def test_no_module_hands_over_its_own_identity(self):
+        for path in sorted((ROOT / 'dev_cli').rglob('*.py')):
+            with self.subTest(path=path.relative_to(ROOT).as_posix()):
+                self.assertNotIn('sys.modules[__name__]', path.read_text(encoding='utf-8'))
 
 
 if __name__ == '__main__':

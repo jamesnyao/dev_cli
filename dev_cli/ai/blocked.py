@@ -78,7 +78,7 @@ def gated(text, gate, why=None, authority=None):
     return f"{text} (gate: {gate}{f': {why}' if why else ''}{f'; authority: {authority}' if authority else ''})"
 
 
-def _split(text):
+def split_section(text):
     """(lines before the section's body, the section's lines, lines after) of the state file."""
     lines = text.split('\n')
     start = next((index for index, line in enumerate(lines) if line.rstrip('\r') == HEADING), None)
@@ -190,7 +190,7 @@ def readiness(pr, evaluations, receipts):
     merge = pr.get('mergeStatus')
     if merge != 'succeeded':
         reasons.append('has merge conflicts' if merge == 'conflicts' else f"has merge status {merge or 'unknown'}")
-    policies = team_downtime._policies  # pylint: disable=protected-access
+    policies = team_downtime.policies
     running = policies(evaluations, team_downtime.RUNNING, started=True)
     checks = {'running': running,
               'needing a run': [name for name in policies(evaluations, team_downtime.RUNNING, started=False)
@@ -207,7 +207,7 @@ def publish_hold(work_path, dev):
     linked = {}
     for _, header, text in team_downtime.active_wips(work_path) if work_path else ():
         try:
-            links = work_check._linked_prs(text) if header else []  # pylint: disable=protected-access
+            links = work_check.linked_prs(text) if header else []
         except ValueError:
             links = []
         for link in links:
@@ -241,7 +241,7 @@ def presence_reader(dev, read_pr):
         if not org or not project_id:
             return "couldn't read the PR"
         head = (pr.get('lastMergeSourceCommit') or {}).get('commitId')
-        return dev._pr_presence(org[1], project_id, pr_id, head)  # pylint: disable=protected-access
+        return dev.pr_presence(org[1], project_id, pr_id, head)
     return missing
 
 
@@ -362,7 +362,7 @@ def check(section, work_path, read_pr):
         if not header:
             continue
         try:
-            prs = [str(link[3]) for link in work_check._linked_prs(body)]  # pylint: disable=protected-access
+            prs = [str(link[3]) for link in work_check.linked_prs(body)]
         except ValueError:
             prs = []
         for pr_id in prs:
@@ -399,7 +399,7 @@ def check(section, work_path, read_pr):
     return found
 
 
-def _pr_reader(dev):
+def pr_reader(dev):
     """read(pr_id): the PR as `dev` resolves it, or None when it can't be read; each PR is read once."""
     reads = {}
 
@@ -408,7 +408,7 @@ def _pr_reader(dev):
             lookup = argparse.Namespace(id=pr_id, resolved_pr=None)
             try:
                 with redirect_stderr(io.StringIO()):
-                    dev._resolve_pr_context(lookup)  # pylint: disable=protected-access
+                    dev.resolve_pr_context(lookup)
             except (OSError, ValueError, KeyError, TypeError):
                 lookup.resolved_pr = None
             reads[pr_id] = lookup.resolved_pr
@@ -427,11 +427,11 @@ def lines_for_tick(state, lists, dev):
     """`check`'s lines for the work monitor's hourly pass; one unknown line when the state file can't be read."""
     try:
         with open(state, encoding='utf-8-sig') as stream:
-            _, section, _ = _split(stream.read())
+            _, section, _ = split_section(stream.read())
     except (OSError, ValueError) as error:
         return [f'order: unknown: {error}']
     work = [path for path, kind in lists.items() if kind == 'work']
-    return check(section, work[0] if work else None, _pr_reader(dev))
+    return check(section, work[0] if work else None, pr_reader(dev))
 
 
 def main(options, work_lists, expand, arguments, dev, roster=None):  # pylint: disable=too-many-arguments
@@ -471,7 +471,7 @@ def main(options, work_lists, expand, arguments, dev, roster=None):  # pylint: d
     path = expand(options['state'])
     with open(path, encoding='utf-8-sig', newline='') as stream:
         text = stream.read()
-    head, section, tail = _split(text)
+    head, section, tail = split_section(text)
     action, marks = args.action or 'list', markers(roster)
     if action == 'list':
         for _, number, item in items(section):
@@ -479,7 +479,7 @@ def main(options, work_lists, expand, arguments, dev, roster=None):  # pylint: d
         return 0
     if action == 'todo':
         hold = publish_hold(_work_path(work_lists, expand), dev)
-        read_pr = _pr_reader(dev)
+        read_pr = pr_reader(dev)
         lines, problems = todo(section, dev.pr_link, args.top, read_pr, hold, presence_reader(dev, read_pr), marks)
         for line in lines:
             print(line)
@@ -487,7 +487,7 @@ def main(options, work_lists, expand, arguments, dev, roster=None):  # pylint: d
             print(f'ai blocked todo: {problem}', file=sys.stderr)
         return 1 if problems else 0
     if action == 'check':
-        found = check(section, _work_path(work_lists, expand), _pr_reader(dev))
+        found = check(section, _work_path(work_lists, expand), pr_reader(dev))
         for line in found:
             print(line)
         print(f"{len(found)} finding{'s' if len(found) != 1 else ''}")

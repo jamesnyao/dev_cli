@@ -165,7 +165,7 @@ class TestTick(unittest.TestCase):
         links = {'a': [('o', 'p', 'r', 17936938)], 'b': [('o', 'p', 'r', 17935552), ('o', 'p', 'r', 17000001)]}
         with patch.object(team_tick.pr_descriptions, 'RECORD', record), \
                 patch.object(team_tick, '_work_wips', return_value=wips), \
-                patch.object(team_tick.work_check, '_linked_prs', side_effect=lambda text: links[text]), \
+                patch.object(team_tick.work_check, 'linked_prs', side_effect=lambda text: links[text]), \
                 patch.object(team_tick.team_downtime, 'read_threads',
                              side_effect=lambda dev, *link: ({'description': live[link[3]]}, [])):
             found = team_tick.desc_lines({}, None)
@@ -183,7 +183,7 @@ class TestTick(unittest.TestCase):
         title = '[Area] Support private access'
         with patch.object(team_tick.pr_descriptions, 'RECORD', record), \
                 patch.object(team_tick, '_work_wips', return_value=wips), \
-                patch.object(team_tick.work_check, '_linked_prs', side_effect=lambda text: links[text]), \
+                patch.object(team_tick.work_check, 'linked_prs', side_effect=lambda text: links[text]), \
                 patch.object(team_tick.team_downtime, 'read_threads',
                              side_effect=lambda dev, *link: ({'description': 'Body.', 'title': title}, [])):
             found = team_tick.desc_lines({}, None)
@@ -202,7 +202,7 @@ class TestTick(unittest.TestCase):
         with patch.object(team_tick.pr_descriptions, 'RECORD', record), \
                 patch.object(team_tick, '_work_wips', return_value=[('images', {'Owner': 'Pia', 'State': 'review'},
                                                                       'a')]), \
-                patch.object(team_tick.work_check, '_linked_prs', return_value=[('o', 'p', 'r', 17941879)]), \
+                patch.object(team_tick.work_check, 'linked_prs', return_value=[('o', 'p', 'r', 17941879)]), \
                 patch.object(team_tick.team_downtime, 'read_threads', side_effect=lambda dev, *link: (live, [])):
             self.assertEqual(len(team_tick.desc_lines({}, None)), 1)
             team_tick.pr_descriptions.reviewed('o', 17941879, description='Resolve the gate.', path=record)
@@ -221,18 +221,18 @@ class TestTick(unittest.TestCase):
             return {'description': 'New body.', 'title': '[Pump] New'}, []
         with patch.object(team_tick.pr_descriptions, 'RECORD', record), \
                 patch.object(team_tick, '_work_wips', return_value=wips), \
-                patch.object(team_tick.work_check, '_linked_prs', return_value=[('o', 'p', 'r', 17931979)]), \
+                patch.object(team_tick.work_check, 'linked_prs', return_value=[('o', 'p', 'r', 17931979)]), \
                 patch.object(team_tick.team_downtime, 'read_threads', side_effect=write_then_read):
             self.assertEqual(team_tick.desc_lines({}, None), {})
 
     def test_an_unreadable_pr_names_its_failure_class_after_one_retry(self):
         class Rejected(ValueError):
             code = 401
-        dev = team_tick.team_downtime.ReadOnce(SimpleNamespace(ADO_API_VERSION='7.1', _ado_request=Mock(
+        dev = team_tick.team_downtime.ReadOnce(SimpleNamespace(ADO_API_VERSION='7.1', ado_request=Mock(
             side_effect=Rejected('ADO GET failed (401): TF400813: The user is not authorized'))))
         wips = [('gated', {'Owner': 'Ada', 'State': 'active'}, 'text')]
         with patch.object(team_tick, '_work_wips', return_value=wips), \
-                patch.object(team_tick.work_check, '_linked_prs', return_value=[('o', 'p', 'r', 17808172)]), \
+                patch.object(team_tick.work_check, 'linked_prs', return_value=[('o', 'p', 'r', 17808172)]), \
                 patch.object(team_tick.team_downtime.time, 'sleep'):
             unknown = team_tick.user_lines({}, dev)[2]
         self.assertEqual(unknown, ['user: unknown: !17808172: could not read PR 17808172 (HTTP 401 TF400813)'])
@@ -247,7 +247,7 @@ class TestTick(unittest.TestCase):
         statuses = [{'id': 1, 'state': 'succeeded', 'iterationId': 1, 'context': {'name': 'Policy Service'},
                      'creationDate': finished}]
         with patch.object(team_tick, '_work_wips', return_value=wips), \
-                patch.object(team_tick.work_check, '_linked_prs', return_value=[('o', 'p', 'r', 17936830)]), \
+                patch.object(team_tick.work_check, 'linked_prs', return_value=[('o', 'p', 'r', 17936830)]), \
                 patch.object(team_tick.team_downtime, 'read_pr', return_value=({}, [{'id': 1}], [], [])), \
                 patch.object(team_tick.team_downtime, 'read_statuses', return_value=statuses) as read:
             self.assertEqual(team_tick.policy_lines({}, None),
@@ -267,7 +267,7 @@ class TestTick(unittest.TestCase):
                     {'id': 2, 'state': 'succeeded', 'iterationId': 2, 'context': {'name': 'Policy Service'},
                      'creationDate': finished}]
         with patch.object(team_tick, '_work_wips', return_value=wips), \
-                patch.object(team_tick.work_check, '_linked_prs', return_value=[('o', 'p', 'r', 17935552)]), \
+                patch.object(team_tick.work_check, 'linked_prs', return_value=[('o', 'p', 'r', 17935552)]), \
                 patch.object(team_tick.team_downtime, 'read_pr', return_value=(pr, [{'id': 1}, {'id': 2}], [], [])), \
                 patch.object(team_tick.team_downtime, 'read_statuses', return_value=statuses):
             self.assertEqual(team_tick.policy_lines({}, None), ([], {'17935552:c6c1a0442c': (
@@ -434,7 +434,7 @@ class TestUserLines(unittest.TestCase):
                 raise reads[pr_id]
             return reads[pr_id]
         with patch.object(team_tick.team_downtime, 'active_wips', return_value=wips), \
-                patch.object(team_tick.work_check, '_linked_prs',
+                patch.object(team_tick.work_check, 'linked_prs',
                              side_effect=lambda text: [('o', 'p', 'r', int(pr_id)) for pr_id in text.split()]), \
                 patch.object(team_tick.team_downtime, 'read_threads', side_effect=read) as reader:
             found, failed, unknown, _ = team_tick.user_lines(self.LISTS, None)
@@ -481,7 +481,7 @@ class TestFinalLookLines(unittest.TestCase):
         pr = {'isDraft': True, 'creationDate': '2026-12-15T10:00:00Z'}
 
         def run(read):
-            with patch.object(team_tick.work_check, '_linked_prs', return_value=[('o', 'p', 'r', 5)]), \
+            with patch.object(team_tick.work_check, 'linked_prs', return_value=[('o', 'p', 'r', 5)]), \
                     patch.object(team_tick.team_downtime, 'read_pr', side_effect=read):
                 return self.found(text)
         held = run(lambda *_: (pr, [], [], [stale]))
@@ -516,7 +516,7 @@ class TestHandoffLines(unittest.TestCase):
               'lastMergeSourceCommit': {'commitId': self.HEAD + '1' * 29}, **(pr or {})}
         wips = [('w', {'Owner': 'Ann', **(header or {})}, text)]
         with patch.object(team_tick.team_downtime, 'active_wips', return_value=wips), \
-                patch.object(team_tick.work_check, '_linked_prs', return_value=[('o', 'p', 'r', 5)]), \
+                patch.object(team_tick.work_check, 'linked_prs', return_value=[('o', 'p', 'r', 5)]), \
                 patch.object(team_tick.team_downtime, 'read_pr',
                              side_effect=read or (lambda *_: (pr, [], list(threads), list(evaluations)))):
             return team_tick.handoff_lines({Path('work.txt'): 'work'}, None, self.NOW)

@@ -1,16 +1,23 @@
 """Check work lists and synchronize work.txt's active view from WIP headers."""
 
 import argparse
-import difflib
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
+import difflib
 from itertools import groupby, takewhile
 from pathlib import Path
 import re
 import tempfile
 import urllib.parse
+import urllib.request
 
 from dev_cli.core import user as team_user
+from dev_cli.core import ado_client
+from dev_cli.core.config import expand_config_path
+from dev_cli.dev import ado
+from dev_cli.dev import pr as pr_commands
+from dev_cli.core import dev_config
+from dev_cli.core import terminal
 
 FORMATS = ('work', 'ledger')
 WORK_HEADINGS = ('Work In Progress', 'Work Done since')
@@ -166,7 +173,7 @@ def check_ledger(report, path):
             if section != 'In Progress':
                 report.add(path, number, 'WAITING', 'Waiting on belongs only under In Progress entries')
             try:
-                _waiting_since(waiting.group(1).strip())
+                waiting_since(waiting.group(1).strip())
             except ValueError as error:
                 report.add(path, number, 'WAITING', str(error))
         if section is None or not line.startswith('- '):
@@ -203,7 +210,7 @@ def ledger_waiting(path):
     return waiting
 
 
-def _coverage_sections(text):
+def coverage_sections(text):
     """(start, end) of each Review coverage section, up to the next heading at its level or higher, so nested
     subsections (such as an author's handoff) stay inside it."""
     sections = []
@@ -214,7 +221,7 @@ def _coverage_sections(text):
     return sections
 
 
-def _unreviewed_coverage(section):
+def unreviewed_coverage(section):
     """Whether a Review coverage section's first table is missing, has no rows, has a row narrower or wider than its
     header, or has a verdict that does not start with Pass or N/A: the Verdict column's cell when the header has one
     (one row per review), else every check cell after the first column (one row per box)."""
@@ -235,7 +242,7 @@ def _unreviewed_coverage(section):
 def _check_coverage(report, path, text):
     """At final-look handoff, the coverage table in the handoff's own section, the innermost when they nest (or the
     WIP's only one), must pass."""
-    sections = _coverage_sections(text)
+    sections = coverage_sections(text)
     for handoff in HANDED_OFF.finditer(text):
         owning = [section for section in sections if section[0] <= handoff.start() < section[1]]
         if not owning and len(sections) == 1:
@@ -243,7 +250,7 @@ def _check_coverage(report, path, text):
         if not owning and len(sections) > 1:
             report.add(path, 0, 'COVERAGE', 'handed off for the final look outside any PR\'s review coverage '
                                             'section; put the handoff line in its coverage section')
-        elif not owning or _unreviewed_coverage(text[slice(*max(owning))]):
+        elif not owning or unreviewed_coverage(text[slice(*max(owning))]):
             report.add(path, 0, 'COVERAGE', 'handed off for the final look, but Review coverage is missing, '
                                             'short a cell, or not all Pass or N/A')
         else:
@@ -259,7 +266,7 @@ def _has_impact(value):
     return bool(re.match(r'^unproven\b', value) or re.search(r'\d', value))
 
 
-def _iso_date(value, field):
+def iso_date(value, field):
     try:
         day = date.fromisoformat(value)
         if day.isoformat() != value or day > date.today():
@@ -269,7 +276,7 @@ def _iso_date(value, field):
     return day
 
 
-def _waiting_since(value, field='Waiting on'):
+def waiting_since(value, field='Waiting on'):
     """The local time in a `<who> since <yyyy-mm-dd HH:MM>` value, which must not be in the future."""
     match = WAITING_ON.fullmatch(value)
     try:
@@ -333,7 +340,7 @@ def rollout_waits(work_path):
     waits = {}
     for wip in sorted((Path(work_path).parent / 'wip').glob('wip-*.md')):
         try:
-            header = _tracking_header(wip.read_text(encoding='utf-8-sig'))
+            header = tracking_header(wip.read_text(encoding='utf-8-sig'))
         except (OSError, UnicodeDecodeError, ValueError):
             continue
         if awaits_rollout(header):
@@ -341,7 +348,7 @@ def rollout_waits(work_path):
     return waits
 
 
-def _tracking_header(text):
+def tracking_header(text):
     sections = _wip_sections(text)
     if not sections or sections[0].partition('\n')[0].strip() != TRACKING_HEADING:
         return None
@@ -369,7 +376,7 @@ def _tracking_header(text):
         raise ValueError('Work tracking needs Waiting on exactly when State is waiting; accepted: `- State: waiting` '
                          f"with {_form('Waiting on')}, or another State without it")
     if 'Waiting on' in fields:
-        _waiting_since(fields['Waiting on'])
+        waiting_since(fields['Waiting on'])
     if 'In flight' in fields:
         _in_flight(fields['In flight'])
     waits = waits_field()
@@ -377,7 +384,7 @@ def _tracking_header(text):
         if fields['State'] not in ('active', 'review'):
             raise ValueError(f'Work tracking {waits} belongs to an active or review WIP; a waiting one uses '
                              f"{_form('Waiting on')}")
-        _waiting_since(fields[waits], waits)
+        waiting_since(fields[waits], waits)
         if not all(pr_id.isdigit() for pr_id in user_waits(fields)):
             raise ValueError(f"Work tracking {waits} must be \"{forms()[waits]}\"")
     if not _has_impact(fields['Impact']):
@@ -394,7 +401,7 @@ def nested_waiting(text):
     if len(found) > 1:
         raise ValueError('a WIP without a tracking header takes at most one "- Waiting on:" line')
     if found:
-        _waiting_since(found[0].strip())
+        waiting_since(found[0].strip())
     return found[0].strip() if found else None
 
 
@@ -430,14 +437,14 @@ def _status(header):
 
 
 def _closeout(text):
-    header = _tracking_header(text)
+    header = tracking_header(text)
     if not header or header['State'] != 'closed':
         return None
     sections = [section for section in _wip_sections(text) if section.partition('\n')[0].strip() == 'Closeout']
     if len(sections) != 1:
         raise ValueError('Closed document needs exactly one Closeout section')
     fields = _fields(sections[0], 'Closeout', ('Closed', 'Outcome'))
-    closed = _iso_date(fields['Closed'], 'Closeout Closed')
+    closed = iso_date(fields['Closed'], 'Closeout Closed')
     for value in (fields['Outcome'], header['Impact']):
         if URL.search(value) or LONG_NUMBER.search(value) or ' - id: ' in value or 'Impact:' in value:
             raise ValueError('Closeout Outcome and Impact must be plain text suitable for work.txt')
@@ -460,7 +467,7 @@ def _read_closeouts(report, work_path, wip_ids):
     return closeouts
 
 
-def _linked_prs(text):
+def linked_prs(text):
     body = ''.join(section.group(1) for section in PR_SECTION.finditer(text))
     if not body:
         return []
@@ -479,7 +486,7 @@ def _linked_prs(text):
 
 def _check_closeout_age(report, path, text, fetch_pr):
     try:
-        links = _linked_prs(text)
+        links = linked_prs(text)
         merged_dates = []
         for org, project, repo, pr_id in links:
             parts = (urllib.parse.quote(urllib.parse.unquote(part), safe='') for part in (org, project, repo))
@@ -542,7 +549,7 @@ def _read_wip_headers(report, work_path, *, validate=False, fetch_pr=None, miles
         if validate:
             check_wip(report, path, text)
         try:
-            header = _tracking_header(text)
+            header = tracking_header(text)
             if not header and validate:
                 nested_waiting(text)
         except ValueError as error:
@@ -713,7 +720,7 @@ def _project_work(report, path, text, headers, *, syncing=False, milestones=None
                             for line in row.splitlines(keepends=True)[1:] if line.strip())
             body = notes + newline if _preserve_work_body(notes) else ''
             rows.append((int(header['Priority'][1]), _render_work_entry(entry_id, header, newline, body,
-                                                                       bullets(entry_id))))
+                                                                        bullets(entry_id))))
             generated = True
             continue
         backlog.append(row)
@@ -932,7 +939,7 @@ def set_header(path, changes, now=None):
                                if field not in placed and value]
     revised = '\n'.join([*lines[:start + 1], *body, *lines[end:]])
     try:
-        _tracking_header(revised)
+        tracking_header(revised)
     except ValueError as error:
         raise ValueError(f'{path.name} not written: {error}') from error
     _replace(path, original, revised, 'header')
@@ -1078,7 +1085,7 @@ def _review_rows(work_path, since):
     for snapshot in sorted((work_path.parent / 'work').glob('work_*.txt'), reverse=True):
         label = snapshot.stem.removeprefix('work_').replace('_', '-')
         try:
-            snapshot_date = _iso_date(label, snapshot.name)
+            snapshot_date = iso_date(label, snapshot.name)
         except ValueError:
             continue
         if snapshot_date >= since:
@@ -1216,7 +1223,7 @@ def main(options, arguments, expand, *, fetch_pr=None, roster=None, board_check=
         print(f'Wrote: {path}')
         findings = check(lists, generated=view == 'generated')
     else:
-        since = _iso_date(args.since, '--since')
+        since = iso_date(args.since, '--since')
         print(f'Wrote review draft: {review(lists, since, roster() if roster else {})}')
         return 0
     for finding in findings:
@@ -1231,26 +1238,22 @@ def register(subparsers):
                              help='check [--orphans] [--live]|sync|review --since YYYY-MM-DD')
 
 
-def run(args):
-    # Loaded here, not at import: the work monitor and status updates import this package without the dev CLI.
-    from dev_cli.dev import cli  # pylint: disable=import-outside-toplevel,cyclic-import
-    # The helpers every family shares stay in cli, some with private names, until they move to dev_cli.core.
-    # pylint: disable=protected-access
-    from dev_cli.ai import teammate as team  # pylint: disable=import-outside-toplevel,cyclic-import
+def run(args, ai, teammate, work_board, work_join):
+    """`dev work`. The dispatcher passes the modules that sit above this package or import it (the AI profile and
+    the team roster, and the board and join checks), so the package never imports them itself."""
     try:
-        config = cli.load_config()
+        config = dev_config.load_config()
         def roster():
             options = (config.get('ai') or {}).get('team', {})
-            profile = cli.ai.profiles_root() / cli.ai.DEFAULT_PROFILE
+            profile = ai.profiles_root() / ai.DEFAULT_PROFILE
             agents = [Path.home() / '.copilot' / 'agents', profile / '.github' / 'agents']
-            names = {member: alias for alias, member in team.aliases(options, agents).items() if alias != member}
+            names = {member: alias for alias, member in teammate.aliases(options, agents).items() if alias != member}
             return {member: {**spec, **({'name': names[member]} if member in names else {})}
-                    for member, spec in team.roster(options).items()}
+                    for member, spec in teammate.roster(options).items()}
 
         board = config.get('workBoard')
         board_check = join = None
         if board is not None:
-            from dev_cli.dev.work import board as work_board, join as work_join  # pylint: disable=cyclic-import
             identity = config.get('identity') or {}
 
             def check_board(path, text):
@@ -1262,13 +1265,70 @@ def run(args):
 
             def join_board(report, path):
                 org, _, project = board.partition('/')
-                work_join.check(report, path, org, project, cli._WorkReads(org, project, config.get('workBoardArea')),
+                work_join.check(report, path, org, project, WorkReads(org, project, config.get('workBoardArea')),
                                 excluded=excluded)
 
             board_check, join = check_board, join_board
-        return main(config.get('workLists', {}), args.work_args, cli.expand_config_path,
-                    fetch_pr=cli._fetch_pr, roster=roster, board_check=board_check, join=join,
+        return main(config.get('workLists', {}), args.work_args, expand_config_path,
+                    fetch_pr=pr_commands.fetch_pr, roster=roster, board_check=board_check, join=join,
                     view=config.get('workView'))
     except (OSError, ValueError) as error:
-        cli.emit_error(f"Work check failed: {error}")
+        terminal.emit_error(f"Work check failed: {error}")
         return 1
+
+
+
+class WorkReads:
+    """ADO reads for `dev work check --live`'s join; each raises OSError or ValueError instead of partial data."""
+
+    def __init__(self, org, project, area):
+        self.org, self.project, self.area = org, project, area
+        self.base = f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_apis'
+
+    def items(self, ids):
+        rows, _ = ado.read_work_items(self.org, self.project, list(ids)) if ids else ([], [])
+        return {row['id']: row for row in rows}
+
+    def iterations(self):
+        """(iteration path, start, finish) for every dated leaf, from the project's iteration tree."""
+        tree = ado_client.ado_request('GET', f'{self.base}/wit/classificationnodes/Iterations'
+                                             f'?$depth=10&api-version={ado_client.ADO_API_VERSION}')
+        if not isinstance(tree, dict) or not tree.get('name'):
+            raise ValueError('Invalid iteration tree')
+        leaves, pending = [], [(tree, tree['name'])]
+        while pending:
+            node, path = pending.pop()
+            children = node.get('children') or []
+            pending.extend((child, f"{path}\\{child['name']}") for child in children)
+            dates = node.get('attributes') or {}
+            if not children and dates.get('startDate') and dates.get('finishDate'):
+                leaves.append((path, date.fromisoformat(dates['startDate'][:10]),
+                               date.fromisoformat(dates['finishDate'][:10])))
+        return leaves
+
+    def cohort(self):
+        """Proposed, Committed and Started Deliverables assigned to the user under the configured area."""
+        if not self.area:
+            raise ValueError('workBoardArea is not configured')
+        area = self.area.replace("'", "''")
+        url = f'{self.base}/wit/wiql?api-version={ado_client.ADO_API_VERSION}'
+        result = ado_client.ado_request('POST', url, {'query': (
+            "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project "
+            "AND [System.WorkItemType] = 'Deliverable' AND [System.AssignedTo] = @Me "
+            f"AND [System.State] IN ('Proposed', 'Committed', 'Started') AND [System.AreaPath] UNDER '{area}'")})
+        if not isinstance(result, dict) or not isinstance(result.get('workItems'), list):
+            raise ValueError('Invalid WIQL response')
+        return [item['id'] for item in result['workItems']]
+
+    def authored_prs(self):
+        """The user's active PRs (drafts included) with their linked work item IDs."""
+        prs = []
+        for _, entry in pr_commands.discover_authored_prs(self.org, self.project):
+            repository = urllib.parse.quote(entry['repository'], safe='')
+            pr = pr_commands.fetch_pr(self.org, self.project, repository, entry['id'], include_work_items=True)
+            if not isinstance(pr, dict) or pr.get('pullRequestId') != entry['id']:
+                raise OSError(f"could not read PR {entry['id']}")
+            prs.append({'id': entry['id'], 'repository': entry['repository'], 'draft': entry['draft'],
+                        'workItems': [int(ref['id']) for ref in pr.get('workItemRefs') or []],
+                        'base': pr.get('basePullRequestId')})
+        return prs

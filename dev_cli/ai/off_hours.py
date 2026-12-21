@@ -102,7 +102,7 @@ def _project_url(item, dev):
 
 def _default_project(dev):
     from dev_cli.dev import pipeline as pipelines  # pylint: disable=import-outside-toplevel
-    return pipelines.project(types.SimpleNamespace(project=None), dev)
+    return pipelines.project(types.SimpleNamespace(project=None))
 
 
 def poll(item, dev):
@@ -113,11 +113,11 @@ def poll(item, dev):
     try:
         url = _project_url(item, dev)
         if 'run' in item:
-            builds = [dev._ado_request('GET', f"{url}/_apis/build/builds/{item['run']}?api-version={API}")]  # pylint: disable=protected-access
+            builds = [dev.ado_request('GET', f"{url}/_apis/build/builds/{item['run']}?api-version={API}")]
         else:
             since = item['after'].astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-            listed = dev._ado_request('GET', f"{url}/_apis/build/builds?definitions={item['definition']}"  # pylint: disable=protected-access
-                                             f'&minTime={since}&api-version={API}')
+            listed = dev.ado_request('GET', f"{url}/_apis/build/builds?definitions={item['definition']}"
+                                            f'&minTime={since}&api-version={API}')
             builds = listed.get('value') if isinstance(listed, dict) else None
         if not isinstance(builds, list) or not all(isinstance(build, dict) and 'id' in build for build in builds):
             raise ValueError('unexpected response')

@@ -10,9 +10,7 @@ import sys
 from dev_cli.ai import cli as ai
 from dev_cli.core import checkouts, runtime, terminal
 from dev_cli.core.config import load_jsonc
-from dev_cli.dev import cli  # pylint: disable=cyclic-import
-# The helpers every family shares stay in cli, some with private names, until they move to dev_cli.core.
-# pylint: disable=protected-access
+from dev_cli.core import dev_config
 
 
 def register(subparsers):
@@ -82,10 +80,10 @@ def _ensure_profile_source(path, source):
 def _init_tool_link():
     """Expose the selected primary tool at one stable, hidden home entry point."""
     link = Path.home() / '.dev_cli'
-    target = checkouts.resolve_context(cli.SCRIPT_DIR).primary_root
-    if cli._is_dir_link(link):
+    target = checkouts.resolve_context(dev_config.SCRIPT_DIR).primary_root
+    if terminal.is_dir_link(link):
         if link.resolve() == target.resolve():
-            cli.emit_ok(f"dev tool link -> {target}")
+            terminal.emit_ok(f"dev tool link -> {target}")
             return 0
         if not link.exists():
             try:
@@ -94,28 +92,28 @@ def _init_tool_link():
                 link.rmdir()
         else:
             if link.resolve() != (Path.home() / 'dev_cli').resolve():
-                cli.emit_error(f"{link} already links to {link.resolve()}; expected {target}.")
+                terminal.emit_error(f"{link} already links to {link.resolve()}; expected {target}.")
                 return 1
             try:
                 link.unlink()
             except OSError:
                 link.rmdir()
     if link.exists():
-        cli.emit_error(f"Refusing to replace existing {link}; move it aside, then rerun dev init.")
+        terminal.emit_error(f"Refusing to replace existing {link}; move it aside, then rerun dev init.")
         return 1
     try:
         link.symlink_to(target, target_is_directory=True)
     except OSError as error:
         if os.name != 'nt':
-            cli.emit_error(f"Could not create {link}: {error}")
+            terminal.emit_error(f"Could not create {link}: {error}")
             return 1
         result = subprocess.run(
             ['cmd', '/c', 'mklink', '/J', str(link), str(target)],
             capture_output=True, text=True, check=False)
         if result.returncode != 0:
-            cli.emit_error(f"Could not create {link}: {result.stderr.strip() or result.stdout.strip()}")
+            terminal.emit_error(f"Could not create {link}: {result.stderr.strip() or result.stdout.strip()}")
             return 1
-    cli.emit_ok(f"dev tool link -> {target}")
+    terminal.emit_ok(f"dev tool link -> {target}")
     return 0
 
 
@@ -123,7 +121,7 @@ def _init_windows():
     """Register the redirect for both installed PowerShell editions."""
     shells = [shell for shell in ('pwsh', 'powershell') if shutil.which(shell)]
     if not shells:
-        cli.emit_error("PowerShell is required to install the shell profile")
+        terminal.emit_error("PowerShell is required to install the shell profile")
         return 1
 
     _ensure_profile_source(Path.home() / '.psrc.ps1', PSRC_SOURCE_LINE)
@@ -134,13 +132,13 @@ def _init_windows():
              '$PROFILE.CurrentUserCurrentHost'],
             capture_output=True, text=True, encoding='utf-8')
         if result.returncode != 0 or not result.stdout.strip():
-            cli.emit_error(f"Could not determine {shell} $PROFILE: {result.stderr.strip()}")
+            terminal.emit_error(f"Could not determine {shell} $PROFILE: {result.stderr.strip()}")
             return 1
         profile_path = Path(result.stdout.strip())
         content = profile_path.read_text(encoding='utf-8') if profile_path.exists() else ''
         if '.psrc.ps1' not in content:
             _ensure_profile_source(profile_path, PSRC_CONTENT)
-        cli.emit_ok(f"{shell} profile -> .psrc.ps1 ({profile_path})")
+        terminal.emit_ok(f"{shell} profile -> .psrc.ps1 ({profile_path})")
     return 0
 
 
@@ -168,15 +166,15 @@ def _init_user_path():
                 current, kind = '', winreg.REG_EXPAND_SZ
             updated = _path_with_entry(current, link)
             if updated is None:
-                cli.emit_ok(f"user PATH includes {link}")
+                terminal.emit_ok(f"user PATH includes {link}")
                 return 0
             winreg.SetValueEx(key, 'Path', 0, kind, updated)
     except OSError as error:
-        cli.emit_error(f"Could not add {link} to the user PATH: {error}")
+        terminal.emit_error(f"Could not add {link} to the user PATH: {error}")
         return 1
     # Explorer rereads the environment on this broadcast, so apps it starts from now on get the entry.
     ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x001A, 0, 'Environment', 0x0002, 5000, None)
-    cli.emit_ok(f"user PATH includes {link}; restart running apps to pick it up")
+    terminal.emit_ok(f"user PATH includes {link}; restart running apps to pick it up")
     return 0
 
 
@@ -184,7 +182,7 @@ def _init_unix():
     """Register native bash and zsh setup without changing the user's shell."""
     _init_bash()
     _ensure_profile_source(Path.home() / '.zshrc', ZSHRC_SOURCE_LINE)
-    cli.emit_ok("Registered bash and zsh shell profiles")
+    terminal.emit_ok("Registered bash and zsh shell profiles")
     return 0
 
 
@@ -205,28 +203,28 @@ def _init_bash():
 def _init_bash_tools():
     """Provision the optional line editor at setup time, never at shell startup."""
     if (Path.home() / '.local' / 'share' / 'blesh' / 'ble.sh').is_file():
-        cli.emit_ok("Bash autosuggestions already installed")
+        terminal.emit_ok("Bash autosuggestions already installed")
         return 0
-    if cli.get_os_type() == 'windows':
-        bash = terminal._git_bash()  # pylint: disable=protected-access
+    if terminal.get_os_type() == 'windows':
+        bash = terminal.git_bash()
     else:
         bash = shutil.which('bash')
     if not bash:
-        cli.emit_error("Bash was not found; install Bash and rerun dev init.")
+        terminal.emit_error("Bash was not found; install Bash and rerun dev init.")
         return 1
     try:
         subprocess.run(
-            [str(bash), '--noprofile', '--norc', (cli.SCRIPT_DIR / 'setup' / 'install_blesh.sh').as_posix()],
+            [str(bash), '--noprofile', '--norc', (dev_config.SCRIPT_DIR / 'setup' / 'install_blesh.sh').as_posix()],
             env=dict(os.environ, HOME=Path.home().as_posix()), check=True, timeout=180)
     except (OSError, subprocess.SubprocessError) as error:
-        cli.emit_error(f"Bash autosuggestions setup failed: {error}")
+        terminal.emit_error(f"Bash autosuggestions setup failed: {error}")
         return 1
     return 0
 
 
 def _init_jq():
     """Install missing jq with the native package manager and verify it works."""
-    system = cli.get_os_type()
+    system = terminal.get_os_type()
     search_path = os.environ.get('PATH', os.defpath)
     if system == 'windows' and os.environ.get('LOCALAPPDATA'):
         links = Path(os.environ['LOCALAPPDATA']) / 'Microsoft' / 'WinGet' / 'Links'
@@ -245,7 +243,7 @@ def _init_jq():
             command = next((candidate for candidate in commands[system]
                             if shutil.which(candidate[0])), None)
             if command is None:
-                cli.emit_error("Install jq with your OS package manager, then rerun dev init.")
+                terminal.emit_error("Install jq with your OS package manager, then rerun dev init.")
                 return 1
             prefix = ['sudo'] if system == 'linux' and os.geteuid() != 0 else []  # pylint: disable=no-member
             if command[0] == 'apt-get':
@@ -253,37 +251,37 @@ def _init_jq():
             subprocess.run([*prefix, *command], check=True, timeout=300)
             jq = shutil.which('jq', path=search_path)
             if not jq:
-                cli.emit_error("jq is not available after installation; open a new terminal and rerun dev init.")
+                terminal.emit_error("jq is not available after installation; open a new terminal and rerun dev init.")
                 return 1
         version = subprocess.run(
             [jq, '--version'], check=True, capture_output=True, text=True, timeout=10).stdout.strip()
         if not version.startswith('jq-'):
-            cli.emit_error("jq --version returned unexpected output.")
+            terminal.emit_error("jq --version returned unexpected output.")
             return 1
         query = subprocess.run(
             [jq, '-e', '.value == 42'], input='{"value":42}\n',
             check=True, capture_output=True, text=True, timeout=10)
         if query.stdout.strip() != 'true':
-            cli.emit_error("jq JSON verification returned unexpected output.")
+            terminal.emit_error("jq JSON verification returned unexpected output.")
             return 1
     except (OSError, subprocess.SubprocessError) as error:
-        cli.emit_error(f"jq setup failed: {error}")
+        terminal.emit_error(f"jq setup failed: {error}")
         return 1
-    cli.emit_ok(f"{version} verified ({jq})")
+    terminal.emit_ok(f"{version} verified ({jq})")
     return 0
 
 
 def _init_config():
     """Create the private override config from the sample, prompting for a
     username when one isn't already configured and the terminal is interactive."""
-    if cli.OVERRIDE_CONFIG_FILE.is_file():
-        cli.emit_ok(f"{cli.OVERRIDE_CONFIG_FILE} already exists")
+    if dev_config.OVERRIDE_CONFIG_FILE.is_file():
+        terminal.emit_ok(f"{dev_config.OVERRIDE_CONFIG_FILE} already exists")
         return 0
-    if not cli.SAMPLE_CONFIG_FILE.is_file():
-        cli.emit_error(f"Sample config not found: {cli.SAMPLE_CONFIG_FILE}")
+    if not dev_config.SAMPLE_CONFIG_FILE.is_file():
+        terminal.emit_error(f"Sample config not found: {dev_config.SAMPLE_CONFIG_FILE}")
         return 1
 
-    config = load_jsonc(cli.SAMPLE_CONFIG_FILE)
+    config = load_jsonc(dev_config.SAMPLE_CONFIG_FILE)
     if not config.get('identity', {}).get('username') and sys.stdin.isatty():
         try:
             answer = input(
@@ -293,8 +291,8 @@ def _init_config():
         if answer:
             config.setdefault('identity', {})['username'] = answer
 
-    cli.save_config(config)
-    cli.emit_ok(f"Created {cli.OVERRIDE_CONFIG_FILE}")
+    dev_config.save_config(config)
+    terminal.emit_ok(f"Created {dev_config.OVERRIDE_CONFIG_FILE}")
     return 0
 
 
@@ -304,8 +302,8 @@ def _env_path():
         'windows': 'env_windows.ps1',
         'darwin': 'env_mac.sh',
         'linux': 'env_linux.sh',
-    }[cli.get_os_type()]
-    return checkouts.resolve_context(cli.SCRIPT_DIR).private_root / 'dev_env' / name
+    }[terminal.get_os_type()]
+    return checkouts.resolve_context(dev_config.SCRIPT_DIR).private_root / 'dev_env' / name
 
 
 def _init_env_stub(env_path=None):
@@ -323,17 +321,17 @@ def _init_env_stub(env_path=None):
             "# Example: export PATH=\"$HOME/my-tool/bin:$PATH\"\n")
 
     if env_path.is_file():
-        cli.emit_ok(f"{env_path} already exists")
+        terminal.emit_ok(f"{env_path} already exists")
         return 0
     env_path.parent.mkdir(parents=True, exist_ok=True)
     env_path.write_text(stub, encoding='utf-8')
-    cli.emit_ok(f"Created {env_path}")
+    terminal.emit_ok(f"Created {env_path}")
     return 0
 
 
 def _init_ai():
     """Prompt for an AI provider and persist changes before invoking its setup."""
-    config = cli.load_config()
+    config = dev_config.load_config()
     try:
         provider = ai.provider_name(config)
         if sys.stdin.isatty():
@@ -347,14 +345,14 @@ def _init_ai():
         selected = {**config, 'ai': {**config.get('ai', {}), 'provider': provider}}
         ai.provider_name(selected)
     except ValueError as error:
-        cli.emit_error(f"AI provider selection failed: {error}")
+        terminal.emit_error(f"AI provider selection failed: {error}")
         return 1
 
     if selected != config:
-        override = load_jsonc(cli.OVERRIDE_CONFIG_FILE) if cli.OVERRIDE_CONFIG_FILE.is_file() else {}
+        override = load_jsonc(dev_config.OVERRIDE_CONFIG_FILE) if dev_config.OVERRIDE_CONFIG_FILE.is_file() else {}
         override['ai'] = {**override.get('ai', {}), 'provider': provider}
-        cli.save_config(override)
-    return ai.setup_ai(selected, cli)
+        dev_config.save_config(override)
+    return ai.setup_ai(selected)
 
 
 def cmd_init(args):
@@ -369,8 +367,8 @@ def cmd_init(args):
     rc = _init_jq()
     if rc != 0:
         return rc
-    system = cli.get_os_type()
-    config = cli.load_config()
+    system = terminal.get_os_type()
+    config = dev_config.load_config()
     rc = _init_windows() if system == 'windows' else _init_unix()
     if rc != 0:
         return rc
@@ -378,7 +376,7 @@ def cmd_init(args):
         rc = _init_user_path()
         if rc != 0:
             return rc
-        rc = terminal.setup_windows_terminal(config, cli)
+        rc = terminal.setup_windows_terminal(config)
         if rc != 0:
             return rc
         if config.get('defaultShell', 'system') == 'bash':
@@ -397,32 +395,32 @@ def cmd_init(args):
     if rc != 0:
         return rc
     _init_markdownlint()
-    cli.emit_ok(f"Default Python: {python}")
+    terminal.emit_ok(f"Default Python: {python}")
     hooks = [str(_env_path())]
     if system == 'windows' and config.get('defaultShell', 'system') == 'bash':
         hooks.append(str(_env_path().with_name('env_windows.sh')))
     print(f"Customize {' or '.join(hooks)}; it runs LAST, after dev_cli sets PATH.")
-    print(f"Edit {cli.OVERRIDE_CONFIG_FILE} for Python version, machines, and repositories.")
+    print(f"Edit {dev_config.OVERRIDE_CONFIG_FILE} for Python version, machines, and repositories.")
     print("Open a new terminal to use dev, python, and python3.")
     return 0
 
 
 def _init_markdownlint():
     """Cache markdownlint for offline `dev md lint`; it is optional, so failures only warn."""
-    if cli._markdownlint_command():
-        cli.emit_ok("Markdown lint available offline")
+    if terminal.markdownlint_command():
+        terminal.emit_ok("Markdown lint available offline")
         return
-    npm = cli._native_tool('npm')
+    npm = terminal.native_tool('npm')
     if not npm:
-        cli.emit_warn("npm not found; dev md lint is unavailable until markdownlint or Node.js is installed")
+        terminal.emit_warn("npm not found; dev md lint is unavailable until markdownlint or Node.js is installed")
         return
     try:
         subprocess.run([npm, 'exec', '--yes', '--package=markdownlint-cli', '--', 'markdownlint', '--version'],
                        check=True, capture_output=True, timeout=300)
     except (OSError, subprocess.SubprocessError) as error:
-        cli.emit_warn(f"Could not cache markdownlint-cli from npm: {error}")
+        terminal.emit_warn(f"Could not cache markdownlint-cli from npm: {error}")
         return
-    if cli._markdownlint_command():
-        cli.emit_ok("Markdown lint cached for offline use")
+    if terminal.markdownlint_command():
+        terminal.emit_ok("Markdown lint cached for offline use")
     else:
-        cli.emit_warn("markdownlint-cli was fetched but does not run offline")
+        terminal.emit_warn("markdownlint-cli was fetched but does not run offline")

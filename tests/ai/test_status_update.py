@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 from dev_cli.ai import status_update as team_hourly
 from dev_cli.ai import work_monitor as team_tick
+from dev_cli.core import terminal
 
 NOW = datetime(2026, 12, 17, 18, 0, tzinfo=timezone.utc)
 URL = 'https://dev.azure.com/o/p/_git/r/pullrequest/17809434'
@@ -100,7 +101,7 @@ class HourlyTests(unittest.TestCase):
         hourly.work, hourly.ledger = folder / 'work.txt', folder / 'ledger.txt'
         self.enterContext(patch.object(team_hourly, 'merged_prs', return_value=[]))
         self.enterContext(patch.multiple(team_hourly.team_order, todo=lambda *args: ([], None),
-                                         _pr_reader=lambda dev: None, publish_hold=lambda *args: None,
+                                         pr_reader=lambda dev: None, publish_hold=lambda *args: None,
                                          presence_reader=lambda *args: None))
         self.assertTrue(team_hourly.Hourly.draft(hourly, NOW).endswith(
             'P0 and P1 work:\n- P1 Lock Batch (Bravo): Draft passed review.\nTeam:\n'
@@ -166,24 +167,26 @@ class TestTeamBrief(unittest.TestCase):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
         script = folder / 'guard.mjs'
         script.write_text('', encoding='utf-8')
-        dev = SimpleNamespace(expand_config_path=str, emit_ok=Mock(), emit_error=Mock())
+        reported = SimpleNamespace(emit_ok=self.enterContext(patch.object(terminal, 'emit_ok')),
+                                   emit_error=self.enterContext(patch.object(terminal, 'emit_error')))
+        self.enterContext(patch.object(team_hourly, 'expand_config_path', str))
         with patch.object(team_hourly.shutil, 'which', return_value='node'), \
                 patch.object(team_hourly.subprocess, 'run', side_effect=[SimpleNamespace(returncode=1),
                                                                   SimpleNamespace(returncode=0)]) as run:
-            self.assertEqual(team_hourly.lint(str(script), 'brief.md', dev), 1)
-            dev.emit_ok.assert_not_called()
-            self.assertEqual(team_hourly.lint(str(script), None, dev), 0)
+            self.assertEqual(team_hourly.lint(str(script), 'brief.md'), 1)
+            reported.emit_ok.assert_not_called()
+            self.assertEqual(team_hourly.lint(str(script), None), 0)
         self.assertEqual([call.args[0] for call in run.call_args_list],
                          [['node', str(script), 'brief.md'], ['node', str(script)]])
-        dev.emit_ok.assert_called_once()
+        reported.emit_ok.assert_called_once()
         for lint, node, why in ((None, 'node', 'ai.briefLint is not set'), (str(folder / 'gone.mjs'), 'node',
                                                                              'does not exist'),
                                 (str(script), None, 'node is not on PATH')):
             with self.subTest(why), patch.object(team_hourly.shutil, 'which', return_value=node), \
                     patch.object(team_hourly.subprocess, 'run') as run:
-                self.assertEqual(team_hourly.lint(lint, None, dev), 2)
+                self.assertEqual(team_hourly.lint(lint, None), 2)
                 run.assert_not_called()
-                self.assertRegex(dev.emit_error.call_args.args[0], f"^can't run the brief lint: .*{why}")
+                self.assertRegex(reported.emit_error.call_args.args[0], f"^can't run the brief lint: .*{why}")
 
 
 if __name__ == '__main__':

@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 from dev_cli.ai import _commands as team_commands
+from dev_cli.core import terminal
 
 
 def github_command():
@@ -173,7 +174,7 @@ def resolve(github, target, members=None):
     raise ValueError(f"{problem} named {target!r}. Use a session ID or one of: {names or 'none'}.")
 
 
-def main(arguments, dev, members=None):
+def main(arguments, members=None):
     """Run `ai app list|send|log`; `members` maps a team member's ID or first name to her agent ID."""
     parser = argparse.ArgumentParser(prog='ai app', description='Message GitHub Copilot app sessions by name.')
     actions = parser.add_subparsers(dest='action', required=True)
@@ -212,5 +213,5 @@ def main(arguments, dev, members=None):
     print(result.stderr, end='', file=sys.stderr)
     status = result.returncode
     if args.action == 'send' and status == 0:
-        dev.emit_ok(f'Sent to {args.target} ({session}).')
+        terminal.emit_ok(f'Sent to {args.target} ({session}).')
     return status

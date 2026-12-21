@@ -138,7 +138,7 @@ class TestDiffView(unittest.TestCase):
 
     def test_dev_diff_dispatches_the_manifest(self):
         with patch('sys.argv', ['dev', 'diff', '--review-file', str(self.manifest)]), \
-             patch('dev.get_base_path', return_value=str(self.root)), \
+             patch('dev_cli.core.dev_config.get_base_path', return_value=str(self.root)), \
              patch('dev.trust_claude_workspace'), \
              patch('sys.stdout', new_callable=StringIO) as output:
             result = dev.main()

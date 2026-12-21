@@ -18,8 +18,8 @@ class TestCmdSet(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.config = self.root / 'dev_config.json'
-        for patcher in (patch('dev.SAMPLE_CONFIG_FILE', self.root / 'missing.json'),
-                        patch('dev.OVERRIDE_CONFIG_FILE', self.config),
+        for patcher in (patch('dev_cli.core.dev_config.SAMPLE_CONFIG_FILE', self.root / 'missing.json'),
+                        patch('dev_cli.core.dev_config.OVERRIDE_CONFIG_FILE', self.config),
                         patch.dict(os.environ, {'DEVCONFIG': 'box'})):
             patcher.start()
             self.addCleanup(patcher.stop)

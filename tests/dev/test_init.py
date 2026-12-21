@@ -21,6 +21,8 @@ from dev_cli.ai import cli as ai
 
 SETUP_AI = ai.setup_ai  # the real setup, which TestInitAI replaces
 from tests.dev.test_cli import _isolate_config
+from dev_cli.core import dev_config
+from dev_cli.core import terminal as core_terminal
 
 
 POWERSHELL = shutil.which('pwsh') or shutil.which('powershell')
@@ -665,7 +667,7 @@ class TestCmdInit(unittest.TestCase):
         home_patch = patch('dev.Path.home', return_value=self.home)
         home_patch.start()
         self.addCleanup(home_patch.stop)
-        shell_patch = patch('dev.shutil.which', return_value='shell')
+        shell_patch = patch('shutil.which', return_value='shell')
         shell_patch.start()
         self.addCleanup(shell_patch.stop)
 
@@ -754,14 +756,14 @@ class TestCmdInit(unittest.TestCase):
     def test_tool_link_targets_selected_primary_checkout(self):
         self.assertEqual(init._init_tool_link(), 0)
         link = self.home / '.dev_cli'
-        self.assertTrue(dev._is_dir_link(link))
-        expected = checkouts.resolve_context(dev.SCRIPT_DIR).primary_root.resolve()
+        self.assertTrue(core_terminal.is_dir_link(link))
+        expected = checkouts.resolve_context(dev_config.SCRIPT_DIR).primary_root.resolve()
         self.assertEqual(link.resolve(), expected)
         self.assertEqual(init._init_tool_link(), 0)
 
     def test_tool_link_refuses_unmanaged_directory(self):
         (self.home / '.dev_cli').mkdir()
-        with patch('dev.emit_error') as error:
+        with patch('dev_cli.core.terminal.emit_error') as error:
             self.assertEqual(init._init_tool_link(), 1)
             error.assert_called_once()
 
@@ -776,7 +778,7 @@ class TestCmdInit(unittest.TestCase):
         old_target.mkdir()
         self._managed_tool_link(old_target)
         self.assertEqual(init._init_tool_link(), 0)
-        expected = checkouts.resolve_context(dev.SCRIPT_DIR).primary_root.resolve()
+        expected = checkouts.resolve_context(dev_config.SCRIPT_DIR).primary_root.resolve()
         self.assertEqual((self.home / '.dev_cli').resolve(), expected)
 
     def test_tool_link_repairs_broken_managed_link(self):
@@ -788,7 +790,7 @@ class TestCmdInit(unittest.TestCase):
         self.assertEqual(init._init_tool_link(), 0)
         self.assertEqual(
             (self.home / '.dev_cli').resolve(),
-            checkouts.resolve_context(dev.SCRIPT_DIR).primary_root.resolve())
+            checkouts.resolve_context(dev_config.SCRIPT_DIR).primary_root.resolve())
 
     @patch.dict(os.environ, {'SHELL': '/bin/bash'})
     @patch('subprocess.run')
@@ -846,7 +848,7 @@ class TestCmdInit(unittest.TestCase):
     def test_windows_profile_discovery_failure_is_reported(self, mock_run):
         mock_run.return_value = subprocess.CompletedProcess(
             [], 1, stdout='', stderr='profile discovery failed')
-        with patch('dev.emit_error') as error:
+        with patch('dev_cli.core.terminal.emit_error') as error:
             self.assertEqual(init._init_windows(), 1)
         self.assertIn('profile discovery failed', error.call_args.args[0])
 
@@ -861,7 +863,7 @@ class TestCmdInit(unittest.TestCase):
                 '$PROFILE.CurrentUserCurrentHost', f"'{quoted}'")]
             return original_run(command, **kwargs)
 
-        with patch('dev.subprocess.run', side_effect=discover):
+        with patch('subprocess.run', side_effect=discover):
             self.assertEqual(init._init_windows(), 0)
         self.assertTrue(profile.exists())
         self.assertEqual(profile.read_text().count('.psrc.ps1'), 1)
@@ -883,7 +885,7 @@ class TestCmdInit(unittest.TestCase):
         init._init_bash()
         self.assertEqual(login.read_text(), original)
 
-    @patch('dev.subprocess.run')
+    @patch('subprocess.run')
     def test_bash_tools_preserve_existing_installation(self, run):
         installed = self.home / '.local' / 'share' / 'blesh' / 'ble.sh'
         installed.parent.mkdir(parents=True)
@@ -892,23 +894,23 @@ class TestCmdInit(unittest.TestCase):
         run.assert_not_called()
         self.assertEqual(installed.read_text(), '# customized installation\n')
 
-    @patch('dev.subprocess.run')
-    @patch('dev_cli.core.terminal._git_bash', return_value=Path('native-git-bash'))
-    @patch('dev.get_os_type', return_value='windows')
+    @patch('subprocess.run')
+    @patch('dev_cli.core.terminal.git_bash', return_value=Path('native-git-bash'))
+    @patch('dev_cli.core.terminal.get_os_type', return_value='windows')
     def test_bash_tools_use_native_git_bash_without_profiles(self, _system, _bash, run):
         self.assertEqual(init._init_bash_tools(), 0)
         command = run.call_args.args[0]
         self.assertEqual(command[:3], ['native-git-bash', '--noprofile', '--norc'])
-        self.assertEqual(command[3], (dev.SCRIPT_DIR / 'setup' / 'install_blesh.sh').as_posix())
+        self.assertEqual(command[3], (dev_config.SCRIPT_DIR / 'setup' / 'install_blesh.sh').as_posix())
         self.assertEqual(run.call_args.kwargs['env']['HOME'], self.home.as_posix())
         self.assertTrue(run.call_args.kwargs['check'])
         self.assertEqual(run.call_args.kwargs['timeout'], 180)
 
-    @patch('dev.get_os_type', return_value='linux')
-    @patch('dev.emit_error')
-    @patch('dev.subprocess.run')
+    @patch('dev_cli.core.terminal.get_os_type', return_value='linux')
+    @patch('dev_cli.core.terminal.emit_error')
+    @patch('subprocess.run')
     def test_bash_tools_report_missing_shell_and_installer_failures(self, run, error, _system):
-        with patch('dev.shutil.which', return_value=None):
+        with patch('shutil.which', return_value=None):
             self.assertEqual(init._init_bash_tools(), 1)
         self.assertIn('Bash was not found', error.call_args.args[0])
         run.assert_not_called()
@@ -923,10 +925,10 @@ class TestCmdInit(unittest.TestCase):
 class TestInitJq(unittest.TestCase):
 
     def setUp(self):
-        self.which = self.enterContext(patch('dev.shutil.which', return_value='existing-jq'))
-        self.run = self.enterContext(patch('dev.subprocess.run', side_effect=self.run_command))
-        self.error = self.enterContext(patch('dev.emit_error'))
-        self.enterContext(patch('dev.emit_ok'))
+        self.which = self.enterContext(patch('shutil.which', return_value='existing-jq'))
+        self.run = self.enterContext(patch('subprocess.run', side_effect=self.run_command))
+        self.error = self.enterContext(patch('dev_cli.core.terminal.emit_error'))
+        self.enterContext(patch('dev_cli.core.terminal.emit_ok'))
 
     @staticmethod
     def run_command(command, **_kwargs):
@@ -956,8 +958,8 @@ class TestInitJq(unittest.TestCase):
         )
         for system, manager, uid, commands in cases:
             with self.subTest(system=system, manager=manager, uid=uid), \
-                    patch('dev.get_os_type', return_value=system), \
-                    patch('dev.os.geteuid', return_value=uid, create=True):
+                    patch('dev_cli.core.terminal.get_os_type', return_value=system), \
+                    patch('os.geteuid', return_value=uid, create=True):
                 installations = iter((None, 'installed-jq'))
                 self.which.side_effect = lambda name, **_kwargs: (
                     next(installations) if name == 'jq' else name if name == manager else None)
@@ -968,7 +970,7 @@ class TestInitJq(unittest.TestCase):
                     ['installed-jq', '-e', '.value == 42']])
         self.error.assert_not_called()
 
-    @patch('dev.get_os_type', return_value='windows')
+    @patch('dev_cli.core.terminal.get_os_type', return_value='windows')
     def test_windows_finds_winget_links_before_installing(self, _system):
         local = str(Path(tempfile.gettempdir()) / 'jq-local-app-data')
         links = str(Path(local) / 'Microsoft' / 'WinGet' / 'Links')
@@ -982,12 +984,12 @@ class TestInitJq(unittest.TestCase):
     def test_missing_package_manager_fails_without_installing_other_tools(self):
         self.which.return_value = None
         for system in ('windows', 'darwin', 'linux'):
-            with self.subTest(system=system), patch('dev.get_os_type', return_value=system):
+            with self.subTest(system=system), patch('dev_cli.core.terminal.get_os_type', return_value=system):
                 self.assertEqual(init._init_jq(), 1)
                 self.assertIn('package manager', self.error.call_args.args[0])
         self.run.assert_not_called()
 
-    @patch('dev.get_os_type', return_value='darwin')
+    @patch('dev_cli.core.terminal.get_os_type', return_value='darwin')
     def test_successful_installer_must_make_jq_available(self, _system):
         self.which.side_effect = (None, 'brew', None)
         self.assertEqual(init._init_jq(), 1)
@@ -995,7 +997,7 @@ class TestInitJq(unittest.TestCase):
         self.assertEqual([entry.args[0] for entry in self.run.call_args_list], [
             ['brew', 'install', 'jq']])
 
-    @patch('dev.get_os_type', return_value='darwin')
+    @patch('dev_cli.core.terminal.get_os_type', return_value='darwin')
     def test_installation_and_verification_failures_are_reported(self, _system):
         version = self.run_command(['jq', '--version'])
         cases = (
@@ -1022,54 +1024,54 @@ class TestInitConfig(unittest.TestCase):
 
     def test_errors_when_sample_missing(self):
         self.assertEqual(init._init_config(), 1)
-        self.assertFalse(dev.OVERRIDE_CONFIG_FILE.exists())
+        self.assertFalse(dev_config.OVERRIDE_CONFIG_FILE.exists())
 
     def test_creates_override_from_sample(self):
-        dev.SAMPLE_CONFIG_FILE.write_text(json.dumps({
+        dev_config.SAMPLE_CONFIG_FILE.write_text(json.dumps({
             'workspaceRoots': {'example-machine': '$HOME'},
             'identity': {'username': ''}}))
         with patch('sys.stdin.isatty', return_value=False):
             self.assertEqual(init._init_config(), 0)
-        saved = json.loads(dev.OVERRIDE_CONFIG_FILE.read_text())
+        saved = json.loads(dev_config.OVERRIDE_CONFIG_FILE.read_text())
         self.assertEqual(saved['workspaceRoots']['example-machine'], '$HOME')
 
     def test_skips_when_override_already_exists(self):
-        dev.SAMPLE_CONFIG_FILE.write_text(json.dumps({'identity': {'username': ''}}))
-        dev.OVERRIDE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        dev.OVERRIDE_CONFIG_FILE.write_text(json.dumps({'identity': {'username': 'kept'}}))
+        dev_config.SAMPLE_CONFIG_FILE.write_text(json.dumps({'identity': {'username': ''}}))
+        dev_config.OVERRIDE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        dev_config.OVERRIDE_CONFIG_FILE.write_text(json.dumps({'identity': {'username': 'kept'}}))
         with patch('sys.stdin.isatty', return_value=True):
             self.assertEqual(init._init_config(), 0)
-        saved = json.loads(dev.OVERRIDE_CONFIG_FILE.read_text())
+        saved = json.loads(dev_config.OVERRIDE_CONFIG_FILE.read_text())
         self.assertEqual(saved['identity']['username'], 'kept')
 
     def test_prompts_for_blank_username_when_interactive(self):
-        dev.SAMPLE_CONFIG_FILE.write_text(json.dumps({'identity': {'username': ''}}))
+        dev_config.SAMPLE_CONFIG_FILE.write_text(json.dumps({'identity': {'username': ''}}))
         with patch('sys.stdin.isatty', return_value=True), \
              patch('builtins.input', return_value='alice'):
             self.assertEqual(init._init_config(), 0)
-        saved = json.loads(dev.OVERRIDE_CONFIG_FILE.read_text())
+        saved = json.loads(dev_config.OVERRIDE_CONFIG_FILE.read_text())
         self.assertEqual(saved['identity']['username'], 'alice')
 
     def test_does_not_prompt_when_username_already_set(self):
-        dev.SAMPLE_CONFIG_FILE.write_text(json.dumps({'identity': {'username': 'bob'}}))
+        dev_config.SAMPLE_CONFIG_FILE.write_text(json.dumps({'identity': {'username': 'bob'}}))
         with patch('sys.stdin.isatty', return_value=True), \
              patch('builtins.input', side_effect=AssertionError('should not prompt')):
             self.assertEqual(init._init_config(), 0)
-        saved = json.loads(dev.OVERRIDE_CONFIG_FILE.read_text())
+        saved = json.loads(dev_config.OVERRIDE_CONFIG_FILE.read_text())
         self.assertEqual(saved['identity']['username'], 'bob')
 
 
 class TestInitAI(unittest.TestCase):
     def setUp(self):
         self.config = {'ai': {'provider': 'ghcopilot', 'skills': True}, 'repos': []}
-        self.enterContext(patch('dev.load_config', side_effect=lambda: self.config))
-        self.enterContext(patch('dev.OVERRIDE_CONFIG_FILE'))
+        self.enterContext(patch('dev_cli.core.dev_config.load_config', side_effect=lambda: self.config))
+        self.enterContext(patch('dev_cli.core.dev_config.OVERRIDE_CONFIG_FILE'))
         self.enterContext(patch('dev_cli.dev.init.load_jsonc', side_effect=lambda _: dict(self.config)))
-        self.save = self.enterContext(patch('dev.save_config'))
+        self.save = self.enterContext(patch('dev_cli.core.dev_config.save_config'))
         self.setup = self.enterContext(patch('dev.ai.setup_ai', return_value=0))
         self.interactive = self.enterContext(patch('sys.stdin.isatty', return_value=True))
         self.answer = self.enterContext(patch('builtins.input', return_value=''))
-        self.error = self.enterContext(patch('dev.emit_error'))
+        self.error = self.enterContext(patch('dev_cli.core.terminal.emit_error'))
 
     def test_enter_accepts_suggested_copilot(self):
         self.assertEqual(init._init_ai(), 0)
@@ -1161,27 +1163,27 @@ class TestCmdInitSelfHealing(unittest.TestCase):
         self.user_path = self.enterContext(patch('dev_cli.dev.init._init_user_path', return_value=0))
         self.markdownlint = self.enterContext(patch('dev_cli.dev.init._init_markdownlint'))
 
-        self.orig_script_dir = dev.SCRIPT_DIR
-        self.orig_config_dir = dev.CONFIG_DIR
-        self.orig_override_config_file = dev.OVERRIDE_CONFIG_FILE
-        self.orig_sample_config_file = dev.SAMPLE_CONFIG_FILE
-        dev.SCRIPT_DIR = self.tmpdir / 'dev_cli'  # no real python3 shim here
-        dev.CONFIG_DIR = self.home
-        dev.OVERRIDE_CONFIG_FILE = self.home / 'dev_config.json'
-        dev.SAMPLE_CONFIG_FILE = self.tmpdir / 'dev_cli' / 'dev_config.json'
-        dev.SAMPLE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        dev.SAMPLE_CONFIG_FILE.write_text(json.dumps({
+        self.orig_script_dir = dev_config.SCRIPT_DIR
+        self.orig_config_dir = dev_config.CONFIG_DIR
+        self.orig_override_config_file = dev_config.OVERRIDE_CONFIG_FILE
+        self.orig_sample_config_file = dev_config.SAMPLE_CONFIG_FILE
+        dev_config.SCRIPT_DIR = self.tmpdir / 'dev_cli'  # no real python3 shim here
+        dev_config.CONFIG_DIR = self.home
+        dev_config.OVERRIDE_CONFIG_FILE = self.home / 'dev_config.json'
+        dev_config.SAMPLE_CONFIG_FILE = self.tmpdir / 'dev_cli' / 'dev_config.json'
+        dev_config.SAMPLE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        dev_config.SAMPLE_CONFIG_FILE.write_text(json.dumps({
             'workspaceRoots': {'example-machine': '$HOME'}, 'identity': {'username': ''}}))
 
     def tearDown(self):
-        dev.SCRIPT_DIR = self.orig_script_dir
-        dev.CONFIG_DIR = self.orig_config_dir
-        dev.OVERRIDE_CONFIG_FILE = self.orig_override_config_file
-        dev.SAMPLE_CONFIG_FILE = self.orig_sample_config_file
+        dev_config.SCRIPT_DIR = self.orig_script_dir
+        dev_config.CONFIG_DIR = self.orig_config_dir
+        dev_config.OVERRIDE_CONFIG_FILE = self.orig_override_config_file
+        dev_config.SAMPLE_CONFIG_FILE = self.orig_sample_config_file
         shutil.rmtree(self.tmpdir)
 
     @patch.dict(os.environ, {'SHELL': '/bin/zsh'})
-    @patch('dev.get_os_type', return_value='linux')
+    @patch('dev_cli.core.terminal.get_os_type', return_value='linux')
     @patch('sys.stdin')
     def test_restores_deleted_artifacts(self, mock_stdin, _mock_os):
         mock_stdin.isatty.return_value = False
@@ -1189,33 +1191,33 @@ class TestCmdInitSelfHealing(unittest.TestCase):
         zshrc = self.home / '.zshrc'
         env_path = init._env_path()
         self.assertTrue(zshrc.is_file())
-        self.assertTrue(dev.OVERRIDE_CONFIG_FILE.is_file())
+        self.assertTrue(dev_config.OVERRIDE_CONFIG_FILE.is_file())
         self.assertTrue(env_path.is_file())
 
         # Simulate loss of each artifact independently of the others.
         zshrc.unlink()
-        dev.OVERRIDE_CONFIG_FILE.unlink()
+        dev_config.OVERRIDE_CONFIG_FILE.unlink()
         env_path.unlink()
 
         self.assertEqual(init.cmd_init(None), 0)
         self.assertIn(init.ZSHRC_SOURCE_LINE, zshrc.read_text())
-        self.assertTrue(dev.OVERRIDE_CONFIG_FILE.is_file())
+        self.assertTrue(dev_config.OVERRIDE_CONFIG_FILE.is_file())
         self.assertTrue(env_path.is_file())
 
     @patch.dict(os.environ, {'SHELL': '/bin/zsh'})
-    @patch('dev.get_os_type', return_value='linux')
+    @patch('dev_cli.core.terminal.get_os_type', return_value='linux')
     @patch('sys.stdin')
     def test_does_not_clobber_customizations(self, mock_stdin, _mock_os):
         mock_stdin.isatty.return_value = False
         self.assertEqual(init.cmd_init(None), 0)
-        dev.OVERRIDE_CONFIG_FILE.write_text(json.dumps({'identity': {'username': 'kept'}}))
+        dev_config.OVERRIDE_CONFIG_FILE.write_text(json.dumps({'identity': {'username': 'kept'}}))
         env_path = init._env_path()
         env_path.write_text('export CUSTOM=1\n')
         (self.home / '.zshrc').write_text(
             f'export CUSTOM_RC=1\n{init.ZSHRC_SOURCE_LINE}\n')
 
         self.assertEqual(init.cmd_init(None), 0)
-        self.assertEqual(json.loads(dev.OVERRIDE_CONFIG_FILE.read_text()),
+        self.assertEqual(json.loads(dev_config.OVERRIDE_CONFIG_FILE.read_text()),
                          {'identity': {'username': 'kept'}, 'ai': {'provider': 'ghcopilot'}, 'repos': []})
         self.assertEqual(env_path.read_text(), 'export CUSTOM=1\n')
         self.assertIn('export CUSTOM_RC=1', (self.home / '.zshrc').read_text())
@@ -1226,30 +1228,29 @@ class TestCmdInitSelfHealing(unittest.TestCase):
                 init.cmd_init(None)
         self.assertFalse((self.home / '.zshrc').exists())
         self.assertFalse((self.home / '.psrc.ps1').exists())
-        self.assertFalse(dev.OVERRIDE_CONFIG_FILE.exists())
+        self.assertFalse(dev_config.OVERRIDE_CONFIG_FILE.exists())
 
     @patch('dev_cli.dev.init._init_ai', return_value=0)
     @patch('dev_cli.dev.init._init_windows', return_value=0)
     @patch('dev_cli.core.terminal.setup_windows_terminal', return_value=0)
     @patch('sys.stdin')
     def test_bash_tools_are_provisioned_only_for_registered_platforms(
-            self, stdin, terminal, _windows, _ai):
+            self, stdin, _terminal, _windows, _ai):
         stdin.isatty.return_value = False
         for system, shell, expected in (
                 ('windows', 'system', 0), ('windows', 'bash', 1),
                 ('linux', 'system', 1), ('darwin', 'system', 1)):
             with self.subTest(system=system, shell=shell), \
-                    patch('dev.get_os_type', return_value=system), \
-                    patch('dev.load_config', return_value={'defaultShell': shell}):
+                    patch('dev_cli.core.terminal.get_os_type', return_value=system), \
+                    patch('dev_cli.core.dev_config.load_config', return_value={'defaultShell': shell}):
                 self.bash_tools.reset_mock()
                 self.user_path.reset_mock()
                 self.assertEqual(init.cmd_init(None), 0)
                 self.assertEqual(self.bash_tools.call_count, expected)
                 self.assertEqual(self.user_path.call_count, int(system == 'windows'))
-        self.assertIs(terminal.call_args.args[1], dev)  # it reports through the dev helpers
 
     @patch('dev_cli.dev.init._init_ai')
-    @patch('dev.get_os_type', return_value='linux')
+    @patch('dev_cli.core.terminal.get_os_type', return_value='linux')
     @patch('sys.stdin')
     def test_bash_install_failure_stops_init(self, stdin, _system, ai_setup):
         stdin.isatty.return_value = False
@@ -1273,7 +1274,7 @@ class TestCmdInitSelfHealing(unittest.TestCase):
                 ('windows', 'env_windows.ps1', 'env.ps1'),
                 ('darwin', 'env_mac.sh', 'env.sh'),
                 ('linux', 'env_linux.sh', 'env.sh')):
-            with self.subTest(system=system), patch('dev.get_os_type', return_value=system):
+            with self.subTest(system=system), patch('dev_cli.core.terminal.get_os_type', return_value=system):
                 hooks = self.home / 'dev_env'
                 hooks.mkdir(exist_ok=True)
                 original = hooks / legacy

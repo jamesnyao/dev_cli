@@ -25,12 +25,16 @@ import subprocess
 import tempfile
 import time
 
+from dev_cli.ai import _commands as team_commands
 from dev_cli.ai import app as app_bridge
 from dev_cli.ai import blocked as team_order
 from dev_cli.core import user as team_user
 from dev_cli.ai import _session_runtime as team_watchdog
-from dev_cli.ai import work_monitor as team_tick  # pylint: disable=cyclic-import
 from dev_cli.dev import work as work_check
+from dev_cli.core import ado_client
+from dev_cli.core import dev_config
+from dev_cli.core import terminal
+from dev_cli.core.config import expand_config_path
 
 DUE = timedelta(minutes=45)
 RETRY_AFTER = 30
@@ -108,13 +112,14 @@ def ledger_done(text, since):
 def merged_prs(dev, since):
     """The IDs of the team's PRs (the signed-in user's) completed after `since`, in each configured ADO project."""
     found = []
-    for org, project in sorted({parsed[:2] for parsed in (dev._parse_ado_remote(entry.get('remoteUrl', ''))  # pylint: disable=protected-access
-                                                          for entry in dev.load_config().get('repos', [])) if parsed}):
+    repos = dev_config.load_config().get('repos', [])
+    for org, project in sorted({parsed[:2] for parsed in (ado_client.parse_ado_remote(entry.get('remoteUrl', ''))
+                                                          for entry in repos) if parsed}):
         org_url = f'https://dev.azure.com/{org}'
-        records = dev._ado_list_pages(f'{org_url}/{project}/_apis/git/pullrequests', {  # pylint: disable=protected-access
-            'searchCriteria.creatorId': dev._authenticated_ado_user(org_url),  # pylint: disable=protected-access
+        records = dev.ado_list_pages(f'{org_url}/{project}/_apis/git/pullrequests', {
+            'searchCriteria.creatorId': dev.authenticated_ado_user(org_url),
             'searchCriteria.status': 'completed', 'searchCriteria.queryTimeRangeType': 'closed',
-            'searchCriteria.minTime': since.isoformat(), 'api-version': dev.ADO_API_VERSION}, 'pullRequestId')
+            'searchCriteria.minTime': since.isoformat(), 'api-version': ado_client.ADO_API_VERSION}, 'pullRequestId')
         for record in records:
             closed = CLOSED.match(str(record.get('closedDate') or ''))
             if closed and datetime.fromisoformat(closed[1] + '+00:00') > since:
@@ -229,7 +234,7 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
 
     def __init__(self, config, dev):
         ai = config.get('ai', {})
-        expand = dev.expand_config_path
+        expand = expand_config_path
         self.dev, self.logs = dev, Path(expand((ai.get('teamReport') or {}).get('logs', '')))
         self.state = Path(expand((ai.get('teamTick') or {}).get('state', '')))
         self.lint = expand(ai['briefLint']) if ai.get('briefLint') else None
@@ -265,8 +270,8 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
                               since if since.date() == local.date() else None)
         landed = ledger_done(self._read(self.ledger), since)
         done = receipts(landed, merged, new, self.dev.pr_link, self.marks) + unknown
-        _, section, _ = team_order._split(self._read(self.state))  # pylint: disable=protected-access
-        read_pr = team_order._pr_reader(self.dev)  # pylint: disable=protected-access
+        _, section, _ = team_order.split_section(self._read(self.state))
+        read_pr = team_order.pr_reader(self.dev)
         todo, _ = team_order.todo(section, self.dev.pr_link, 3, read_pr,
                                   team_order.publish_hold(self.work, self.dev),
                                   team_order.presence_reader(self.dev, read_pr), self.marks)
@@ -333,11 +338,11 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
         return False, 'not sent, twice: ' + ((result.stderr or result.stdout or '').strip()[:200] or 'no output')
 
 
-def lint(lint_script, file, dev):
+def lint(lint_script, file):
     """`ai status-update lint [file]`: run the brief lint `ai.briefLint` names, a node script, on a brief for the user
     (the file, or stdin). The script prints each finding and exits 1 when there is any. A lint that can't run exits
     2 and says why, never a pass."""
-    script, node = Path(dev.expand_config_path(lint_script)) if lint_script else None, shutil.which('node')
+    script, node = Path(expand_config_path(lint_script)) if lint_script else None, shutil.which('node')
     problem = None
     if not script:
         problem = 'ai.briefLint is not set in dev_config.json'
@@ -346,11 +351,11 @@ def lint(lint_script, file, dev):
     elif not node:
         problem = 'node is not on PATH'
     if problem:
-        dev.emit_error(f"can't run the brief lint: {problem}")
+        terminal.emit_error(f"can't run the brief lint: {problem}")
         return 2
     status = subprocess.run([node, str(script), *([file] if file else [])], check=False).returncode
     if status == 0:
-        dev.emit_ok('The brief follows the rules the lint checks')
+        terminal.emit_ok('The brief follows the rules the lint checks')
     return status
 
 
@@ -394,7 +399,7 @@ def show_at_pc(text, run=subprocess.run):
                errors='replace', timeout=60, check=False, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
 
-def _at_pc_first(github, session, text):
+def at_pc_first(github, session, text):
     """`Hourly.send`'s transport while the user is at the PC: the toast, or the relay's chat when it can't show,
     including when PowerShell times out or a file can't be written."""
     try:
@@ -437,7 +442,7 @@ def update(hourly, text, now=None, lead=None):
     if text in ('-h', '--help'):
         print(UPDATE_USAGE)
         return 0
-    if lead is not None and (not (caller := os.environ.get(team_tick.RUNNER_ENV)) or caller != lead()):
+    if lead is not None and (not (caller := os.environ.get(team_commands.SESSION_ENV)) or caller != lead()):
         # Only the lead curates what reaches the user; a teammate sends her the news instead.
         raise ValueError('only the lead records status lines for the user; send her your news instead')
     if not text or text.startswith('-'):

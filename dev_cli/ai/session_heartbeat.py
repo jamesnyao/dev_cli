@@ -18,17 +18,16 @@ import tempfile
 from dev_cli.ai import _commands as team_commands
 from dev_cli.ai import _session_runtime as session_runtime
 from dev_cli.ai import app as app_bridge
-from dev_cli.ai import off_hours  # pylint: disable=cyclic-import
+from dev_cli.ai import off_hours
 from dev_cli.ai import proxy_monitor as team_calls
 from dev_cli.ai import _work_checks as team_timers
 from dev_cli.ai import stats_downtime as team_downtime
 from dev_cli.ai import status_update as team_hourly
-from dev_cli.ai import teammate  # pylint: disable=cyclic-import
-from dev_cli.ai import work_monitor as team_tick  # pylint: disable=cyclic-import
+from dev_cli.ai import teammate
+from dev_cli.ai import work_monitor as team_tick
 from dev_cli.core import user as team_user
 from dev_cli.dev import work as work_check
-# The task primitives the pager shares stay private in _session_runtime until the closing step names them.
-# pylint: disable=protected-access
+from dev_cli.core.config import expand_config_path
 
 
 def _status(result, now):
@@ -54,12 +53,12 @@ def task_action(action, workspace, escalate=None, every=5):
         raise ValueError('ai session-heartbeat install uses Windows Task Scheduler; elsewhere, schedule '
                          '`ai session-heartbeat run` with cron.')
     if action == 'status':
-        return _status(session_runtime._schtasks('/Query', '/TN', session_runtime.TASK, '/V', '/FO', 'LIST'),
+        return _status(session_runtime.schtasks('/Query', '/TN', session_runtime.TASK, '/V', '/FO', 'LIST'),
                        datetime.now(timezone.utc))
     left = ()
     if action == 'uninstall':
-        result = session_runtime._schtasks('/Delete', '/TN', session_runtime.TASK, '/F')
-        left = session_runtime._remove_legacy()
+        result = session_runtime.schtasks('/Delete', '/TN', session_runtime.TASK, '/F')
+        left = session_runtime.remove_legacy()
     else:
         python = Path(sys.executable)
         command = python.with_name('pythonw.exe') if python.with_name('pythonw.exe').is_file() else python
@@ -73,11 +72,11 @@ def task_action(action, workspace, escalate=None, every=5):
         user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}".lstrip('\\')
         with tempfile.TemporaryDirectory() as folder:
             definition = Path(folder) / 'task.xml'
-            definition.write_text(session_runtime._task_xml(str(command), arguments, workspace, user, every),
+            definition.write_text(session_runtime.task_xml(str(command), arguments, workspace, user, every),
                                   encoding='utf-16')
-            result = session_runtime._schtasks('/Create', '/TN', session_runtime.TASK, '/XML', str(definition), '/F')
+            result = session_runtime.schtasks('/Create', '/TN', session_runtime.TASK, '/XML', str(definition), '/F')
         if result.returncode == 0:
-            left = session_runtime._remove_legacy()
+            left = session_runtime.remove_legacy()
     print((result.stdout or result.stderr).strip())
     return result.returncode or (1 if left else 0)
 
@@ -118,7 +117,7 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None,  #
     repair = state == 'running' or bool(heartbeat) and state == 'EOD'
     if not repair:
         print(f"repairs paused: the team ledger says State: {state or 'nothing'}")
-    jobs, asleep = (teammate._jobs(team, work_lists, expand), ()) if repair else (None, ())
+    jobs, asleep = (teammate.member_jobs(team, work_lists, expand), ()) if repair else (None, ())
     if repair and heartbeat:
         jobs, asleep = heartbeat.scoped(jobs)
     status = teammate.check(team, False, workspace, agents,
@@ -229,7 +228,7 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         ai = config.get('ai', {})
         self.options, self.roster = ai.get('teamTick') or {}, ai.get('team') or {}
         self.members = teammate.members(self.roster, agents, list(teammate.roster(self.roster)))
-        self.lists = work_check.configured(config.get('workLists') or {}, dev.expand_config_path)
+        self.lists = work_check.configured(config.get('workLists') or {}, expand_config_path)
         self.work_lists, self.dev, self.agents = config.get('workLists'), dev, agents
         self.metrics, self.hourly, self.send = metrics, hourly, send
         self.lead = self.options.get('presence')
@@ -319,7 +318,7 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
             text = '\n'.join([opening, '', *(f'- {team_hourly.clock(at)}: {line}' for at, line in lines)]) + '\n'
         else:
             text = f'{opening} No changes since {team_hourly.clock(since)}.\n'
-        transport = team_hourly._at_pc_first if typed and typed >= user else app_bridge.send_message
+        transport = team_hourly.at_pc_first if typed and typed >= user else app_bridge.send_message
         sent, detail = self.hourly().send(now, text, path=record, send=transport)
         if not sent:
             print(f'status update: {detail}')
@@ -346,11 +345,11 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         found = teammate.live_survey(self.members, github, self.agents)
         rows = {member: entry['row'] for member, entry in found['members'].items() if entry['row']}
         channels = session_runtime.user_channels(rows, self.members, self.options.get('via', []))
-        eod = session_runtime.ledger_state(self.work_lists, self.dev.expand_config_path) == 'EOD'
+        eod = session_runtime.ledger_state(self.work_lists, expand_config_path) == 'EOD'
         user = user_activity(rows.values(), channels, teammate.session_root())
         on, reason = (False, 'dry run: the start of off hours') if dry else off_hours.hours(now, user, eod)
         lines, acted = team_tick.run(self.roster, self.options, self.agents, self.work_lists,
-                                     self.dev.expand_config_path, new=not dry, caller=team_tick.HEARTBEAT,
+                                     expand_config_path, new=not dry, caller=team_tick.HEARTBEAT,
                                      dev=self.dev, metrics=self.metrics, hourly=self.hourly if on else None,
                                      found=found)
         if acted and not dry:

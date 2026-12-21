@@ -504,7 +504,7 @@ Shipped the old thing. Impact: unproven - id: old-thing
 
     def test_user_waits_names_prs_and_a_time_on_an_active_or_review_wip_only(self):
         header = '# T\n\n## Work tracking\n\n- Priority: P1\n- Owner: Zeta\n- State: {}\n- Impact: unproven\n{}'
-        valid = work_check._tracking_header(header.format('active', '- User waits: 17809434, 17809435 since '
+        valid = work_check.tracking_header(header.format('active', '- User waits: 17809434, 17809435 since '
                                                                     '2026-12-16 18:00\n'))
         self.assertEqual(work_check.user_waits(valid), ['17809434', '17809435'])
         for state, line in (('waiting', '- Waiting on: User since 2026-12-16 18:00\n- User waits: 17809434 since '
@@ -512,13 +512,13 @@ Shipped the old thing. Impact: unproven - id: old-thing
                             ('active', '- User waits: the push since 2026-12-16 18:00\n'),
                             ('review', '- User waits: 17809434\n')):
             with self.assertRaisesRegex(ValueError, 'User waits|Waiting on must be'):
-                work_check._tracking_header(header.format(state, line))
+                work_check.tracking_header(header.format(state, line))
 
     def test_p0_is_a_priority_in_a_wip_header_and_the_ledger(self):
         header = '# T\n\n## Work tracking\n\n- Priority: {}\n- Owner: Zeta\n- State: active\n- Impact: unproven\n'
-        self.assertEqual(work_check._tracking_header(header.format('P0'))['Priority'], 'P0')
+        self.assertEqual(work_check.tracking_header(header.format('P0'))['Priority'], 'P0')
         with self.assertRaisesRegex(ValueError, 'Priority must be P0, P1, P2, or P3'):
-            work_check._tracking_header(header.format('P4'))
+            work_check.tracking_header(header.format('P4'))
         self.write('team/ledger.txt', LEDGER.replace('- (P1) Build the tool', '- (P0) Build the tool'))
         lines = work_check.check({self.root / 'team' / 'ledger.txt': 'ledger'})
         self.assertFalse(any('PRIORITY' in line for line in lines))
@@ -760,8 +760,8 @@ Shipped the old thing. Impact: unproven - id: old-thing
         document.write_text(text + '\n#### Work items and PRs\n\n'
                             '- https://dev.azure.com/contoso/Platform/_git/repo/pullrequest/11\n', encoding='utf-8')
         options = {'workLists': {str(self.root / 'work.txt'): 'work'}}
-        with patch('dev.trust_claude_workspace'), patch('dev.load_config', return_value=options), \
-                patch('dev._fetch_pr', return_value={'pullRequestId': 11, 'status': 'active'}) as fetch, \
+        with patch('dev.trust_claude_workspace'), patch('dev_cli.core.dev_config.load_config', return_value=options), \
+                patch('dev_cli.dev.pr.fetch_pr', return_value={'pullRequestId': 11, 'status': 'active'}) as fetch, \
                 patch('dev_cli.dev.work.join.check') as join, redirect_stdout(io.StringIO()), \
                 patch('sys.stderr', new_callable=io.StringIO) as errors:
             with patch('sys.argv', ['dev', 'work', 'check']):
@@ -826,8 +826,8 @@ Shipped the old thing. Impact: unproven - id: old-thing
                   'ai': {'team': {'zeta': {'contextTier': 'default', 'kickoff': 'Start', 'area': 'Build'}}}}
         before = path.read_bytes()
         with patch('sys.argv', ['dev', 'work', 'review', '--since', today.isoformat()]), \
-                patch('dev.trust_claude_workspace'), patch('dev.load_config', return_value=config), \
-                patch('dev._fetch_pr') as fetch, redirect_stdout(io.StringIO()):
+                patch('dev.trust_claude_workspace'), patch('dev_cli.core.dev_config.load_config', return_value=config), \
+                patch('dev_cli.dev.pr.fetch_pr') as fetch, redirect_stdout(io.StringIO()):
             self.assertEqual(dev.main(), 0)
         fetch.assert_not_called()
         self.assertEqual(path.read_bytes(), before)
@@ -857,7 +857,7 @@ Shipped the old thing. Impact: unproven - id: old-thing
         for config, status, output in (({'workLists': {str(self.root / 'work.txt'): 'work'}}, 0, '0 findings\n'),
                                        ({}, 1, '')):
             with self.subTest(config=config), patch('sys.argv', ['dev', 'work', 'check']), \
-                    patch('dev.trust_claude_workspace'), patch('dev.load_config', return_value=config), \
+                    patch('dev.trust_claude_workspace'), patch('dev_cli.core.dev_config.load_config', return_value=config), \
                     redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(dev.main(), status)
             self.assertEqual(out.getvalue(), output)

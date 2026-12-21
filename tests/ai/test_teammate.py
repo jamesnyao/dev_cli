@@ -60,7 +60,7 @@ class TestTeam(unittest.TestCase):
         colored = {'alfa': {'color': '\U0001F7E5'}, 'beta': {}}
         self.assertEqual(team.tagged(colored, 'alfa'), '\U0001F7E5 alfa')
         self.assertEqual(team.tagged(colored, 'beta'), 'beta')
-        column = team._column  # pylint: disable=protected-access
+        column = team.member_column  # pylint: disable=protected-access
         self.assertEqual([column(colored, member) for member in ('alfa', 'beta', 'team')],
                          ['\U0001F7E5 alfa    ', '   beta    ', '   team    '])
         self.assertEqual(column({'beta': {}}, 'beta'), 'beta    ')

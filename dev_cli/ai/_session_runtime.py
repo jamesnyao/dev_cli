@@ -481,7 +481,7 @@ def set_mode_logged(github, member, session, mode, now):
     return done
 
 
-def _task_xml(command, arguments, workspace, user, every=5):
+def task_xml(command, arguments, workspace, user, every=5):
     value = html.escape
     return f'''<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -537,7 +537,7 @@ def power_lines():
             continue
         lines.append(f'power: a Windows Update restart is pending ({key.rsplit(chr(92), 1)[-1]}); it ends every '
                      'session when it happens')
-    task = _schtasks('/Query', '/TN', TASK, '/XML')
+    task = schtasks('/Query', '/TN', TASK, '/XML')
     if task.returncode and 'cannot find' not in (task.stderr or task.stdout or '').lower():
         lines.append(f'power: unknown whether {TASK} can wake the PC ({(task.stderr or task.stdout).strip()})')
     elif task.returncode == 0 and '<WakeToRun>true</WakeToRun>' not in task.stdout:
@@ -546,7 +546,7 @@ def power_lines():
     return lines
 
 
-def _schtasks(*arguments):
+def schtasks(*arguments):
     return subprocess.run(['schtasks', *arguments], capture_output=True, text=True, errors='replace', timeout=60,
                           check=False)
 
@@ -566,13 +566,13 @@ def mark_checked(now):
     (folder / 'last-check.txt').write_text(now.isoformat(), encoding='utf-8')
 
 
-def _remove_legacy(names=LEGACY_TASKS):
+def remove_legacy(names=LEGACY_TASKS):
     """Delete the task under each old name still registered, only after the new one exists, so the heartbeat never
     lapses; the names that are still registered, each named on stdout, since it would run beside the new task."""
     left = []
     for name in names:
-        if _schtasks('/Query', '/TN', name).returncode == 0:
-            removed = _schtasks('/Delete', '/TN', name, '/F')
+        if schtasks('/Query', '/TN', name).returncode == 0:
+            removed = schtasks('/Delete', '/TN', name, '/F')
             print((removed.stdout or removed.stderr).strip())
             if removed.returncode:
                 left.append(name)

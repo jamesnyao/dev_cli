@@ -3,41 +3,31 @@ Dev CLI - Cross-platform development workflow tool. The checkout's dev.py runs i
 """
 
 import argparse
-import base64
-import fnmatch
-import html
-import http.client
-import io
 import json
-import os
-import platform
-import re
-import shutil
-import stat
-import subprocess
-import sys
-import tarfile
-import urllib.error
-import urllib.parse
-import urllib.request
-from datetime import date, datetime, timezone
-from functools import partial
 from pathlib import Path
+import sys
 
 from dev_cli.ai import cli as ai
 from dev_cli.ai import _commands as team_commands
-from dev_cli.dev import team as team_dispatch
-from dev_cli.core import config as configuration
-from dev_cli.core import user as team_user
-from dev_cli.core.config import expand_config_path
+from dev_cli.ai import teammate
+from dev_cli.core import dev_config
+from dev_cli.core import terminal
 from dev_cli.dev import ado
+from dev_cli.dev import build
+from dev_cli.dev import config as config_command
+from dev_cli.dev import diff
 from dev_cli.dev import init
 from dev_cli.dev import md
+from dev_cli.dev import pipeline
 from dev_cli.dev import pr as pr_commands
 from dev_cli.dev import python as python_cmd
 from dev_cli.dev import repo as dev_repo
+from dev_cli.dev import set as set_command
+from dev_cli.dev import team as team_dispatch
+from dev_cli.dev import test
 from dev_cli.dev import work
 from dev_cli.dev import wt
+from dev_cli.dev.work import board as work_board, join as work_join
 
 # Ensure stdout/stderr can print unicode (e.g. arrows, checkmarks) on Windows
 # consoles where the default codec is cp1252.
@@ -51,157 +41,8 @@ for _stream in (sys.stdout, sys.stderr):
 __version__ = '2.0.0'
 
 
-# Colors (ANSI escape codes). The enabled state is resolved once at startup from
-# NO_COLOR/FORCE_COLOR, the host console, and whether stdout is a TTY, and can be
-# forced off at runtime via `--no-color`.
-class Colors:
-    RED = YELLOW = GREEN = BLUE = CYAN = PURPLE = GREY = NC = ''
-    _PALETTE = {
-        'RED': '\033[0;31m',
-        'YELLOW': '\033[1;33m',
-        'GREEN': '\033[0;32m',
-        'BLUE': '\033[0;34m',
-        'CYAN': '\033[0;36m',
-        'PURPLE': '\033[0;35m',
-        'GREY': '\033[0;90m',
-        'NC': '\033[0m',
-    }
-
-    @classmethod
-    def configure(cls, enabled):
-        """Enable or disable ANSI color output across every helper."""
-        for name, code in cls._PALETTE.items():
-            setattr(cls, name, code if enabled else '')
-
-
-def _color_default_enabled():
-    """Decide whether ANSI colors are on by default for this process."""
-    if os.environ.get('NO_COLOR') is not None:
-        return False
-    if os.environ.get('FORCE_COLOR'):
-        return True
-    # Legacy Windows consoles (cmd.exe / PowerShell 5) lack VT processing unless
-    # running under Windows Terminal.
-    if sys.platform == 'win32' and 'WT_SESSION' not in os.environ:
-        return False
-    # Suppress escape codes when stdout is redirected or piped.
-    return bool(getattr(sys.stdout, 'isatty', lambda: False)())
-
-
-Colors.configure(_color_default_enabled())
-
-
-def _emit(tag, color, msg, stream):
-    """Print a `[TAG] message` status line with a colored marker."""
-    print(f"{color}[{tag}]{Colors.NC} {msg}", file=stream)
-
-
-def emit_ok(msg):
-    """Report a successful step to stdout ([OK])."""
-    _emit('OK', Colors.GREEN, msg, sys.stdout)
-
-
-def emit_info(msg):
-    """Report neutral progress to stdout ([INFO])."""
-    _emit('INFO', Colors.BLUE, msg, sys.stdout)
-
-
-def emit_skip(msg):
-    """Report a skipped step to stdout ([SKIP])."""
-    _emit('SKIP', Colors.GREY, msg, sys.stdout)
-
-
-def emit_warn(msg):
-    """Report a non-fatal warning to stderr ([WARN])."""
-    _emit('WARN', Colors.YELLOW, msg, sys.stderr)
-
-
-def emit_error(msg):
-    """Report a failure to stderr ([X])."""
-    _emit('X', Colors.RED, msg, sys.stderr)
-
-
-def confirm(prompt, default_yes=True, assume_yes=False):
-    """Ask a yes/no question and return the answer.
-
-    ``assume_yes`` answers 'y' without prompting (``--force``); the prompt is
-    still echoed so the transcript shows what was auto-answered. An empty answer
-    takes ``default_yes``; a closed stdin is always a no.
-    """
-    if assume_yes:
-        print(f"{prompt}y")
-        return True
-    try:
-        response = input(prompt).strip().lower()
-    except EOFError:
-        return False
-    if not response:
-        return default_yes
-    return response == 'y'
-
-
-SCRIPT_DIR = Path(__file__).resolve().parents[2]  # the checkout: dev_cli/dev/cli.py
-
-# dev.py is a public, work-agnostic tool: SAMPLE_CONFIG_FILE ships inside it
-# with placeholder values so the tool is usable (and demonstrates its own
-# schema) out of the box. Real, private values live in OVERRIDE_CONFIG_FILE,
-# one level up -- e.g. a private parent repo that has dev_cli as a git
-# submodule -- and win on top of the sample when both define the same key.
-SAMPLE_CONFIG_FILE = SCRIPT_DIR / 'dev_config.json'
-
-
-def _resolve_override_config_file():
-    return configuration.resolve_override_config_file(SCRIPT_DIR)
-
-OVERRIDE_CONFIG_FILE = _resolve_override_config_file()
-CONFIG_DIR = OVERRIDE_CONFIG_FILE.parent
-DEV_TEMP_DIR = Path.home().resolve() / '.dev_temp'
-ADO_PAT_FILE = DEV_TEMP_DIR / 'ado_pat.txt'
-ADO_TOKEN_CACHE_FILE = DEV_TEMP_DIR / 'ado_token_cache.json'
-ADO_TOKEN_CACHE_SECONDS = 2400  # 40 minute fallback when JWT exp can't be parsed
-ADO_TOKEN_EXPIRY_BUFFER = 60  # Treat token as expired this many seconds before its real exp
-ADO_API_VERSION = '7.1'
-ADO_STACK_API_VERSION = '7.2-preview.1'
-ADO_STACK_PR_API_VERSION = '7.2-preview.2'
 CLAUDE_CONFIG_FILE = Path.home() / '.claude.json'
 
-def get_os_type():
-    system = platform.system().lower()
-    if system == 'darwin':
-        return 'darwin'
-    elif system == 'windows':
-        return 'windows'
-    return 'linux'
-
-def load_config():
-    config = configuration.load_config(SAMPLE_CONFIG_FILE, OVERRIDE_CONFIG_FILE)
-    team_user.configure(config)
-    return config
-
-def save_config(config):
-    """Write real values to OVERRIDE_CONFIG_FILE. SAMPLE_CONFIG_FILE (inside
-    dev_cli) is a static, public example and is never written by dev.py."""
-    OVERRIDE_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    for repo in config.get('repos', []):
-        if 'skipOn' in repo:
-            repo['skipOn'] = sorted(repo['skipOn'])
-    config['repos'] = sorted(config.get('repos', []), key=lambda r: r.get('path', r.get('name', '')))
-    with open(OVERRIDE_CONFIG_FILE, 'w', encoding='utf-8', newline='\n') as f:
-        json.dump(config, f, indent=2, sort_keys=True)
-
-class WorkspaceRootError(ValueError):
-    """No `workspaceRoots` entry for DEVCONFIG: a setup error that `main` reports in one line, not a traceback."""
-
-
-def get_base_path(config=None):
-    if config is None:
-        config = load_config()
-    devconfig = os.getenv('DEVCONFIG', '')
-    roots = config.get('workspaceRoots', {})
-    if devconfig and devconfig in roots:
-        return expand_config_path(roots[devconfig])
-    raise WorkspaceRootError(
-        f'No workspaceRoot found for DEVCONFIG={devconfig!r}. Check {OVERRIDE_CONFIG_FILE} workspaceRoots.')
 
 def trust_claude_workspace(base_path):
     """Mark the workspace root trusted in ~/.claude.json so Claude Code
@@ -221,793 +62,18 @@ def trust_claude_workspace(base_path):
     with open(CLAUDE_CONFIG_FILE, 'w', encoding='utf-8') as f:
         json.dump(claude_config, f, indent=2)
 
-def run_git(repo_path, *args):
-    try:
-        # Keep MSYS helpers from changing console modes through inherited input.
-        result = subprocess.run(
-            ['git', '-C', str(repo_path)] + list(args),
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30
-        )
-        output = result.stdout if result.returncode == 0 else result.stderr or result.stdout
-        return result.returncode == 0, output.strip()
-    except (OSError, subprocess.SubprocessError) as exc:
-        return False, str(exc)
-
-
-def normalize_github_url(url, host_aliases=None):
-    """Convert GitHub URLs to SSH format with correct host alias.
-
-    host_aliases maps a GitHub org/user to a git SSH host alias (e.g. from
-    an ssh config Host entry), for multi-account setups. Defaults to none.
-    """
-    host_aliases = host_aliases or {}
-    https_match = re.match(r'https://github\.com/([^/]+)/(.+?)(?:\.git)?$', url)
-    if https_match:
-        org, repo = https_match.groups()
-        host = host_aliases.get(org, 'github.com')
-        return f'git@{host}:{org}/{repo}.git'
-    ssh_match = re.match(r'git@github\.com:([^/]+)/(.+?)(?:\.git)?$', url)
-    if ssh_match:
-        org, repo = ssh_match.groups()
-        host = host_aliases.get(org, 'github.com')
-        return f'git@{host}:{org}/{repo}.git'
-    return url
-
-def _strip_url_credentials(url):
-    """Strip embedded credentials from a URL for comparison."""
-    return re.sub(r'https://[^@]+@', 'https://', url)
-
-
-def get_remote_url(repo_path, normalize=False, host_aliases=None):
-    success, url = run_git(repo_path, 'remote', 'get-url', 'origin')
-    if success and normalize:
-        return normalize_github_url(url, host_aliases)
-    return url if success else ''
-
-
-# ============ REPO COMMANDS ============
-
-
-def _is_dir_link(path):
-    """True if path is a symlink or (on Windows) a directory junction."""
-    if path.is_symlink():
-        return True
-    if os.name == 'nt':
-        try:
-            attrs = os.lstat(path).st_file_attributes
-            return bool(attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-        except (OSError, AttributeError):
-            return False
-    return False
-
-
-def _working_tree_tar(root):
-    """Tar the checkout as tests see it: tracked files with git's modes, plus untracked unignored files."""
-    def git_paths(*arguments):
-        listing = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', *arguments],
-                                 capture_output=True, check=True).stdout
-        return [entry.decode('utf-8') for entry in listing.split(b'\0') if entry]
-
-    modes = {}
-    for entry in git_paths('-s'):
-        info, path = entry.split('\t', 1)
-        modes[path] = int(info.split()[0], 8) & 0o777
-    for path in git_paths('-o', '--exclude-standard'):
-        modes.setdefault(path, 0o644)
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode='w') as archive:
-        for path, mode in sorted(modes.items()):
-            source = root / path
-            if source.is_file():
-                member = archive.gettarinfo(str(source), arcname=path)
-                member.mode = mode
-                with source.open('rb') as content:
-                    archive.addfile(member, content)
-    return buffer.getvalue()
-
-
-def _test_wsl():
-    """Run the unit suite in WSL against a throwaway copy of this checkout's working tree."""
-    if get_os_type() != 'windows' or not shutil.which('wsl'):
-        emit_error("dev test --wsl needs Windows with WSL installed")
-        return 1
-    print(f"\n{Colors.BLUE}Running tests in WSL...{Colors.NC}", flush=True)
-    script = ('dir=$(mktemp -d) && trap \'rm -rf "$dir"\' EXIT && cd "$dir" && tar -x && '
-              'python3 -u -m unittest discover -p "test_*.py" -b')
-    return subprocess.run(['wsl', '-e', 'bash', '-c', script],
-                          input=_working_tree_tar(SCRIPT_DIR), check=False).returncode
-
-
-MARKDOWNLINT_OFFLINE = ['exec', '--offline', '--yes', '--package=markdownlint-cli', '--', 'markdownlint']
-
-
-def _native_tool(name):
-    """Find ``name`` on PATH, ignoring Windows binaries seen through WSL interop (they misread Linux paths)."""
-    path = shutil.which(name)
-    if path and get_os_type() != 'windows' and re.match(r'/mnt/[a-z]/', path):
-        return None
-    return path
-
-
-def _markdownlint_command():
-    """Return an installed or npm-cached markdownlint that runs offline, or None."""
-    installed = _native_tool('markdownlint')
-    npm = _native_tool('npm')
-    candidates = ([[installed]] if installed else []) + ([[npm, *MARKDOWNLINT_OFFLINE]] if npm else [])
-    for command in candidates:
-        try:
-            probe = subprocess.run([*command, '--version'], capture_output=True, text=True, timeout=60)
-        except (OSError, subprocess.SubprocessError):
-            continue
-        if probe.returncode == 0:
-            return command
-    return None
-
-
-def cmd_test(args):
-    """Run the full unit suite and lint the production Python modules."""
-    if not (SCRIPT_DIR / 'tests').is_dir():
-        emit_error("tests/ not found")
-        return 1
-
-    print(f"{Colors.BLUE}Running tests...{Colors.NC}", flush=True)
-    if args.serial:
-        result = subprocess.run(
-            [sys.executable, '-u', '-m', 'unittest', 'discover', '-p', 'test_*.py', '-b'],
-            cwd=str(SCRIPT_DIR))
-        test_status = result.returncode
-    else:
-        from dev_cli.dev import test as runner  # pylint: disable=import-outside-toplevel
-        test_status = runner.run(SCRIPT_DIR)
-    if args.wsl:
-        wsl_status = _test_wsl()
-        test_status = test_status or wsl_status
-
-    print(f"\n{Colors.BLUE}Running pylint...{Colors.NC}", flush=True)
-    lint = subprocess.run(
-        [sys.executable, '-u', '-m', 'pylint', 'dev_cli',
-         *sorted(path.name for path in SCRIPT_DIR.glob('*.py') if not path.name.startswith('test_'))],
-        cwd=str(SCRIPT_DIR))
-    names_status = _check_public_names(SCRIPT_DIR)
-    return test_status or lint.returncode or names_status
-
-
-def _public_name_findings(root, names):
-    """`path:line: name` for each roster name in tracked files, the branch name, or unpublished commit messages."""
-    def git(*command):
-        result = subprocess.run(['git', '-C', str(root), *command], capture_output=True, text=True,
-                                encoding='utf-8', errors='replace', check=False)
-        return result.stdout if result.returncode == 0 else None
-
-    findings = []
-    for relative in (git('ls-files', '-z') or '').split('\0'):
-        try:
-            lines = (root / relative).read_text(encoding='utf-8').splitlines() if relative else []
-        except (OSError, UnicodeDecodeError):
-            continue
-        findings += [f'{relative}:{number}: {", ".join(found)}' for number, line in enumerate(lines, 1)
-                     if (found := _named_teammates(line, names))]
-    for label, text in (('branch', git('rev-parse', '--abbrev-ref', 'HEAD')),
-                        ('unpublished commit messages', git('log', '--format=%B', '@{upstream}..HEAD')
-                         or git('log', '--format=%B', 'origin/main..HEAD'))):
-        if found := _named_teammates(text, names):
-            findings.append(f'{label}: {", ".join(found)}')
-    return findings
-
-
-def _check_public_names(root):
-    """Fail when dev_cli's public files, branch or unpublished messages name a teammate from the private roster."""
-    names = _teammate_names()
-    if not names:
-        return 0
-    print(f"\n{Colors.BLUE}Checking public text for teammate names...{Colors.NC}", flush=True)
-    findings = _public_name_findings(Path(root), names)
-    for finding in findings:
-        emit_error(f'Teammate name in public text: {finding}')
-    return 1 if findings else 0
-
-
-# =============================================================================
-# ADO (Azure DevOps) Commands
-# =============================================================================
-
-def _decode_jwt_exp(token):
-    """Return the JWT `exp` claim (epoch seconds) for the given token, or None.
-
-    `az account get-access-token` returns tokens from its own cache, so a freshly
-    fetched token may already be partway through (or past) its lifetime. The JWT
-    itself carries the real expiry — trust that instead of a wall-clock heuristic.
-    """
-    if not token or not isinstance(token, str):
-        return None
-    parts = token.split('.')
-    if len(parts) < 2:
-        return None
-    payload = parts[1]
-    padding = '=' * (-len(payload) % 4)
-    try:
-        decoded = base64.urlsafe_b64decode(payload + padding)
-        claims = json.loads(decoded)
-    except (ValueError, json.JSONDecodeError):
-        return None
-    exp = claims.get('exp')
-    if isinstance(exp, (int, float)):
-        return float(exp)
-    return None
-
-
-def _get_cached_ado_token():
-    """Return cached token if still valid, else None."""
-    if not ADO_TOKEN_CACHE_FILE.exists():
-        return None
-    try:
-        cache = json.loads(ADO_TOKEN_CACHE_FILE.read_text())
-        expires = cache.get('expires', 0)
-        token = cache.get('token')
-        now = datetime.now(timezone.utc).timestamp()
-        if now >= expires:
-            return None
-        jwt_exp = _decode_jwt_exp(token)
-        if jwt_exp is not None and now >= jwt_exp - ADO_TOKEN_EXPIRY_BUFFER:
-            return None
-        return token
-    except (json.JSONDecodeError, KeyError):
-        pass
-    return None
-
-
-def _cache_ado_token(token):
-    """Cache a token with expiry derived from its JWT `exp` claim when possible."""
-    jwt_exp = _decode_jwt_exp(token)
-    if jwt_exp is not None:
-        expires = jwt_exp - ADO_TOKEN_EXPIRY_BUFFER
-    else:
-        expires = datetime.now(timezone.utc).timestamp() + ADO_TOKEN_CACHE_SECONDS
-    cache = {
-        'token': token,
-        'expires': expires,
-    }
-    ADO_TOKEN_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    ADO_TOKEN_CACHE_FILE.write_text(json.dumps(cache))
-
-
-def get_ado_token():
-    """Get an ADO access token, using cache if available."""
-    cached = _get_cached_ado_token()
-    if cached:
-        return cached
-
-    az_cmd = shutil.which('az') or 'az'
-    result = subprocess.run(
-        [az_cmd, 'account', 'get-access-token',
-         '--resource', '499b84ac-1321-427f-aa17-267ca6975798',
-         '--query', 'accessToken', '-o', 'tsv'],
-        capture_output=True, text=True
-    )
-    if result.returncode != 0:
-        return None
-    token = result.stdout.strip()
-    if token:
-        _cache_ado_token(token)
-    return token
-
-
-def _parse_ado_remote(url):
-    """Parse org, project, repo from an ADO git remote URL.
-
-    Supports:
-      https://dev.azure.com/{org}/{project}/_git/{repo}
-      https://{user}@dev.azure.com/{org}/{project}/_git/{repo}
-      https://{org}.visualstudio.com/DefaultCollection/{project}/_git/{repo}
-      https://{org}.visualstudio.com/{project}/_git/{repo}
-      git@ssh.dev.azure.com:v3/{org}/{project}/{repo}
-    Returns (org, project, repo) or None.
-    """
-    url = re.sub(r'\.git$', '', url)
-    m = re.match(r'https://(?:[^@]+@)?dev\.azure\.com/([^/]+)/([^/]+)/_git/(.+)', url)
-    if m:
-        return m.group(1), m.group(2), m.group(3)
-    m = re.match(r'https://([^.]+)\.visualstudio\.com/(?:DefaultCollection/)?([^/]+)/_git/(.+)', url)
-    if m:
-        return m.group(1), m.group(2), m.group(3)
-    m = re.match(r'git@ssh\.dev\.azure\.com:v3/([^/]+)/([^/]+)/(.+)', url)
-    if m:
-        return m.group(1), m.group(2), m.group(3)
-    return None
-
-
-class AdoError(ValueError):
-    """No ADO token was available, or ADO rejected a request; `code` is the HTTP status when there is one."""
-
-    def __init__(self, message, code=None):
-        super().__init__(message)
-        self.code = code
-
-
-def _ado_request(method, url, body=None, timeout=30, *, text=False, content_type='application/json'):
-    """Send one authenticated ADO request; return JSON (None when empty), or UTF-8 plain text with `text=True`.
-
-    Raises AdoError without a token or when ADO rejects the request, with ADO's detail. A network error, a timeout,
-    or a response cut short or not JSON raises OSError: a write may have taken effect before its response was lost,
-    so callers must not assume it did not.
-    """
-    token = get_ado_token()
-    if not token:
-        raise AdoError('no ADO token; run az login')
-    headers = {'Authorization': f'Bearer {token}'}
-    if text:
-        headers['Accept'] = 'text/plain'
-    data = None
-    if body is not None:
-        data = json.dumps(body).encode('utf-8')
-        headers['Content-Type'] = content_type
-    request = urllib.request.Request(url, data=data, method=method, headers=headers)
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            if text and response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower() != 'text/plain':
-                raise OSError(f'ADO {method} response is not plain text')
-            payload = response.read()
-    except urllib.error.HTTPError as error:
-        try:
-            detail = error.read().decode('utf-8', 'replace')
-        except (OSError, http.client.HTTPException):
-            detail = ''
-        raise AdoError(f'ADO {method} failed ({error.code}): {detail}', error.code) from None
-    except http.client.HTTPException as error:
-        raise OSError(f'ADO {method} response was cut short: {error!r}') from error
-    if text:
-        try:
-            return payload.decode('utf-8-sig')
-        except UnicodeError as error:
-            raise OSError(f'ADO {method} text response is not UTF-8') from error
-    if not payload.strip():
-        return None
-    try:
-        return json.loads(payload)
-    except ValueError as error:
-        raise OSError(f'ADO {method} response is not JSON') from error
-
-
-def _ado_get_json(url, timeout=30):
-    """GET JSON from an ADO REST endpoint. Returns the parsed body, or None on any failure (no token, rejection,
-    network error or timeout, or a body that is not JSON), which callers treat as "unavailable".
-    """
-    try:
-        return _ado_request('GET', url, timeout=timeout)
-    except (OSError, ValueError):
-        return None
-
-
-def _work_item_text(fields):
-    """A work item's written text as plain text: its Description, and for a Bug also Repro Steps, where Bugs usually
-    carry it."""
-    parts = [fields.get('System.Description')]
-    if fields.get('System.WorkItemType') == 'Bug':
-        parts.append(fields.get('Microsoft.VSTS.TCM.ReproSteps'))
-    return ' '.join(html.unescape(re.sub(r'<[^>]+>', ' ', ' '.join(filter(None, parts)))).split())
-
-
-def _work_item_row(org, project, item):
-    """The fields people read from a work item, plus the PR IDs linked through its native artifact links."""
-    fields = item.get('fields') or {}
-    prs = []
-    for relation in item.get('relations') or []:
-        url = urllib.parse.unquote(relation.get('url') or '')
-        if relation.get('rel') == 'ArtifactLink' and url.startswith('vstfs:///Git/PullRequestId/'):
-            prs.append(int(url.rsplit('/', 1)[-1]))
-    return {
-        'id': item['id'],
-        'type': fields.get('System.WorkItemType'),
-        'state': fields.get('System.State'),
-        'reason': fields.get('System.Reason'),
-        'title': fields.get('System.Title'),
-        'assignedTo': (fields.get('System.AssignedTo') or {}).get('displayName'),
-        'iteration': fields.get('System.IterationPath'),
-        'area': fields.get('System.AreaPath'),
-        'parent': fields.get('System.Parent'),
-        'prs': sorted(prs),
-        'text': _work_item_text(fields),
-        'url': f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_workitems/edit/'
-               f'{item["id"]}',
-    }
-
-
-def _read_work_items(org, project, ids):
-    """Read work items with their relations; raise naming any ID that is missing or not readable."""
-    rows = {}
-    base = f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_apis/wit/workitems'
-    for start in range(0, len(ids), 200):
-        chunk = ids[start:start + 200]
-        query = urllib.parse.urlencode({'ids': ','.join(map(str, chunk)), '$expand': 'relations',
-                                        'errorPolicy': 'omit', 'api-version': ADO_API_VERSION})
-        data = _ado_request('GET', f'{base}?{query}')
-        if not isinstance(data, dict) or not isinstance(data.get('value'), list):
-            raise ValueError('Invalid work item response')
-        for item in data['value']:
-            if isinstance(item, dict) and item.get('id') in chunk:
-                rows[item['id']] = _work_item_row(org, project, item)
-    missing = [work_item_id for work_item_id in ids if work_item_id not in rows]
-    return [rows[work_item_id] for work_item_id in ids if work_item_id in rows], missing
-
-
-def fix_squad_reader(config):
-    """A `work_path -> (fix-squad PR IDs, unknown-origin PR IDs)` reader for the configured `workBoard`, or None
-    without one; a malformed `workExcludePRs` or a failed read raises when it is called."""
-    board = config.get('workBoard')
-    if board is None:
-        return None
-
-    def read(work_path):
-        from dev_cli.dev.work import join as work_join  # pylint: disable=import-outside-toplevel
-        org, _, project = board.partition('/')
-        return work_join.fix_squad(work_path, org, project, _WorkReads(org, project, config.get('workBoardArea')),
-                                   work_join.excluded_prs(config.get('workExcludePRs', [])))
-    return read
-
-
-class _WorkReads:
-    """ADO reads for `dev work check --live`'s join; each raises OSError or ValueError instead of partial data."""
-
-    def __init__(self, org, project, area):
-        self.org, self.project, self.area = org, project, area
-        self.base = f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_apis'
-
-    def items(self, ids):
-        rows, _ = _read_work_items(self.org, self.project, list(ids)) if ids else ([], [])
-        return {row['id']: row for row in rows}
-
-    def iterations(self):
-        """(iteration path, start, finish) for every dated leaf, from the project's iteration tree."""
-        tree = _ado_request('GET', f'{self.base}/wit/classificationnodes/Iterations'
-                            f'?$depth=10&api-version={ADO_API_VERSION}')
-        if not isinstance(tree, dict) or not tree.get('name'):
-            raise ValueError('Invalid iteration tree')
-        leaves, pending = [], [(tree, tree['name'])]
-        while pending:
-            node, path = pending.pop()
-            children = node.get('children') or []
-            pending.extend((child, f"{path}\\{child['name']}") for child in children)
-            dates = node.get('attributes') or {}
-            if not children and dates.get('startDate') and dates.get('finishDate'):
-                leaves.append((path, date.fromisoformat(dates['startDate'][:10]),
-                               date.fromisoformat(dates['finishDate'][:10])))
-        return leaves
-
-    def cohort(self):
-        """Proposed, Committed and Started Deliverables assigned to the user under the configured area."""
-        if not self.area:
-            raise ValueError('workBoardArea is not configured')
-        area = self.area.replace("'", "''")
-        result = _ado_request('POST', f'{self.base}/wit/wiql?api-version={ADO_API_VERSION}', {'query': (
-            "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project "
-            "AND [System.WorkItemType] = 'Deliverable' AND [System.AssignedTo] = @Me "
-            f"AND [System.State] IN ('Proposed', 'Committed', 'Started') AND [System.AreaPath] UNDER '{area}'")})
-        if not isinstance(result, dict) or not isinstance(result.get('workItems'), list):
-            raise ValueError('Invalid WIQL response')
-        return [item['id'] for item in result['workItems']]
-
-    def authored_prs(self):
-        """The user's active PRs (drafts included) with their linked work item IDs."""
-        prs = []
-        for _, entry in _discover_authored_prs(self.org, self.project):
-            pr = _fetch_pr(self.org, self.project, urllib.parse.quote(entry['repository'], safe=''), entry['id'],
-                           include_work_items=True)
-            if not isinstance(pr, dict) or pr.get('pullRequestId') != entry['id']:
-                raise OSError(f"could not read PR {entry['id']}")
-            prs.append({'id': entry['id'], 'repository': entry['repository'], 'draft': entry['draft'],
-                        'workItems': [int(ref['id']) for ref in pr.get('workItemRefs') or []],
-                        'base': pr.get('basePullRequestId')})
-        return prs
-
-
-def _fetch_pr(org, project, repo, pr_id, api_version=ADO_API_VERSION, include_work_items=False):
-    """Fetch PR details from ADO REST API. Returns the PR dict or None."""
-    base = f'https://dev.azure.com/{org}/{project}/_apis/git/repositories'
-    refs = '&includeWorkItemRefs=true' if include_work_items else ''
-    return _ado_get_json(f'{base}/{repo}/pullrequests/{pr_id}?api-version={api_version}{refs}')
-
-
-def _ado_list_pages(url, params, id_key, *, short_page_is_last=False):
-    """Read an offset-paginated ADO list, rejecting overlapping pages."""
-    page_size = 100
-    records, seen = [], set()
-    while True:
-        query = urllib.parse.urlencode({
-            **params, '$top': page_size, '$skip': len(records),
-        })
-        data = _ado_request('GET', f'{url}?{query}')
-        if not isinstance(data, dict) or not isinstance(data.get('value'), list):
-            raise ValueError(f'Invalid Azure DevOps list at offset {len(records)}')
-        page = data['value']
-        if not page:
-            return records
-        for record in page:
-            key = record.get(id_key) if isinstance(record, dict) else None
-            if not isinstance(key, (int, str)) or isinstance(key, bool) or not key:
-                raise ValueError(f'Invalid {id_key} at offset {len(records)}')
-            if key in seen:
-                raise ValueError(f'Repeated {id_key} at offset {len(records)}; pagination did not advance safely')
-            seen.add(key)
-            records.append(record)
-        if short_page_is_last and len(page) < page_size:
-            return records
-
-
-def _fetch_pr_policy_evaluations(org, project_id, pr_id):
-    """Read all applicable policy evaluations, following pagination."""
-    # Fetching beyond a short evaluation page can return the last evaluation again.
-    return _ado_list_pages(f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}/'
-                           f'{urllib.parse.quote(project_id, safe="")}/_apis/policy/evaluations', {
-                               'artifactId': f'vstfs:///CodeReview/CodeReviewId/{project_id}/{pr_id}',
-                               'api-version': f'{ADO_API_VERSION}-preview.1',
-                           }, 'evaluationId', short_page_is_last=True)
-
-
-def _pr_policy_exclusions():
-    pr_config = load_config().get('pr', {})
-    if not isinstance(pr_config, dict):
-        raise ValueError("pr configuration must be an object")
-    exclude = pr_config.get('policyExclude', [])
-    if (not isinstance(exclude, list)
-            or not all(isinstance(item, str) and item.strip() for item in exclude)):
-        raise ValueError("pr.policyExclude must be a list of nonempty name patterns")
-    return exclude
-
-
-def _pr_policy_names(record):
-    """An evaluation's policy names in the order exclusions match them: display name (or genre/status name), status
-    name, and policy type name; empty when absent."""
-    config = record.get('configuration')
-    if not isinstance(config, dict):
-        raise ValueError('Missing or invalid PR policy configuration')
-    settings = config.get('settings') or {}
-    kind = config.get('type') or {}
-    if not isinstance(settings, dict) or not isinstance(kind, dict):
-        raise ValueError('Invalid PR policy settings or type')
-    genre, status_name = settings.get('statusGenre') or '', settings.get('statusName') or ''
-    display, type_name = settings.get('displayName') or '', kind.get('displayName') or ''
-    if not all(isinstance(value, str) for value in (genre, status_name, display, type_name)):
-        raise ValueError('Invalid PR policy name')
-    return [display or '/'.join(filter(None, (genre, status_name))), status_name, type_name]
-
-
-def _pr_policy_included(record, exclude):
-    """Apply the same enabled-policy and name filters in PR status reports."""
-    config = record.get('configuration')
-    if not isinstance(config, dict):
-        raise ValueError('Missing or invalid PR policy configuration')
-    if config.get('isEnabled') is False or config.get('isDeleted'):
-        return False
-    return not any(fnmatch.fnmatchcase(value.casefold(), pattern.casefold())
-                   for value in _pr_policy_names(record) if value for pattern in exclude)
-
-
-def _authenticated_ado_user(org_url):
-    response = _ado_request('GET', f'{org_url}/_apis/connectionData?connectOptions=0&lastChangeId=-1&lastChangeId64=-1')
-    user = response.get('authenticatedUser') if isinstance(response, dict) else None
-    creator = user.get('id') if isinstance(user, dict) else None
-    if not isinstance(creator, str) or not creator.strip() or creator == '00000000-0000-0000-0000-000000000000':
-        raise ValueError('Could not identify the authenticated Azure DevOps user')
-    return creator
-
-
-def _pr_list_entry(project_url, record, creator):
-    pr_id = record['pullRequestId']
-    try:
-        repo = record['repository']['name']
-        project_id = record['repository']['project']['id']
-        title, draft = record['title'], record['isDraft']
-        source, target = record['sourceRefName'], record['targetRefName']
-        author = record['createdBy']['id']
-    except (KeyError, TypeError) as error:
-        raise ValueError(f'Incomplete metadata for PR {pr_id}') from error
-    if (not isinstance(pr_id, int) or pr_id < 1 or not isinstance(draft, bool)
-            or not all(isinstance(value, str) and value.strip()
-                       for value in (repo, project_id, title, source, target, author))):
-        raise ValueError(f'Invalid metadata for PR {pr_id}')
-    if record.get('status') != 'active' or creator.casefold() != author.casefold():
-        raise ValueError(f'PR {pr_id} did not match the active-author query')
-    return project_id, {
-        'id': pr_id, 'repository': repo, 'title': title, 'draft': draft,
-        'source': source, 'target': target,
-        'url': f'{project_url}/_git/{urllib.parse.quote(repo, safe="")}/pullrequest/{pr_id}',
-    }
-
-
-def _discover_authored_prs(org, project):
-    org_url = f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}'
-    project_url = f'{org_url}/{urllib.parse.quote(project, safe="")}'
-    creator = _authenticated_ado_user(org_url)
-    records = _ado_list_pages(f'{project_url}/_apis/git/pullrequests', {
-        'searchCriteria.creatorId': creator, 'searchCriteria.status': 'active', 'api-version': ADO_API_VERSION,
-    }, 'pullRequestId')
-    return [_pr_list_entry(project_url, record, creator) for record in records]
-
-
-def _pr_presence(org, project_id, pr_id, head, records=None):
-    """Why the PR still needs its author's Proof of Presence for `head` (`pr_policies.presence_needed`), or None. It
-    reads the policy evaluations unfiltered, since `pr.policyExclude` may hide this human gate from readiness views;
-    an unreadable read is needed, not passed."""
-    from dev_cli.dev.pr import policies as pr_policies  # pylint: disable=import-outside-toplevel
-    if records is None:
-        try:
-            records = _fetch_pr_policy_evaluations(org, project_id, pr_id)
-        except (OSError, ValueError) as error:
-            return f"couldn't read its policies: {error}"
-    if not isinstance(records, list):
-        return "couldn't read its policies"
-    return pr_policies.presence_needed(records, head)
-
-
-def pr_link(pr_id):
-    """`[PR <id> <title>](<url>)` for one PR, with its repository and URL resolved from ADO; None if it can't be."""
-    lookup = argparse.Namespace(id=pr_id, resolved_pr=None)
-    ctx = _resolve_pr_context(lookup)
-    if not ctx:
-        return None
-    org, project, repo = ctx[:3]
-    url = (f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_git/'
-           f'{urllib.parse.quote(repo, safe="")}/pullrequest/{pr_id}')
-    label = re.sub(r'([][])', r'\\\1', f"PR {pr_id} {(lookup.resolved_pr or {}).get('title', '')}".rstrip())
-    return f'[{label}]({url})'
-
-
-# Every comment posted via `dev pr comments` is stamped with this marker so it is
-# clearly attributable to the automated code-review agent rather than a human.
-BOT_COMMENT_PREFIX = 'Code-review-bot:'
-
-
-def _ado_post_json(url, body, timeout=30):
-    """POST a JSON body to an ADO REST endpoint. Returns the parsed response, or None (with an error printed) when
-    there is no token or ADO rejects it. Network errors and timeouts propagate, since the POST may have taken effect.
-    """
-    try:
-        return _ado_request('POST', url, body, timeout=timeout)
-    except AdoError as error:
-        emit_error(str(error))
-        return None
-
-
-def _ado_patch_json(url, body, timeout=30):
-    """PATCH a JSON body to an ADO REST endpoint. Returns the parsed response, or None (with an error printed) when
-    there is no token or ADO rejects it. Network errors and timeouts propagate, since the PATCH may have taken effect.
-    """
-    try:
-        return _ado_request('PATCH', url, body, timeout=timeout)
-    except AdoError as error:
-        emit_error(str(error))
-        return None
-
-
-def _read_pr_git(repo_path, *cmd_args):
-    """Return the status and stripped stdout of a no-pager Git read for PR commands."""
-    result = subprocess.run(
-        ['git', '--no-pager', '-C', repo_path] + list(cmd_args),
-        capture_output=True, text=True)
-    return result.returncode, result.stdout.strip()
-
-
-def _resolve_pr_context(args):
-    """Resolve repo path, branch, ADO remote, and find existing PR.
-
-    If args.id is provided, fetches the PR directly by ID (repo/branch not needed).
-    Returns (org, project, repo, branch, pr_id, az_cmd, git) or prints error and
-    returns None.
-    """
-    az_cmd = shutil.which('az') or 'az'
-
-    if getattr(args, 'id', None):
-        pr_id = args.id
-        token = get_ado_token()
-        if not token:
-            emit_error("Failed to get ADO token")
-            return None
-
-        projects_to_try = []
-        try:
-            for entry in load_config().get('repos', []):
-                parsed = _parse_ado_remote(entry.get('remoteUrl', ''))
-                if parsed and parsed[:2] not in projects_to_try:
-                    projects_to_try.append(parsed[:2])
-        except (OSError, json.JSONDecodeError):
-            pass
-
-        for org, project in projects_to_try:
-            pr = _ado_get_json(f'https://dev.azure.com/{org}/{project}/_apis/git/pullrequests/'
-                               f'{pr_id}?api-version={ADO_API_VERSION}')
-            if pr:
-                repo = pr['repository']['name']
-                branch = pr['sourceRefName'].replace('refs/heads/', '')
-                # Stash the fetched PR so callers (e.g. cmd_pr_diff) can reuse it
-                # instead of issuing a second identical GET.
-                args.resolved_pr = pr
-                return org, project, repo, branch, pr_id, az_cmd, None
-
-        emit_error(f"PR !{pr_id} not found in known projects")
-        return None
-
-    repo_path = args.repo or '.'
-    git = partial(_read_pr_git, repo_path)
-
-    branch = args.branch
-    if not branch:
-        rc, branch = git('branch', '--show-current')
-        if rc != 0 or not branch:
-            emit_error("Not on a branch")
-            return None
-
-    rc, remote_url = git('remote', 'get-url', 'origin')
-    if rc != 0 or not remote_url:
-        emit_error("No origin remote found")
-        return None
-
-    parsed = _parse_ado_remote(remote_url)
-    if not parsed:
-        emit_error(f"Could not parse ADO remote: {remote_url}")
-        return None
-    org, project, repo = parsed
-
-    az_cmd = shutil.which('az') or 'az'
-
-    list_result = subprocess.run(
-        [az_cmd, 'repos', 'pr', 'list',
-         '--org', f'https://dev.azure.com/{org}',
-         '--project', project,
-         '--repository', repo,
-         '--source-branch', branch,
-         '--status', 'active',
-         '--output', 'json'],
-        capture_output=True, text=True)
-
-    pr_id = None
-    if list_result.returncode == 0 and list_result.stdout.strip():
-        try:
-            prs = json.loads(list_result.stdout)
-            if prs:
-                pr_id = prs[0].get('pullRequestId', prs[0].get('codeReviewId'))
-        except (json.JSONDecodeError, KeyError):
-            pass
-
-    return org, project, repo, branch, pr_id, az_cmd, git
-
-
-def _teammate_names():
-    """Private roster names (the `ai.team` keys) that never appear in public text, minus `ai.publicNameExempt`."""
-    ai_config = load_config().get('ai') or {}
-    exempt = {name.casefold() for name in ai_config.get('publicNameExempt') or []}
-    return sorted(name.casefold() for name in ai_config.get('team') or {} if name.casefold() not in exempt)
-
-
-def _named_teammates(text, names):
-    """Roster names in text as whole names: not inside another word, though `<name>_id` and `'\\t<name>'` count."""
-    return sorted(name for name in names if re.search(
-        rf'(?:(?<![a-z])|(?<=\\[nrt])){re.escape(name)}(?![a-z])', text or '', re.IGNORECASE))
-
-
-def _refuse_teammate_names(*texts):
-    """Report and return True when public text names a teammate from the private roster."""
-    found = _named_teammates('\n'.join(text or '' for text in texts), _teammate_names())
-    if found:
-        emit_error(f"Not sent: the text names teammates ({', '.join(found)}); "
-                   "write 'the author', 'review' or 'I' instead")
-    return bool(found)
 
 
 def main():
     """Run one `dev` command; a missing workspace root is one line on stderr and exit 1, never a traceback."""
     try:
         return _dispatch()
-    except WorkspaceRootError as error:
-        emit_error(str(error))
+    except dev_config.WorkspaceRootError as error:
+        terminal.emit_error(str(error))
         return 1
 
 
 def _dispatch():
-    # Families share this module's runtime helpers, so load them only after the entry module is initialized.
-    from dev_cli.dev import build, diff, pipeline  # pylint: disable=import-outside-toplevel
-    from dev_cli.dev import config as config_command  # pylint: disable=import-outside-toplevel
-    from dev_cli.dev import set as set_command  # pylint: disable=import-outside-toplevel
-
     parser = argparse.ArgumentParser(
         prog='dev',
         description='Dev CLI - cross-platform development workflow tool.',
@@ -1068,12 +134,7 @@ def _dispatch():
 
     md.register(subparsers)
 
-    # Test command
-    test_parser = subparsers.add_parser('test', help='Run unit tests and pylint')
-    test_parser.add_argument('--serial', action='store_true',
-                             help='Run unittest discovery in a single process')
-    test_parser.add_argument('--wsl', action='store_true',
-                             help='Also run the unit suite in WSL on a copy of this working tree (Windows)')
+    test.register(subparsers)
 
     wt.register(subparsers)
 
@@ -1087,38 +148,38 @@ def _dispatch():
         ado.git_help(args)
 
     if getattr(args, 'no_color', False):
-        Colors.configure(False)
+        terminal.Colors.configure(False)
 
     if args.command == 'team':
         try:
             if team_dispatch.use_codex(args.app, args.team_args):
                 return team_dispatch.run(args.team_args)
         except (ValueError, OSError) as error:
-            emit_error(str(error))
+            terminal.emit_error(str(error))
             return 1
         args.ai_args = team_commands.dev_team(args.team_args)
 
     if args.command in ('ai', 'team'):
         arguments = args.ai_args[1:] if args.ai_args[:1] == ['--'] else args.ai_args
         try:
-            config = load_config()
-            workspace = get_base_path(config)
+            config = dev_config.load_config()
+            workspace = dev_config.get_base_path(config)
         except (OSError, ValueError) as error:
-            emit_error(f"AI configuration failed: {error}")
+            terminal.emit_error(f"AI configuration failed: {error}")
             return 1
-        return ai.run_chat(config, arguments, workspace, sys.modules[__name__])
+        return ai.run_chat(config, arguments, workspace)
 
     try:
-        trust_claude_workspace(get_base_path())
+        trust_claude_workspace(dev_config.get_base_path())
     except (ValueError, KeyError):
         pass
 
     if args.command == 'init':
         return init.run(args)
     elif args.command == 'test':
-        return cmd_test(args)
+        return test.cmd_test(args)
     elif args.command == 'work':
-        return work.run(args)
+        return work.run(args, ai, teammate, work_board, work_join)
     elif args.command == 'wt':
         return wt.run(args)
     elif args.command == 'diff':

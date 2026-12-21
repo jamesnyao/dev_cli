@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 import dev
 from dev_cli.dev import init
 from dev_cli.dev import md
+from dev_cli.core import terminal
 
 
 class TestCmdMd(unittest.TestCase):
@@ -21,9 +22,9 @@ class TestCmdMd(unittest.TestCase):
         (self.tmp / 'b.md').write_text('# B\n')
         self.config = self.tmp / '.markdownlint.json'
         self.config.write_text('{}')
-        self.load = self.enterContext(patch('dev.load_config', return_value={
+        self.load = self.enterContext(patch('dev_cli.core.dev_config.load_config', return_value={
             'markdown': {'lintConfig': str(self.config)}}))
-        self.linter = self.enterContext(patch('dev._markdownlint_command', return_value=['markdownlint']))
+        self.linter = self.enterContext(patch('dev_cli.core.terminal.markdownlint_command', return_value=['markdownlint']))
         self.run = self.enterContext(patch('subprocess.run', return_value=Mock(returncode=1)))
         self.enterContext(patch('sys.stderr', new_callable=StringIO))
 
@@ -66,24 +67,24 @@ class TestCmdMd(unittest.TestCase):
             return Mock(returncode=0 if command[0] == 'npm' else 1)
 
         with patch('shutil.which', side_effect=lambda name: name), patch('subprocess.run', side_effect=probe):
-            self.assertEqual(self._real_command(), ['npm', *dev.MARKDOWNLINT_OFFLINE])
-        self.assertEqual(probes, [['markdownlint', '--version'], ['npm', *dev.MARKDOWNLINT_OFFLINE, '--version']])
+            self.assertEqual(self._real_command(), ['npm', *terminal.MARKDOWNLINT_OFFLINE])
+        self.assertEqual(probes, [['markdownlint', '--version'], ['npm', *terminal.MARKDOWNLINT_OFFLINE, '--version']])
         with patch('shutil.which', return_value=None):
             self.assertIsNone(self._real_command())
 
     def test_wsl_ignores_windows_tools_that_misread_linux_paths(self):
-        with patch('dev.get_os_type', return_value='linux'), \
+        with patch('dev_cli.core.terminal.get_os_type', return_value='linux'), \
                 patch('shutil.which', return_value='/mnt/c/nvm4w/nodejs/npm'):
-            self.assertIsNone(dev._native_tool('npm'))
-        with patch('dev.get_os_type', return_value='linux'), patch('shutil.which', return_value='/usr/bin/npm'):
-            self.assertEqual(dev._native_tool('npm'), '/usr/bin/npm')
+            self.assertIsNone(terminal.native_tool('npm'))
+        with patch('dev_cli.core.terminal.get_os_type', return_value='linux'), patch('shutil.which', return_value='/usr/bin/npm'):
+            self.assertEqual(terminal.native_tool('npm'), '/usr/bin/npm')
 
-    _real_command = staticmethod(dev._markdownlint_command)
+    _real_command = staticmethod(terminal.markdownlint_command)
 
     def test_init_cache_failure_only_warns(self):
-        with patch('dev._markdownlint_command', return_value=None), patch('shutil.which', return_value='npm'), \
+        with patch('dev_cli.core.terminal.markdownlint_command', return_value=None), patch('shutil.which', return_value='npm'), \
                 patch('subprocess.run', side_effect=subprocess.CalledProcessError(1, 'npm')) as fetch, \
-                patch('dev.emit_warn') as warn:
+                patch('dev_cli.core.terminal.emit_warn') as warn:
             self.assertIsNone(init._init_markdownlint())
         self.assertIn('--yes', fetch.call_args.args[0])
         self.assertNotIn('--offline', fetch.call_args.args[0])

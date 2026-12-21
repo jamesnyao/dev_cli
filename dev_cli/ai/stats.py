@@ -19,8 +19,6 @@ from dev_cli.ai import teammate
 from dev_cli.core import user as team_user
 from dev_cli.dev import work as work_check
 from dev_cli.dev.work import join as work_join
-# Team and cost stats read the roster's display helpers, which stay private in teammate until the closing step.
-# pylint: disable=protected-access
 
 LOGS = ('corrections', 'handbacks', 'manualAsks')
 DAY = re.compile(r'^## (\d{4}-\d{2}-\d{2})\b')
@@ -98,7 +96,7 @@ def waiting_on_user(work_path, now):
     waits = []
     for entry, header, _ in team_downtime.active_wips(work_path):
         if header and header.get('State') == 'waiting' and header.get('Waiting on', '').startswith(team_user.name()):
-            waits.append((work_check._waiting_since(header['Waiting on']), entry))  # pylint: disable=protected-access
+            waits.append((work_check.waiting_since(header['Waiting on']), entry))
     if not waits:
         return f'waiting on {team_user.name()} none'
     since, entry = min(waits)
@@ -182,7 +180,7 @@ def turns(path):
     for event in team_watchdog.session_events(path, 'subagent.selected', 'assistant.turn_start', 'assistant.turn_end'):
         kind = event['type']
         if kind == 'subagent.selected':
-            agent = teammate._agent_name(event) or agent
+            agent = teammate.agent_name(event) or agent
         elif kind == 'assistant.turn_start' and opened is None:
             opened = teammate.event_time(event['timestamp'])
         elif kind == 'assistant.turn_end' and opened is not None:
@@ -199,7 +197,7 @@ def _owner_of(agent, team):
                  if agent and (agent == spec['agent'] or agent.rpartition(' - ')[2] == spec['name'])), None)
 
 
-def _merged(spans, start, end):
+def merged_spans(spans, start, end):
     merged = []
     for first, last in sorted((max(first, start), min(last, end)) for first, last in spans):
         if last <= first:
@@ -216,7 +214,7 @@ def _minutes(span):
     return f'{total // 60}h{total % 60:02}m' if total >= 60 else f'{total}m'
 
 
-def _since(value, now):
+def parse_since(value, now):
     """A duration such as 90m, 2h, or 1d before now, or a past ISO time (local unless it names a zone)."""
     match = re.fullmatch(r'(\d+)([mhd])', value)
     if match:
@@ -273,7 +271,7 @@ def stats(team, root, since=None, now=None, owners=None, unread=(), health=None)
     for member, found in spans.items():
         begin = min(max(start, born.get(member, start)), now)
         own = now - begin
-        busy_spans = _merged(found, begin, now)
+        busy_spans = merged_spans(found, begin, now)
         busy = sum((last - first for first, last in busy_spans), timedelta())
         edges = [begin, *[edge for span in busy_spans for edge in span], now]
         gaps = [edges[index + 1] - edges[index] for index in range(0, len(edges), 2)]
@@ -290,7 +288,7 @@ def stats(team, root, since=None, now=None, owners=None, unread=(), health=None)
             shares.append((busy / own * 100 if own else 0, member))
         if health is not None:
             continue
-        print(f"{teammate._column(team, member)} busy {_minutes(busy):>6}  idle {_minutes(own - busy):>6}  "
+        print(f"{teammate.member_column(team, member)} busy {_minutes(busy):>6}  idle {_minutes(own - busy):>6}  "
               f"{busy / own * 100 if own else 0:3.0f}%  longest idle {_minutes(max(gaps)):>6}  "
               f"idle >10m {sum(gap > teammate.IDLE_GAP for gap in gaps)}  idle now {idle_now}"
               + ('' if job is None else f'  job {job}')
@@ -303,7 +301,7 @@ def stats(team, root, since=None, now=None, owners=None, unread=(), health=None)
                  *health]
         print(f"Health ({now.astimezone():%H:%M} stats): " + '; '.join(parts) + '.')
         return 0
-    print(f"{teammate._column(team, 'team')} busy {_minutes(total_busy):>6}  "
+    print(f"{teammate.member_column(team, 'team')} busy {_minutes(total_busy):>6}  "
           f"idle {_minutes(capacity - total_busy):>6}  {utilization:3.0f}%")
     if unread:
         print(f"job ? : could not read {', '.join(str(path) for path in unread)}")
@@ -327,7 +325,7 @@ def cost(team, root, since=None, now=None):
         agent, records = None, []
         for event in team_watchdog.session_events(path, 'subagent.selected', 'session.usage_record'):
             if event['type'] == 'subagent.selected':
-                agent = teammate._agent_name(event) or agent
+                agent = teammate.agent_name(event) or agent
             elif teammate.event_time(event['timestamp']) >= floor:
                 records.append((event.get('data') or {}).get('usage') or {})
         owner = _owner_of(agent, team)
@@ -347,15 +345,15 @@ def cost(team, root, since=None, now=None):
           'records, most AI credits first')
     for member, row in sorted(totals.items(), key=lambda item: item[1]['credits'], reverse=True):
         if not row['calls']:
-            print(f"{teammate._column(team, member)} no usage records on this host"
+            print(f"{teammate.member_column(team, member)} no usage records on this host"
                   + (' (on call)' if team[member].get('onCall') else ''))
             continue
-        print(f"{teammate._column(team, member)} calls {row['calls']:>5}  units {row['units']:>8.0f}  "
+        print(f"{teammate.member_column(team, member)} calls {row['calls']:>5}  units {row['units']:>8.0f}  "
               f"credits {row['credits']:>9.1f}  "
               f"avg prompt {row['prompt'] // row['calls']:>7,}  {', '.join(sorted(row['models']))}"
               + (f"  unpriced {row['unpriced']}" if row['unpriced'] else ''))
     calls = sum(row['calls'] for row in totals.values())
-    print(f"{teammate._column(team, 'team')} calls {calls:>5}  "
+    print(f"{teammate.member_column(team, 'team')} calls {calls:>5}  "
           f"units {sum(row['units'] for row in totals.values()):>8.0f}  "
           f"credits {sum(row['credits'] for row in totals.values()):>9.1f}")
     return 0
@@ -391,10 +389,10 @@ def main(options, arguments, agents, work_lists=None, expand=None, metrics=None,
         owners, unread = work_check.active_owners(work_check.configured(work_lists, expand)) if work_lists else (
             None, [])
         lines = metrics(now) if metrics else []
-        status = stats(team, root, _since(args.since, now) if args.since else None, now, owners, unread,
+        status = stats(team, root, parse_since(args.since, now) if args.since else None, now, owners, unread,
                        lines if args.health else None)
         for line in [] if args.health else lines:
             print(f'metrics  {line}')
         return status
     now = datetime.now(timezone.utc)
-    return cost(team, teammate.session_root(), _since(args.since, now) if args.since else None, now)
+    return cost(team, teammate.session_root(), parse_since(args.since, now) if args.since else None, now)

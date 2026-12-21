@@ -14,6 +14,8 @@ from unittest.mock import patch
 import dev
 from dev_cli.dev import repo as dev_repo
 from tests import ROOT
+from dev_cli.core import git_tools
+from dev_cli.core import terminal
 
 
 class BootstrapFixture(unittest.TestCase):
@@ -61,10 +63,10 @@ class BootstrapFixture(unittest.TestCase):
         files.update({'dev_config.json': json.dumps(self.config), 'runtime.py': self.RUNTIME})
         self.seed, self.remote, _ = self.make_repo('bootstrap', files)
         for patcher in (
-                patch('dev.SCRIPT_DIR', self.tool),
-                patch('dev.SAMPLE_CONFIG_FILE', self.tool / 'dev_config.json'),
-                patch('dev.OVERRIDE_CONFIG_FILE', self.root / 'override.json'),
-                patch('dev.DEV_TEMP_DIR', self.root / 'state'),
+                patch('dev_cli.core.dev_config.SCRIPT_DIR', self.tool),
+                patch('dev_cli.core.dev_config.SAMPLE_CONFIG_FILE', self.tool / 'dev_config.json'),
+                patch('dev_cli.core.dev_config.OVERRIDE_CONFIG_FILE', self.root / 'override.json'),
+                patch('dev_cli.core.dev_config.DEV_TEMP_DIR', self.root / 'state'),
                 patch.object(sys, 'argv', [str(self.tool / 'dev.py'), 'repo', 'sync', '--force'])):
             self._patch(patcher)
 
@@ -203,7 +205,7 @@ class TestBootstrapSync(BootstrapFixture):
         self.assertEqual(self.sync(), 0)
         self.assertEqual(self.git(self.remote, 'rev-parse', 'main'),
                          self.git(self.tool, 'rev-parse', 'HEAD'))
-        self.assertFalse(dev._is_dir_link(self.tool))
+        self.assertFalse(terminal.is_dir_link(self.tool))
 
     def test_bootstrap_is_not_routed_through_background_or_stale_branch_sync(self):
         self.config['repos'][0]['slowSync'] = True
@@ -227,7 +229,7 @@ class TestBootstrapSync(BootstrapFixture):
             return original(path, branch)
 
         with patch('dev_cli.dev.repo._sync_repo_latest', side_effect=sync_other) as tracked_sync, \
-                patch('dev.run_git', wraps=dev.run_git) as git:
+                patch('dev_cli.core.git_tools.run_git', wraps=git_tools.run_git) as git:
             self.assertEqual(self.sync(), 0)
         tracked_sync.assert_called_once_with(ordinary, None)
         fetches = [call for call in git.call_args_list
@@ -262,7 +264,7 @@ class TestBootstrapSync(BootstrapFixture):
                 {'path': 'missing', 'bootstrap': True},
                 {'path': 'wrong', 'pathLinksTo': str(self.seed), 'bootstrap': True}):
             with self.subTest(entry=entry), \
-                    patch('dev.load_config', return_value={**self.config, 'repos': [entry]}), \
+                    patch('dev_cli.core.dev_config.load_config', return_value={**self.config, 'repos': [entry]}), \
                     patch('dev_cli.dev.repo._self_update') as update, \
                     patch('dev_cli.dev.repo.sync_rcfiles_push') as push, \
                     patch('dev_cli.dev.repo._sync_repo_latest') as ordinary:
@@ -273,7 +275,7 @@ class TestBootstrapSync(BootstrapFixture):
 
     def test_duplicate_bootstrap_is_rejected_before_mutation(self):
         config = {**self.config, 'repos': self.config['repos'] * 2}
-        with patch('dev.load_config', return_value=config), \
+        with patch('dev_cli.core.dev_config.load_config', return_value=config), \
                 patch('dev_cli.dev.repo._self_update') as update, patch('dev_cli.dev.repo.sync_rcfiles_push') as push:
             self.assertEqual(self.sync(), 1)
         update.assert_not_called()
@@ -281,7 +283,7 @@ class TestBootstrapSync(BootstrapFixture):
 
     def test_sync_root_error_is_reported_as_failure(self):
         with patch('dev_cli.dev.repo._sync_repo_dir', side_effect=RuntimeError('Git inspection failed')), \
-                patch('dev.emit_error') as error:
+                patch('dev_cli.core.terminal.emit_error') as error:
             self.assertEqual(self.sync(), 1)
         error.assert_called_once_with('Git inspection failed')
 
@@ -290,7 +292,7 @@ class TestBootstrapSync(BootstrapFixture):
         self.git(self.tool, 'remote', 'set-url', 'origin', str(self.root / 'missing.git'))
         before = self.git(self.tool, 'rev-parse', 'HEAD')
         with patch('dev_cli.dev.repo.sync_rcfiles_push') as push, \
-                patch('dev_cli.dev.repo._sync_repo_latest') as ordinary, patch('dev.emit_error') as error:
+                patch('dev_cli.dev.repo._sync_repo_latest') as ordinary, patch('dev_cli.core.terminal.emit_error') as error:
             self.assertEqual(self.sync(), 1)
         push.assert_not_called()
         ordinary.assert_not_called()
@@ -300,15 +302,15 @@ class TestBootstrapSync(BootstrapFixture):
         self.assertEqual((self.tool / 'local.txt').read_text(), 'uncommitted work\n')
 
     def test_authentication_failure_is_surfaced_without_success(self):
-        run_git = dev.run_git
+        run_git = git_tools.run_git
 
         def denied_fetch(repository, *arguments):
             if arguments[0] == 'fetch':
                 return False, 'Permission denied (publickey).'
             return run_git(repository, *arguments)
 
-        with patch('dev.run_git', side_effect=denied_fetch), \
-                patch('dev.emit_error') as error, patch('dev.emit_ok') as success:
+        with patch('dev_cli.core.git_tools.run_git', side_effect=denied_fetch), \
+                patch('dev_cli.core.terminal.emit_error') as error, patch('dev_cli.core.terminal.emit_ok') as success:
             self.assertEqual(self.sync(), 1)
         self.assertIn('Permission denied (publickey)', error.call_args.args[0])
         success.assert_not_called()
@@ -317,7 +319,7 @@ class TestBootstrapSync(BootstrapFixture):
         self.commit(self.tool, 'local.txt', 'unpublished commit\n')
         self.git(self.tool, 'remote', 'set-url', '--push', 'origin', str(self.root / 'missing.git'))
         before = self.git(self.tool, 'rev-parse', 'HEAD')
-        with patch('dev_cli.dev.repo._sync_repo_latest') as ordinary, patch('dev.emit_error') as error:
+        with patch('dev_cli.dev.repo._sync_repo_latest') as ordinary, patch('dev_cli.core.terminal.emit_error') as error:
             self.assertEqual(self.sync(), 1)
         ordinary.assert_not_called()
         self.assertIn('Failed to push', error.call_args.args[0])
@@ -328,7 +330,7 @@ class TestBootstrapSync(BootstrapFixture):
         self.git(self.tool, 'checkout', '--detach')
         (self.tool / 'local.txt').write_text('keep detached work\n')
         before = self.git(self.tool, 'rev-parse', 'HEAD')
-        with patch('dev.emit_error') as error:
+        with patch('dev_cli.core.terminal.emit_error') as error:
             self.assertEqual(self.sync(), 1)
         self.assertIn('detached HEAD', error.call_args.args[0])
         self.assertEqual(self.git(self.tool, 'rev-parse', 'HEAD'), before)
@@ -366,7 +368,7 @@ class TestBootstrapSync(BootstrapFixture):
                 return subprocess.CompletedProcess(command, 23)
             return original(command, **kwargs)
 
-        with patch('dev.subprocess.run', side_effect=run), \
+        with patch('subprocess.run', side_effect=run), \
                 patch('dev_cli.dev.repo.sync_rcfiles_push') as push, self.assertRaises(SystemExit) as result:
             self.sync()
         self.assertEqual(result.exception.code, 23)
@@ -424,7 +426,7 @@ class TestBootstrapSync(BootstrapFixture):
                 raise OSError('interpreter unavailable')
             return original(command, **kwargs)
 
-        with patch('dev.subprocess.run', side_effect=run), patch('dev.emit_error') as error, \
+        with patch('subprocess.run', side_effect=run), patch('dev_cli.core.terminal.emit_error') as error, \
                 patch('dev_cli.dev.repo.sync_rcfiles_push') as push:
             self.assertEqual(self.sync(), 1)
         self.assertIn('Cannot restart', error.call_args.args[0])
@@ -459,13 +461,13 @@ class TestPrivateBootstrapSync(BootstrapFixture):
         self.identity(self.child)
         self.git(self.parent, 'commit', '-am', 'add tool submodule')
         self.git(self.parent, 'push', 'origin', 'main')
-        self._patch(patch('dev.SCRIPT_DIR', self.child))
+        self._patch(patch('dev_cli.core.dev_config.SCRIPT_DIR', self.child))
 
     def private_sync(self):
         config = {**self.config, 'repos': [{
             'path': 'home', 'pathLinksTo': str(self.parent), 'bootstrap': True,
         }]}
-        with patch('dev.load_config', return_value=config):
+        with patch('dev_cli.core.dev_config.load_config', return_value=config):
             return self.sync()
 
     def test_private_parent_is_bootstrap_outside_native_workspace(self):

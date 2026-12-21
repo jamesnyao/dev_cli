@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 
-from dev_cli.dev import cli  # pylint: disable=cyclic-import
+from dev_cli.core import terminal
 
 
 def register(subparsers):
@@ -21,12 +21,12 @@ def run(args):
         workspace = open_review(args.review_file)
     except subprocess.CalledProcessError as error:
         detail = error.stderr.strip() if error.stderr else str(error)
-        cli.emit_error(f'Diff review failed: {detail}')
+        terminal.emit_error(f'Diff review failed: {detail}')
         return 1
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        cli.emit_error(f'Diff review failed: {error}')
+        terminal.emit_error(f'Diff review failed: {error}')
         return 1
-    cli.emit_ok(f'Diff review opened: {workspace}')
+    terminal.emit_ok(f'Diff review opened: {workspace}')
     return 0
 
 

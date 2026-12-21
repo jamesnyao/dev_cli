@@ -10,6 +10,8 @@ from unittest.mock import patch
 
 import dev as dev_cli
 from dev_cli.ai import blocked as team_order
+from dev_cli.dev import pr as pr_commands
+from dev_cli.dev.pr import policies as pr_policies
 
 STATE = """# Team state
 
@@ -50,7 +52,7 @@ class TestTeamOrder(unittest.TestCase):
             status = (statuses or {}).get(lookup.id, 'active')
             lookup.resolved_pr = status and {'status': status, 'mergeStatus': (merges or {}).get(lookup.id, 'succeeded')}
             return True
-        dev._resolve_pr_context = resolve  # pylint: disable=protected-access
+        dev.resolve_pr_context = resolve  # pylint: disable=protected-access
         with redirect_stdout(io.StringIO()) as out:
             status = team_order.main({'state': str(self.state)}, {'work.txt': 'work'}, str, arguments, dev)
         return status, out.getvalue()
@@ -92,7 +94,7 @@ class TestTeamOrder(unittest.TestCase):
                       '3. [browser] Complete 17889772.\n4. [browser] Abandon 17892069 (recommend yes).\n\n', text)
         dev = type('Dev', (), {})()
         dev.pr_link = lambda pr_id: None if pr_id == 17889772 else f'[PR {pr_id} T](https://x/{pr_id})'
-        dev._resolve_pr_context = lambda lookup: None  # pylint: disable=protected-access
+        dev.resolve_pr_context = lambda lookup: None  # pylint: disable=protected-access
         with redirect_stdout(io.StringIO()) as out, \
                 patch.object(team_order, 'publish_hold', return_value=lambda pr_id: None), \
                 patch.object(team_order, 'presence_reader', return_value=lambda pr_id: None):
@@ -105,7 +107,7 @@ class TestTeamOrder(unittest.TestCase):
             '2. Act in the browser', '   - [PR 17886617 T](https://x/17886617)',
             '   - Item 2: Publish 0b [17886617](https://x/17886617) and solicit reviews.',
             '2 more items in the order.'])
-        lines, problems = team_order.todo(team_order._split(self.state.read_text(encoding='utf-8'))[1],
+        lines, problems = team_order.todo(team_order.split_section(self.state.read_text(encoding='utf-8'))[1],
                                           dev.pr_link, top=4)
         self.assertEqual(lines[-2:], ['   - Item 3: Complete 17889772.', '1 more item in the order.'])
         self.assertEqual(problems, ['item 3: PR 17889772 could not be resolved'])
@@ -127,7 +129,7 @@ class TestTeamOrder(unittest.TestCase):
             team_order.main({'state': str(self.state)}, {}, str, ['list'], None, roster)
         self.assertIn('4. \U0001F7E6 [browser] Publish 17913646 (P2, Bee). (gate: publish)',
                       out.getvalue().splitlines())
-        section = team_order._split(self.state.read_text(encoding='utf-8'))[1]  # pylint: disable=protected-access
+        section = team_order.split_section(self.state.read_text(encoding='utf-8'))[1]  # pylint: disable=protected-access
         lines, _ = team_order.todo(section, lambda pr_id: None, top=5, marks=marks)
         self.assertIn('   - \U0001F7E6 Item 4: Publish 17913646 (P2, Bee). (gate: publish)', lines)
 
@@ -161,7 +163,7 @@ class TestTeamOrder(unittest.TestCase):
             self.run_order('drop', '1', '--reason', ' ')
         wips = [('gone', {'State': 'waiting', 'Waiting on': 'User since 2026-12-16 09:00'}, 'gone-text')]
         with patch.object(team_order.team_downtime, 'active_wips', return_value=wips), \
-                patch.object(team_order.work_check, '_linked_prs', return_value=[('o', 'p', 'r', 17886617)]), \
+                patch.object(team_order.work_check, 'linked_prs', return_value=[('o', 'p', 'r', 17886617)]), \
                 patch.object(team_order.work_check, 'configured', return_value={Path('work.txt'): 'work'}):
             self.assertIn("order: gone waits on User since 2026-12-16 09:00 but the Review order doesn't name it or "
                           'its PRs (17886617)', self.run_order('check')[1])
@@ -183,7 +185,7 @@ class TestTeamOrder(unittest.TestCase):
 
         def resolve(lookup):
             lookup.resolved_pr = {'status': 'active', 'mergeStatus': merges.get(lookup.id, 'succeeded')}
-        dev._resolve_pr_context = resolve  # pylint: disable=protected-access
+        dev.resolve_pr_context = resolve  # pylint: disable=protected-access
         with redirect_stdout(io.StringIO()), patch('sys.stderr', new_callable=io.StringIO) as err:
             status = team_order.main({'state': str(self.state)}, {}, str, ['todo'], dev)
         self.assertEqual(status, 1)
@@ -203,7 +205,7 @@ class TestTeamOrder(unittest.TestCase):
         links = {'missed-text': [('o', 'p', 'r', 17930125)], 'named-text': [('o', 'p', 'r', 17889772)],
                  'jit-text': [('o', 'p', 'r', 17828260)], 'r-text': [('o', 'p', 'r', 17000001)]}
         with patch.object(team_order.team_downtime, 'active_wips', return_value=wips), \
-                patch.object(team_order.work_check, '_linked_prs', side_effect=lambda text: links[text]), \
+                patch.object(team_order.work_check, 'linked_prs', side_effect=lambda text: links[text]), \
                 patch.object(team_order.work_check, 'configured', return_value={Path('work.txt'): 'work'}):
             status, out = self.run_order('check', statuses={17886617: 'completed', 17892069: None})
         self.assertEqual(status, 1)
@@ -222,7 +224,7 @@ class TestTeamOrder(unittest.TestCase):
         links = {'gated-text': [('o', 'p', 'r', 17886617)], 'nested-text': [('o', 'p', 'r', 17889772)],
                  'review-text': [('o', 'p', 'r', 17892069)], 'named-text': [('o', 'p', 'r', 17892069)]}
         with patch.object(team_order.team_downtime, 'active_wips', return_value=wips[:3]), \
-                patch.object(team_order.work_check, '_linked_prs', side_effect=lambda text: links[text]), \
+                patch.object(team_order.work_check, 'linked_prs', side_effect=lambda text: links[text]), \
                 patch.object(team_order.work_check, 'configured', return_value={Path('work.txt'): 'work'}):
             status, out = self.run_order('check')
         self.assertEqual(status, 1)
@@ -232,7 +234,7 @@ class TestTeamOrder(unittest.TestCase):
             f'order: item 3 names PR 17892069, but reviewing is in review, not waiting on User; {HINT}',
             '2 findings'])
         with patch.object(team_order.team_downtime, 'active_wips', return_value=wips), \
-                patch.object(team_order.work_check, '_linked_prs', side_effect=lambda text: links[text]), \
+                patch.object(team_order.work_check, 'linked_prs', side_effect=lambda text: links[text]), \
                 patch.object(team_order.work_check, 'configured', return_value={Path('work.txt'): 'work'}):
             self.assertNotIn('item 3', self.run_order('check')[1])
 
@@ -242,7 +244,7 @@ class TestTeamOrder(unittest.TestCase):
         wips = [('big', waits, 'big-text')]
         links = {'big-text': [('o', 'p', 'r', 17886617), ('o', 'p', 'r', 17889772), ('o', 'p', 'r', 17930125)]}
         with patch.object(team_order.team_downtime, 'active_wips', return_value=wips), \
-                patch.object(team_order.work_check, '_linked_prs', side_effect=lambda text: links[text]), \
+                patch.object(team_order.work_check, 'linked_prs', side_effect=lambda text: links[text]), \
                 patch.object(team_order.work_check, 'configured', return_value={Path('work.txt'): 'work'}):
             out = self.run_order('check')[1].splitlines()
         self.assertEqual(out, ["order: big says User waits on 17930125 but the Review order doesn't name it",
@@ -291,15 +293,15 @@ class TestPublishGate(unittest.TestCase):
             lookup.resolved_pr = {'status': 'active', 'mergeStatus': 'succeeded', 'repository': {'project': {'id': 'p'}},
                                   'lastMergeSourceCommit': {'commitId': HEAD},
                                   'url': f'https://dev.azure.com/o/p/_apis/git/repositories/r/pullRequests/{lookup.id}'}
-        dev._resolve_pr_context = resolve  # pylint: disable=protected-access
+        dev.resolve_pr_context = resolve  # pylint: disable=protected-access
 
         def evaluations(org, project, pr_id):
             self.assertEqual((org, project), ('o', 'p'))
             if isinstance(policies.get(pr_id), Exception):
                 raise policies[pr_id]
             return policies.get(pr_id, [])
-        dev._pr_presence = dev_cli._pr_presence  # pylint: disable=protected-access
-        self.enterContext(patch.object(dev_cli, '_fetch_pr_policy_evaluations', side_effect=evaluations))
+        dev.pr_presence = pr_commands.pr_presence  # pylint: disable=protected-access
+        self.enterContext(patch.object(pr_policies, 'fetch_pr_policy_evaluations', side_effect=evaluations))
 
         def read(_dev, *link):
             if isinstance(reads[link[3]], Exception):
@@ -309,7 +311,7 @@ class TestPublishGate(unittest.TestCase):
                 for pr_id, text in wips.items()]
         owner = {text: pr_id for pr_id, text in wips.items()}
         with patch.object(team_order.team_downtime, 'active_wips', return_value=rows), \
-                patch.object(team_order.work_check, '_linked_prs',
+                patch.object(team_order.work_check, 'linked_prs',
                              side_effect=lambda text: [('o', 'p', 'r', owner[text])]), \
                 patch.object(team_order.team_downtime, 'read_pr', side_effect=read), \
                 patch.object(team_order.work_check, 'configured', return_value={Path('work.txt'): 'work'}), \

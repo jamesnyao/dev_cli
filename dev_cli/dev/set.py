@@ -6,7 +6,8 @@ import os
 import sys
 
 from dev_cli.core import environments
-from dev_cli.dev import cli  # pylint: disable=cyclic-import
+from dev_cli.core import dev_config
+from dev_cli.core import terminal
 
 
 def register(subparsers):
@@ -25,14 +26,15 @@ def run(args):
     the calling shell's variables or directory.
     """
     try:
-        config = cli.load_config()
+        config = dev_config.load_config()
     except (OSError, json.JSONDecodeError) as error:
-        cli.emit_error(f"Could not read config: {error}")
+        terminal.emit_error(f"Could not read config: {error}")
         return 1
     envs = config.get('environments') or {}
     if not args.name:
         if not envs:
-            cli.emit_info(f"No environments configured. Add an \"environments\" map to {cli.OVERRIDE_CONFIG_FILE}.")
+            terminal.emit_info("No environments configured. Add an \"environments\" map to "
+                               f"{dev_config.OVERRIDE_CONFIG_FILE}.")
             return 0
         current = os.environ.get('DEV_ENV')
         for name in sorted(envs):
@@ -41,19 +43,20 @@ def run(args):
             print(f"{marker} {name:<16} {description}".rstrip())
         return 0
     if args.name not in envs:
-        cli.emit_error(f"Unknown environment '{args.name}'. Available: {', '.join(sorted(envs)) or '(none)'}")
+        terminal.emit_error(f"Unknown environment '{args.name}'. Available: {', '.join(sorted(envs)) or '(none)'}")
         return 1
     if not args.shell:
-        cli.emit_error("`dev set <name>` must run through the dev shell function; open a new shell after `dev init`.")
+        terminal.emit_error("`dev set <name>` must run through the dev shell function; open a new shell after `dev "
+                            "init`.")
         return 1
     try:
-        resolved = environments.resolve(envs[args.name], cli.get_base_path(config))
+        resolved = environments.resolve(envs[args.name], dev_config.get_base_path(config))
     except ValueError as error:
-        cli.emit_error(f"Environment '{args.name}': {error}")
+        terminal.emit_error(f"Environment '{args.name}': {error}")
         return 1
     for entry in resolved['path']:
         if not os.path.isdir(entry):
-            cli.emit_warn(f"PATH entry does not exist: {entry}")
+            terminal.emit_warn(f"PATH entry does not exist: {entry}")
     script = environments.render(args.name, resolved, args.shell)
     if not args.quiet:
         description = envs[args.name].get('description') or args.name

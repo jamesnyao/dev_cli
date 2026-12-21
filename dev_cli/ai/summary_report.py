@@ -172,7 +172,7 @@ def main(roster, options, agents, expand, arguments=(), work_lists=None, metrics
         raise ValueError('ai.teamReport must be {"logs": "<reports folder>", "state": "<state file>"}, with an '
                          'optional "repos": ["<repository>", ...].')
     folder, state = Path(expand(options['logs'])), Path(expand(options['state']))
-    since = work_check._iso_date(args.since, '--since') if args.since else None  # pylint: disable=protected-access
+    since = work_check.iso_date(args.since, '--since') if args.since else None
     paths = logs_since(folder, since)
     if not paths:
         print(f'No logs to report in {folder}' + (f' since {args.since}' if args.since else ' after the newest report'))

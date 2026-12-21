@@ -138,7 +138,7 @@ def _read_effort(report, effort, path, org, project, nested=False):
     if text is None:
         return
     try:
-        effort.prs.update(pr_key(*link) for link in work_check._linked_prs(text))  # pylint: disable=protected-access
+        effort.prs.update(pr_key(*link) for link in work_check.linked_prs(text))
     except ValueError as error:
         report.add(path, 0, 'ROW', str(error))
     effort.stacked_on.update(STACKED_ON.findall(text))
@@ -147,12 +147,12 @@ def _read_effort(report, effort, path, org, project, nested=False):
     if NESTED_UNDER.search(text):
         report.add(path, 0, 'NESTED', f'{effort.id} has its own work.txt row, so it cannot also be nested')
     try:
-        header = work_check._tracking_header(text)  # pylint: disable=protected-access
+        header = work_check.tracking_header(text)
     except ValueError:
         header = None  # The offline WIP checks already report a malformed header.
     effort.owner, effort.kind = (header or {}).get('Owner'), (header or {}).get('Kind')
     effort.rollout = work_check.awaits_rollout(header)
-    _, primary = work_board._item_ids(text, org, project)  # pylint: disable=protected-access
+    _, primary = work_board.item_ids(text, org, project)
     if len(primary) == 1:
         effort.primary = primary.pop()
     elif effort.section != 'done':
@@ -234,13 +234,13 @@ def _check_rows(report, work_path, efforts, items, leaf):
         allowed = {'active': ACTIVE_STATES, 'backlog': BACKLOG_STATES, 'done': DONE_STATES}[effort.section]
         if kind not in allowed:
             report.add(work_path, effort.line, 'STATE', f'{effort.id} primary item {effort.primary} is a '
-                                                       f'{fields["type"]}; expected a Deliverable, Task or Bug')
+                                                        f'{fields["type"]}; expected a Deliverable, Task or Bug')
         elif state not in allowed[kind]:
             report.add(work_path, effort.line, 'STATE', f'{effort.id} is a {effort.section} row but its '
-                                                       f'{fields["type"]} {effort.primary} is {fields["state"]}')
+                                                        f'{fields["type"]} {effort.primary} is {fields["state"]}')
         elif effort.section == 'active' and leaf and fields.get('iteration') != leaf:
             report.add(work_path, effort.line, 'ITERATION', f'{effort.id} item {effort.primary} is in '
-                                                           f'{fields.get("iteration")}, not the current {leaf}')
+                                                            f'{fields.get("iteration")}, not the current {leaf}')
 
 
 def _check_cohort(report, work_path, efforts, cohort, items):
@@ -405,3 +405,17 @@ def _check_shared_items(report, work_path, authored, items):
         label = f"{items[item]['type']} {item}" if item in items else f'work item {item} (unread)'
         report.add(work_path, 0, 'SHARED', f"{label} is linked by active PRs {', '.join(map(str, sorted(prs)))}; "
                                            'completing one completes it for all, so give each PR its own Task or Bug')
+
+
+def fix_squad_reader(config):
+    """A `work_path -> (fix-squad PR IDs, unknown-origin PR IDs)` reader for the configured `workBoard`, or None
+    without one; a malformed `workExcludePRs` or a failed read raises when it is called."""
+    board = config.get('workBoard')
+    if board is None:
+        return None
+
+    def read(work_path):
+        org, _, project = board.partition('/')
+        return fix_squad(work_path, org, project, work_check.WorkReads(org, project, config.get('workBoardArea')),
+                         excluded_prs(config.get('workExcludePRs', [])))
+    return read

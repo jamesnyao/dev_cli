@@ -17,18 +17,20 @@ import tarfile
 import time
 
 from dev_cli.ai import cli as ai
-from dev_cli.dev import cli  # pylint: disable=cyclic-import
+from dev_cli.core.config import expand_config_path
+from dev_cli.core import ado_client
+from dev_cli.core import dev_config
+from dev_cli.core import git_tools
+from dev_cli.core import terminal
 
-# The helpers every family shares stay in cli, some with private names, until they move to dev_cli.core.
-# pylint: disable=protected-access
 
 
 def _sync_repo_dir():
     """Find the private superproject, or the tool's own repository when standalone."""
-    success, parent = cli.run_git(cli.SCRIPT_DIR, 'rev-parse', '--show-superproject-working-tree')
+    success, parent = git_tools.run_git(dev_config.SCRIPT_DIR, 'rev-parse', '--show-superproject-working-tree')
     if success and parent:
         return Path(parent)
-    success, root = cli.run_git(cli.SCRIPT_DIR, 'rev-parse', '--show-toplevel')
+    success, root = git_tools.run_git(dev_config.SCRIPT_DIR, 'rev-parse', '--show-toplevel')
     if not success:
         raise RuntimeError(f"Cannot find the sync repository: {root}")
     return Path(root)
@@ -38,7 +40,7 @@ def _bootstrap_repo_path(config):
     """Return the enabled bootstrap checkout, or None when configuration omits one."""
     entries = [repo for repo in config.get('repos', []) if repo.get('bootstrap')]
     if len(entries) > 1:
-        cli.emit_error('Only one repository may set bootstrap: true')
+        terminal.emit_error('Only one repository may set bootstrap: true')
         return False
     if not entries:
         return None
@@ -46,27 +48,28 @@ def _bootstrap_repo_path(config):
     devconfig = os.getenv('DEVCONFIG', '')
     if devconfig and devconfig in entry.get('skipOn', []):
         return None
-    base_path = Path(cli.get_base_path(config))
+    base_path = Path(dev_config.get_base_path(config))
     path = entry.get('pathLinksTo')
-    repo_path = Path(cli.expand_config_path(path)) if path else base_path / entry['path']
+    repo_path = Path(expand_config_path(path)) if path else base_path / entry['path']
     if not (repo_path / '.git').exists():
-        cli.emit_error(f"Bootstrap repository is not initialized at {repo_path}; initialize it there before syncing.")
+        terminal.emit_error(f"Bootstrap repository is not initialized at {repo_path}; initialize it there before "
+                            "syncing.")
         return False
     try:
         sync_root = _sync_repo_dir()
     except RuntimeError as exc:
-        cli.emit_error(str(exc))
+        terminal.emit_error(str(exc))
         return False
     if repo_path.resolve() != sync_root.resolve():
-        cli.emit_error(f"Bootstrap repository must be the sync repository: {repo_path}")
+        terminal.emit_error(f"Bootstrap repository must be the sync repository: {repo_path}")
         return False
     return repo_path
 
 
 def _sync_upstream(repo_path):
     """Use the current branch's upstream rather than rebasing feature work onto main."""
-    success, upstream = cli.run_git(repo_path, 'rev-parse', '--abbrev-ref',
-                                '--symbolic-full-name', '@{upstream}')
+    success, upstream = git_tools.run_git(repo_path, 'rev-parse', '--abbrev-ref',
+                                          '--symbolic-full-name', '@{upstream}')
     if success and upstream:
         return upstream
     return f"origin/{get_default_branch(repo_path) or 'main'}"
@@ -76,7 +79,7 @@ def _git_config_value(key, default=''):
     """Read a value from global git config (e.g. 'user.email'), independent of any repo."""
     try:
         result = subprocess.run(['git', 'config', '--global', key],
-                                 capture_output=True, text=True, timeout=10)
+                                capture_output=True, text=True, timeout=10)
         return result.stdout.strip() if result.returncode == 0 else default
     except Exception:
         return default
@@ -84,14 +87,14 @@ def _git_config_value(key, default=''):
 
 def _normalize_url_for_comparison(url):
     """Normalize a URL for comparison: strip credentials and resolve GitHub SSH aliases."""
-    url = cli._strip_url_credentials(url)
+    url = git_tools.strip_url_credentials(url)
     # Normalize github.com-* aliases back to github.com
     url = re.sub(r'git@github\.com-[^:]+:', 'git@github.com:', url)
     return url.rstrip('/').removesuffix('.git')
 
 
 def get_current_branch(repo_path):
-    success, branch = cli.run_git(repo_path, 'rev-parse', '--abbrev-ref', 'HEAD')
+    success, branch = git_tools.run_git(repo_path, 'rev-parse', '--abbrev-ref', 'HEAD')
     return branch if success else None
 
 
@@ -104,24 +107,24 @@ def get_default_branch(repo_path, configured=None):
     own HEAD.
     """
     if configured:
-        success, _ = cli.run_git(repo_path, 'show-ref', '--verify', '--quiet',
-                             f'refs/remotes/origin/{configured}')
+        success, _ = git_tools.run_git(repo_path, 'show-ref', '--verify', '--quiet',
+                                       f'refs/remotes/origin/{configured}')
         if success:
             return configured
-    success, ref = cli.run_git(repo_path, 'symbolic-ref', 'refs/remotes/origin/HEAD')
+    success, ref = git_tools.run_git(repo_path, 'symbolic-ref', 'refs/remotes/origin/HEAD')
     if success and ref:
-        exists, _ = cli.run_git(repo_path, 'show-ref', '--verify', '--quiet', ref)
+        exists, _ = git_tools.run_git(repo_path, 'show-ref', '--verify', '--quiet', ref)
         if exists:
             return ref.replace('refs/remotes/origin/', '')
     for branch in ['main', 'master']:
-        success, _ = cli.run_git(repo_path, 'show-ref', '--verify', '--quiet', f'refs/remotes/origin/{branch}')
+        success, _ = git_tools.run_git(repo_path, 'show-ref', '--verify', '--quiet', f'refs/remotes/origin/{branch}')
         if success:
             return branch
     return None
 
 
 def get_branch_age_days(repo_path):
-    success, timestamp = cli.run_git(repo_path, 'log', '-1', '--format=%ct')
+    success, timestamp = git_tools.run_git(repo_path, 'log', '-1', '--format=%ct')
     if not success or not timestamp:
         return 0
     try:
@@ -148,16 +151,16 @@ def get_dirty_paths(repo_path):
             capture_output=True, timeout=30,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        cli.emit_error(f"Cannot inspect local changes in {repo_path}: {exc}")
+        terminal.emit_error(f"Cannot inspect local changes in {repo_path}: {exc}")
         return None
     if result.returncode != 0:
-        cli.emit_error(f"Cannot inspect local changes in {repo_path}: {os.fsdecode(result.stderr).strip()}")
+        terminal.emit_error(f"Cannot inspect local changes in {repo_path}: {os.fsdecode(result.stderr).strip()}")
         return None
     if not result.stdout:
         return []
-    success, root_prefix = cli.run_git(repo_path, 'rev-parse', '--show-cdup')
+    success, root_prefix = git_tools.run_git(repo_path, 'rev-parse', '--show-cdup')
     if not success:
-        cli.emit_error(f"Cannot locate repository root for {repo_path}")
+        terminal.emit_error(f"Cannot locate repository root for {repo_path}")
         return None
 
     paths = []
@@ -170,11 +173,11 @@ def get_dirty_paths(repo_path):
             continue
         field_count = {'1': 8, '2': 9, 'u': 10}.get(record[0])
         if field_count is None:
-            cli.emit_error(f"Unexpected git status record in {repo_path}: {record!r}")
+            terminal.emit_error(f"Unexpected git status record in {repo_path}: {record!r}")
             return None
         fields = record.split(' ', field_count)
         if len(fields) != field_count + 1:
-            cli.emit_error(f"Incomplete git status record in {repo_path}: {record!r}")
+            terminal.emit_error(f"Incomplete git status record in {repo_path}: {record!r}")
             return None
         path = root_prefix + fields[-1]
         if fields[0] == '2':
@@ -182,9 +185,9 @@ def get_dirty_paths(repo_path):
         if (fields[0] == '1' and fields[1:3] == ['.M', 'N...']
                 and fields[3] in ('100644', '100755')
                 and fields[3] == fields[4] == fields[5] and fields[6] == fields[7]):
-            success, raw_sha = cli.run_git(repo_path, 'hash-object', '--no-filters', '--', path)
+            success, raw_sha = git_tools.run_git(repo_path, 'hash-object', '--no-filters', '--', path)
             if not success:
-                cli.emit_error(f"Cannot hash local file {path!r} in {repo_path}")
+                terminal.emit_error(f"Cannot hash local file {path!r} in {repo_path}")
                 return None
             if raw_sha == fields[7]:
                 continue
@@ -308,7 +311,7 @@ def _spawn_background_sync(name, ops, label):
         'state_path': str(state_path),
         'log_path': str(log_path),
     })
-    cmd = [sys.executable, str(cli.SCRIPT_DIR / 'dev.py'), '__bg_sync__', payload]
+    cmd = [sys.executable, str(dev_config.SCRIPT_DIR / 'dev.py'), '__bg_sync__', payload]
 
     popen_kwargs = {
         'stdin': subprocess.DEVNULL,
@@ -425,22 +428,23 @@ def _report_background_sync_status(name):
                 pass
             label = state.get('label', 'sync')
             print(
-                f"{cli.Colors.CYAN}[BG-RUN]{cli.Colors.NC} {name}: {label} still running"
+                f"{terminal.Colors.CYAN}[BG-RUN]{terminal.Colors.NC} {name}: {label} still running"
                 f"{duration} (PID {pid}, log: {log_path})"
             )
             return True
         print(
-            f"{cli.Colors.RED}[BG-X]{cli.Colors.NC} {name}: background job died unexpectedly "
+            f"{terminal.Colors.RED}[BG-X]{terminal.Colors.NC} {name}: background job died unexpectedly "
             f"(PID {pid}, log: {log_path})"
         )
         _clear_sync_state(name)
         return False
 
     if status == 'succeeded':
-        print(f"{cli.Colors.GREEN}[BG-OK]{cli.Colors.NC} {name}: {state.get('label', 'sync')} completed in background")
+        print(f"{terminal.Colors.GREEN}[BG-OK]{terminal.Colors.NC} {name}: {state.get('label', 'sync')} completed in "
+              "background")
     else:
         exit_code = state.get('exit_code', '?')
-        print(f"{cli.Colors.RED}[BG-X]{cli.Colors.NC} {name}: background job failed "
+        print(f"{terminal.Colors.RED}[BG-X]{terminal.Colors.NC} {name}: background job failed "
               f"(exit {exit_code}, log: {log_path})")
     _clear_sync_state(name)
     return False
@@ -454,7 +458,7 @@ def _clear_pinned_index_bits(repo_path):
     local index state, not content, so clearing it destroys nothing: the file's own
     changes become visible to git again and are stashed by the caller.
     """
-    success, listing = cli.run_git(repo_path, 'ls-files', '-v')
+    success, listing = git_tools.run_git(repo_path, 'ls-files', '-v')
     if not success or not listing:
         return []
 
@@ -490,7 +494,7 @@ def _stash_before_switch(repo_path, branch):
 
     Returns the stash label if something was stashed, otherwise None.
     """
-    if not cli.run_git(repo_path, 'status', '--porcelain')[1]:
+    if not git_tools.run_git(repo_path, 'status', '--porcelain')[1]:
         return None
     label = f'dev-sync {branch} {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}'
     result = subprocess.run(
@@ -517,8 +521,8 @@ def check_stale_branch(repo_path, name, slow_sync=False, sync_command=None, defa
     if not default or current == default:
         return
 
-    print(f"{cli.Colors.YELLOW}[WARN]{cli.Colors.NC} {name}: branch '{current}' is {age_days} days old")
-    if not cli.confirm(f"  Switch to '{default}'? [Y/n] ", default_yes=True, assume_yes=assume_yes):
+    print(f"{terminal.Colors.YELLOW}[WARN]{terminal.Colors.NC} {name}: branch '{current}' is {age_days} days old")
+    if not terminal.confirm(f"  Switch to '{default}'? [Y/n] ", default_yes=True, assume_yes=assume_yes):
         return
 
     # The switch below is a forced checkout + hard reset, so clear anything that
@@ -527,11 +531,11 @@ def check_stale_branch(repo_path, name, slow_sync=False, sync_command=None, defa
     # or silently discards uncommitted work.
     unpinned = _clear_pinned_index_bits(repo_path)
     if unpinned:
-        print(f"  {cli.Colors.YELLOW}unpinned{cli.Colors.NC} {len(unpinned)} file(s) "
+        print(f"  {terminal.Colors.YELLOW}unpinned{terminal.Colors.NC} {len(unpinned)} file(s) "
               f"(skip-worktree/assume-unchanged): {', '.join(unpinned)}")
     stashed = _stash_before_switch(repo_path, current)
     if stashed:
-        print(f"  {cli.Colors.YELLOW}stashed{cli.Colors.NC} local changes as \"{stashed}\" "
+        print(f"  {terminal.Colors.YELLOW}stashed{terminal.Colors.NC} local changes as \"{stashed}\" "
               f"(recover with git stash list)")
 
     repo_path_str = str(repo_path)
@@ -550,7 +554,7 @@ def check_stale_branch(repo_path, name, slow_sync=False, sync_command=None, defa
         pid = _spawn_background_sync(name, ops, label=label)
         _, log_path = _sync_state_paths(name)
         print(
-            f"{cli.Colors.CYAN}[BG]{cli.Colors.NC} {name} {label} "
+            f"{terminal.Colors.CYAN}[BG]{terminal.Colors.NC} {name} {label} "
             f"in background (PID {pid}, log: {log_path})"
         )
         return
@@ -559,10 +563,10 @@ def check_stale_branch(repo_path, name, slow_sync=False, sync_command=None, defa
     for op in ops:
         result = subprocess.run(op['argv'], cwd=op.get('cwd'), check=False, shell=use_shell)
         if result.returncode != 0:
-            cli.emit_error(f"{name}: switch to {default} failed at "
-                       f"`{' '.join(op['argv'])}`; still on {current}")
+            terminal.emit_error(f"{name}: switch to {default} failed at "
+                                f"`{' '.join(op['argv'])}`; still on {current}")
             return
-    cli.emit_ok(f"Switched to {default}")
+    terminal.emit_ok(f"Switched to {default}")
 
 
 def _sync_repo_latest(repo_path, default_branch=None):
@@ -600,10 +604,10 @@ def _sync_repo_latest(repo_path, default_branch=None):
     if not default:
         return 'failed', None
 
-    ok_remote, remote_sha = cli.run_git(repo_path, 'rev-parse', f'origin/{default}')
+    ok_remote, remote_sha = git_tools.run_git(repo_path, 'rev-parse', f'origin/{default}')
     if not ok_remote:
         return 'failed', default
-    ok_local, local_sha = cli.run_git(repo_path, 'rev-parse', default)
+    ok_local, local_sha = git_tools.run_git(repo_path, 'rev-parse', default)
 
     current = get_current_branch(repo_path)
     if current == default:
@@ -680,20 +684,20 @@ def cmd_repo_add(args):
     display_path = Path(os.path.abspath(args.path))
 
     if not target_path.exists():
-        cli.emit_error(f"Path does not exist: {target_path}")
+        terminal.emit_error(f"Path does not exist: {target_path}")
         return 1
 
     git_dir = target_path / '.git'
     if not target_path.is_dir() or not git_dir.exists():
-        cli.emit_error(f"Not a Git repository: {display_path}")
+        terminal.emit_error(f"Not a Git repository: {display_path}")
         return 1
 
-    config = cli.load_config()
-    remote_url = cli.get_remote_url(target_path, normalize=True, host_aliases=config.get('githubHostAliases', {}))
+    config = dev_config.load_config()
+    remote_url = git_tools.get_remote_url(target_path, normalize=True, host_aliases=config.get('githubHostAliases', {}))
     if not remote_url:
-        cli.emit_warn("No 'origin' remote found")
+        terminal.emit_warn("No 'origin' remote found")
 
-    base_path = cli.get_base_path()
+    base_path = dev_config.get_base_path()
     repo_name = compute_repo_name(display_path, base_path)
     entry = next((dict(repo) for repo in config['repos'] if repo['path'] == repo_name), {})
     config['repos'] = [r for r in config['repos'] if r['path'] != repo_name]
@@ -706,7 +710,8 @@ def cmd_repo_add(args):
             linked = any(path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
                          for path in (display_path, *display_path.parents))
         except OSError as error:
-            cli.emit_warn(f"Could not verify whether {display_path} is a link: {error}. Recording the resolved path.")
+            terminal.emit_warn(f"Could not verify whether {display_path} is a link: {error}. Recording the resolved "
+                               "path.")
     if linked:
         try:
             relative = target_path.relative_to(Path.home().resolve())
@@ -722,24 +727,24 @@ def cmd_repo_add(args):
         entry['defaultBranch'] = args.default_branch
     config['repos'].append(entry)
 
-    cli.save_config(config)
-    print(f"{cli.Colors.GREEN}Added repository: {repo_name}{cli.Colors.NC}")
-    print(f"  Remote: {cli.Colors.CYAN}{remote_url}{cli.Colors.NC}")
+    dev_config.save_config(config)
+    print(f"{terminal.Colors.GREEN}Added repository: {repo_name}{terminal.Colors.NC}")
+    print(f"  Remote: {terminal.Colors.CYAN}{remote_url}{terminal.Colors.NC}")
     print(f"  Path: {display_path}")
     if entry.get('defaultBranch'):
-        print(f"  {cli.Colors.CYAN}Default branch: {entry['defaultBranch']} "
-              f"(synced instead of origin/HEAD){cli.Colors.NC}")
+        print(f"  {terminal.Colors.CYAN}Default branch: {entry['defaultBranch']} "
+              f"(synced instead of origin/HEAD){terminal.Colors.NC}")
     if entry.get('slowSync'):
-        print(f"  {cli.Colors.CYAN}Slow sync: enabled (pull operations run in background){cli.Colors.NC}")
+        print(f"  {terminal.Colors.CYAN}Slow sync: enabled (pull operations run in background){terminal.Colors.NC}")
     if entry.get('syncCommand'):
-        print(f"  {cli.Colors.CYAN}Sync hook: enabled "
-              f"(runs `{entry['syncCommand']}` after branch switch){cli.Colors.NC}")
+        print(f"  {terminal.Colors.CYAN}Sync hook: enabled "
+              f"(runs `{entry['syncCommand']}` after branch switch){terminal.Colors.NC}")
     return 0
 
 
 def cmd_repo_remove(args):
     """Remove a repository from tracking without deleting its checkout."""
-    config = cli.load_config()
+    config = dev_config.load_config()
     name = args.name.replace('\\', '/')
     if name.startswith('./'):
         name = name[2:]
@@ -748,43 +753,43 @@ def cmd_repo_remove(args):
     config['repos'] = [r for r in config['repos'] if r['path'] != name]
 
     if len(config['repos']) < original_count:
-        cli.save_config(config)
-        print(f"{cli.Colors.GREEN}Removed repository: {name}{cli.Colors.NC}")
+        dev_config.save_config(config)
+        print(f"{terminal.Colors.GREEN}Removed repository: {name}{terminal.Colors.NC}")
         return 0
 
-    cli.emit_error(f"'{name}' is not tracked")
+    terminal.emit_error(f"'{name}' is not tracked")
     return 1
 
 
 def cmd_repo_list(args):
     """List all tracked repositories."""
-    config = cli.load_config()
-    print(f"{cli.Colors.BLUE}Tracked Repositories:{cli.Colors.NC}")
+    config = dev_config.load_config()
+    print(f"{terminal.Colors.BLUE}Tracked Repositories:{terminal.Colors.NC}")
 
     if not config['repos']:
-        print(f"{cli.Colors.YELLOW}[WARN]{cli.Colors.NC} No repositories tracked yet.")
+        print(f"{terminal.Colors.YELLOW}[WARN]{terminal.Colors.NC} No repositories tracked yet.")
         print("Use 'dev repo add <path>' to add a repository.")
         return 0
 
-    base_path = Path(cli.get_base_path())
+    base_path = Path(dev_config.get_base_path())
     for repo in sorted(config['repos'], key=lambda r: r['path']):
         repo_path = base_path / repo['path'].replace('/', os.sep)
         link_to = repo.get('pathLinksTo')
         if link_to:
-            repo_path = Path(cli.expand_config_path(link_to))
-        _, url = cli.run_git(repo_path, 'remote', 'get-url', 'origin')
+            repo_path = Path(expand_config_path(link_to))
+        _, url = git_tools.run_git(repo_path, 'remote', 'get-url', 'origin')
         url = url or repo.get('remoteUrl', 'N/A')
-        print(f"  {repo['path']}  {cli.Colors.CYAN}{url}{cli.Colors.NC}")
+        print(f"  {repo['path']}  {terminal.Colors.CYAN}{url}{terminal.Colors.NC}")
 
-    print(f"Total: {cli.Colors.GREEN}{len(config['repos'])}{cli.Colors.NC} repositories")
+    print(f"Total: {terminal.Colors.GREEN}{len(config['repos'])}{terminal.Colors.NC} repositories")
 
     return 0
 
 
 def _build_commit_message(repo_path=None):
     """Build a descriptive commit message from staged changes."""
-    repo_path = repo_path or cli.SCRIPT_DIR
-    _, status = cli.run_git(repo_path, 'diff', '--cached', '--name-status')
+    repo_path = repo_path or dev_config.SCRIPT_DIR
+    _, status = git_tools.run_git(repo_path, 'diff', '--cached', '--name-status')
     if not status:
         return 'Auto-sync'
 
@@ -829,18 +834,18 @@ def _build_commit_message(repo_path=None):
 
 def _commit_pending(repo_path):
     """Stage and commit every pending rcfiles change; False after reporting a failure."""
-    success, output = cli.run_git(repo_path, 'add', '-A')
+    success, output = git_tools.run_git(repo_path, 'add', '-A')
     if not success:
-        cli.emit_error(f"Cannot stage rcfiles: {output}")
+        terminal.emit_error(f"Cannot stage rcfiles: {output}")
         return False
-    success, status = cli.run_git(repo_path, 'status', '--porcelain')
+    success, status = git_tools.run_git(repo_path, 'status', '--porcelain')
     if not success:
-        cli.emit_error(f"Cannot inspect rcfiles: {status}")
+        terminal.emit_error(f"Cannot inspect rcfiles: {status}")
         return False
     if status:
-        success, output = cli.run_git(repo_path, 'commit', '-m', _build_commit_message(repo_path))
+        success, output = git_tools.run_git(repo_path, 'commit', '-m', _build_commit_message(repo_path))
         if not success:
-            cli.emit_error(f"Cannot commit rcfiles: {output}")
+            terminal.emit_error(f"Cannot commit rcfiles: {output}")
             return False
     return True
 
@@ -852,31 +857,31 @@ def sync_rcfiles_push(pulled=False):
         return False
 
     upstream = _sync_upstream(repo_path)
-    success, ahead_behind = cli.run_git(repo_path, 'rev-list', '--left-right', '--count', f'HEAD...{upstream}')
+    success, ahead_behind = git_tools.run_git(repo_path, 'rev-list', '--left-right', '--count', f'HEAD...{upstream}')
     if not success:
-        cli.emit_error(f"Cannot compare rcfiles with {upstream}: {ahead_behind}")
+        terminal.emit_error(f"Cannot compare rcfiles with {upstream}: {ahead_behind}")
         return False
     try:
         ahead, _ = ahead_behind.split()
         ahead = int(ahead)
     except ValueError:
-        cli.emit_error(f"Invalid revision counts: {ahead_behind}")
+        terminal.emit_error(f"Invalid revision counts: {ahead_behind}")
         return False
 
     if ahead > 0:
-        success, output = cli.run_git(repo_path, 'push')
+        success, output = git_tools.run_git(repo_path, 'push')
         if success:
             log_range = f'{upstream}~{ahead}..{upstream}'
-            _, log = cli.run_git(repo_path, 'log', log_range, '--oneline')
-            cli.emit_ok(f"rcfiles pushed ({ahead} commits)")
+            _, log = git_tools.run_git(repo_path, 'log', log_range, '--oneline')
+            terminal.emit_ok(f"rcfiles pushed ({ahead} commits)")
             for line in log.strip().splitlines():
                 print(f"     {line}")
         else:
-            cli.emit_error(f"Failed to push rcfiles: {output}")
+            terminal.emit_error(f"Failed to push rcfiles: {output}")
             return False
     else:
         if not pulled:
-            cli.emit_ok("rcfiles up to date")
+            terminal.emit_ok("rcfiles up to date")
     return True
 
 
@@ -884,38 +889,38 @@ def _sync_submodules(base_path):
     """Update published, clean submodules; let the parent sync commit their pointers."""
     if not (base_path / '.gitmodules').exists():
         return True
-    success, paths = cli.run_git(base_path, 'config', '--file', '.gitmodules',
-                            '--get-regexp', r'^submodule\..*\.path$')
+    success, paths = git_tools.run_git(base_path, 'config', '--file', '.gitmodules',
+                                       '--get-regexp', r'^submodule\..*\.path$')
     if not success:
-        cli.emit_error(f"Cannot read submodule paths: {paths}")
+        terminal.emit_error(f"Cannot read submodule paths: {paths}")
         return False
     for line in paths.splitlines():
         child = base_path / line.split(None, 1)[1]
         if not (child / '.git').exists():
             continue
-        success, status = cli.run_git(child, 'status', '--porcelain')
+        success, status = git_tools.run_git(child, 'status', '--porcelain')
         if not success or status:
-            cli.emit_error(f"Submodule {child} has local changes or cannot be inspected; "
-                       f"commit and push it separately before syncing. {status}")
+            terminal.emit_error(f"Submodule {child} has local changes or cannot be inspected; "
+                                f"commit and push it separately before syncing. {status}")
             return False
-        success, unpublished = cli.run_git(child, 'rev-list', 'HEAD', '--not', '--remotes')
+        success, unpublished = git_tools.run_git(child, 'rev-list', 'HEAD', '--not', '--remotes')
         if not success or unpublished:
-            cli.emit_error(f"Submodule {child} has unpublished commits or cannot be inspected; "
-                       f"push it before syncing. {unpublished}")
+            terminal.emit_error(f"Submodule {child} has unpublished commits or cannot be inspected; "
+                                f"push it before syncing. {unpublished}")
             return False
-    success, output = cli.run_git(base_path, 'submodule', 'update', '--init', '--recursive',
-                              '--remote', '--merge')
+    success, output = git_tools.run_git(base_path, 'submodule', 'update', '--init', '--recursive',
+                                        '--remote', '--merge')
     if not success:
-        cli.emit_error(f"Submodule update failed: {output}")
+        terminal.emit_error(f"Submodule update failed: {output}")
         return False
     for line in paths.splitlines():
         child = base_path / line.split(None, 1)[1]
-        success, unpublished = cli.run_git(child, 'rev-list', 'HEAD', '--not', '--remotes')
+        success, unpublished = git_tools.run_git(child, 'rev-list', 'HEAD', '--not', '--remotes')
         if not success or unpublished:
-            cli.emit_error(f"Submodule {child} needs its merge committed and pushed before "
-                       f"the parent can sync. {unpublished}")
+            terminal.emit_error(f"Submodule {child} needs its merge committed and pushed before "
+                                f"the parent can sync. {unpublished}")
             return False
-    cli.emit_ok("Submodules updated")
+    terminal.emit_ok("Submodules updated")
     return True
 
 
@@ -927,7 +932,7 @@ def _ensure_link(link_path, repo_path):
     """
     if link_path == repo_path:
         return
-    if cli._is_dir_link(link_path):
+    if terminal.is_dir_link(link_path):
         if link_path.resolve() == repo_path.resolve():
             return
         try:
@@ -953,78 +958,79 @@ def _ensure_link(link_path, repo_path):
 def _tool_source():
     """The bootstrap tool's code as it is now, the dev.py entry and the dev_cli package, so an update to either one
     restarts on the new code."""
-    paths = [cli.SCRIPT_DIR / 'dev.py', *sorted((cli.SCRIPT_DIR / 'dev_cli').rglob('*.py'))]
-    return b''.join(path.relative_to(cli.SCRIPT_DIR).as_posix().encode() + b'\0' + path.read_bytes() for path in paths)
+    paths = [dev_config.SCRIPT_DIR / 'dev.py', *sorted((dev_config.SCRIPT_DIR / 'dev_cli').rglob('*.py'))]
+    return b''.join(path.relative_to(dev_config.SCRIPT_DIR).as_posix().encode() + b'\0' + path.read_bytes()
+                    for path in paths)
 
 
 def _self_update(repo_path):
     """Update the parent and its submodules, then restart with the updated tool."""
-    success, old_hash = cli.run_git(repo_path, 'rev-parse', 'HEAD')
+    success, old_hash = git_tools.run_git(repo_path, 'rev-parse', 'HEAD')
     if not success:
-        cli.emit_error(f"Cannot inspect bootstrap repository: {old_hash}")
+        terminal.emit_error(f"Cannot inspect bootstrap repository: {old_hash}")
         return False
-    success, branch = cli.run_git(repo_path, 'symbolic-ref', '--quiet', '--short', 'HEAD')
+    success, branch = git_tools.run_git(repo_path, 'symbolic-ref', '--quiet', '--short', 'HEAD')
     if not success:
-        cli.emit_error("Bootstrap repository has a detached HEAD; switch to a branch before syncing.")
+        terminal.emit_error("Bootstrap repository has a detached HEAD; switch to a branch before syncing.")
         return False
     try:
         old_source = _tool_source()
     except OSError as exc:
-        cli.emit_error(f"Cannot read the bootstrap tool: {exc}")
+        terminal.emit_error(f"Cannot read the bootstrap tool: {exc}")
         return False
-    _, remote = cli.run_git(repo_path, 'config', '--get', f'branch.{branch}.remote')
-    success, output = cli.run_git(repo_path, 'fetch', remote or 'origin')
+    _, remote = git_tools.run_git(repo_path, 'config', '--get', f'branch.{branch}.remote')
+    success, output = git_tools.run_git(repo_path, 'fetch', remote or 'origin')
     if not success:
-        cli.emit_error(f"Cannot fetch bootstrap repository: {output}")
+        terminal.emit_error(f"Cannot fetch bootstrap repository: {output}")
         return False
     if not _sync_submodules(repo_path):
         return False
     if not _commit_pending(repo_path):
         return False
 
-    _, pre_fetch_hash = cli.run_git(repo_path, 'rev-parse', 'HEAD')
+    _, pre_fetch_hash = git_tools.run_git(repo_path, 'rev-parse', 'HEAD')
 
     upstream = _sync_upstream(repo_path)
-    success, ahead_behind = cli.run_git(repo_path, 'rev-list', '--left-right', '--count', f'HEAD...{upstream}')
+    success, ahead_behind = git_tools.run_git(repo_path, 'rev-list', '--left-right', '--count', f'HEAD...{upstream}')
     if not success:
-        cli.emit_error(f"Cannot compare rcfiles with {upstream}: {ahead_behind}")
+        terminal.emit_error(f"Cannot compare rcfiles with {upstream}: {ahead_behind}")
         return False
     try:
         _, behind = ahead_behind.split()
         behind = int(behind)
     except ValueError:
-        cli.emit_error(f"Invalid revision counts: {ahead_behind}")
+        terminal.emit_error(f"Invalid revision counts: {ahead_behind}")
         return False
 
     if behind > 0:
-        success, output = cli.run_git(repo_path, 'rebase', upstream)
+        success, output = git_tools.run_git(repo_path, 'rebase', upstream)
         if not success:
-            cli.run_git(repo_path, 'rebase', '--abort')
-            cli.emit_error(f"Rebase conflict in rcfiles. Please resolve manually. {output}")
+            git_tools.run_git(repo_path, 'rebase', '--abort')
+            terminal.emit_error(f"Rebase conflict in rcfiles. Please resolve manually. {output}")
             return False
 
     if behind > 0 and not _sync_submodules(repo_path):
         return False
-    success, new_hash = cli.run_git(repo_path, 'rev-parse', 'HEAD')
+    success, new_hash = git_tools.run_git(repo_path, 'rev-parse', 'HEAD')
     if not success:
-        cli.emit_error(f"Cannot inspect bootstrap repository after update: {new_hash}")
+        terminal.emit_error(f"Cannot inspect bootstrap repository after update: {new_hash}")
         return False
 
     if old_hash != new_hash or old_source != _tool_source():
         if pre_fetch_hash != new_hash:
             os.environ['_DEV_PULLED_RCFILES'] = ''
-            _, log = cli.run_git(repo_path, 'log', '--oneline', f'{pre_fetch_hash}..{new_hash}')
+            _, log = git_tools.run_git(repo_path, 'log', '--oneline', f'{pre_fetch_hash}..{new_hash}')
             if log:
                 os.environ['_DEV_PULLED_RCFILES'] = log
-        runtime_path = cli.SCRIPT_DIR / 'runtime.py'
+        runtime_path = dev_config.SCRIPT_DIR / 'runtime.py'
         command = ([sys.executable, '-I', str(runtime_path), '--dev'] if runtime_path.is_file()
-                   else [sys.executable, str(cli.SCRIPT_DIR / 'dev.py')])
+                   else [sys.executable, str(dev_config.SCRIPT_DIR / 'dev.py')])
         environment = os.environ.copy()
         environment['_DEV_BOOTSTRAP_UPDATED'] = json.dumps([str(repo_path.resolve()), new_hash])
         try:
             result = subprocess.run(command + sys.argv[1:], env=environment)
         except OSError as exc:
-            cli.emit_error(f"Cannot restart the updated bootstrap tool: {exc}")
+            terminal.emit_error(f"Cannot restart the updated bootstrap tool: {exc}")
             return False
         sys.exit(result.returncode)
     return True
@@ -1036,49 +1042,50 @@ def _sync_tooling():
     try:
         repo = _sync_repo_dir()
     except RuntimeError as exc:
-        cli.emit_error(f'Tooling not synced: {exc}')
+        terminal.emit_error(f'Tooling not synced: {exc}')
         return 1
 
     def refuse(reason):
-        cli.emit_error(f'Tooling not synced: {reason}')
+        terminal.emit_error(f'Tooling not synced: {reason}')
         return 1
 
-    if not cli.run_git(repo, 'symbolic-ref', '--quiet', '--short', 'HEAD')[0]:
+    if not git_tools.run_git(repo, 'symbolic-ref', '--quiet', '--short', 'HEAD')[0]:
         return refuse(f'{repo} has a detached HEAD')
-    success, status = cli.run_git(repo, 'status', '--porcelain', '--ignore-submodules=all')
+    success, status = git_tools.run_git(repo, 'status', '--porcelain', '--ignore-submodules=all')
     if not success or status:
         return refuse(f'{repo} has local changes: {status}')
-    success, paths = cli.run_git(repo, 'config', '--file', '.gitmodules', '--get-regexp', r'^submodule\..*\.path$')
+    success, paths = git_tools.run_git(repo, 'config', '--file', '.gitmodules', '--get-regexp',
+                                       r'^submodule\..*\.path$')
     children = [repo / line.split(None, 1)[1] for line in paths.splitlines()] if success else []
     for child in (child for child in children if (child / '.git').exists()):
-        success, status = cli.run_git(child, 'status', '--porcelain')
+        success, status = git_tools.run_git(child, 'status', '--porcelain')
         if not success or status:
             return refuse(f'{child} has local changes: {status}')
-        success, unpublished = cli.run_git(child, 'rev-list', 'HEAD', '--not', '--remotes')
+        success, unpublished = git_tools.run_git(child, 'rev-list', 'HEAD', '--not', '--remotes')
         if not success or unpublished:
             return refuse(f'{child} has unpublished commits: {unpublished}')
-    success, output = cli.run_git(repo, 'fetch', '--quiet', 'origin')
+    success, output = git_tools.run_git(repo, 'fetch', '--quiet', 'origin')
     if not success:
         return refuse(f'cannot fetch {repo}: {output}')
     upstream = _sync_upstream(repo)
-    success, counts = cli.run_git(repo, 'rev-list', '--left-right', '--count', f'HEAD...{upstream}')
+    success, counts = git_tools.run_git(repo, 'rev-list', '--left-right', '--count', f'HEAD...{upstream}')
     if not success:
         return refuse(f'cannot compare {repo} with {upstream}: {counts}')
     ahead, behind = (int(count) for count in counts.split())
     if ahead:
         return refuse(f'{repo} has {ahead} commit(s) not on {upstream}')
-    heads = {path: cli.run_git(path, 'rev-parse', '--short', 'HEAD')[1] for path in (repo, *children)}
+    heads = {path: git_tools.run_git(path, 'rev-parse', '--short', 'HEAD')[1] for path in (repo, *children)}
     if behind:
-        success, output = cli.run_git(repo, 'merge', '--ff-only', '--quiet', upstream)
+        success, output = git_tools.run_git(repo, 'merge', '--ff-only', '--quiet', upstream)
         if not success:
             return refuse(f'cannot fast-forward {repo}: {output}')
-    success, output = cli.run_git(repo, 'submodule', 'update', '--init', '--recursive')
+    success, output = git_tools.run_git(repo, 'submodule', 'update', '--init', '--recursive')
     if not success:
         return refuse(f'cannot check out the pinned submodules: {output}')
     moved = [f'{path.name} {old}..{new}' for path, old in heads.items()
-             if (new := cli.run_git(path, 'rev-parse', '--short', 'HEAD')[1]) != old]
-    cli.emit_ok(f"Tooling {'updated: ' + ', '.join(moved) if moved else 'up to date'} ({repo.name} at "
-            f"{cli.run_git(repo, 'rev-parse', '--short', 'HEAD')[1]})")
+             if (new := git_tools.run_git(path, 'rev-parse', '--short', 'HEAD')[1]) != old]
+    terminal.emit_ok(f"Tooling {'updated: ' + ', '.join(moved) if moved else 'up to date'} ({repo.name} at "
+                     f"{git_tools.run_git(repo, 'rev-parse', '--short', 'HEAD')[1]})")
     return 0
 
 
@@ -1087,37 +1094,37 @@ def cmd_repo_sync(args):
     if getattr(args, 'tooling', False):
         return _sync_tooling()
     assume_yes = getattr(args, 'force', False)
-    config = cli.load_config()
+    config = dev_config.load_config()
     bootstrap_path = _bootstrap_repo_path(config)
     if bootstrap_path is False:
         return 1
     continuation = os.environ.pop('_DEV_BOOTSTRAP_UPDATED', None)
     if bootstrap_path:
-        success, head = cli.run_git(bootstrap_path, 'rev-parse', 'HEAD')
+        success, head = git_tools.run_git(bootstrap_path, 'rev-parse', 'HEAD')
         already_updated = success and continuation == json.dumps([str(bootstrap_path.resolve()), head])
         if not already_updated and _self_update(bootstrap_path) is False:
             return 1
-    config = cli.load_config()
-    base_path = Path(cli.get_base_path(config))
+    config = dev_config.load_config()
+    base_path = Path(dev_config.get_base_path(config))
     bootstrap_path = _bootstrap_repo_path(config)
     if bootstrap_path is False:
         return 1
 
     pulled_log = os.environ.pop('_DEV_PULLED_RCFILES', None)
     if bootstrap_path:
-        print(f"{cli.Colors.BLUE}Syncing bootstrap repository: {bootstrap_path}{cli.Colors.NC}")
+        print(f"{terminal.Colors.BLUE}Syncing bootstrap repository: {bootstrap_path}{terminal.Colors.NC}")
         if pulled_log:
-            cli.emit_ok("Bootstrap repository updated from remote:")
+            terminal.emit_ok("Bootstrap repository updated from remote:")
             for line in pulled_log.strip().splitlines():
-                print(f"     {cli.Colors.YELLOW}{line}{cli.Colors.NC}")
+                print(f"     {terminal.Colors.YELLOW}{line}{terminal.Colors.NC}")
         if sync_rcfiles_push(pulled=bool(pulled_log)) is False:
             return 1
         print()
 
-    print(f"{cli.Colors.BLUE}Syncing repositories to: {base_path}{cli.Colors.NC}")
+    print(f"{terminal.Colors.BLUE}Syncing repositories to: {base_path}{terminal.Colors.NC}")
 
     if not config['repos']:
-        print(f"{cli.Colors.YELLOW}[WARN]{cli.Colors.NC} No repositories to sync.")
+        print(f"{terminal.Colors.YELLOW}[WARN]{terminal.Colors.NC} No repositories to sync.")
         return 0
 
     base_path.mkdir(parents=True, exist_ok=True)
@@ -1136,7 +1143,7 @@ def cmd_repo_sync(args):
         link_path = base_path / name.replace('/', os.sep)
 
         if link_to:
-            repo_path = Path(cli.expand_config_path(link_to))
+            repo_path = Path(expand_config_path(link_to))
         else:
             repo_path = link_path
 
@@ -1144,14 +1151,14 @@ def cmd_repo_sync(args):
         devconfig = os.getenv('DEVCONFIG', '')
         skip_list = repo.get('skipOn', [])
         if devconfig and devconfig in skip_list:
-            print(f"{cli.Colors.GREEN}[SKIP]{cli.Colors.NC} {name}")
+            print(f"{terminal.Colors.GREEN}[SKIP]{terminal.Colors.NC} {name}")
             skipped += 1
             continue
 
         if bootstrap_path and repo_path.resolve() == bootstrap_path.resolve():
             if link_to is not None:
                 _ensure_link(link_path, repo_path)
-            cli.emit_ok(f"{name} (updated during bootstrap)")
+            terminal.emit_ok(f"{name} (updated during bootstrap)")
             synced += 1
             continue
 
@@ -1161,28 +1168,28 @@ def cmd_repo_sync(args):
 
         if repo_path.exists() and not (repo_path / '.git').exists():
             if not repo_path.is_dir() or any(repo_path.iterdir()):
-                cli.emit_error(f"Cannot clone {name}: {repo_path} is not an empty directory or a Git checkout")
+                terminal.emit_error(f"Cannot clone {name}: {repo_path} is not an empty directory or a Git checkout")
                 failed += 1
                 continue
 
         if (repo_path / '.git').exists():
             if link_to is not None:
                 _ensure_link(link_path, repo_path)
-            actual_url = cli.get_remote_url(repo_path)
+            actual_url = git_tools.get_remote_url(repo_path)
             fixed_remote = False
-            if (url and actual_url and cli._parse_ado_remote(url)
+            if (url and actual_url and ado_client.parse_ado_remote(url)
                     and _normalize_url_for_comparison(actual_url) != _normalize_url_for_comparison(url)):
                 subprocess.run(
                     ['git', '-C', str(repo_path), 'remote', 'set-url', 'origin', url],
                     capture_output=True, text=True
                 )
                 fixed_remote = True
-            suffix = f" {cli.Colors.YELLOW}(fixed remote URL){cli.Colors.NC}" if fixed_remote else ''
+            suffix = f" {terminal.Colors.YELLOW}(fixed remote URL){terminal.Colors.NC}" if fixed_remote else ''
 
             # Slow-sync repos (huge multi-repo checkouts) are never fetched
             # inline; their background sync / stale-branch prompt handles updates.
             if slow_sync:
-                print(f"{cli.Colors.GREEN}[OK]{cli.Colors.NC} {name}{suffix}")
+                print(f"{terminal.Colors.GREEN}[OK]{terminal.Colors.NC} {name}{suffix}")
                 check_stale_branch(repo_path, name, slow_sync=slow_sync, sync_command=sync_command,
                                    default_branch=default_branch, assume_yes=assume_yes)
                 skipped += 1
@@ -1190,21 +1197,21 @@ def cmd_repo_sync(args):
 
             status, default = _sync_repo_latest(repo_path, default_branch)
             if status == 'updated':
-                print(f"{cli.Colors.GREEN}[OK]{cli.Colors.NC} {name} "
-                      f"{cli.Colors.YELLOW}(synced to origin/{default}){cli.Colors.NC}{suffix}")
+                print(f"{terminal.Colors.GREEN}[OK]{terminal.Colors.NC} {name} "
+                      f"{terminal.Colors.YELLOW}(synced to origin/{default}){terminal.Colors.NC}{suffix}")
                 synced += 1
             elif status == 'current':
-                print(f"{cli.Colors.GREEN}[OK]{cli.Colors.NC} {name}{suffix}")
+                print(f"{terminal.Colors.GREEN}[OK]{terminal.Colors.NC} {name}{suffix}")
                 synced += 1
             elif status == 'reset':
-                print(f"{cli.Colors.GREEN}[OK]{cli.Colors.NC} {name} "
-                      f"{cli.Colors.YELLOW}(stale local changes stashed; reset to origin/{default})"
-                      f"{cli.Colors.NC}{suffix}")
+                print(f"{terminal.Colors.GREEN}[OK]{terminal.Colors.NC} {name} "
+                      f"{terminal.Colors.YELLOW}(stale local changes stashed; reset to origin/{default})"
+                      f"{terminal.Colors.NC}{suffix}")
                 synced += 1
             elif status == 'dirty':
-                print(f"{cli.Colors.YELLOW}[WARN]{cli.Colors.NC} {name} "
-                      f"{cli.Colors.YELLOW}(uncommitted changes newer than {STALE_DAYS}d; "
-                      f"default not reset){cli.Colors.NC}{suffix}")
+                print(f"{terminal.Colors.YELLOW}[WARN]{terminal.Colors.NC} {name} "
+                      f"{terminal.Colors.YELLOW}(uncommitted changes newer than {STALE_DAYS}d; "
+                      f"default not reset){terminal.Colors.NC}{suffix}")
                 skipped += 1
             elif status in ('dirty-unknown', 'stash-failed', 'stash-incomplete'):
                 reason = {
@@ -1212,16 +1219,17 @@ def cmd_repo_sync(args):
                     'stash-failed': 'could not stash local changes',
                     'stash-incomplete': 'local changes remain after stashing; stash preserved',
                 }[status]
-                print(f"{cli.Colors.YELLOW}[WARN]{cli.Colors.NC} {name} "
-                      f"{cli.Colors.YELLOW}({reason}; default not reset){cli.Colors.NC}{suffix}")
+                print(f"{terminal.Colors.YELLOW}[WARN]{terminal.Colors.NC} {name} "
+                      f"{terminal.Colors.YELLOW}({reason}; default not reset){terminal.Colors.NC}{suffix}")
                 skipped += 1
             elif status == 'diverged':
-                print(f"{cli.Colors.YELLOW}[WARN]{cli.Colors.NC} {name} "
-                      f"{cli.Colors.YELLOW}(local {default} diverged from origin; not updated){cli.Colors.NC}{suffix}")
+                print(f"{terminal.Colors.YELLOW}[WARN]{terminal.Colors.NC} {name} "
+                      f"{terminal.Colors.YELLOW}(local {default} diverged from origin; not updated)"
+                      f"{terminal.Colors.NC}{suffix}")
                 skipped += 1
             else:  # failed
-                print(f"{cli.Colors.RED}[X]{cli.Colors.NC} {name} "
-                      f"{cli.Colors.YELLOW}(fetch/update failed){cli.Colors.NC}{suffix}")
+                print(f"{terminal.Colors.RED}[X]{terminal.Colors.NC} {name} "
+                      f"{terminal.Colors.YELLOW}(fetch/update failed){terminal.Colors.NC}{suffix}")
                 failed += 1
 
             check_stale_branch(repo_path, name, slow_sync=slow_sync, sync_command=sync_command,
@@ -1229,23 +1237,24 @@ def cmd_repo_sync(args):
             continue
 
         if not url:
-            cli.emit_error(f"Cannot clone {name} (no remote URL)")
+            terminal.emit_error(f"Cannot clone {name} (no remote URL)")
             failed += 1
             continue
 
         # Prompt user before cloning a new repo
-        if not cli.confirm(f"{cli.Colors.YELLOW}[NEW]{cli.Colors.NC} {name} is not set up. Clone it? [y/N] ",
-                       default_yes=False, assume_yes=assume_yes):
+        if not terminal.confirm(f"{terminal.Colors.YELLOW}[NEW]{terminal.Colors.NC} {name} is not set up. Clone it? "
+                                "[y/N] ",
+                                default_yes=False, assume_yes=assume_yes):
             if devconfig:
                 repo.setdefault('skipOn', []).append(devconfig)
                 config_changed = True
-            print(f"{cli.Colors.GREEN}[SKIP]{cli.Colors.NC} {name}")
+            print(f"{terminal.Colors.GREEN}[SKIP]{terminal.Colors.NC} {name}")
             skipped += 1
             continue
 
         repo_path.parent.mkdir(parents=True, exist_ok=True)
 
-        print(f"{cli.Colors.BLUE}[DOWN] Cloning {name}...{cli.Colors.NC}")
+        print(f"{terminal.Colors.BLUE}[DOWN] Cloning {name}...{terminal.Colors.NC}")
         clone_argv = ['git', 'clone']
         if default_branch:
             clone_argv += ['--branch', default_branch]
@@ -1253,25 +1262,25 @@ def cmd_repo_sync(args):
         result = subprocess.run(clone_argv)
         if result.returncode == 0:
             _ensure_link(link_path, repo_path)
-            print(f"{cli.Colors.GREEN}[OK] Cloned {name}{cli.Colors.NC}")
+            print(f"{terminal.Colors.GREEN}[OK] Cloned {name}{terminal.Colors.NC}")
             synced += 1
         else:
-            print(f"{cli.Colors.RED}[X]{cli.Colors.NC} Failed to clone {name}")
+            print(f"{terminal.Colors.RED}[X]{terminal.Colors.NC} Failed to clone {name}")
             failed += 1
 
     if config_changed:
-        cli.save_config(config)
+        dev_config.save_config(config)
 
     try:
-        ai.update_plugins(config, cli)
+        ai.update_plugins(config)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        cli.emit_error(f"AI profile plugin update failed: {error}")
+        terminal.emit_error(f"AI profile plugin update failed: {error}")
         failed += 1
 
     print()
-    synced_str = f"{cli.Colors.GREEN}{synced}{cli.Colors.NC}" if synced > 0 else str(synced)
-    skipped_str = f"{cli.Colors.CYAN}{skipped}{cli.Colors.NC}" if skipped > 0 else str(skipped)
-    failed_str = f"{cli.Colors.RED}{failed}{cli.Colors.NC}" if failed > 0 else str(failed)
+    synced_str = f"{terminal.Colors.GREEN}{synced}{terminal.Colors.NC}" if synced > 0 else str(synced)
+    skipped_str = f"{terminal.Colors.CYAN}{skipped}{terminal.Colors.NC}" if skipped > 0 else str(skipped)
+    failed_str = f"{terminal.Colors.RED}{failed}{terminal.Colors.NC}" if failed > 0 else str(failed)
     print(f"Synced: {synced_str} | Skipped: {skipped_str} | Failed: {failed_str}")
 
     return 1 if failed else 0
@@ -1279,31 +1288,33 @@ def cmd_repo_sync(args):
 
 def cmd_repo_status(args):
     """Show which repos exist on this machine."""
-    config = cli.load_config()
-    base_path = Path(cli.get_base_path())
+    config = dev_config.load_config()
+    base_path = Path(dev_config.get_base_path())
 
-    print(f"{cli.Colors.BLUE}Repository Status (base: {base_path}){cli.Colors.NC}")
+    print(f"{terminal.Colors.BLUE}Repository Status (base: {base_path}){terminal.Colors.NC}")
 
     present = missing = 0
     for repo in sorted(config['repos'], key=lambda r: r['path']):
         # Handle nested paths like team/src
         target_path = base_path / repo['path'].replace('/', os.sep)
         if target_path.exists():
-            print(f"{cli.Colors.GREEN}[OK]{cli.Colors.NC} {repo['path']}")
+            print(f"{terminal.Colors.GREEN}[OK]{terminal.Colors.NC} {repo['path']}")
             present += 1
         else:
-            print(f"{cli.Colors.RED}[X]{cli.Colors.NC} {repo['path']} {cli.Colors.YELLOW}(missing){cli.Colors.NC}")
+            print(f"{terminal.Colors.RED}[X]{terminal.Colors.NC} {repo['path']} "
+                  f"{terminal.Colors.YELLOW}(missing){terminal.Colors.NC}")
             missing += 1
 
-    print(f"Present: {cli.Colors.GREEN}{present}{cli.Colors.NC} | Missing: {cli.Colors.RED}{missing}{cli.Colors.NC}")
+    print(f"Present: {terminal.Colors.GREEN}{present}{terminal.Colors.NC} | Missing: "
+          f"{terminal.Colors.RED}{missing}{terminal.Colors.NC}")
 
     return 0
 
 
 def cmd_repo_root(args):
     """Print the workspace root for the current machine."""
-    config = cli.load_config()
-    base_path = cli.get_base_path(config)
+    config = dev_config.load_config()
+    base_path = dev_config.get_base_path(config)
     print(base_path)
     return 0
 
@@ -1316,7 +1327,7 @@ def _fetch_ado_prs_for_branches(ado_info, branch_names, creator_prefix=None):
     """
 
     org, project, repo = ado_info
-    if not cli.get_ado_token():
+    if not ado_client.get_ado_token():
         return None
 
     result = {}
@@ -1324,8 +1335,8 @@ def _fetch_ado_prs_for_branches(ado_info, branch_names, creator_prefix=None):
         ref = f'refs/heads/{branch_name}'
         url = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}'
                f'/pullrequests?searchCriteria.sourceRefName={ref}'
-               f'&searchCriteria.status=all&api-version={cli.ADO_API_VERSION}')
-        data = cli._ado_get_json(url, timeout=10)
+               f'&searchCriteria.status=all&api-version={ado_client.ADO_API_VERSION}')
+        data = ado_client.ado_get_json(url, timeout=10)
         if not isinstance(data, dict):
             result[branch_name] = None
             continue
@@ -1347,7 +1358,7 @@ def _delete_ado_branch(ado_info, branch_name, repo_path):
     """Delete a remote branch via the ADO refs API. Returns (ok, error_msg)."""
 
     org, project, repo = ado_info
-    if not cli.get_ado_token():
+    if not ado_client.get_ado_token():
         return False, 'no ADO token'
 
     result = subprocess.run(
@@ -1359,15 +1370,15 @@ def _delete_ado_branch(ado_info, branch_name, repo_path):
     old_object_id = result.stdout.strip()
 
     url = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}'
-           f'/refs?api-version={cli.ADO_API_VERSION}')
+           f'/refs?api-version={ado_client.ADO_API_VERSION}')
     body = [{
         'name': f'refs/heads/{branch_name}',
         'oldObjectId': old_object_id,
         'newObjectId': '0000000000000000000000000000000000000000'
     }]
     try:
-        data = cli._ado_request('POST', url, body, timeout=10)
-    except cli.AdoError as error:
+        data = ado_client.ado_request('POST', url, body, timeout=10)
+    except ado_client.AdoError as error:
         return False, f'HTTP {error.code}' if error.code else str(error)
     except OSError as error:
         return False, str(getattr(error, 'reason', error))
@@ -1383,9 +1394,9 @@ def _abandon_ado_pr(ado_info, pr_id):
 
     org, project, repo = ado_info
     url = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}'
-           f'/pullrequests/{pr_id}?api-version={cli.ADO_API_VERSION}')
+           f'/pullrequests/{pr_id}?api-version={ado_client.ADO_API_VERSION}')
     try:
-        cli._ado_request('PATCH', url, {'status': 'abandoned'}, timeout=10)
+        ado_client.ado_request('PATCH', url, {'status': 'abandoned'}, timeout=10)
         return True
     except (OSError, ValueError):
         return False
@@ -1409,15 +1420,15 @@ def _scan_old_branches_ado(ado_info, creator, cutoff):
 
     # stats/branches returns commit dates inline — single API call
     url = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}'
-           f'/stats/branches?api-version={cli.ADO_API_VERSION}')
-    data = cli._ado_get_json(url, timeout=30)
+           f'/stats/branches?api-version={ado_client.ADO_API_VERSION}')
+    data = ado_client.ado_get_json(url, timeout=30)
     if data is None:
         return []
 
     # Also get refs to check creator (stats API doesn't include pusher)
     refs_url = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}'
-                f'/refs?filter=heads/&api-version={cli.ADO_API_VERSION}')
-    refs_data = cli._ado_get_json(refs_url, timeout=30)
+                f'/refs?filter=heads/&api-version={ado_client.ADO_API_VERSION}')
+    refs_data = ado_client.ado_get_json(refs_url, timeout=30)
     if refs_data is None:
         return []
     creator_branches = set()
@@ -1502,8 +1513,8 @@ def _scan_old_branches_git(repo_path, prefix, author_email, cutoff):
 
 def _print_old_branches(repo_path, old_branches, creator_prefix=None):
     """Print old branches with linked PR info for a single repo."""
-    remote_url = cli.get_remote_url(repo_path)
-    ado_info = cli._parse_ado_remote(remote_url) if remote_url else None
+    remote_url = git_tools.get_remote_url(repo_path)
+    ado_info = ado_client.parse_ado_remote(remote_url) if remote_url else None
     pr_map = {}
     org, project = None, None
     if ado_info:
@@ -1520,14 +1531,14 @@ def _print_old_branches(repo_path, old_branches, creator_prefix=None):
         print(f"  {display_name}")
         print(f"    Last commit: {commit_date.strftime('%Y-%m-%d')} ({age_days} days ago)")
         if branch_name in pr_map and pr_map[branch_name] is None:
-            print(f"    {cli.Colors.YELLOW}PR lookup failed{cli.Colors.NC}")
+            print(f"    {terminal.Colors.YELLOW}PR lookup failed{terminal.Colors.NC}")
         elif branch_name in pr_map:
             for pr in pr_map[branch_name]:
-                status_color = cli.Colors.GREEN if pr['status'] == 'completed' else (
-                    cli.Colors.YELLOW if pr['status'] == 'active' else (
-                    cli.Colors.GREY if pr['status'] == 'abandoned' else cli.Colors.NC))
+                status_color = terminal.Colors.GREEN if pr['status'] == 'completed' else (
+                    terminal.Colors.YELLOW if pr['status'] == 'active' else (
+                    terminal.Colors.GREY if pr['status'] == 'abandoned' else terminal.Colors.NC))
                 pr_url = f'https://dev.azure.com/{org}/{project}/_git/{ado_info[2]}/pullrequest/{pr["id"]}'
-                print(f"    PR !{pr['id']} [{status_color}{pr['status']}{cli.Colors.NC}] {pr['title']}")
+                print(f"    PR !{pr['id']} [{status_color}{pr['status']}{terminal.Colors.NC}] {pr['title']}")
                 print(f"       {pr_url}")
 
 
@@ -1535,7 +1546,7 @@ def cmd_repo_old(args):
     """List or delete old branches you pushed."""
 
     try:
-        identity = cli.load_config().get('identity', {})
+        identity = dev_config.load_config().get('identity', {})
     except (OSError, json.JSONDecodeError):
         identity = {}
 
@@ -1545,8 +1556,9 @@ def cmd_repo_old(args):
     prefix = args.prefix or identity.get('branchPrefix') or f'user/{default_alias}/'
     creator_email = identity.get('creatorEmail') or git_email
     if not creator_email:
-        cli.emit_error(f"No creator email configured. Set identity.creatorEmail in {cli.OVERRIDE_CONFIG_FILE}, "
-                   "or run: git config --global user.email you@example.com")
+        terminal.emit_error("No creator email configured. Set identity.creatorEmail in "
+                            f"{dev_config.OVERRIDE_CONFIG_FILE}, "
+                            "or run: git config --global user.email you@example.com")
         return 1
     creator_alias = prefix.strip('/').split('/')[-1] if '/' in prefix else None
     days = args.days or 30
@@ -1564,29 +1576,30 @@ def cmd_repo_old(args):
     else:
         # Scan all tracked repos
         try:
-            config = cli.load_config()
-            base = cli.get_base_path(config)
+            config = dev_config.load_config()
+            base = dev_config.get_base_path(config)
             repo_paths = []
             for repo in config.get('repos', []):
                 rp = Path(base) / repo['path']
                 if (rp / '.git').exists():
                     repo_paths.append(rp)
         except Exception:
-            print(f"{cli.Colors.RED}Error: {repo_path} is not a git repository and could not load tracked repos"
-                  f"{cli.Colors.NC}")
+            print(f"{terminal.Colors.RED}Error: {repo_path} is not a git repository and could not load tracked repos"
+                  f"{terminal.Colors.NC}")
             return 1
         if not repo_paths:
-            print(f"{cli.Colors.RED}Error: No tracked git repositories found{cli.Colors.NC}")
+            print(f"{terminal.Colors.RED}Error: No tracked git repositories found{terminal.Colors.NC}")
             return 1
 
-    print(f"{cli.Colors.BLUE}Scanning for branches older than {days} days (owned by {creator_email})...{cli.Colors.NC}")
+    print(f"{terminal.Colors.BLUE}Scanning for branches older than {days} days (owned by "
+          f"{creator_email})...{terminal.Colors.NC}")
     print(f"Cutoff date: {cutoff.strftime('%Y-%m-%d')}")
 
     all_old = []  # (repo_path, branch, commit_date, age_days)
     scanned_remotes = set()
     for rp in repo_paths:
-        remote_url = cli.get_remote_url(rp)
-        ado_info = cli._parse_ado_remote(remote_url) if remote_url else None
+        remote_url = git_tools.get_remote_url(rp)
+        ado_info = ado_client.parse_ado_remote(remote_url) if remote_url else None
         remote_key = ado_info[2] if ado_info else (remote_url or str(rp))
         if remote_key in scanned_remotes:
             continue
@@ -1597,20 +1610,20 @@ def cmd_repo_old(args):
             old = _scan_old_branches_git(rp, prefix, creator_email, cutoff)
         if old:
             old.sort(key=lambda x: x[1])
-            print(f"\n{cli.Colors.CYAN}{rp.name}{cli.Colors.NC} ({len(old)} branches)")
+            print(f"\n{terminal.Colors.CYAN}{rp.name}{terminal.Colors.NC} ({len(old)} branches)")
             _print_old_branches(rp, old, creator_alias)
             for entry in old:
                 all_old.append((rp, *entry))
 
     if not all_old:
-        print(f"\n{cli.Colors.GREEN}No branches older than {days} days found{cli.Colors.NC}")
+        print(f"\n{terminal.Colors.GREEN}No branches older than {days} days found{terminal.Colors.NC}")
         return 0
 
     total = len(all_old)
-    print(f"\n{cli.Colors.YELLOW}Found {total} old branch(es) total{cli.Colors.NC}")
+    print(f"\n{terminal.Colors.YELLOW}Found {total} old branch(es) total{terminal.Colors.NC}")
 
     if not args.delete:
-        print(f"\n{cli.Colors.CYAN}To delete these branches, run:{cli.Colors.NC}")
+        print(f"\n{terminal.Colors.CYAN}To delete these branches, run:{terminal.Colors.NC}")
         print("  dev repo old --delete")
         return 0
 
@@ -1619,15 +1632,15 @@ def cmd_repo_old(args):
     pr_map = {}
     for rp, branch, _commit_date, _age_days in all_old:
         if rp not in ado_info_map:
-            remote_url = cli.get_remote_url(rp)
-            ado_info_map[rp] = cli._parse_ado_remote(remote_url) if remote_url else None
+            remote_url = git_tools.get_remote_url(rp)
+            ado_info_map[rp] = ado_client.parse_ado_remote(remote_url) if remote_url else None
         ado_info = ado_info_map[rp]
         if ado_info:
             branch_name = branch.replace('remotes/origin/', '').replace('origin/', '')
             fetched = _fetch_ado_prs_for_branches(ado_info, [branch_name], creator_alias)
             if fetched is None or (branch_name in fetched and fetched[branch_name] is None):
-                cli.emit_error(f"Could not look up PRs for origin/{branch_name} ({rp.name}); nothing was deleted. "
-                           "Retry when ADO is reachable.")
+                terminal.emit_error(f"Could not look up PRs for origin/{branch_name} ({rp.name}); nothing was deleted. "
+                                    "Retry when ADO is reachable.")
                 return 1
             if branch_name in fetched:
                 pr_map[(rp, branch)] = fetched[branch_name]
@@ -1635,8 +1648,8 @@ def cmd_repo_old(args):
     active_pr_count = sum(
         1 for prs in pr_map.values() for pr in prs if pr['status'] == 'active')
 
-    print(f"\n{cli.Colors.RED}WARNING: This will delete {total} remote branch(es)"
-          f" and abandon {active_pr_count} active PR(s)!{cli.Colors.NC}")
+    print(f"\n{terminal.Colors.RED}WARNING: This will delete {total} remote branch(es)"
+          f" and abandon {active_pr_count} active PR(s)!{terminal.Colors.NC}")
     response = input("Type 'yes' to confirm: ")
     if response.lower() != 'yes':
         print("Aborted.")
@@ -1661,13 +1674,13 @@ def cmd_repo_old(args):
             err = result.stderr.strip() if not ok else ''
 
         if not ok:
-            print(f"{cli.Colors.RED}FAILED{cli.Colors.NC}")
+            print(f"{terminal.Colors.RED}FAILED{terminal.Colors.NC}")
             if err:
                 print(f"    {err}")
             failed += 1
             continue
 
-        print(f"{cli.Colors.GREEN}OK{cli.Colors.NC}")
+        print(f"{terminal.Colors.GREEN}OK{terminal.Colors.NC}")
         deleted += 1
         if (rp, branch) not in pr_map:
             continue
@@ -1676,14 +1689,14 @@ def cmd_repo_old(args):
         for pr in active_prs:
             print(f"  Abandoning PR !{pr['id']}...", end=' ')
             if _abandon_ado_pr(ado_info, pr['id']):
-                print(f"{cli.Colors.GREEN}OK{cli.Colors.NC}")
+                print(f"{terminal.Colors.GREEN}OK{terminal.Colors.NC}")
                 abandoned += 1
             else:
-                print(f"{cli.Colors.RED}FAILED{cli.Colors.NC}")
+                print(f"{terminal.Colors.RED}FAILED{terminal.Colors.NC}")
 
-    print(f"Deleted: {cli.Colors.GREEN}{deleted}{cli.Colors.NC} | "
-          f"Abandoned PRs: {cli.Colors.GREEN}{abandoned}{cli.Colors.NC} | "
-          f"Failed: {cli.Colors.RED}{failed}{cli.Colors.NC}")
+    print(f"Deleted: {terminal.Colors.GREEN}{deleted}{terminal.Colors.NC} | "
+          f"Abandoned PRs: {terminal.Colors.GREEN}{abandoned}{terminal.Colors.NC} | "
+          f"Failed: {terminal.Colors.RED}{failed}{terminal.Colors.NC}")
 
     return 0 if failed == 0 else 1
 
@@ -1697,14 +1710,16 @@ def _check_pinned_config(root, _base):
     """Load dev_config.json with the dev_cli that HEAD pins, since the two go live together."""
     import tempfile  # pylint: disable=import-outside-toplevel
     pin = _publish_git(root, 'rev-parse', 'HEAD:dev_cli').stdout.strip()
-    _publish_git(cli.SCRIPT_DIR, 'fetch', '-q', 'origin')
+    _publish_git(dev_config.SCRIPT_DIR, 'fetch', '-q', 'origin')
     # Worktrees share objects, so a readable pin may still be unpushed; other machines need it on origin/main.
-    if _publish_git(cli.SCRIPT_DIR, 'merge-base', '--is-ancestor', pin, 'origin/main').returncode:
-        cli.emit_error(f"dev_cli {pin[:12]} is not on its origin/main; push dev_cli first")
+    if _publish_git(dev_config.SCRIPT_DIR, 'merge-base', '--is-ancestor', pin, 'origin/main').returncode:
+        terminal.emit_error(f"dev_cli {pin[:12]} is not on its origin/main; push dev_cli first")
         return 1
-    archive = subprocess.run(['git', '-C', str(cli.SCRIPT_DIR), 'archive', pin], capture_output=True, check=False)
+    archive = subprocess.run(['git', '-C', str(dev_config.SCRIPT_DIR), 'archive', pin], capture_output=True,
+                             check=False)
     if archive.returncode:
-        cli.emit_error(f"Cannot read the pinned dev_cli {pin[:12]}: {archive.stderr.decode(errors='replace').strip()}")
+        terminal.emit_error(f"Cannot read the pinned dev_cli {pin[:12]}: "
+                            f"{archive.stderr.decode(errors='replace').strip()}")
         return 1
     with tempfile.TemporaryDirectory() as pinned:
         with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as files:
@@ -1719,8 +1734,8 @@ def _check_pinned_config(root, _base):
              'Path("dev_config.json"), Path(sys.argv[1])))', str(root / 'dev_config.json'), loader, ai_module],
             cwd=pinned, capture_output=True, text=True, check=False)
     if result.returncode:
-        cli.emit_error(f"dev_config.json fails with the dev_cli it pins ({pin[:12]}): "
-                   f"{(result.stderr.strip().splitlines() or ['no output'])[-1]}")
+        terminal.emit_error(f"dev_config.json fails with the dev_cli it pins ({pin[:12]}): "
+                            f"{(result.stderr.strip().splitlines() or ['no output'])[-1]}")
     return result.returncode
 
 
@@ -1755,16 +1770,16 @@ def _check_markdown(root, base):
         index += 2 + renamed
     if not origins:
         return 0
-    command = cli._markdownlint_command()
-    configured = (cli.load_config().get('markdown') or {}).get('lintConfig')
-    config = Path(cli.expand_config_path(configured)) if configured else next(
+    command = terminal.markdownlint_command()
+    configured = (dev_config.load_config().get('markdown') or {}).get('lintConfig')
+    config = Path(expand_config_path(configured)) if configured else next(
         (root / name for name in MARKDOWN_CONFIGS if (root / name).is_file()), None)
     if command is None:
-        cli.emit_error("Markdown lint can't run: no installed markdownlint and none cached for npm offline use "
-                   "(`dev init` online caches it)")
+        terminal.emit_error("Markdown lint can't run: no installed markdownlint and none cached for npm offline use "
+                            "(`dev init` online caches it)")
         return 2
     if config and not config.is_file():
-        cli.emit_error(f"Markdown lint can't run: its config {config} does not exist")
+        terminal.emit_error(f"Markdown lint can't run: its config {config} does not exist")
         return 2
     names = list(origins)
     with tempfile.TemporaryDirectory() as folder:
@@ -1779,14 +1794,14 @@ def _check_markdown(root, base):
         now = _lint_findings(command, flags, root, names)
         was = _lint_findings(command, flags, folder, [name for name in names if (Path(folder) / name).is_file()])
     if now is None or was is None:
-        cli.emit_error("Markdown lint can't run: markdownlint failed, so nothing was linted")
+        terminal.emit_error("Markdown lint can't run: markdownlint failed, so nothing was linted")
         return 2
     worse = [name for name in names if len(now[name]) > len(was.get(name, []))]
     if not worse:
         return 0
     for name in worse:
         print('\n'.join(now[name]), file=sys.stderr)
-    cli.emit_error('New Markdown lint findings: ' + '; '.join(
+    terminal.emit_error('New Markdown lint findings: ' + '; '.join(
         f'{name} has {len(now[name])}, {len(was.get(name, []))} at origin' for name in worse))
     return 1
 
@@ -1813,20 +1828,21 @@ def _publish_checks(root, checks):
         return required + checks
     if (root / 'dev.py').is_file() and any((root / runner).is_file()
                                           for runner in ('dev_cli/dev/test.py', 'parallel_tests.py')):
-        return required + [[sys.executable, 'dev.py', 'test'] + (['--wsl'] if cli.get_os_type() == 'windows' else [])]
+        wsl = ['--wsl'] if terminal.get_os_type() == 'windows' else []
+        return required + [[sys.executable, 'dev.py', 'test'] + wsl]
     return required
 
 
 def _rebase_onto(root, target):
     fetch = _publish_git(root, 'fetch', 'origin', target)
     if fetch.returncode:
-        cli.emit_error(f"Not published: git fetch origin {target} failed: {fetch.stderr.strip()}")
+        terminal.emit_error(f"Not published: git fetch origin {target} failed: {fetch.stderr.strip()}")
         return False
     rebase = _publish_git(root, 'rebase', f'origin/{target}')
     if rebase.returncode:
         _publish_git(root, 'rebase', '--abort')
-        cli.emit_error(f"Not published: rebasing onto origin/{target} conflicted, so it was aborted:\n"
-                   f"{(rebase.stdout + rebase.stderr).strip()}")
+        terminal.emit_error(f"Not published: rebasing onto origin/{target} conflicted, so it was aborted:\n"
+                            f"{(rebase.stdout + rebase.stderr).strip()}")
         return False
     return True
 
@@ -1835,14 +1851,14 @@ def _run_publish_checks(root, checks, base):
     for check in checks:
         if callable(check):
             label = check.__doc__.splitlines()[0]
-            print(f"{cli.Colors.BLUE}Check: {label}{cli.Colors.NC}", flush=True)
+            print(f"{terminal.Colors.BLUE}Check: {label}{terminal.Colors.NC}", flush=True)
             status = check(root, base)
         else:
             label = check if isinstance(check, str) else subprocess.list2cmdline(check)
-            print(f"{cli.Colors.BLUE}Check: {label}{cli.Colors.NC}", flush=True)
+            print(f"{terminal.Colors.BLUE}Check: {label}{terminal.Colors.NC}", flush=True)
             status = subprocess.run(check, cwd=str(root), shell=isinstance(check, str), check=False).returncode
         if status:
-            cli.emit_error(f"Not published: check exited {status}: {label}")
+            terminal.emit_error(f"Not published: check exited {status}: {label}")
             return False
     return True
 
@@ -1851,17 +1867,17 @@ def cmd_repo_publish(args):
     """Rebase the current commits onto origin/<target>, run the checks, then push; retry once if the push races."""
     found = _publish_git(Path(args.path or '.'), 'rev-parse', '--show-toplevel')
     if found.returncode:
-        cli.emit_error(f"Not a Git repository: {args.path or os.getcwd()}")
+        terminal.emit_error(f"Not a Git repository: {args.path or os.getcwd()}")
         return 1
     root = Path(found.stdout.strip())
     if _publish_git(root, 'status', '--porcelain', '--untracked-files=no',
                     '--ignore-submodules').stdout.strip():
-        cli.emit_error("Not published: commit or stash the tracked changes first")
+        terminal.emit_error("Not published: commit or stash the tracked changes first")
         return 1
     target = args.target
     checks = _publish_checks(root, args.check)
     if checks == [_check_markdown]:
-        print(f"{cli.Colors.YELLOW}[!]{cli.Colors.NC} No checks for this repository besides Markdown lint; "
+        print(f"{terminal.Colors.YELLOW}[!]{terminal.Colors.NC} No checks for this repository besides Markdown lint; "
               "pass --check to "
               "add one", flush=True)
     for attempt in (1, 2):
@@ -1879,16 +1895,17 @@ def cmd_repo_publish(args):
             break
         output = (push.stdout + push.stderr).strip()
         if attempt == 2 or not re.search(r'\[rejected\].*\((fetch first|non-fast-forward)\)', output):
-            cli.emit_error(f"Not published: git push to origin/{target} failed:\n{output}")
+            terminal.emit_error(f"Not published: git push to origin/{target} failed:\n{output}")
             return 1
-        print(f"{cli.Colors.YELLOW}[!]{cli.Colors.NC} origin/{target} moved during the checks; "
+        print(f"{terminal.Colors.YELLOW}[!]{terminal.Colors.NC} origin/{target} moved during the checks; "
               "rebasing and checking again",
               flush=True)
     remote = _publish_git(root, 'ls-remote', 'origin', f'refs/heads/{target}').stdout.split()
     if not remote or remote[0] != head:
-        cli.emit_error(f"Pushed, but origin/{target} is {remote[0][:12] if remote else 'unreadable'}, not {head[:12]}")
+        terminal.emit_error(f"Pushed, but origin/{target} is {remote[0][:12] if remote else 'unreadable'}, not "
+                            f"{head[:12]}")
         return 1
-    print(f"{cli.Colors.GREEN}[OK]{cli.Colors.NC} Published to origin/{target}:")
+    print(f"{terminal.Colors.GREEN}[OK]{terminal.Colors.NC} Published to origin/{target}:")
     print(_publish_git(root, 'log', '--oneline', f'{base}..{head}').stdout.rstrip())
     return 0
 

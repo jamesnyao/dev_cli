@@ -17,7 +17,10 @@ import subprocess
 import tempfile
 import urllib.parse
 
-from dev_cli.dev import cli  # pylint: disable=cyclic-import
+from dev_cli.core import ado_client
+from dev_cli.core import dev_config
+from dev_cli.core import terminal
+from dev_cli.core.config import expand_config_path
 
 
 API = '7.1'
@@ -40,7 +43,7 @@ def register(subparsers):
 
 
 def run(args):
-    return main(args.pipeline_args, cli)
+    return main(args.pipeline_args, ado_client)
 
 
 def parameters_block(text):
@@ -57,7 +60,7 @@ def parameters_block(text):
     return '\n'.join(block).rstrip()
 
 
-def project(args, dev):
+def project(args):
     """The ADO organization and project: --project, else this repository's origin, else the only configured one."""
     if args.project:
         org, _, name = args.project.partition('/')
@@ -65,11 +68,11 @@ def project(args, dev):
             raise ValueError('--project must be ORGANIZATION/PROJECT.')
         return org, name
     origin = subprocess.run(['git', 'remote', 'get-url', 'origin'], capture_output=True, text=True, check=False)
-    parsed = dev._parse_ado_remote(origin.stdout.strip()) if origin.returncode == 0 else None  # pylint: disable=protected-access
+    parsed = ado_client.parse_ado_remote(origin.stdout.strip()) if origin.returncode == 0 else None
     if parsed:
         return parsed[:2]
-    known = sorted({parsed[:2] for parsed in (dev._parse_ado_remote(entry.get('remoteUrl', ''))  # pylint: disable=protected-access
-                                              for entry in dev.load_config().get('repos', [])) if parsed})
+    known = sorted({parsed[:2] for parsed in (ado_client.parse_ado_remote(entry.get('remoteUrl', ''))
+                                              for entry in dev_config.load_config().get('repos', [])) if parsed})
     if len(known) == 1:
         return known[0]
     listed = ', '.join('/'.join(pair) for pair in known) or 'none configured'
@@ -81,7 +84,7 @@ def _base(org, name):
 
 
 def _definition(base, pipeline, dev):
-    definition = dev._ado_get_json(f'{base}/build/definitions/{pipeline}?api-version={API}', timeout=30)  # pylint: disable=protected-access
+    definition = dev.ado_get_json(f'{base}/build/definitions/{pipeline}?api-version={API}', timeout=30)
     if not isinstance(definition, dict) or 'id' not in definition:
         raise ValueError(f'Could not read pipeline {pipeline}; check the ID, project, and `dev ado token`.')
     return definition
@@ -108,14 +111,14 @@ def _yaml(base, definition, branch, dev):
     query = urllib.parse.urlencode({'path': process['yamlFilename'], 'versionDescriptor.version': version,
                                     'versionDescriptor.versionType': kind, 'includeContent': 'true',
                                     '$format': 'json', 'api-version': API})
-    item = dev._ado_get_json(f"{base}/git/repositories/{repository['id']}/items?{query}", timeout=30)  # pylint: disable=protected-access
+    item = dev.ado_get_json(f"{base}/git/repositories/{repository['id']}/items?{query}", timeout=30)
     if not isinstance(item, dict) or not isinstance(item.get('content'), str):
         raise ValueError(f"Could not read {process['yamlFilename']} at {branch}.")
     return item['content']
 
 
 def cmd_show(args, dev):
-    org, name = project(args, dev)
+    org, name = project(args)
     base = _base(org, name)
     definition = _definition(base, args.pipeline, dev)
     repository = definition.get('repository') or {}
@@ -241,12 +244,12 @@ def _covers(grant, org, name, pipeline, ref, parameters, commit=None):
                     for key, values in grant['constraints'].items()))
 
 
-def _register(dev):
+def _register():
     """The configured `pipelineRegister` path and text, or (None, None) when none is configured."""
-    configured = dev.load_config().get('pipelineRegister')
+    configured = dev_config.load_config().get('pipelineRegister')
     if not configured:
         return None, None
-    path = Path(dev.expand_config_path(configured))
+    path = Path(expand_config_path(configured))
     return path, path.read_text(encoding='utf-8-sig')
 
 
@@ -325,8 +328,8 @@ def _grant_line(grant):
 
 def cmd_allowed(args, dev):
     """Print the standing grant that covers a run and exit 0, or say it is not authorized and exit 1."""
-    org, name = project(args, dev)
-    path, text = _register(dev)
+    org, name = project(args)
+    path, text = _register()
     if path is None:
         raise ValueError('No pipelineRegister is configured in dev_config.json.')
     ref, parameters = _ref(args.branch), _requested(args)
@@ -392,13 +395,13 @@ def preview_context(org, final_yaml, pipeline, dev, now=None):
     lines, cutoff = [], since.strftime('%Y-%m-%dT%H:%M:%S')
     root = f'https://dev.azure.com/{urllib.parse.quote(org)}/_apis/distributedtask/pools'
     for name in yaml_pools(final_yaml):
-        found = dev._ado_get_json(f'{root}?poolName={urllib.parse.quote(name)}&api-version={API}', timeout=30)  # pylint: disable=protected-access
+        found = dev.ado_get_json(f'{root}?poolName={urllib.parse.quote(name)}&api-version={API}', timeout=30)
         pools = [pool for pool in (found or {}).get('value', []) if pool.get('name') == name] \
             if isinstance(found, dict) else []
         if len(pools) != 1:
             lines.append(f'Pool {name}: could not be resolved to one pool')
             continue
-        requests = dev._ado_get_json(f"{root}/{pools[0]['id']}/jobrequests?api-version={API}", timeout=60)  # pylint: disable=protected-access
+        requests = dev.ado_get_json(f"{root}/{pools[0]['id']}/jobrequests?api-version={API}", timeout=60)
         users, listed = {}, (requests or {}).get('value', []) if isinstance(requests, dict) else []
         for request in listed:
             definition = request.get('definition') or {}
@@ -425,8 +428,8 @@ def preview_context(org, final_yaml, pipeline, dev, now=None):
 def _cancel(base, build, dev):
     """Ask ADO to cancel the build; False when it was not confirmed, including a lost response."""
     try:
-        result = dev._ado_patch_json(f'{base}/build/builds/{build}?api-version={API}',  # pylint: disable=protected-access
-                                     {'status': 'cancelling'})
+        result = dev.ado_patch_json(f'{base}/build/builds/{build}?api-version={API}',
+                                    {'status': 'cancelling'})
     except OSError:
         return False
     return isinstance(result, dict)
@@ -434,9 +437,9 @@ def _cancel(base, build, dev):
 
 def cmd_run(args, dev):
     """Validate a run with previewRun, then, without --preview, queue it, re-read it, and cancel any mismatch."""
-    org, name = project(args, dev)
+    org, name = project(args)
     base, ref, parameters = _base(org, name), _ref(args.branch), _requested(args)
-    path, text = _register(dev)
+    path, text = _register()
     grant = _covering(text, org, name, args.pipeline, ref, parameters, args.commit) if path else None
     use = ' '.join((args.use or '').split()).rstrip('.')
     if use and (not args.pa or not path):
@@ -447,16 +450,17 @@ def cmd_run(args, dev):
                   if path and args.pa
                   else None)
     if path and not authorized and not args.preview:
-        dev.emit_error(f'Not authorized: no standing grant in {path.name} covers pipeline {args.pipeline} on {ref} '
-                       f'with these parameters; record a decision and pass --pa <id>. No run was created.')
+        terminal.emit_error(f'Not authorized: no standing grant in {path.name} covers pipeline {args.pipeline} on '
+                            f'{ref} '
+                            f'with these parameters; record a decision and pass --pa <id>. No run was created.')
         return 1
     url = f'{base}/pipelines/{args.pipeline}/runs?api-version={API}'
     self_repository = {'refName': ref, **({'version': args.commit} if args.commit else {})}
     body = {'templateParameters': parameters, 'resources': {'repositories': {'self': self_repository}}}
     where = f"{ref}{' at ' + args.commit if args.commit else ''}"
-    preview = dev._ado_post_json(url, {**body, 'previewRun': True})  # pylint: disable=protected-access
+    preview = dev.ado_post_json(url, {**body, 'previewRun': True})
     if not isinstance(preview, dict) or not isinstance(preview.get('finalYaml'), str):
-        dev.emit_error(f'Pipeline {args.pipeline} rejected the request on {ref}; no run was created.')
+        terminal.emit_error(f'Pipeline {args.pipeline} rejected the request on {ref}; no run was created.')
         return 1
     if args.yaml:
         print(preview['finalYaml'])
@@ -465,10 +469,10 @@ def cmd_run(args, dev):
             print(line)
         coverage = '' if not path else f' Authorized by {authorized}.' if authorized else (
             ' No standing grant covers it.')
-        dev.emit_ok(f'Pipeline {args.pipeline} accepts this request on {where}; preview only, no run was created.'
-                    f'{coverage}')
+        terminal.emit_ok(f'Pipeline {args.pipeline} accepts this request on {where}; preview only, no run was created.'
+                         f'{coverage}')
         return 0
-    receipt = _receipt(path, args, use, where, dev) if use and not grant else None
+    receipt = _receipt(path, args, use, where) if use and not grant else None
 
     def done(status, outcome):
         if receipt:
@@ -477,54 +481,54 @@ def cmd_run(args, dev):
 
     uncertain = "and it may have created a run; check the pipeline's runs before queueing again."
     try:
-        queued = dev._ado_request('POST', url, body, timeout=60)  # pylint: disable=protected-access
-    except dev.AdoError as error:
-        dev.emit_error(f'Queueing pipeline {args.pipeline} failed ({error}); no run was created.')
+        queued = dev.ado_request('POST', url, body, timeout=60)
+    except ado_client.AdoError as error:
+        terminal.emit_error(f'Queueing pipeline {args.pipeline} failed ({error}); no run was created.')
         return done(1, f'not queued ({error})')
     except OSError as error:
-        dev.emit_error(f'Queueing pipeline {args.pipeline} lost its response ({error}), {uncertain}')
+        terminal.emit_error(f'Queueing pipeline {args.pipeline} lost its response ({error}), {uncertain}')
         return done(1, 'queue response lost; check the pipeline runs')
     if not isinstance(queued, dict) or 'id' not in queued:
-        dev.emit_error(f'Queueing pipeline {args.pipeline} returned no run ID, {uncertain}')
+        terminal.emit_error(f'Queueing pipeline {args.pipeline} returned no run ID, {uncertain}')
         return done(1, 'queued with no run ID returned; check the pipeline runs')
     link = ((queued.get('_links') or {}).get('web') or {}).get('href', '')
-    build = dev._ado_get_json(f"{base}/build/builds/{queued['id']}?api-version={API}", timeout=30)  # pylint: disable=protected-access
+    build = dev.ado_get_json(f"{base}/build/builds/{queued['id']}?api-version={API}", timeout=30)
     problems = (['the queued build could not be re-read'] if not isinstance(build, dict)
                 else _mismatches(build, args.pipeline, ref, args.commit, parameters))
     if problems:
         cancelled = _cancel(base, queued['id'], dev)
-        dev.emit_error(f"Build {queued['id']} did not match the request ({'; '.join(problems)}); "
-                       f"{'cancelled it' if cancelled else 'CANCEL FAILED, cancel it now'}: {link}")
+        terminal.emit_error(f"Build {queued['id']} did not match the request ({'; '.join(problems)}); "
+                            f"{'cancelled it' if cancelled else 'CANCEL FAILED, cancel it now'}: {link}")
         return done(1, f"run {queued['id']} did not match the request and was "
                        f"{'cancelled' if cancelled else 'NOT cancelled'}")
-    dev.emit_ok(f"Queued pipeline {args.pipeline} build {queued['id']} on {where}: {link}"
-                f"{f' (authorized by {authorized})' if authorized else ''}")
+    terminal.emit_ok(f"Queued pipeline {args.pipeline} build {queued['id']} on {where}: {link}"
+                     f"{f' (authorized by {authorized})' if authorized else ''}")
     return done(0, f"queued as run {queued['id']}")
 
 
-def _receipt(path, args, use, where, dev):
+def _receipt(path, args, use, where):
     """Record a standing delegation's use in its register row before submission, and return the function that records
     its outcome there after."""
     now = datetime.now()
     number = _note(path, args.pa, lambda number: f'Use {number} ({now:%B} {now.day}, {now:%H:%M}, recorded by dev '
                                                  f'pipeline run): {use}; pipeline {args.pipeline} on {where}.')
-    dev.emit_ok(f'Recorded {args.pa} use {number} in {path.name}.')
+    terminal.emit_ok(f'Recorded {args.pa} use {number} in {path.name}.')
 
     def outcome(text):
         try:
             _note(path, args.pa, f'Use {number}: {text}.')
         except (OSError, ValueError) as error:
-            dev.emit_error(f'Could not record {args.pa} use {number}\'s outcome ({text}) in {path.name}: {error}; '
-                           'record it by hand.')
+            terminal.emit_error(f'Could not record {args.pa} use {number}\'s outcome ({text}) in {path.name}: {error}; '
+                                'record it by hand.')
     return outcome
 
 
 def cmd_cancel(args, dev):
-    org, name = project(args, dev)
+    org, name = project(args)
     if not _cancel(_base(org, name), args.build, dev):
-        dev.emit_error(f'Could not cancel build {args.build}.')
+        terminal.emit_error(f'Could not cancel build {args.build}.')
         return 1
-    dev.emit_ok(f'Cancelling build {args.build}.')
+    terminal.emit_ok(f'Cancelling build {args.build}.')
     return 0
 
 
@@ -563,5 +567,5 @@ def main(arguments, dev):
         return {'show': cmd_show, 'run': cmd_run, 'allowed': cmd_allowed, 'cancel': cmd_cancel}[args.action](
             args, dev)
     except (OSError, ValueError) as error:
-        dev.emit_error(str(error))
+        terminal.emit_error(str(error))
         return 1

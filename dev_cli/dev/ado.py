@@ -8,24 +8,26 @@ import getpass
 import html
 import json
 import os
+from pathlib import Path
 import re
 import shlex
 import subprocess
 import sys
 import urllib.parse
 import urllib.request
-from pathlib import Path
 
 from dev_cli.core import checkouts
-from dev_cli.dev import cli  # pylint: disable=cyclic-import
-# The helpers every family shares stay in cli, some with private names, until they move to dev_cli.core.
-# pylint: disable=protected-access
+from dev_cli.core import ado_client
+from dev_cli.core import dev_config
+from dev_cli.core import git_tools
+from dev_cli.core import public_names
+from dev_cli.core import terminal
 
 
 def get_ado_pat():
     """Get the stored ADO PAT, or None if not set"""
-    if cli.ADO_PAT_FILE.exists():
-        return cli.ADO_PAT_FILE.read_text().strip()
+    if ADO_PAT_FILE.exists():
+        return ADO_PAT_FILE.read_text().strip()
     return None
 
 
@@ -37,20 +39,20 @@ def cmd_ado_set_pat(args):
         try:
             pat = getpass.getpass("Enter your Azure DevOps PAT: ").strip()
         except EOFError:
-            cli.emit_error("No PAT provided")
+            terminal.emit_error("No PAT provided")
             return 1
 
     if not pat:
-        cli.emit_error("PAT cannot be empty")
+        terminal.emit_error("PAT cannot be empty")
         return 1
 
-    cli.ADO_PAT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    cli.ADO_PAT_FILE.write_text(pat)
+    ADO_PAT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    ADO_PAT_FILE.write_text(pat)
     if sys.platform != 'win32':
-        os.chmod(cli.ADO_PAT_FILE, 0o600)
+        os.chmod(ADO_PAT_FILE, 0o600)
 
-    cli.emit_ok(f"ADO PAT saved to {cli.ADO_PAT_FILE}")
-    print(f"     {cli.Colors.YELLOW}Note: Keep this file secure and do not commit it.{cli.Colors.NC}")
+    terminal.emit_ok(f"ADO PAT saved to {ADO_PAT_FILE}")
+    print(f"     {terminal.Colors.YELLOW}Note: Keep this file secure and do not commit it.{terminal.Colors.NC}")
     return 0
 
 
@@ -59,21 +61,21 @@ def cmd_ado_show_pat(args):
     pat = get_ado_pat()
     if pat:
         masked = pat[:4] + '*' * (len(pat) - 8) + pat[-4:] if len(pat) > 8 else '****'
-        cli.emit_ok(f"ADO PAT is configured: {masked}")
-        print(f"     Stored at: {cli.ADO_PAT_FILE}")
+        terminal.emit_ok(f"ADO PAT is configured: {masked}")
+        print(f"     Stored at: {ADO_PAT_FILE}")
     else:
-        print(f"{cli.Colors.YELLOW}ADO PAT is not configured{cli.Colors.NC}")
+        print(f"{terminal.Colors.YELLOW}ADO PAT is not configured{terminal.Colors.NC}")
         print("     Run: dev ado set-pat")
     return 0
 
 
 def cmd_ado_clear_pat(args):
     """Clear the stored ADO PAT."""
-    if cli.ADO_PAT_FILE.exists():
-        cli.ADO_PAT_FILE.unlink()
-        cli.emit_ok("ADO PAT cleared")
+    if ADO_PAT_FILE.exists():
+        ADO_PAT_FILE.unlink()
+        terminal.emit_ok("ADO PAT cleared")
     else:
-        print(f"{cli.Colors.YELLOW}No ADO PAT was configured{cli.Colors.NC}")
+        print(f"{terminal.Colors.YELLOW}No ADO PAT was configured{terminal.Colors.NC}")
     return 0
 
 
@@ -81,7 +83,7 @@ def _ado_host_from_url(url):
     """Return the ADO host from a git remote URL, or None if not an ADO host."""
     if not url:
         return None
-    url = cli._strip_url_credentials(url)
+    url = git_tools.strip_url_credentials(url)
     m = re.match(r'https://([^/]+)/', url)
     if not m:
         return None
@@ -108,7 +110,7 @@ def _ado_credential_helper_value():
     legacy_home_copy = Path.home() / 'dev_cli' / 'dev.py'
     dev_py = next(
         (path for path in (home_copy, legacy_home_copy) if path.exists()),
-        checkouts.resolve_context(cli.SCRIPT_DIR).primary_root / 'dev.py')
+        checkouts.resolve_context(dev_config.SCRIPT_DIR).primary_root / 'dev.py')
     py = shlex.quote(sys.executable or 'python3')
     script = shlex.quote(str(dev_py))
     return f'!{py} {script} ado credential-helper'
@@ -124,7 +126,7 @@ def _heal_ado_auth(repo_path):
 
     Returns the host that was healed, or None if the repo has no ADO remote.
     """
-    host = _ado_host_from_url(cli.get_remote_url(repo_path))
+    host = _ado_host_from_url(git_tools.get_remote_url(repo_path))
     if not host:
         return None
     base = f'https://{host}'
@@ -157,15 +159,15 @@ def cmd_ado_git(args):
         print("Example: dev ado git pull")
         return 1
 
-    token = cli.get_ado_token()
+    token = ado_client.get_ado_token()
     if not token:
-        cli.emit_error("Failed to get ADO token. Run: az login")
+        terminal.emit_error("Failed to get ADO token. Run: az login")
         return 1
 
     host = _heal_ado_auth(Path(os.getcwd()).resolve())
     if host:
-        cli.emit_ok(f"Installed auto-refreshing ADO auth for {host}; "
-                    "other tools' git invocations will reuse it and re-heal on expiry")
+        terminal.emit_ok(f"Installed auto-refreshing ADO auth for {host}; "
+                         "other tools' git invocations will reuse it and re-heal on expiry")
 
     result = subprocess.run(
         ['git', '-c', f'http.extraheader=Authorization: Bearer {token}'] + git_args)
@@ -186,7 +188,7 @@ def cmd_ado_credential_helper(args):
         pass
     if getattr(args, 'op', 'get') != 'get':
         return 0
-    token = cli.get_ado_token()
+    token = ado_client.get_ado_token()
     if not token:
         return 1
     sys.stdout.write(f"username=ado\npassword={token}\n")
@@ -195,9 +197,9 @@ def cmd_ado_credential_helper(args):
 
 def cmd_ado_token(args):
     """Get an ADO access token (cached)."""
-    token = cli.get_ado_token()
+    token = ado_client.get_ado_token()
     if not token:
-        cli.emit_error("Failed to get ADO token. Run: az login")
+        terminal.emit_error("Failed to get ADO token. Run: az login")
         return 1
     print(token)
     return 0
@@ -219,17 +221,17 @@ def cmd_ado_file(args):
         if not args.repository.strip() or not args.path.strip():
             raise ValueError('Repository and item path must not be empty')
         path = '/' + args.path.strip('/')
-        params = {'path': path, '$format': 'json', 'api-version': cli.ADO_API_VERSION}
+        params = {'path': path, '$format': 'json', 'api-version': ado_client.ADO_API_VERSION}
         if not args.json:
             params.update(includeContent='true', includeContentMetadata='true')
         kind, version = _ado_item_ref(args.ref) if args.ref is not None else (None, None)
         if kind:
             params.update({'versionDescriptor.version': version, 'versionDescriptor.versionType': kind})
-        org, project = pipelines.project(args, cli)
+        org, project = pipelines.project(args)
         root = '/'.join(urllib.parse.quote(part, safe='') for part in (org, project))
         repo = urllib.parse.quote(args.repository, safe='')
-        item = cli._ado_request('GET', f'https://dev.azure.com/{root}/_apis/git/repositories/{repo}/items?'
-                                f'{urllib.parse.urlencode(params)}')
+        item = ado_client.ado_request('GET', f'https://dev.azure.com/{root}/_apis/git/repositories/{repo}/items?'
+                                             f'{urllib.parse.urlencode(params)}')
         if (not isinstance(item, dict) or item.get('path') != path
                 or not isinstance(item.get('commitId'), str) or not item['commitId']):
             raise ValueError('Invalid Git Item response for the requested path')
@@ -250,7 +252,7 @@ def cmd_ado_file(args):
             raise ValueError('Git Item response has no text content')
         sys.stdout.write(content.replace('\r\n', '\n'))
     except (OSError, ValueError) as error:
-        cli.emit_error(f'Cannot read ADO item {args.repository}:{args.path}: {error}')
+        terminal.emit_error(f'Cannot read ADO item {args.repository}:{args.path}: {error}')
         return 1
     return 0
 
@@ -272,21 +274,22 @@ def cmd_ado_wi(args):
         return cmd_ado_wi_update(args)
     from dev_cli.dev import pipeline as pipelines  # pylint: disable=import-outside-toplevel
     try:
-        org, project = pipelines.project(args, cli)
+        org, project = pipelines.project(args)
         if args.wi_command == 'query':
             if not 1 <= args.top <= 1000:
                 raise ValueError('--top must be between 1 and 1000')
             base = f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_apis/wit'
-            result = cli._ado_request('POST', f'{base}/wiql?$top={args.top}&api-version={cli.ADO_API_VERSION}',
-                                  {'query': args.wiql})
+            result = ado_client.ado_request('POST',
+                                            f'{base}/wiql?$top={args.top}&api-version={ado_client.ADO_API_VERSION}',
+                                            {'query': args.wiql})
             if not isinstance(result, dict) or result.get('queryResultType') != 'workItem':
                 raise ValueError('Only flat WIQL queries (FROM WorkItems) are supported')
             ids = [item['id'] for item in result.get('workItems') or []]
         else:
             ids = list(dict.fromkeys(args.ids))
-        rows, missing = cli._read_work_items(org, project, ids) if ids else ([], [])
+        rows, missing = read_work_items(org, project, ids) if ids else ([], [])
     except (OSError, ValueError) as error:
-        cli.emit_error(f'Cannot read work items: {error}')
+        terminal.emit_error(f'Cannot read work items: {error}')
         return 1
     if args.json:
         print(json.dumps(rows, indent=2))
@@ -299,7 +302,7 @@ def cmd_ado_wi(args):
         if not rows and not missing:
             print('No work items.')
     if missing:
-        cli.emit_error(f"Not found or not readable: {', '.join(map(str, missing))}")
+        terminal.emit_error(f"Not found or not readable: {', '.join(map(str, missing))}")
         return 1
     return 0
 
@@ -362,46 +365,48 @@ def cmd_ado_wi_update(args):
     texts = {flag: path for flag, path in (('description', args.description_file), ('repro', args.repro_file)) if path}
     if not texts and args.comment is None and all(value is None for value in (
             args.state, args.reason, args.resolved_reason)):
-        cli.emit_error('Nothing to update: give --description-file, --repro-file, --state, --reason, --resolved-reason '
-                       'or --comment')
+        terminal.emit_error('Nothing to update: give --description-file, --repro-file, --state, --reason, '
+                            '--resolved-reason '
+                            'or --comment')
         return 1
     if list(texts.values()).count('-') > 1:
-        cli.emit_error('Only one of --description-file and --repro-file can read stdin')
+        terminal.emit_error('Only one of --description-file and --repro-file can read stdin')
         return 1
     if args.comment is not None and not args.comment.strip():
-        cli.emit_error('--comment is empty')
+        terminal.emit_error('--comment is empty')
         return 1
     try:
-        org, project = pipelines.project(args, cli)
+        org, project = pipelines.project(args)
         texts = {flag: _wi_text_file(path, f'--{flag}-file') for flag, path in texts.items()}
-        if cli._refuse_teammate_names(*texts.values(), args.comment):
+        if public_names.refuse_teammate_names(*texts.values(), args.comment):
             return 1
         base = f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_apis/wit/workitems/'
         url = f'{base}{args.id}?api-version={WI_FIELDS_API}'
-        item = cli._ado_request('GET', url)
+        item = ado_client.ado_request('GET', url)
         if not isinstance(item, dict) or item.get('id') != args.id or 'rev' not in item:
             raise ValueError(f'could not read work item {args.id}')
         ops, expected = _wi_update_plan(item, args, texts)
         if len(ops) > 1:
-            cli._ado_request('PATCH', url, ops, content_type='application/json-patch+json')
+            ado_client.ado_request('PATCH', url, ops, content_type='application/json-patch+json')
         comment = None
         if args.comment is not None:
-            comment = cli._ado_request('POST', f'{base}{args.id}/comments?format=markdown&api-version=7.1-preview.4',
-                                   {'text': args.comment})
+            comment = ado_client.ado_request('POST',
+                                             f'{base}{args.id}/comments?format=markdown&api-version=7.1-preview.4',
+                                             {'text': args.comment})
             if not isinstance(comment, dict) or not comment.get('id'):
                 raise OSError('ADO did not return the new comment')
-        readback = cli._ado_request('GET', url)
+        readback = ado_client.ado_request('GET', url)
         if not isinstance(readback, dict):
             raise OSError(f'could not read work item {args.id} back')
-    except cli.AdoError as error:
-        cli.emit_error(f'Work item {args.id} not updated: {error}')
+    except ado_client.AdoError as error:
+        terminal.emit_error(f'Work item {args.id} not updated: {error}')
         return 1
     except (OSError, ValueError) as error:
-        cli.emit_error(f'Work item {args.id}: {error}')
+        terminal.emit_error(f'Work item {args.id}: {error}')
         return 1
     wrong = _wi_mismatches(readback, expected, [WI_MARKDOWN_FIELDS[flag] for flag in texts])
     if wrong:
-        cli.emit_error(f"Work item {args.id} reads back differently for: {', '.join(wrong)}")
+        terminal.emit_error(f"Work item {args.id} reads back differently for: {', '.join(wrong)}")
         return 1
     fields = readback.get('fields') or {}
     print(f"Updated {args.id} {fields.get('System.WorkItemType')} [{fields.get('System.State')}] "
@@ -503,3 +508,58 @@ def run(args):
     else:
         _PARSERS['ado'].print_help()
     return 0
+
+
+ADO_PAT_FILE = dev_config.DEV_TEMP_DIR / 'ado_pat.txt'
+
+
+def _work_item_text(fields):
+    """A work item's written text as plain text: its Description, and for a Bug also Repro Steps, where Bugs usually
+    carry it."""
+    parts = [fields.get('System.Description')]
+    if fields.get('System.WorkItemType') == 'Bug':
+        parts.append(fields.get('Microsoft.VSTS.TCM.ReproSteps'))
+    return ' '.join(html.unescape(re.sub(r'<[^>]+>', ' ', ' '.join(filter(None, parts)))).split())
+
+
+def _work_item_row(org, project, item):
+    """The fields people read from a work item, plus the PR IDs linked through its native artifact links."""
+    fields = item.get('fields') or {}
+    prs = []
+    for relation in item.get('relations') or []:
+        url = urllib.parse.unquote(relation.get('url') or '')
+        if relation.get('rel') == 'ArtifactLink' and url.startswith('vstfs:///Git/PullRequestId/'):
+            prs.append(int(url.rsplit('/', 1)[-1]))
+    return {
+        'id': item['id'],
+        'type': fields.get('System.WorkItemType'),
+        'state': fields.get('System.State'),
+        'reason': fields.get('System.Reason'),
+        'title': fields.get('System.Title'),
+        'assignedTo': (fields.get('System.AssignedTo') or {}).get('displayName'),
+        'iteration': fields.get('System.IterationPath'),
+        'area': fields.get('System.AreaPath'),
+        'parent': fields.get('System.Parent'),
+        'prs': sorted(prs),
+        'text': _work_item_text(fields),
+        'url': f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_workitems/edit/'
+               f'{item["id"]}',
+    }
+
+
+def read_work_items(org, project, ids):
+    """Read work items with their relations; raise naming any ID that is missing or not readable."""
+    rows = {}
+    base = f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_apis/wit/workitems'
+    for start in range(0, len(ids), 200):
+        chunk = ids[start:start + 200]
+        query = urllib.parse.urlencode({'ids': ','.join(map(str, chunk)), '$expand': 'relations',
+                                        'errorPolicy': 'omit', 'api-version': ado_client.ADO_API_VERSION})
+        data = ado_client.ado_request('GET', f'{base}?{query}')
+        if not isinstance(data, dict) or not isinstance(data.get('value'), list):
+            raise ValueError('Invalid work item response')
+        for item in data['value']:
+            if isinstance(item, dict) and item.get('id') in chunk:
+                rows[item['id']] = _work_item_row(org, project, item)
+    missing = [work_item_id for work_item_id in ids if work_item_id not in rows]
+    return [rows[work_item_id] for work_item_id in ids if work_item_id in rows], missing

@@ -201,7 +201,7 @@ def tagged(team, member):
     return f'{color} {member}' if color else member
 
 
-def _column(team, member):
+def member_column(team, member):
     """Her ID padded for a column, after her `color`, or after two spaces (an emoji's width) when anyone else on the
     roster has one, so the rows line up."""
     color = (team.get(member) or {}).get('color') or ('  ' if any(spec.get('color') for spec in team.values()) else '')
@@ -245,7 +245,7 @@ def newest_sessions(github, names, team=None):
     return {name: newest.get(name) for name in names}
 
 
-def _check_greeting(team, greeting):
+def check_greeting(team, greeting):
     if not (isinstance(greeting, dict) and isinstance(greeting.get('message'), str) and greeting['message'].strip()
             and isinstance(greeting.get('except', []), list) and set(greeting.get('except', [])) <= set(team)):
         raise ValueError('ai.teamGreeting must be {"message": text, "except": [team member IDs]}.')
@@ -254,7 +254,7 @@ def _check_greeting(team, greeting):
 def greet(team, greeting, github):
     """Send `ai.teamGreeting`'s message to every idle member but its `except` list, each at the session running her
     agent; a busy one is skipped so her work isn't interrupted. Return 1 when any could not be reached."""
-    _check_greeting(team, greeting)
+    check_greeting(team, greeting)
     names = [member for member in team if member not in greeting.get('except', [])
              and team[member].get('location') != 'cloud']
     missed = 0
@@ -270,7 +270,7 @@ def greet(team, greeting, github):
     return 1 if missed else 0
 
 
-def _agent_name(event):
+def agent_name(event):
     """A subagent.selected event's agent display name, or None when the event selects a built-in agent, such as the
     explore agent a task tool starts, rather than the session's custom profile; only a custom selection carries
     `__copilotSelectedAgentBuiltin: false`. VS Code logs its own agent ID (`vscode-agent-<sha1>`) as agentName and the
@@ -287,8 +287,8 @@ def _name_drift(member, spec, session):
     host that logs no ID is checked by display name, where an earlier "Title - Name" naming her still counts."""
     bound = name = None
     for event in team_watchdog.session_events(session_root() / session / 'events.jsonl', 'subagent.selected'):
-        if _agent_name(event):
-            bound, name = event.get('__copilotSelectedAgentDefinitionId'), _agent_name(event)
+        if agent_name(event):
+            bound, name = event.get('__copilotSelectedAgentDefinitionId'), agent_name(event)
     if bound:
         return [] if bound == member else [f'runs agent {bound!r} (want {member!r}; recreate her session)']
     if name and name != spec['agent'] and name.rpartition(' - ')[2] != spec['name']:
@@ -359,7 +359,7 @@ def kickoff(member, team, agents, github, send=None, reload=False):
         if missing:
             raise ValueError(f"No app session for {', '.join(missing)}, named in {member}'s kickoff.")
         message, what = body + '\n\n' + re.sub(r'\{session:(\w+)\}', lambda match: sessions[match.group(1)]['id'],
-                                                 team[member]['kickoff']), 'kickoff'
+                                               team[member]['kickoff']), 'kickoff'
     if send:
         result = app_bridge.send_message(github, send, message)
         print(f'sent {member} her {what} at {send}' if result.returncode == 0 else
@@ -634,7 +634,7 @@ def event_time(stamp):
     return datetime.fromisoformat(stamp.replace('Z', '+00:00'))
 
 
-def _jobs(team, work_lists, expand):
+def member_jobs(team, work_lists, expand):
     """Each member's active entry IDs, from the work lists' owner fields (her first name); empty when unreadable,
     since a wake still goes out without them."""
     from dev_cli.dev import work as work_check  # pylint: disable=import-outside-toplevel
@@ -700,7 +700,7 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None,  #
         if unknown:
             raise ValueError(f"Unknown team member {', '.join(unknown)}; choose from {', '.join(team)}.")
         if greeting:
-            _check_greeting(team, greeting)
+            check_greeting(team, greeting)
         github = app_bridge.github_command()
         sessions = newest_sessions(github, [args.member, *args.via], team)
         if not sessions[args.member]:
@@ -724,7 +724,7 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None,  #
         if not team_watchdog.running(work_lists, expand):
             print('wake: paused: the team ledger does not say State: running')
             return 0
-        return wake(team, agents, args.escalate, _jobs(team, work_lists, expand))
+        return wake(team, agents, args.escalate, member_jobs(team, work_lists, expand))
     if args.action == 'ack':
         if args.member not in team:
             raise ValueError(f"Unknown team member {args.member}; choose from {', '.join(team)}.")

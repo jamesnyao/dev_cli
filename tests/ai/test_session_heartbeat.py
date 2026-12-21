@@ -259,7 +259,7 @@ class TestHeartbeat(unittest.TestCase):
         self.typed.return_value = local(*FRIDAY, 17, 58)
         self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, 7))
         self.assertEqual(len(sent), 2)
-        self.assertEqual(self.transports, [team_hourly._at_pc_first,  # pylint: disable=protected-access
+        self.assertEqual(self.transports, [team_hourly.at_pc_first,  # pylint: disable=protected-access
                                            session_heartbeat.app_bridge.send_message])
 
     def test_an_update_the_pc_cant_show_goes_to_the_relay(self):
@@ -270,7 +270,7 @@ class TestHeartbeat(unittest.TestCase):
         for outcome in outcomes:
             with self.subTest(outcome=outcome), patch.object(team_hourly, 'show_at_pc', side_effect=[outcome]):
                 relay.reset_mock()
-                self.assertEqual(team_hourly._at_pc_first('github', 'P1', 'update').returncode, 0)  # pylint: disable=protected-access
+                self.assertEqual(team_hourly.at_pc_first('github', 'P1', 'update').returncode, 0)  # pylint: disable=protected-access
                 self.assertEqual(relay.call_count, 0 if outcome is outcomes[0] else 1)
 
     def test_a_quiet_first_cycle_says_no_changes_since_ten_minutes_ago(self):

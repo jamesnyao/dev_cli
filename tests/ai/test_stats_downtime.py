@@ -292,8 +292,8 @@ class TestReadOnce(unittest.TestCase):
                 raise answer
             return answer
         dev = MagicMock(ADO_API_VERSION='7.1')
-        dev._ado_request.side_effect = request  # pylint: disable=protected-access
-        dev._fetch_pr_policy_evaluations.return_value = []  # pylint: disable=protected-access
+        dev.ado_request.side_effect = request  # pylint: disable=protected-access
+        dev.fetch_pr_policy_evaluations.return_value = []  # pylint: disable=protected-access
         reads = team_downtime.ReadOnce(dev)
         with patch.object(team_downtime.time, 'sleep') as sleep:
             self.assertEqual(team_downtime.read_threads(reads, 'o', 'p', 'r', 5), (pr, []))
@@ -302,7 +302,7 @@ class TestReadOnce(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, r'^could not read PR 6 \(HTTP 429 TF400733\)$'):
                     team_downtime.read_threads(reads, 'o', 'p', 'r', 6)
         self.assertEqual(sleep.call_count, 3)
-        self.assertEqual(dev._ado_request.call_count, 7)  # pylint: disable=protected-access
+        self.assertEqual(dev.ado_request.call_count, 7)  # pylint: disable=protected-access
         self.assertEqual(team_downtime.failure(OSError('timed out')), 'OSError: timed out')
 
 

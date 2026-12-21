@@ -28,10 +28,10 @@ import sys
 import urllib.parse
 
 from dev_cli.core.config import expand_config_path
-from dev_cli.dev import cli  # pylint: disable=cyclic-import
 from dev_cli.dev import work
-# The helpers every family shares stay in cli, some with private names, until they move to dev_cli.core.
-# pylint: disable=protected-access
+from dev_cli.core import ado_client
+from dev_cli.core import dev_config
+from dev_cli.core import terminal
 
 CLOSED = ('completed', 'abandoned')
 RECENT = timedelta(hours=24)
@@ -389,16 +389,17 @@ def _worktree_pr(url, branch):
     """The PR whose source is `branch` in the ADO repository at `url`: its active one, else its newest, as
     {id, status, source}; None when it has none or `url` isn't an ADO repository. Raises ValueError or OSError when
     ADO can't be read."""
-    remote = cli._parse_ado_remote(url)
+    remote = ado_client.parse_ado_remote(url)
     if not remote:
         return None
     org, project, repo = remote
     query = urllib.parse.urlencode({'searchCriteria.sourceRefName': f'refs/heads/{branch}',
-                                    'searchCriteria.status': 'all', '$top': 20, 'api-version': cli.ADO_API_VERSION})
+                                    'searchCriteria.status': 'all', '$top': 20,
+                                    'api-version': ado_client.ADO_API_VERSION})
     try:
-        data = cli._ado_request('GET', f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/'
-                                   f'{urllib.parse.quote(repo, safe="")}/pullrequests?{query}')
-    except cli.AdoError as error:
+        data = ado_client.ado_request('GET', f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/'
+                                             f'{urllib.parse.quote(repo, safe="")}/pullrequests?{query}')
+    except ado_client.AdoError as error:
         raise ValueError(str(error)) from error
     if not isinstance(data, dict) or not isinstance(data.get('value'), list):
         raise ValueError('unexpected PR search response')
@@ -414,14 +415,15 @@ def _worktree_pr(url, branch):
 def _worktree_commit(url, sha):
     """Whether the ADO repository at `url` has commit `sha`; None when `url` isn't an ADO repository. Raises
     ValueError or OSError when ADO can't be read."""
-    remote = cli._parse_ado_remote(url)
+    remote = ado_client.parse_ado_remote(url)
     if not remote:
         return None
     org, project, repo = remote
     try:
-        cli._ado_request('GET', f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/'
-                            f'{urllib.parse.quote(repo, safe="")}/commits/{sha}?api-version={cli.ADO_API_VERSION}')
-    except cli.AdoError as error:
+        ado_client.ado_request('GET', f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/'
+                                      f'{urllib.parse.quote(repo, safe="")}/commits/{sha}'
+                                      f'?api-version={ado_client.ADO_API_VERSION}')
+    except ado_client.AdoError as error:
         if error.code == 404:
             return False
         raise
@@ -436,7 +438,7 @@ def _open_wips(work_path):
             continue
         text = path.read_text(encoding='utf-8-sig')
         try:
-            header = work._tracking_header(text)  # pylint: disable=protected-access
+            header = work.tracking_header(text)
         except ValueError:
             header = None
         if not header or header.get('State') != 'closed':
@@ -464,24 +466,24 @@ def cmd_wt_stale(args):
     --temp) with a verdict. --remove removes the `remove` worktrees and deletes the `delete` temp entries; --archive
     moves the `archive` ones into a dated `_archive` folder whose README lists them and the claim-by date."""
     from dev_cli.ai import app as app_bridge  # pylint: disable=import-outside-toplevel
-    config = cli.load_config()
-    base = Path(cli.get_base_path(config))
+    config = dev_config.load_config()
+    base = Path(dev_config.get_base_path(config))
     root = Path(args.root) if args.root else base / '_wt'
     temp = Path(args.temp) if args.temp else base / 'temp'
     if not root.is_dir():
-        cli.emit_error(f'No worktree folder at {root}')
+        terminal.emit_error(f'No worktree folder at {root}')
         return 1
     try:
         tracking = _tracking_text(config)
     except (OSError, ValueError) as error:
-        cli.emit_warn(f'Tracked work unknown, so nothing is removed for lack of it: {error}')
+        terminal.emit_warn(f'Tracked work unknown, so nothing is removed for lack of it: {error}')
         tracking = None
     try:
         sessions = [row['path'] for row in app_bridge.list_sessions(app_bridge.github_command()) if row.get('path')]
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        cli.emit_warn(f'App sessions unknown, so nothing is removed for lack of them: {error}')
+        terminal.emit_warn(f'App sessions unknown, so nothing is removed for lack of them: {error}')
         sessions = None
-    cli.get_ado_token()
+    ado_client.get_ado_token()
     items = survey(root, _worktree_pr, tracking, sessions, _worktree_commit)
     entries = temp_survey(temp, tracking) if temp.is_dir() else []
     if args.json:

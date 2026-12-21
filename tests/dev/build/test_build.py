@@ -12,6 +12,8 @@ from unittest.mock import Mock, call, patch
 from dev_cli.dev import build as builds
 from dev_cli.dev.build import progress as build_progress
 import dev
+from dev_cli.core import ado_client
+from dev_cli.core import terminal
 
 
 PROJECT = 'contoso/Team Project'
@@ -30,7 +32,8 @@ class TestBuildCommands(unittest.TestCase):
 
     def setUp(self):
         self.request = Mock()
-        self.cli = SimpleNamespace(_ado_request=self.request, emit_error=Mock())
+        self.cli = SimpleNamespace(ado_request=self.request, emit_error=Mock())
+        self.enterContext(patch.object(terminal, 'emit_error', self.cli.emit_error))
 
     def run_command(self, *arguments):
         output = StringIO()
@@ -116,10 +119,10 @@ class TestBuildCommands(unittest.TestCase):
 
     def test_build_cli_dispatch_passes_subcommand_options_to_reader(self):
         with patch('sys.argv', ['dev', 'build', 'log', '701', '--step', 'Tests']), \
-                patch('dev.trust_claude_workspace'), patch('dev.get_base_path', return_value='.'), \
+                patch('dev.trust_claude_workspace'), patch('dev_cli.core.dev_config.get_base_path', return_value='.'), \
                 patch.object(builds, 'main', return_value=7) as dispatch:
             self.assertEqual(dev.main(), 7)
-        dispatch.assert_called_once_with(['log', '701', '--step', 'Tests'], dev)
+        dispatch.assert_called_once_with(['log', '701', '--step', 'Tests'], ado_client)
 
 
 def stamp(hour, minute, second=0):
@@ -200,7 +203,8 @@ class TestBuildProgress(unittest.TestCase):
             {'Config-ios': [dict(REFERENCE, id=702, result='canceled')],
              None: [dict(REFERENCE, id=704, finishTime=iso(stamp(22, 40)), templateParameters={'flavor': 'android'}),
                     REFERENCE]})
-        self.cli = SimpleNamespace(_ado_request=self.ado, emit_error=Mock())
+        self.cli = SimpleNamespace(ado_request=self.ado, emit_error=Mock())
+        self.enterContext(patch.object(terminal, 'emit_error', self.cli.emit_error))
 
     def lines(self, build, reference=None, until=None):
         return build_progress.lines(self.cli, ROOT, build, reference, until, now=NOW)

@@ -7,11 +7,11 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 from dev_cli.ai import app as app_bridge
+from dev_cli.core import terminal
 
 SESSIONS = [
     {'type': 'chat', 'id': 'chat-1', 'title': 'Anna'},
@@ -23,7 +23,7 @@ SESSIONS = [
 
 class TestAppBridge(unittest.TestCase):
     def setUp(self):
-        self.dev = SimpleNamespace(emit_ok=Mock())
+        self.emit_ok = self.enterContext(patch.object(terminal, 'emit_ok'))
         self.enterContext(patch.dict(app_bridge.os.environ, {'COPILOT_AGENT_SESSION_ID': ''}))
         self.enterContext(patch.object(app_bridge.shutil, 'which', return_value='github'))
         self.run = self.enterContext(patch.object(app_bridge.subprocess, 'run'))
@@ -41,16 +41,16 @@ class TestAppBridge(unittest.TestCase):
     def test_send_resolves_chat_titles_and_session_names_case_insensitively(self):
         for target, session in (('anna', 'chat-1'), ('BETA', 'session-1'), ('session-2', 'session-2')):
             with self.subTest(target=target):
-                self.assertEqual(app_bridge.main(['send', target, 'hello', 'there'], self.dev), 0)
+                self.assertEqual(app_bridge.main(['send', target, 'hello', 'there']), 0)
                 self.assertEqual(self.last_command(), ['github', 'session', 'send', session, 'hello there'])
-        self.assertIn('Sent to', self.dev.emit_ok.call_args.args[0])
+        self.assertIn('Sent to', self.emit_ok.call_args.args[0])
 
     def test_an_agent_session_cant_send_since_the_message_would_read_as_the_user(self):
         with patch.dict(app_bridge.os.environ, {'COPILOT_AGENT_SESSION_ID': 'agent-1'}):
             with self.assertRaisesRegex(ValueError, r'agent session \(agent-1\).*send_session_message'):
-                app_bridge.main(['send', 'Anna', 'hi'], self.dev)
+                app_bridge.main(['send', 'Anna', 'hi'])
             self.run.assert_not_called()
-            self.assertEqual(app_bridge.main(['log', 'Anna'], self.dev), 0)
+            self.assertEqual(app_bridge.main(['log', 'Anna']), 0)
 
     def test_titled_labels_match_their_name_after_an_exact_match(self):
         rows = [{'id': 'p-beta', 'name': 'Researcher - Beta'}, {'id': 'p-alfa', 'name': 'Infra Engineer - Alfa'},
@@ -84,11 +84,11 @@ class TestAppBridge(unittest.TestCase):
                 app_bridge.resolve('github', 'alfa', members)
 
     def test_send_and_log_pass_their_options_through(self):
-        app_bridge.main(['send', 'Anna', '--mode', 'plan', 'hi'], self.dev)
+        app_bridge.main(['send', 'Anna', '--mode', 'plan', 'hi'])
         self.assertEqual(self.last_command(), ['github', 'session', 'send', '--mode', 'plan', 'chat-1', 'hi'])
-        app_bridge.main(['log', 'Beta', '--last', '5'], self.dev)
+        app_bridge.main(['log', 'Beta', '--last', '5'])
         self.assertEqual(self.last_command(), ['github', 'session', 'log', '--last', '5', 'session-1'])
-        app_bridge.main(['log', 'Beta'], self.dev)
+        app_bridge.main(['log', 'Beta'])
         self.assertEqual(self.last_command(), ['github', 'session', 'log', 'session-1'])
 
     def test_send_and_log_relay_the_app_output(self):
@@ -100,7 +100,7 @@ class TestAppBridge(unittest.TestCase):
         for action in (['send', 'Anna', 'hi'], ['log', 'Anna']):
             with self.subTest(action=action[0]), redirect_stdout(io.StringIO()) as out, \
                     redirect_stderr(io.StringIO()) as err:
-                self.assertEqual(app_bridge.main(action, self.dev), 1)
+                self.assertEqual(app_bridge.main(action), 1)
                 self.assertEqual((out.getvalue(), err.getvalue()), (f'{action[0]} out\n', f'{action[0]} err\n'))
 
     def test_unknown_and_ambiguous_names_fail_without_sending(self):
@@ -108,17 +108,17 @@ class TestAppBridge(unittest.TestCase):
             with self.subTest(target=target):
                 self.run.reset_mock()
                 with self.assertRaisesRegex(ValueError, message):
-                    app_bridge.main(['send', target, 'hi'], self.dev)
+                    app_bridge.main(['send', target, 'hi'])
                 self.assertEqual(self.run.call_count, 1)
 
     def test_failed_listing_and_missing_app_are_errors(self):
         self.run.side_effect = lambda command, **_: subprocess.CompletedProcess(command, 1, '', 'app not running')
         with self.assertRaisesRegex(ValueError, 'app not running'):
-            app_bridge.main(['send', 'Anna', 'hi'], self.dev)
+            app_bridge.main(['send', 'Anna', 'hi'])
         with patch.object(app_bridge.shutil, 'which', return_value=None), \
                 patch.dict(app_bridge.os.environ, {'LOCALAPPDATA': self.enterContext(tempfile.TemporaryDirectory())}):
             with self.assertRaisesRegex(ValueError, 'was not found'):
-                app_bridge.main(['list'], self.dev)
+                app_bridge.main(['list'])
 
     def test_send_returns_the_app_status(self):
         def failing_send(command, **_):
@@ -126,8 +126,8 @@ class TestAppBridge(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 1, '', '')
             return self.fake_run(command)
         self.run.side_effect = failing_send
-        self.assertEqual(app_bridge.main(['send', 'Anna', 'hi'], self.dev), 1)
-        self.dev.emit_ok.assert_not_called()
+        self.assertEqual(app_bridge.main(['send', 'Anna', 'hi']), 1)
+        self.emit_ok.assert_not_called()
 
     def test_settings_read_a_copy_of_the_app_database(self):
         database = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'data.db'

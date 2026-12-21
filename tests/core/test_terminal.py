@@ -35,6 +35,8 @@ class TestWindowsTerminal(unittest.TestCase):
             'actions': [{'command': 'copy'}],
         }), encoding='utf-8')
         self.reporter = SimpleNamespace(emit_ok=Mock(), emit_error=Mock())
+        self.enterContext(patch.object(terminal, 'emit_ok', self.reporter.emit_ok))
+        self.enterContext(patch.object(terminal, 'emit_error', self.reporter.emit_error))
         self.enterContext(patch.object(terminal.platform, 'system', return_value='Windows'))
         self.enterContext(patch.dict(os.environ, {
             'LOCALAPPDATA': str(self.local),
@@ -44,12 +46,12 @@ class TestWindowsTerminal(unittest.TestCase):
     def test_system_default_preserves_settings(self):
         before = self.settings.read_bytes()
         self.assertEqual(terminal.setup_windows_terminal(
-            {'defaultShell': 'system'}, self.reporter), 0)
+            {'defaultShell': 'system'}), 0)
         self.assertEqual(self.settings.read_bytes(), before)
 
     def test_bash_adds_profile_and_preserves_other_settings(self):
         self.assertEqual(terminal.setup_windows_terminal(
-            {'defaultShell': 'bash'}, self.reporter), 0)
+            {'defaultShell': 'bash'}), 0)
         settings = json.loads(self.settings.read_text(encoding='utf-8'))
         self.assertEqual(settings['defaultProfile'], terminal.GIT_BASH_GUID)
         self.assertEqual(settings['actions'], [{'command': 'copy'}])
@@ -68,9 +70,9 @@ class TestWindowsTerminal(unittest.TestCase):
         })
         self.settings.write_text(json.dumps(existing), encoding='utf-8')
         config = {'defaultShell': 'bash'}
-        self.assertEqual(terminal.setup_windows_terminal(config, self.reporter), 0)
+        self.assertEqual(terminal.setup_windows_terminal(config), 0)
         first = self.settings.read_bytes()
-        self.assertEqual(terminal.setup_windows_terminal(config, self.reporter), 0)
+        self.assertEqual(terminal.setup_windows_terminal(config), 0)
         self.assertEqual(self.settings.read_bytes(), first)
         settings = json.loads(first)
         self.assertEqual(settings['defaultProfile'], '{custom-bash}')
@@ -79,14 +81,14 @@ class TestWindowsTerminal(unittest.TestCase):
     def test_invalid_default_is_reported_without_changes(self):
         before = self.settings.read_bytes()
         self.assertEqual(terminal.setup_windows_terminal(
-            {'defaultShell': 'zsh'}, self.reporter), 1)
+            {'defaultShell': 'zsh'}), 1)
         self.assertEqual(self.settings.read_bytes(), before)
         self.assertIn('defaultShell', self.reporter.emit_error.call_args.args[0])
 
     def test_missing_git_bash_is_actionable(self):
         self.bash.unlink()
         self.assertEqual(terminal.setup_windows_terminal(
-            {'defaultShell': 'bash'}, self.reporter), 1)
+            {'defaultShell': 'bash'}), 1)
         self.assertIn('Git Bash was not found', self.reporter.emit_error.call_args.args[0])
 
 

@@ -11,6 +11,7 @@ from unittest.mock import patch
 import dev
 from dev_cli.dev import config
 from tests.core.test_checkouts import CheckoutTestCase
+from dev_cli.core import dev_config
 
 
 class TestConfigGet(unittest.TestCase):
@@ -19,7 +20,7 @@ class TestConfigGet(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.multiple(
-            dev, OVERRIDE_CONFIG_FILE=root / 'dev_config.json', SAMPLE_CONFIG_FILE=root / 'missing.json'))
+            dev_config, OVERRIDE_CONFIG_FILE=root / 'dev_config.json', SAMPLE_CONFIG_FILE=root / 'missing.json'))
 
     def _args(self, key):
         return argparse.Namespace(config_command='get', key=key)
@@ -28,7 +29,7 @@ class TestConfigGet(unittest.TestCase):
         self.assertEqual(config.run(self._args('identity.gitEmail')), 1)
 
     def test_top_level_string_value(self):
-        dev.OVERRIDE_CONFIG_FILE.write_text(json.dumps({'description': 'hello'}))
+        dev_config.OVERRIDE_CONFIG_FILE.write_text(json.dumps({'description': 'hello'}))
         buf = StringIO()
         with patch('sys.stdout', buf):
             rc = config.run(self._args('description'))
@@ -36,7 +37,7 @@ class TestConfigGet(unittest.TestCase):
         self.assertEqual(buf.getvalue().strip(), 'hello')
 
     def test_nested_dotted_key(self):
-        dev.OVERRIDE_CONFIG_FILE.write_text(json.dumps({'identity': {'gitEmail': 'you@example.com'}}))
+        dev_config.OVERRIDE_CONFIG_FILE.write_text(json.dumps({'identity': {'gitEmail': 'you@example.com'}}))
         buf = StringIO()
         with patch('sys.stdout', buf):
             rc = config.run(self._args('identity.gitEmail'))
@@ -44,7 +45,7 @@ class TestConfigGet(unittest.TestCase):
         self.assertEqual(buf.getvalue().strip(), 'you@example.com')
 
     def test_missing_key_returns_1(self):
-        dev.OVERRIDE_CONFIG_FILE.write_text(json.dumps({'identity': {}}))
+        dev_config.OVERRIDE_CONFIG_FILE.write_text(json.dumps({'identity': {}}))
         out, err = StringIO(), StringIO()
         with patch('sys.stdout', out), patch('sys.stderr', err):
             self.assertEqual(config.run(self._args('identity.gitEmail')), 1)
@@ -52,22 +53,22 @@ class TestConfigGet(unittest.TestCase):
         self.assertEqual((out.getvalue(), err.getvalue()), ('', ''))
 
     def test_malformed_json_returns_1_and_names_the_file_without_its_content(self):
-        dev.OVERRIDE_CONFIG_FILE.write_text('{not valid')
+        dev_config.OVERRIDE_CONFIG_FILE.write_text('{not valid')
         out, err = StringIO(), StringIO()
         with patch('sys.stdout', out), patch('sys.stderr', err):
             self.assertEqual(config.run(self._args('identity.gitEmail')), 1)
         self.assertEqual(out.getvalue(), '')
-        self.assertIn(str(dev.OVERRIDE_CONFIG_FILE), err.getvalue())
+        self.assertIn(str(dev_config.OVERRIDE_CONFIG_FILE), err.getvalue())
         self.assertIn('line 1 column 2', err.getvalue())
         self.assertNotIn('not valid', err.getvalue())
 
     def test_unreadable_config_returns_1_and_names_the_file(self):
-        denied = PermissionError(13, 'Permission denied', str(dev.OVERRIDE_CONFIG_FILE))
+        denied = PermissionError(13, 'Permission denied', str(dev_config.OVERRIDE_CONFIG_FILE))
         out, err = StringIO(), StringIO()
-        with patch('dev.load_config', side_effect=denied), patch('sys.stdout', out), patch('sys.stderr', err):
+        with patch('dev_cli.core.dev_config.load_config', side_effect=denied), patch('sys.stdout', out), patch('sys.stderr', err):
             self.assertEqual(config.run(self._args('identity.gitEmail')), 1)
         self.assertEqual(out.getvalue(), '')
-        self.assertIn(str(dev.OVERRIDE_CONFIG_FILE), err.getvalue())
+        self.assertIn(str(dev_config.OVERRIDE_CONFIG_FILE), err.getvalue())
 
 
 class TestCheckoutConfigCommand(CheckoutTestCase):

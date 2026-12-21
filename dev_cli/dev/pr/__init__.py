@@ -1,10 +1,15 @@
 """`dev pr`: list, create, describe, review, push and manage pull requests."""
 
 import argparse
+from collections import Counter
+from contextlib import contextmanager, redirect_stdout
+from datetime import datetime, timezone
 import fnmatch
+from functools import partial
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -13,23 +18,22 @@ import textwrap
 import time
 import urllib.parse
 import urllib.request
-from collections import Counter
-from contextlib import contextmanager, redirect_stdout
-from datetime import datetime, timezone
-from pathlib import Path
 
 from dev_cli.core import user as team_user
 from dev_cli.core.config import expand_config_path
-from dev_cli.dev import cli  # pylint: disable=cyclic-import
 from dev_cli.dev import md
-# The helpers every family shares stay in cli, some with private names, until they move to dev_cli.core.
-# pylint: disable=protected-access
+from dev_cli.core import ado_client
+from dev_cli.core import dev_config
+from dev_cli.core import terminal
+from dev_cli.dev.pr import policies as pr_policies
+from dev_cli.core import public_names
 
 
 def _fetch_pr_threads(org, project, repo, pr_id):
     """Fetch PR comment threads from ADO REST API. Returns list of threads or None."""
     base = f'https://dev.azure.com/{org}/{project}/_apis/git/repositories'
-    data = cli._ado_get_json(f'{base}/{repo}/pullrequests/{pr_id}/threads?api-version={cli.ADO_API_VERSION}')
+    data = ado_client.ado_get_json(
+        f'{base}/{repo}/pullrequests/{pr_id}/threads?api-version={ado_client.ADO_API_VERSION}')
     if (not isinstance(data, dict) or not isinstance(data.get('value'), list)
             or not all(isinstance(thread, dict) for thread in data['value'])):
         return None
@@ -41,7 +45,6 @@ def _pr_policy_entry(org, project, record):
     run, and for a build policy whether its pass expired, whether a newer target merge exists (ADO still accepts
     that pass), and whether it needs a run. `blocksCompletion` is whether this evaluation stops ADO completing the
     PR: a blocking policy that isn't approved (or not applicable), or whose pass expired."""
-    from dev_cli.dev.pr import policies as pr_policies  # pylint: disable=import-outside-toplevel
     status = record.get('status')
     if not isinstance(status, str) or not status.strip():
         raise ValueError('Missing policy status')
@@ -50,7 +53,7 @@ def _pr_policy_entry(org, project, record):
     definition_id = (record['configuration'].get('settings') or {}).get('buildDefinitionId')
     blocking = record['configuration'].get('isBlocking') is True
     expired = pr_policies.expired(record) if definition_id else None
-    return {'name': next((name for name in cli._pr_policy_names(record) if name), None), 'status': status,
+    return {'name': next((name for name in pr_policies.pr_policy_names(record) if name), None), 'status': status,
             'blocking': blocking,
             'url': f'https://dev.azure.com/{org}/{project}/_build/results?buildId={build_id}' if build_id else None,
             'definitionId': definition_id, 'buildId': build_id,
@@ -64,15 +67,15 @@ def _pr_policy_run_url(org, project, record, exclude):
     if record.get('status') not in ('queued', 'running', 'rejected', 'broken'):
         return None
     build_id = (record.get('context') or {}).get('buildId')
-    if not build_id or not cli._pr_policy_included(record, exclude):
+    if not build_id or not pr_policies.pr_policy_included(record, exclude):
         return None
     return f'https://dev.azure.com/{org}/{project}/_build/results?buildId={build_id}'
 
 
 def _pr_policy_summary(org, project_id, pr_id, exclude):
     counts = Counter()
-    for record in cli._fetch_pr_policy_evaluations(org, project_id, pr_id):
-        if cli._pr_policy_included(record, exclude):
+    for record in pr_policies.fetch_pr_policy_evaluations(org, project_id, pr_id):
+        if pr_policies.pr_policy_included(record, exclude):
             status = record.get('status')
             if not isinstance(status, str) or not status.strip():
                 raise ValueError('Missing policy status')
@@ -85,11 +88,11 @@ def cmd_pr_list(args):
     """List all active PRs by the authenticated user in one Azure DevOps project."""
     from dev_cli.dev import pipeline as pipelines  # pylint: disable=import-outside-toplevel
     try:
-        org, project = pipelines.project(args, cli)
-        exclude = cli._pr_policy_exclusions()
-        entries = cli._discover_authored_prs(org, project)
+        org, project = pipelines.project(args)
+        exclude = pr_policies.pr_policy_exclusions()
+        entries = discover_authored_prs(org, project)
     except (OSError, ValueError) as error:
-        cli.emit_error(f'Incomplete PR discovery: {error}')
+        terminal.emit_error(f'Incomplete PR discovery: {error}')
         return 1
 
     result = 0
@@ -97,7 +100,7 @@ def cmd_pr_list(args):
         try:
             entry['policies'] = _pr_policy_summary(org, project_id, entry['id'], exclude)
         except (OSError, ValueError) as error:
-            cli.emit_error(f"PR {entry['id']} policy summary unavailable: {error}")
+            terminal.emit_error(f"PR {entry['id']} policy summary unavailable: {error}")
             entry['policies'] = None
             result = 1
     if args.json:
@@ -117,7 +120,7 @@ def cmd_pr_list(args):
 
 def _pr_policy_queue_hold():
     """`pr.policyQueueHold`: build definition IDs or names that `--queue` runs only when selected exactly."""
-    hold = (cli.load_config().get('pr') or {}).get('policyQueueHold', [])
+    hold = (dev_config.load_config().get('pr') or {}).get('policyQueueHold', [])
     if not isinstance(hold, list) or not all(
             (isinstance(item, int) and not isinstance(item, bool)) or (isinstance(item, str) and item.strip())
             for item in hold):
@@ -128,7 +131,7 @@ def _pr_policy_queue_hold():
 def _pr_policy_queue_limits():
     """`pr.policyQueueLimit`: build definition ID to the most runs of it that may be active before `--queue` holds it,
     since every run past that slows them all (an exact selector doesn't override it)."""
-    limits = (cli.load_config().get('pr') or {}).get('policyQueueLimit', {})
+    limits = (dev_config.load_config().get('pr') or {}).get('policyQueueLimit', {})
     if not isinstance(limits, dict) or not all(
             str(key).isdigit() and isinstance(value, int) and not isinstance(value, bool) and value > 0
             for key, value in limits.items()):
@@ -139,8 +142,9 @@ def _pr_policy_queue_limits():
 def _active_runs(org, project_id, definition):
     """IDs of the queued and running builds of one definition, across all PRs and branches."""
     base = f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}/{urllib.parse.quote(project_id, safe="")}'
-    result = cli._ado_request('GET', f'{base}/_apis/build/builds?definitions={definition}'
-                                 f'&statusFilter=inProgress,notStarted&$top=1000&api-version={cli.ADO_API_VERSION}')
+    result = ado_client.ado_request('GET', f'{base}/_apis/build/builds?definitions={definition}'
+                                           '&statusFilter=inProgress,notStarted&$top=1000'
+                                           f'&api-version={ado_client.ADO_API_VERSION}')
     if not isinstance(result, dict) or not isinstance(result.get('value'), list):
         raise OSError(f'unexpected builds response for definition {definition}')
     return [build.get('id') for build in result['value']]
@@ -149,17 +153,17 @@ def _active_runs(org, project_id, definition):
 def _queue_pr_policies(org, project, project_id, records, exclude, selectors):
     """Queue matching build evaluations; return 0, or 1 when any request failed or a capacity count couldn't be
     read."""
-    from dev_cli.dev.pr import policies as pr_policies  # pylint: disable=import-outside-toplevel
     hold, limits, active = _pr_policy_queue_hold(), _pr_policy_queue_limits(), {}
     exact = {selector.casefold() for selector in selectors}
     status, queued, held = 0, 0, 0
     for record in records:
         config = record['configuration']
-        if (config.get('type') or {}).get('displayName') != 'Build' or not cli._pr_policy_included(record, exclude):
+        if (config.get('type') or {}).get('displayName') != 'Build' \
+                or not pr_policies.pr_policy_included(record, exclude):
             continue
         definition = str((config.get('settings') or {}).get('buildDefinitionId', ''))
         # The type name ("Build") is shared by every build policy, so only display and status names select.
-        display = [name for name in cli._pr_policy_names(record)[:2] if name]
+        display = [name for name in pr_policies.pr_policy_names(record)[:2] if name]
         names = [name.casefold() for name in display]
         keys = {definition.casefold(), *names}
         if selectors and not any(selector.casefold() == definition or any(
@@ -174,36 +178,37 @@ def _queue_pr_policies(org, project, project_id, records, exclude, selectors):
             (record.get('context') or {}).get('buildIsNotCurrent') is True
         if not pr_policies.needs_run(record) and not refresh:
             if selectors:
-                cli.emit_skip(f"Current, still accepted, or running: {label}")
+                terminal.emit_skip(f"Current, still accepted, or running: {label}")
             continue
         if keys & hold and not keys & exact:
-            cli.emit_skip(f"Held: {label}; select it by definition ID to queue it")
+            terminal.emit_skip(f"Held: {label}; select it by definition ID to queue it")
             held += 1
             continue
         if definition in limits:
             try:
                 active.setdefault(definition, _active_runs(org, project_id, definition))
-            except (cli.AdoError, OSError) as error:
-                cli.emit_error(f"Held: {label}; could not read active runs: {error}")
+            except (ado_client.AdoError, OSError) as error:
+                terminal.emit_error(f"Held: {label}; could not read active runs: {error}")
                 status = 1
                 continue
             runs = active[definition]
             if len(runs) >= limits[definition]:
-                cli.emit_skip(f"Held: {label}: {len(runs)} of {limits[definition]} concurrent runs active "
-                              f"({', '.join(map(str, runs))}); queue again when one finishes")
+                terminal.emit_skip(f"Held: {label}: {len(runs)} of {limits[definition]} concurrent runs active "
+                                   f"({', '.join(map(str, runs))}); queue again when one finishes")
                 held += 1
                 continue
         try:
-            result = cli._ado_request('PATCH', f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}/'
-                                      f'{urllib.parse.quote(project_id, safe="")}/_apis/policy/evaluations/'
-                                      f'{urllib.parse.quote(record["evaluationId"], safe="")}'
-                                      f'?api-version={cli.ADO_API_VERSION}-preview.1')
-        except cli.AdoError as error:
-            cli.emit_error(f"Queue request for {label} was rejected: {error}")
+            url = (f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}/'
+                   f'{urllib.parse.quote(project_id, safe="")}/_apis/policy/evaluations/'
+                   f'{urllib.parse.quote(record["evaluationId"], safe="")}'
+                   f'?api-version={ado_client.ADO_API_VERSION}-preview.1')
+            result = ado_client.ado_request('PATCH', url)
+        except ado_client.AdoError as error:
+            terminal.emit_error(f"Queue request for {label} was rejected: {error}")
             status = 1
             continue
         except OSError as error:
-            cli.emit_error(f"Queue request for {label} failed; it may still have started: {error}")
+            terminal.emit_error(f"Queue request for {label} failed; it may still have started: {error}")
             status = 1
             continue
         build_id = ((result or {}).get('context') or {}).get('buildId')
@@ -232,7 +237,7 @@ def _wait_pr_policies(org, project, project_id, pr_id, records, exclude, timeout
     deadline = started + timeout_minutes * 60
     while True:
         entries = [_pr_policy_entry(org, project, record) for record in records
-                   if cli._pr_policy_included(record, exclude)]
+                   if pr_policies.pr_policy_included(record, exclude)]
         builds = [entry for entry in entries if entry['blocking'] and entry['definitionId']]
         now = time.monotonic()
         pending = [entry['name'] for entry in builds if entry['status'] == 'running' or (
@@ -241,14 +246,14 @@ def _wait_pr_policies(org, project, project_id, pr_id, records, exclude, timeout
         if not pending or remaining <= 0:
             break
         time.sleep(min(PR_POLICY_WAIT_SECONDS, remaining))
-        records = cli._fetch_pr_policy_evaluations(org, project_id, pr_id)
+        records = pr_policies.fetch_pr_policy_evaluations(org, project_id, pr_id)
     print(json.dumps(entries, indent=2))
     if pending:
-        cli.emit_error(f"Timed out after {timeout_minutes} min; still pending: {', '.join(pending)}")
+        terminal.emit_error(f"Timed out after {timeout_minutes} min; still pending: {', '.join(pending)}")
         return 2
     failed = [entry['name'] for entry in builds if entry['status'] != 'approved' or entry['needsRun']]
     if failed:
-        cli.emit_error(f"Blocking build policies failed or need a run: {', '.join(failed)}")
+        terminal.emit_error(f"Blocking build policies failed or need a run: {', '.join(failed)}")
         return 1
     return 0
 
@@ -268,41 +273,40 @@ def cmd_pr_policy(args):
     """
     wait = getattr(args, 'wait', False)
     if getattr(args, 'queue', None) is not None and (args.json or wait):
-        cli.emit_error("--queue is a separate mode from --json and --wait")
+        terminal.emit_error("--queue is a separate mode from --json and --wait")
         return 1
     if getattr(args, 'timeout', None) is not None and (not wait or args.timeout <= 0):
-        cli.emit_error("--timeout needs --wait and a positive number of minutes")
+        terminal.emit_error("--timeout needs --wait and a positive number of minutes")
         return 1
     target = _require_pr(args)
     if not target:
         return 1
     org, project, repo, pr_id = target
-    pr = getattr(args, 'resolved_pr', None) or cli._fetch_pr(org, project, repo, pr_id)
+    pr = getattr(args, 'resolved_pr', None) or fetch_pr(org, project, repo, pr_id)
     project_id = (((pr or {}).get('repository') or {}).get('project') or {}).get('id')
     if not project_id:
-        cli.emit_error(f"Failed to fetch project details for PR !{pr_id}")
+        terminal.emit_error(f"Failed to fetch project details for PR !{pr_id}")
         return 1
     try:
-        from dev_cli.dev.pr import policies as pr_policies  # pylint: disable=import-outside-toplevel
-        exclude = cli._pr_policy_exclusions()
-        records = cli._fetch_pr_policy_evaluations(org, project_id, pr_id)
+        exclude = pr_policies.pr_policy_exclusions()
+        records = pr_policies.fetch_pr_policy_evaluations(org, project_id, pr_id)
         if getattr(args, 'queue', None) is not None:
             return _queue_pr_policies(org, project, project_id, records, exclude, args.queue)
         if wait:
             return _wait_pr_policies(org, project, project_id, pr_id, records, exclude, args.timeout or 120)
         if args.json:
             output = json.dumps([_pr_policy_entry(org, project, record) for record in records
-                                 if cli._pr_policy_included(record, exclude) or pr_policies.is_presence(record)],
+                                 if pr_policies.pr_policy_included(record, exclude) or pr_policies.is_presence(record)],
                                 indent=2)
         else:
             lines = list(dict.fromkeys(filter(None, (
                 _pr_policy_run_url(org, project, record, exclude) for record in records))))
             head = ((pr or {}).get('lastMergeSourceCommit') or {}).get('commitId')
-            if missing := cli._pr_presence(org, project_id, pr_id, head, records):
+            if missing := pr_presence(org, project_id, pr_id, head, records):
                 lines.append(f'Proof of presence needed ({missing}): {_pr_page(org, project, repo, pr_id)}')
             output = '\n'.join(lines)
     except (OSError, ValueError) as error:
-        cli.emit_error(f"Cannot read PR policies: {error}")
+        terminal.emit_error(f"Cannot read PR policies: {error}")
         return 1
     if output:
         print(output)
@@ -385,11 +389,11 @@ def cmd_pr_link(args):
     """Print a Markdown link for each PR, with its repository and URL resolved from ADO, never typed by hand."""
     ids = list(dict.fromkeys([*([args.id] if args.id else []), *(args.ids or [])]))
     if not ids:
-        cli.emit_error("Give --id or --ids")
+        terminal.emit_error("Give --id or --ids")
         return 1
     status = 0
     for pr_id in ids:
-        link = cli.pr_link(pr_id)
+        link = pr_link(pr_id)
         if link is None:
             status = 1
             continue
@@ -503,18 +507,18 @@ def cmd_pr_review_doc(args):
     try:
         review = _review_input(args.input)
     except ValueError as error:
-        cli.emit_error(f'Review not written: {error}')
+        terminal.emit_error(f'Review not written: {error}')
         return 1
-    folder = (cli.load_config().get('pr') or {}).get('reviewDir')
+    folder = (dev_config.load_config().get('pr') or {}).get('reviewDir')
     out = Path(args.out) if args.out else Path(expand_config_path(folder)) / f'{args.id}.md' if folder else None
     if out is None:
-        cli.emit_error('Review not written: give --out, or set pr.reviewDir in dev_config.json')
+        terminal.emit_error('Review not written: give --out, or set pr.reviewDir in dev_config.json')
         return 1
     lookup = argparse.Namespace(id=args.id, resolved_pr=None)
-    ctx = cli._resolve_pr_context(lookup)
+    ctx = resolve_pr_context(lookup)
     pr = lookup.resolved_pr
     if not ctx or not isinstance(pr, dict) or not pr.get('sourceRefName') or not pr.get('targetRefName'):
-        cli.emit_error(f'Review not written: cannot read PR {args.id}')
+        terminal.emit_error(f'Review not written: cannot read PR {args.id}')
         return 1
     org, project, repo = ctx[:3]
     url = (f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_git/'
@@ -528,13 +532,13 @@ def cmd_pr_review_doc(args):
         lint = md.cmd_md(argparse.Namespace(paths=[str(draft)], config=None))
     if lint == 1:
         draft.unlink()
-        cli.emit_error('Review not written: the generated Markdown fails lint (above)')
+        terminal.emit_error('Review not written: the generated Markdown fails lint (above)')
         return 1
     draft.replace(out)
     for warning in _review_warnings(review):
-        cli.emit_warn(f'Review readability: {warning}')
+        terminal.emit_warn(f'Review readability: {warning}')
     if lint:
-        cli.emit_warn(f'Wrote {out}, but it was not linted (no offline markdownlint)')
+        terminal.emit_warn(f'Wrote {out}, but it was not linted (no offline markdownlint)')
     else:
         print(f'Wrote {out}')
     return 0
@@ -544,7 +548,7 @@ def _pr_roll(org, repo, pr):
     """([(PR ID, title)], [(sha, subject)]) a roll PR brings in (`pr_rolls`), or None when `pr` moves no pinned ref
     that `pr.rolls` configures for `repo`. Raises ValueError or OSError when it can't tell."""
     from dev_cli.dev.pr import rolls as pr_rolls  # pylint: disable=import-outside-toplevel
-    entries = pr_rolls.configured((cli.load_config().get('pr') or {}).get('rolls'), repo)
+    entries = pr_rolls.configured((dev_config.load_config().get('pr') or {}).get('rolls'), repo)
     if not entries:
         return None
     project = ((pr.get('repository') or {}).get('project') or {}).get('name')
@@ -558,10 +562,10 @@ def _pr_roll(org, repo, pr):
     def read_file(path, side):
         query = urllib.parse.urlencode({'path': '/' + path.lstrip('/'), 'versionDescriptor.version': sides[side],
                                         'versionDescriptor.versionType': 'commit', 'includeContent': 'true',
-                                        '$format': 'json', 'api-version': cli.ADO_API_VERSION})
+                                        '$format': 'json', 'api-version': ado_client.ADO_API_VERSION})
         try:
-            item = cli._ado_request('GET', f'{base}/items?{query}')
-        except cli.AdoError as error:
+            item = ado_client.ado_request('GET', f'{base}/items?{query}')
+        except ado_client.AdoError as error:
             if error.code == 404:
                 return None
             raise
@@ -576,13 +580,13 @@ def _pr_roll(org, repo, pr):
     query = urllib.parse.urlencode({'searchCriteria.itemVersion.version': old, 'searchCriteria.itemVersion.versionType':
                                     'commit', 'searchCriteria.compareVersion.version': new,
                                     'searchCriteria.compareVersion.versionType': 'commit', '$top': 2000,
-                                    'api-version': cli.ADO_API_VERSION})
-    data = cli._ado_request('GET', f'{pinned}/repositories/{pin_repo}/commits?{query}')
+                                    'api-version': ado_client.ADO_API_VERSION})
+    data = ado_client.ado_request('GET', f'{pinned}/repositories/{pin_repo}/commits?{query}')
     if not isinstance(data, dict) or not isinstance(data.get('value'), list):
         raise ValueError('unexpected commits response')
 
     def title_of(pr_id):
-        found = cli._ado_request('GET', f'{pinned}/pullrequests/{pr_id}?api-version={cli.ADO_API_VERSION}')
+        found = ado_client.ado_request('GET', f'{pinned}/pullrequests/{pr_id}?api-version={ado_client.ADO_API_VERSION}')
         return found.get('title', '?') if isinstance(found, dict) else '?'
 
     return pr_rolls.brought_in([(commit['commitId'], commit.get('comment', '')) for commit in reversed(data['value'])],
@@ -595,17 +599,19 @@ def _roll_warned(target, description, pr=None):
     from dev_cli.dev.pr import rolls as pr_rolls  # pylint: disable=import-outside-toplevel
     org, project, repo, pr_id = target
     try:
-        if not pr_rolls.configured((cli.load_config().get('pr') or {}).get('rolls'), repo):
+        if not pr_rolls.configured((dev_config.load_config().get('pr') or {}).get('rolls'), repo):
             return
-        pr = pr or cli._fetch_pr(org, project, urllib.parse.quote(repo, safe=''), pr_id)
+        pr = pr or fetch_pr(org, project, urllib.parse.quote(repo, safe=''), pr_id)
         if not isinstance(pr, dict):
             raise ValueError(f'cannot read PR {pr_id}')
         roll = _pr_roll(org, repo, pr)
     except (OSError, ValueError) as error:
-        print(f"{cli.Colors.YELLOW}[!]{cli.Colors.NC} Description: could not tell whether this PR is a roll: {error}")
+        print(f"{terminal.Colors.YELLOW}[!]{terminal.Colors.NC} Description: could not tell whether this PR is a "
+              f"roll: {error}")
         return
     if roll and (absent := pr_rolls.missing(description, roll[0])):
-        print(f"{cli.Colors.YELLOW}[!]{cli.Colors.NC} Description: this roll brings in {len(roll[0])} PRs, and "
+        print(f"{terminal.Colors.YELLOW}[!]{terminal.Colors.NC} Description: this roll brings in {len(roll[0])} PRs, "
+              "and "
               f"{len(absent)} aren't listed in a fenced block (first: {absent[0]}); `dev pr roll --id "
               f"{pr.get('pullRequestId')}` prints the block")
 
@@ -617,14 +623,14 @@ def cmd_pr_roll(args):
     if not target:
         return 1
     org, project, repo, pr_id = target
-    pr = cli._fetch_pr(org, project, urllib.parse.quote(repo, safe=''), pr_id)
+    pr = fetch_pr(org, project, urllib.parse.quote(repo, safe=''), pr_id)
     if not isinstance(pr, dict):
-        cli.emit_error(f"Failed to fetch PR !{pr_id}")
+        terminal.emit_error(f"Failed to fetch PR !{pr_id}")
         return 1
     try:
         roll = _pr_roll(org, repo, pr)
     except (OSError, ValueError) as error:
-        cli.emit_error(f"Cannot read PR !{pr_id}'s roll: {error}")
+        terminal.emit_error(f"Cannot read PR !{pr_id}'s roll: {error}")
         return 1
     if roll is None:
         print(f"PR !{pr_id} moves no pinned ref that pr.rolls configures; it is not a roll")
@@ -643,12 +649,13 @@ def cmd_pr_show(args):
     base = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{urllib.parse.quote(repo, safe="")}'
             f'/pullrequests/{pr_id}')
     try:
-        pr = cli._ado_request('GET', f'{base}?includeWorkItemRefs=true&api-version={cli.ADO_API_VERSION}')
+        pr = ado_client.ado_request('GET', f'{base}?includeWorkItemRefs=true&api-version={ado_client.ADO_API_VERSION}')
         if not isinstance(pr, dict) or pr.get('pullRequestId') != int(pr_id):
             raise ValueError('unexpected PR response')
-        entry = _pr_show_entry(org, project, pr, _pr_tag_names(f'{base}/labels?api-version={cli.ADO_API_VERSION}'))
+        tags = _pr_tag_names(f'{base}/labels?api-version={ado_client.ADO_API_VERSION}')
+        entry = _pr_show_entry(org, project, pr, tags)
     except (OSError, ValueError) as error:
-        cli.emit_error(f"Cannot read PR !{pr_id}: {error}")
+        terminal.emit_error(f"Cannot read PR !{pr_id}: {error}")
         return 1
     try:
         threads = _fetch_pr_threads(org, project, urllib.parse.quote(repo, safe=''), pr_id)
@@ -663,7 +670,7 @@ def cmd_pr_show(args):
 
 
 def _pr_tag_names(url):
-    data = cli._ado_get_json(url, timeout=30)
+    data = ado_client.ado_get_json(url, timeout=30)
     if not isinstance(data, dict) or not isinstance(data.get('value'), list):
         raise ValueError("Failed to fetch PR tags")
     if not all(isinstance(tag, dict) and isinstance(tag.get('name'), str)
@@ -673,17 +680,17 @@ def _pr_tag_names(url):
 
 
 def _delete_pr_tag(url):
-    cli._ado_request('DELETE', url)
+    ado_client.ado_request('DELETE', url)
 
 
 def cmd_pr_tag(args):
     """List tags or add/remove named tags, optionally requiring a current tag."""
     for value in (args.add, args.remove, args.expect):
         if value is not None and not value.strip():
-            cli.emit_error("PR tag names must not be blank")
+            terminal.emit_error("PR tag names must not be blank")
             return 1
     if args.add and args.add == args.remove:
-        cli.emit_error("Cannot add and remove the same PR tag")
+        terminal.emit_error("Cannot add and remove the same PR tag")
         return 1
     target = _require_pr(args)
     if not target:
@@ -691,21 +698,21 @@ def cmd_pr_tag(args):
     org, project, repo, pr_id = target
     base = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}'
             f'/pullrequests/{pr_id}/labels')
-    url = f'{base}?api-version={cli.ADO_API_VERSION}'
+    url = f'{base}?api-version={ado_client.ADO_API_VERSION}'
     try:
         names = _pr_tag_names(url)
         if args.expect and args.expect not in names:
             raise ValueError(f"Expected PR tag {args.expect!r} is missing; no changes made")
         expected_names = names | ({args.add} if args.add else set())
         if args.add and args.add not in names:
-            if not cli._ado_post_json(url, {'name': args.add}):
+            if not ado_client.ado_post_json(url, {'name': args.add}):
                 raise ValueError(f"Failed to add PR tag {args.add!r}")
         if args.remove and args.remove in names:
             # Recheck after adding: a user may have stopped the workflow meanwhile.
             if args.expect and _pr_tag_names(url) != expected_names:
                 raise ValueError("PR tags changed; stopping")
             label = urllib.parse.quote(args.remove, safe='')
-            _delete_pr_tag(f'{base}/{label}?api-version={cli.ADO_API_VERSION}')
+            _delete_pr_tag(f'{base}/{label}?api-version={ado_client.ADO_API_VERSION}')
         expected_names.discard(args.remove)
         if args.add or args.remove:
             names = _pr_tag_names(url)
@@ -714,7 +721,7 @@ def cmd_pr_tag(args):
             if args.expect and names != expected_names:
                 raise ValueError("PR tags changed; stopping")
     except (OSError, ValueError) as error:
-        cli.emit_error(f"Cannot update/read PR tags: {error}")
+        terminal.emit_error(f"Cannot update/read PR tags: {error}")
         return 1
     if args.json:
         print(json.dumps(sorted(names)))
@@ -726,16 +733,16 @@ def cmd_pr_tag(args):
 def _apply_bot_prefix(content):
     """Prepend BOT_COMMENT_PREFIX to a comment body unless already present."""
     content = (content or '').strip()
-    if content.startswith(cli.BOT_COMMENT_PREFIX):
+    if content.startswith(BOT_COMMENT_PREFIX):
         return content
-    return f'{cli.BOT_COMMENT_PREFIX}\n{content}'
+    return f'{BOT_COMMENT_PREFIX}\n{content}'
 
 
 def _post_pr_thread_reply(org, project, repo, pr_id, thread_id, parent_id, content):
     """Reply to an existing PR thread. Returns the created comment or None."""
     base = f'https://dev.azure.com/{org}/{project}/_apis/git/repositories'
-    url = f'{base}/{repo}/pullrequests/{pr_id}/threads/{thread_id}/comments?api-version={cli.ADO_API_VERSION}'
-    return cli._ado_post_json(url, {
+    url = f'{base}/{repo}/pullrequests/{pr_id}/threads/{thread_id}/comments?api-version={ado_client.ADO_API_VERSION}'
+    return ado_client.ado_post_json(url, {
         'parentCommentId': parent_id,
         'content': content,
         'commentType': 1,
@@ -746,7 +753,7 @@ def _post_pr_thread_new(org, project, repo, pr_id, content, file_path=None, line
     """Create a new PR thread. Anchors to file_path/line when given, else PR-level.
     Returns the created thread or None."""
     base = f'https://dev.azure.com/{org}/{project}/_apis/git/repositories'
-    url = f'{base}/{repo}/pullrequests/{pr_id}/threads?api-version={cli.ADO_API_VERSION}'
+    url = f'{base}/{repo}/pullrequests/{pr_id}/threads?api-version={ado_client.ADO_API_VERSION}'
     body = {
         'comments': [{'parentCommentId': 0, 'content': content, 'commentType': 1}],
         'status': 1,
@@ -759,23 +766,23 @@ def _post_pr_thread_new(org, project, repo, pr_id, content, file_path=None, line
             thread_context['rightFileStart'] = {'line': line, 'offset': 1}
             thread_context['rightFileEnd'] = {'line': line, 'offset': 1}
         body['threadContext'] = thread_context
-    return cli._ado_post_json(url, body)
+    return ado_client.ado_post_json(url, body)
 
 
 def _set_pr_thread_status(org, project, repo, pr_id, thread_id, status='fixed'):
     """Set a PR thread's status (e.g. 'fixed', 'closed'). Returns updated thread or None."""
     base = f'https://dev.azure.com/{org}/{project}/_apis/git/repositories'
-    url = f'{base}/{repo}/pullrequests/{pr_id}/threads/{thread_id}?api-version={cli.ADO_API_VERSION}'
-    return cli._ado_patch_json(url, {'status': status})
+    url = f'{base}/{repo}/pullrequests/{pr_id}/threads/{thread_id}?api-version={ado_client.ADO_API_VERSION}'
+    return ado_client.ado_patch_json(url, {'status': status})
 
 
 def _find_local_repo_path(org, project, repo):
     """Find the local clone path for an ADO repo from config. Returns path or None."""
     try:
-        config = cli.load_config()
-        base_path = cli.get_base_path(config)
+        config = dev_config.load_config()
+        base_path = dev_config.get_base_path(config)
         for entry in config.get('repos', []):
-            parsed = cli._parse_ado_remote(entry.get('remoteUrl', ''))
+            parsed = ado_client.parse_ado_remote(entry.get('remoteUrl', ''))
             if parsed == (org, project, repo):
                 return os.path.join(base_path, entry['path'])
     except (OSError, json.JSONDecodeError, ValueError):
@@ -869,13 +876,13 @@ def _push_target(args):
     """(org, project, repo name, PR, worktree, source branch), after checking the worktree is on the PR's source
     branch and pushes to the PR's repository. Raises ValueError otherwise."""
     lookup = argparse.Namespace(id=args.id, resolved_pr=None)
-    ctx = cli._resolve_pr_context(lookup)
+    ctx = resolve_pr_context(lookup)
     pr = lookup.resolved_pr
     if not ctx or not isinstance(pr, dict):
         raise ValueError(f'cannot read PR {args.id}')
     org, project, name, branch = ctx[:4]
     repo = Path(args.repo or '.')
-    remote = cli._parse_ado_remote(_git_out(repo, 'remote', 'get-url', 'origin'))
+    remote = ado_client.parse_ado_remote(_git_out(repo, 'remote', 'get-url', 'origin'))
     if not remote or [part.casefold() for part in remote] != [part.casefold() for part in (org, project, name)]:
         raise ValueError(f"{repo} pushes to {'/'.join(remote) if remote else 'an unknown remote'}, not the PR's "
                          f'{org}/{project}/{name}')
@@ -924,15 +931,15 @@ def cmd_pr_push_review(args):
         org, project, name, pr, repo, branch = _push_target(args)
         state = _push_state(repo, branch)
     except ValueError as error:
-        cli.emit_error(f'Push review not written: {error}')
+        terminal.emit_error(f'Push review not written: {error}')
         return 1
     if not state['rewrite'] and state['tree'] == _git_out(repo, 'rev-parse', f"{state['base']}^{{tree}}"):
-        cli.emit_skip(f'Nothing to push: the worktree matches the published tip {state["base"][:10]}')
+        terminal.emit_skip(f'Nothing to push: the worktree matches the published tip {state["base"][:10]}')
         return 0
-    folder = (cli.load_config().get('pr') or {}).get('reviewDir')
+    folder = (dev_config.load_config().get('pr') or {}).get('reviewDir')
     out = Path(args.out) if args.out else Path(expand_config_path(folder)) / f'{args.id}-push.md' if folder else None
     if out is None:
-        cli.emit_error('Push review not written: give --out, or set pr.reviewDir in dev_config.json')
+        terminal.emit_error('Push review not written: give --out, or set pr.reviewDir in dev_config.json')
         return 1
     url = (f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_git/'
            f'{urllib.parse.quote(name, safe="")}/pullrequest/{args.id}')
@@ -940,7 +947,7 @@ def cmd_pr_push_review(args):
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(_push_review_markdown(args.id, f'[{label}]({url})', pr, name, state), encoding='utf-8',
                    newline='\n')
-    cli.emit_ok(f'Wrote {out}')
+    terminal.emit_ok(f'Wrote {out}')
     print(f'pin {_push_pin(state)}')
     return 0
 
@@ -950,42 +957,42 @@ def cmd_pr_push(args):
     try:
         org, project, name, _, repo, branch = _push_target(args)
     except ValueError as error:
-        cli.emit_error(f'Not pushed: {error}')
+        terminal.emit_error(f'Not pushed: {error}')
         return 1
     problem = _push_problem(repo, branch, args.pin)
     if problem:
-        cli.emit_error(f'Not pushed: {problem}')
+        terminal.emit_error(f'Not pushed: {problem}')
         return 1
     head = _git_out(repo, 'rev-parse', 'HEAD')
     result = subprocess.run(['git', '-C', str(repo), *_push_command(branch, args.pin)],
                             capture_output=True, text=True, check=False)
     if result.returncode:
-        cli.emit_error(f'Push failed: {result.stderr.strip()}')
+        terminal.emit_error(f'Push failed: {result.stderr.strip()}')
         return 1
     seen = None
     for _ in range(12):
-        pr = cli._fetch_pr(org, project, urllib.parse.quote(name, safe=''), args.id)
+        pr = fetch_pr(org, project, urllib.parse.quote(name, safe=''), args.id)
         seen = ((pr or {}).get('lastMergeSourceCommit') or {}).get('commitId')
         if seen == head:
-            cli.emit_ok(f'Pushed {head[:10]} to {branch}; PR {args.id} reads it back as its head')
+            terminal.emit_ok(f'Pushed {head[:10]} to {branch}; PR {args.id} reads it back as its head')
             project_id = (((pr or {}).get('repository') or {}).get('project') or {}).get('id')
-            if missing := cli._pr_presence(org, project_id, args.id, head) if project_id else "couldn't read the PR":
+            if missing := pr_presence(org, project_id, args.id, head) if project_id else "couldn't read the PR":
                 page = _pr_page(org, project, name, args.id)
-                cli.emit_warn(f'Pushed; Proof of presence still needed ({missing}): {page}')
+                terminal.emit_warn(f'Pushed; Proof of presence still needed ({missing}): {page}')
             return 0
         time.sleep(5)
-    cli.emit_warn(f"Pushed {head[:10]} to {branch}, but PR {args.id} still reads head {(seen or 'unknown')[:10]}")
+    terminal.emit_warn(f"Pushed {head[:10]} to {branch}, but PR {args.id} still reads head {(seen or 'unknown')[:10]}")
     return 1
 
 
 def _require_pr(args):
     """The (org, project, repo, pr_id) of the PR a command acts on, or None after reporting why."""
-    ctx = cli._resolve_pr_context(args)
+    ctx = resolve_pr_context(args)
     if not ctx:
         return None
     org, project, repo, _, pr_id, _, _ = ctx
     if not pr_id:
-        cli.emit_error("No active PR found for this branch")
+        terminal.emit_error("No active PR found for this branch")
         return None
     return org, project, repo, pr_id
 
@@ -1000,7 +1007,7 @@ def _read_description_source(path):
     try:
         return Path(path).read_text(encoding='utf-8')
     except OSError as e:
-        cli.emit_error(f"Failed to read {path}: {e}")
+        terminal.emit_error(f"Failed to read {path}: {e}")
         return None
 
 
@@ -1024,22 +1031,22 @@ def _create_stacked_pr(args, ctx, description):
     org, project, repo, branch, pr_id, _, _ = ctx
     base_id = args.base_pr
     if base_id <= 0:
-        cli.emit_error("--base-pr must be a positive PR ID")
+        terminal.emit_error("--base-pr must be a positive PR ID")
         return 1
-    parent = cli._fetch_pr(org, project, repo, base_id, api_version=cli.ADO_STACK_PR_API_VERSION)
+    parent = fetch_pr(org, project, repo, base_id, api_version=ADO_STACK_PR_API_VERSION)
     if not isinstance(parent, dict) or parent.get('status') not in ('active', 'completed'):
-        cli.emit_error(f"Base PR !{base_id} is unavailable or abandoned in this repository")
+        terminal.emit_error(f"Base PR !{base_id} is unavailable or abandoned in this repository")
         return 1
     target = parent.get('targetRefName')
     if not isinstance(target, str) or not target.startswith('refs/heads/'):
-        cli.emit_error(f"Base PR !{base_id} has no valid target branch")
+        terminal.emit_error(f"Base PR !{base_id} has no valid target branch")
         return 1
     if pr_id:
-        existing = cli._fetch_pr(org, project, repo, pr_id, api_version=cli.ADO_STACK_PR_API_VERSION)
+        existing = fetch_pr(org, project, repo, pr_id, api_version=ADO_STACK_PR_API_VERSION)
         if (not existing or existing.get('basePullRequestId') != base_id
                 or existing.get('targetRefName') != target):
-            cli.emit_error(f"PR !{pr_id} already exists without the requested native base !{base_id}; "
-                           "existing PRs are not relinked or replaced automatically")
+            terminal.emit_error(f"PR !{pr_id} already exists without the requested native base !{base_id}; "
+                                "existing PRs are not relinked or replaced automatically")
             return 1
         print(f"PR already exists: https://dev.azure.com/{org}/{project}/_git/{repo}/pullrequest/{pr_id}")
         return 0
@@ -1056,20 +1063,20 @@ def _create_stacked_pr(args, ctx, description):
         'isDraft': is_draft,
     }
     url = f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}/pullrequests'
-    created = cli._ado_post_json(
-        f'{url}?supportsIterations=true&api-version={cli.ADO_STACK_PR_API_VERSION}', body)
+    created = ado_client.ado_post_json(
+        f'{url}?supportsIterations=true&api-version={ADO_STACK_PR_API_VERSION}', body)
     if not isinstance(created, dict) or not created.get('pullRequestId'):
-        cli.emit_error("Failed to create native stacked PR; inspect existing PRs before retrying")
+        terminal.emit_error("Failed to create native stacked PR; inspect existing PRs before retrying")
         return 1
     created_id = created['pullRequestId']
     pr_url = f'https://dev.azure.com/{org}/{project}/_git/{repo}/pullrequest/{created_id}'
-    verified = cli._fetch_pr(org, project, repo, created_id, api_version=cli.ADO_STACK_PR_API_VERSION)
+    verified = fetch_pr(org, project, repo, created_id, api_version=ADO_STACK_PR_API_VERSION)
     expected = {
         'basePullRequestId': base_id, 'sourceRefName': source,
         'targetRefName': target, 'isDraft': is_draft,
     }
     if not isinstance(verified, dict) or any(verified.get(key) != value for key, value in expected.items()):
-        cli.emit_error(f"Created {pr_url}, but native stack verification failed; inspect it before retrying")
+        terminal.emit_error(f"Created {pr_url}, but native stack verification failed; inspect it before retrying")
         return 1
     _remember_description(org, project, repo, created_id, description)
     print(f"Created {'draft' if is_draft else 'active'} native stacked PR: {pr_url} (base !{base_id})")
@@ -1078,20 +1085,20 @@ def _create_stacked_pr(args, ctx, description):
 
 def cmd_pr_stack(args):
     """Show the server-native ADO stack containing a pull request."""
-    ctx = cli._resolve_pr_context(args)
+    ctx = resolve_pr_context(args)
     if not ctx:
         return 1
     org, project, repo, _, pr_id, _, _ = ctx
     if not pr_id:
-        cli.emit_error("No active PR found; use --id to select a PR")
+        terminal.emit_error("No active PR found; use --id to select a PR")
         return 1
     url = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}'
-           f'/pullrequests/{pr_id}/stack?api-version={cli.ADO_STACK_API_VERSION}')
-    stack = cli._ado_get_json(url)
+           f'/pullrequests/{pr_id}/stack?api-version={ADO_STACK_API_VERSION}')
+    stack = ado_client.ado_get_json(url)
     if (not isinstance(stack, dict) or not isinstance(stack.get('entries'), list)
             or not all(isinstance(entry, dict) and entry.get('pullRequestId') for entry in stack['entries'])
             or (stack['entries'] and not stack.get('stackId'))):
-        cli.emit_error(f"Failed to read the native ADO stack for PR !{pr_id}")
+        terminal.emit_error(f"Failed to read the native ADO stack for PR !{pr_id}")
         return 1
     if getattr(args, 'json', False):
         print(json.dumps(stack, indent=2))
@@ -1119,14 +1126,14 @@ def cmd_pr_create(args):
         if description is None:
             return 1
 
-    ctx = cli._resolve_pr_context(args)
+    ctx = resolve_pr_context(args)
     if not ctx:
         return 1
     org, project, repo, branch, pr_id, az_cmd, git = ctx
     description = _with_ado_pr_mentions(description, org, project)
     if not args.title:
         _, args.title = git('log', '-1', '--format=%s')
-    if cli._refuse_teammate_names(args.title, description, branch) or _description_refused(description):
+    if public_names.refuse_teammate_names(args.title, description, branch) or _description_refused(description):
         return 1
     _title_warned(args.title)
 
@@ -1135,7 +1142,7 @@ def cmd_pr_create(args):
 
     if pr_id:
         pr_url = f'https://dev.azure.com/{org}/{project}/_git/pullrequest/{pr_id}'
-        print(f"{cli.Colors.YELLOW}[!]{cli.Colors.NC} PR already exists: !{pr_id} {pr_url}")
+        print(f"{terminal.Colors.YELLOW}[!]{terminal.Colors.NC} PR already exists: !{pr_id} {pr_url}")
         return 0
 
     rc, default_branch = git('rev-parse', '--abbrev-ref', 'origin/HEAD')
@@ -1158,13 +1165,13 @@ def cmd_pr_create(args):
         '--output', 'table',
     ]
     label = 'draft' if is_draft else 'active'
-    print(f"{cli.Colors.CYAN}[>]{cli.Colors.NC} Creating {label} PR: {branch} → {target}")
+    print(f"{terminal.Colors.CYAN}[>]{terminal.Colors.NC} Creating {label} PR: {branch} → {target}")
     with _description_as_file_arg(description) as desc_arg:
         if desc_arg:
             cmd += desc_arg
         returncode = subprocess.run(cmd).returncode
     if returncode == 0:
-        created = cli._resolve_pr_context(args)
+        created = resolve_pr_context(args)
         if created and created[4]:
             _remember_description(org, project, repo, created[4], description, title)
     return returncode
@@ -1172,15 +1179,15 @@ def cmd_pr_create(args):
 
 def _print_pr_description(org, project, repo, pr_id):
     """Fetch and print the current PR description."""
-    pr = cli._fetch_pr(org, project, repo, pr_id)
+    pr = fetch_pr(org, project, repo, pr_id)
     if not pr:
-        cli.emit_error(f"Failed to fetch PR !{pr_id}")
+        terminal.emit_error(f"Failed to fetch PR !{pr_id}")
         return 1
     desc = pr.get('description', '')
     if desc:
         print(desc)
     else:
-        print(f"{cli.Colors.YELLOW}[!]{cli.Colors.NC} PR !{pr_id} has no description")
+        print(f"{terminal.Colors.YELLOW}[!]{terminal.Colors.NC} PR !{pr_id} has no description")
     return 0
 
 
@@ -1194,14 +1201,14 @@ def _own_policy_run(org, project, repo, pr_id, pr=None):
         nonlocal builds, pr
         try:
             if builds is None:
-                pr = pr if isinstance(pr, dict) else cli._fetch_pr(org, project, repo, pr_id)
+                pr = pr if isinstance(pr, dict) else fetch_pr(org, project, repo, pr_id)
                 project_id = pr['repository']['project']['id']
                 builds = {(item.get('context') or {}).get('buildId')
-                          for item in cli._fetch_pr_policy_evaluations(org, project_id, pr_id)}
+                          for item in pr_policies.fetch_pr_policy_evaluations(org, project_id, pr_id)}
             if build_id in builds:
                 return True
-            build = cli._ado_request('GET', f'https://dev.azure.com/{org}/{project}/_apis/build/builds/{build_id}'
-                                        f'?api-version={cli.ADO_API_VERSION}')
+            build = ado_client.ado_request('GET', f'https://dev.azure.com/{org}/{project}/_apis/build/builds/{build_id}'
+                                                  f'?api-version={ado_client.ADO_API_VERSION}')
         except (OSError, ValueError, KeyError, TypeError):
             return None
         return (isinstance(build, dict) and build.get('reason') == 'pullRequest'
@@ -1214,12 +1221,12 @@ def _description_refused(description, own_run=None, names=False):
     and return True when one of them refuses it."""
     from dev_cli.dev.pr import descriptions as pr_descriptions  # pylint: disable=import-outside-toplevel
     refusals, warnings = pr_descriptions.problems(description, own_run)
-    if names and (found := cli._named_teammates(description, cli._teammate_names())):
+    if names and (found := public_names.named_teammates(description, public_names.teammate_names())):
         refusals.append(f"it names teammates ({', '.join(found)})")
     for warning in warnings:
-        print(f"{cli.Colors.YELLOW}[!]{cli.Colors.NC} Description: {warning}")
+        print(f"{terminal.Colors.YELLOW}[!]{terminal.Colors.NC} Description: {warning}")
     for refusal in refusals:
-        cli.emit_error(f"Description: {refusal}")
+        terminal.emit_error(f"Description: {refusal}")
     return bool(refusals)
 
 
@@ -1227,7 +1234,7 @@ def _title_warned(title):
     """Print the title's warnings (`pr_descriptions.title_warnings`); a title is never refused."""
     from dev_cli.dev.pr import descriptions as pr_descriptions  # pylint: disable=import-outside-toplevel
     for warning in pr_descriptions.title_warnings(title):
-        print(f"{cli.Colors.YELLOW}[!]{cli.Colors.NC} Title: {warning}")
+        print(f"{terminal.Colors.YELLOW}[!]{terminal.Colors.NC} Title: {warning}")
 
 
 def _remember_pending(org, pr_id, description, title=None):
@@ -1237,20 +1244,22 @@ def _remember_pending(org, pr_id, description, title=None):
     try:
         pr_descriptions.remember(org, pr_id, description, pending=True, title=title)
     except (OSError, ValueError) as error:
-        print(f"{cli.Colors.YELLOW}[!]{cli.Colors.NC} Could not record the description about to be written: {error}")
+        print(f"{terminal.Colors.YELLOW}[!]{terminal.Colors.NC} Could not record the description about to be written: "
+              f"{error}")
 
 
 def _remember_description(org, project, repo, pr_id, written, title=None):  # pylint: disable=too-many-arguments
     """Record the PR's description and title after the tooling wrote one, as ADO stored them when they can be read
     back, so the team's check can tell a later edit made outside the tooling. Returns the PR read back, or None."""
     from dev_cli.dev.pr import descriptions as pr_descriptions  # pylint: disable=import-outside-toplevel
-    pr = cli._fetch_pr(org, project, repo, pr_id)
+    pr = fetch_pr(org, project, repo, pr_id)
     read = isinstance(pr, dict)
     try:
         pr_descriptions.remember(org, pr_id, (pr.get('description') or '') if read else written,
                                  title=pr.get('title') if read else title)
     except (OSError, ValueError) as error:
-        print(f"{cli.Colors.YELLOW}[!]{cli.Colors.NC} Could not record the description written to !{pr_id}: {error}")
+        print(f"{terminal.Colors.YELLOW}[!]{terminal.Colors.NC} Could not record the description written to !{pr_id}: "
+              f"{error}")
     return pr if isinstance(pr, dict) else None
 
 
@@ -1259,25 +1268,26 @@ def _record_reviewed(org, project, repo, pr_id, prints):  # pylint: disable=too-
     the start of its fingerprint as the team's check prints it, as the tooling's own, so the check flags only later
     edits. Refuses, recording nothing, when one matches neither: the text changed after the review."""
     from dev_cli.dev.pr import descriptions as pr_descriptions  # pylint: disable=import-outside-toplevel
-    pr = cli._fetch_pr(org, project, repo, pr_id)
+    pr = fetch_pr(org, project, repo, pr_id)
     if not isinstance(pr, dict):
-        cli.emit_error(f"Failed to fetch PR !{pr_id}")
+        terminal.emit_error(f"Failed to fetch PR !{pr_id}")
         return 1
     live = {'description': pr.get('description') or '', 'title': pr.get('title') or ''}
     named = {part: pr_descriptions.fingerprint(text) for part, text in live.items()}
     prints = [value.lower() for value in prints]
     stale = [value for value in prints if len(value) < 8 or not any(full.startswith(value) for full in named.values())]
     if stale:
-        cli.emit_error(f"!{pr_id}: {', '.join(stale)} matches neither its live description nor its title, so it "
-                       'changed after the review; review the live text again')
+        terminal.emit_error(f"!{pr_id}: {', '.join(stale)} matches neither its live description nor its title, so it "
+                            'changed after the review; review the live text again')
         return 1
     chosen = {part: live[part] for part, full in named.items() if any(full.startswith(value) for value in prints)}
     try:
         pr_descriptions.reviewed(org, pr_id, **chosen)
     except (OSError, ValueError) as error:
-        cli.emit_error(f"Could not record the reviewed text of !{pr_id}: {error}")
+        terminal.emit_error(f"Could not record the reviewed text of !{pr_id}: {error}")
         return 1
-    print(f"{cli.Colors.GREEN}[OK]{cli.Colors.NC} Recorded the reviewed {' and '.join(chosen)} of !{pr_id}; the team's "
+    print(f"{terminal.Colors.GREEN}[OK]{terminal.Colors.NC} Recorded the reviewed {' and '.join(chosen)} of !{pr_id}; "
+          "the team's "
           'check flags only later edits')
     return 0
 
@@ -1294,16 +1304,16 @@ def cmd_pr_desc(args):
         return _record_reviewed(org, project, repo, pr_id, args.reviewed)
 
     if getattr(args, 'check', False):
-        pr = cli._fetch_pr(org, project, repo, pr_id)
+        pr = fetch_pr(org, project, repo, pr_id)
         if not isinstance(pr, dict):
-            cli.emit_error(f"Failed to fetch PR !{pr_id}")
+            terminal.emit_error(f"Failed to fetch PR !{pr_id}")
             return 1
         text = _ado_pr_mentions(description, org, project)[0] if description else pr.get('description') or ''
         _title_warned(getattr(args, 'title', None) or pr.get('title') or '')
         _roll_warned(target, text, pr)
         if _description_refused(text, _own_policy_run(org, project, repo, pr_id, pr), names=True):
             return 1
-        print(f"{cli.Colors.GREEN}[OK]{cli.Colors.NC} Description of !{pr_id} follows the checked rules")
+        print(f"{terminal.Colors.GREEN}[OK]{terminal.Colors.NC} Description of !{pr_id} follows the checked rules")
         return 0
 
     title = getattr(args, 'title', None)
@@ -1312,7 +1322,7 @@ def cmd_pr_desc(args):
 
     if description:
         description = _with_ado_pr_mentions(description, org, project)
-    if cli._refuse_teammate_names(description, title or ''):
+    if public_names.refuse_teammate_names(description, title or ''):
         return 1
     if description and _description_refused(description, _own_policy_run(org, project, repo, pr_id)):
         return 1
@@ -1320,7 +1330,7 @@ def cmd_pr_desc(args):
         _title_warned(title)
     if description:
         _roll_warned(target, description)
-    current = description or (cli._fetch_pr(org, project, repo, pr_id) or {}).get('description') or ''
+    current = description or (fetch_pr(org, project, repo, pr_id) or {}).get('description') or ''
     _remember_pending(org, pr_id, current, title)
     az_cmd = shutil.which('az') or 'az'
     with _description_as_file_arg(description) as desc_arg:
@@ -1396,7 +1406,7 @@ def _with_ado_pr_mentions(description, org, project):
     """Apply ``_ado_pr_mentions`` and say how many links it rewrote."""
     description, count = _ado_pr_mentions(description, org, project)
     if count:
-        print(f"{cli.Colors.CYAN}[i]{cli.Colors.NC} Rewrote {count} PR link(s) as !<id> mentions")
+        print(f"{terminal.Colors.CYAN}[i]{terminal.Colors.NC} Rewrote {count} PR link(s) as !<id> mentions")
     return description
 
 
@@ -1429,7 +1439,7 @@ def _description_as_file_arg(description):
 
 def cmd_pr_diff(args):
     """Show the PR diff as ADO would — merge-base diff against target branch."""
-    ctx = cli._resolve_pr_context(args)
+    ctx = resolve_pr_context(args)
     if not ctx:
         return 1
     org, project, repo, branch, pr_id, _az_cmd, git_fn = ctx
@@ -1444,12 +1454,12 @@ def cmd_pr_diff(args):
     target = None
     if pr_id:
         # Reuse the PR object already fetched by _resolve_pr_context when present.
-        pr_data = getattr(args, 'resolved_pr', None) or cli._fetch_pr(org, project, repo, pr_id)
+        pr_data = getattr(args, 'resolved_pr', None) or fetch_pr(org, project, repo, pr_id)
         if pr_data:
             target = pr_data.get('targetRefName', '').replace('refs/heads/', '')
 
     if not target:
-        rc, default_branch = cli._read_pr_git(repo_path, 'rev-parse', '--abbrev-ref', 'origin/HEAD')
+        rc, default_branch = _read_pr_git(repo_path, 'rev-parse', '--abbrev-ref', 'origin/HEAD')
         if rc != 0 or not default_branch:
             default_branch = 'origin/master'
         target = default_branch.replace('origin/', '', 1)
@@ -1462,7 +1472,7 @@ def cmd_pr_diff(args):
         fetch_refs.append(branch)
 
     ref_names = ', '.join(f'origin/{r}' for r in fetch_refs)
-    print(f"{cli.Colors.CYAN}[>]{cli.Colors.NC} Fetching {ref_names}...")
+    print(f"{terminal.Colors.CYAN}[>]{terminal.Colors.NC} Fetching {ref_names}...")
     for ref in fetch_refs:
         subprocess.run(['git', '-C', repo_path, 'fetch', 'origin', ref],
                        capture_output=True)
@@ -1476,7 +1486,7 @@ def cmd_pr_diff(args):
     if getattr(args, 'name_only', False):
         extra.append('--name-only')
 
-    print(f"{cli.Colors.CYAN}[>]{cli.Colors.NC} {branch} vs origin/{target} (merge-base)")
+    print(f"{terminal.Colors.CYAN}[>]{terminal.Colors.NC} {branch} vs origin/{target} (merge-base)")
     diff_cmd = ['git', '-C', repo_path, 'diff',
                 f'origin/{target}...{source_ref}'] + extra
     return subprocess.run(diff_cmd).returncode
@@ -1493,15 +1503,15 @@ def _post_pr_comment(org, project, repo, pr_id, args, message):
     resolve = getattr(args, 'resolve', False)
 
     if reply_to and (file_path or line):
-        cli.emit_error("--reply cannot be combined with --file/--line")
+        terminal.emit_error("--reply cannot be combined with --file/--line")
         return 1
     if line and not file_path:
-        cli.emit_error("--line requires --file")
+        terminal.emit_error("--line requires --file")
         return 1
     if resolve and not reply_to and not message:
-        cli.emit_error("--resolve requires a message or --reply <threadId>")
+        terminal.emit_error("--resolve requires a message or --reply <threadId>")
         return 1
-    if cli._refuse_teammate_names(message):
+    if public_names.refuse_teammate_names(message):
         return 1
 
     if message:
@@ -1511,26 +1521,26 @@ def _post_pr_comment(org, project, repo, pr_id, args, message):
             result = _post_pr_thread_reply(org, project, repo, pr_id, reply_to, parent, content)
             if not result:
                 msg = f"Failed to reply to thread {reply_to} on PR !{pr_id}"
-                cli.emit_error(f"{msg}")
+                terminal.emit_error(f"{msg}")
                 return 1
-            print(f"{cli.Colors.GREEN}[+]{cli.Colors.NC} Replied to thread {reply_to} on PR !{pr_id} "
-                  f"{cli.Colors.GREY}(comment #{result.get('id')}){cli.Colors.NC}")
+            print(f"{terminal.Colors.GREEN}[+]{terminal.Colors.NC} Replied to thread {reply_to} on PR !{pr_id} "
+                  f"{terminal.Colors.GREY}(comment #{result.get('id')}){terminal.Colors.NC}")
         else:
             result = _post_pr_thread_new(org, project, repo, pr_id, content, file_path, line)
             if not result:
-                cli.emit_error(f"Failed to create thread on PR !{pr_id}")
+                terminal.emit_error(f"Failed to create thread on PR !{pr_id}")
                 return 1
             loc = f"{file_path}:{line}" if (file_path and line) else (file_path or '(PR-level)')
-            print(f"{cli.Colors.GREEN}[+]{cli.Colors.NC} Created thread {result.get('id')} on PR !{pr_id} "
-                  f"{cli.Colors.GREY}({loc}){cli.Colors.NC}")
+            print(f"{terminal.Colors.GREEN}[+]{terminal.Colors.NC} Created thread {result.get('id')} on PR !{pr_id} "
+                  f"{terminal.Colors.GREY}({loc}){terminal.Colors.NC}")
             reply_to = result.get('id')
 
     if resolve:
         if not _set_pr_thread_status(org, project, repo, pr_id, reply_to, 'fixed'):
-            cli.emit_error(f"Failed to resolve thread {reply_to} on PR !{pr_id}")
+            terminal.emit_error(f"Failed to resolve thread {reply_to} on PR !{pr_id}")
             return 1
-        print(f"{cli.Colors.GREEN}[+]{cli.Colors.NC} Resolved thread {reply_to} on PR !{pr_id} "
-              f"{cli.Colors.GREY}(status: fixed){cli.Colors.NC}")
+        print(f"{terminal.Colors.GREEN}[+]{terminal.Colors.NC} Resolved thread {reply_to} on PR !{pr_id} "
+              f"{terminal.Colors.GREY}(status: fixed){terminal.Colors.NC}")
     return 0
 
 
@@ -1609,7 +1619,7 @@ def _pr_comment_hash_rows(threads):
 def _pr_comment_history_path(ctx):
     identity = json.dumps([*ctx[:3], ctx[4]], separators=(',', ':'))
     key = hashlib.sha256(identity.encode('utf-8')).hexdigest()
-    return cli.DEV_TEMP_DIR / 'pr-comment-history' / f'{key}.json'
+    return dev_config.DEV_TEMP_DIR / 'pr-comment-history' / f'{key}.json'
 
 
 @contextmanager
@@ -1659,7 +1669,7 @@ def _record_pr_comment_snapshot(ctx, args, hashes):
     import tempfile
 
     org, project, repo, _, pr_id, _, _ = ctx
-    pr = getattr(args, 'resolved_pr', None) or cli._fetch_pr(org, project, repo, pr_id)
+    pr = getattr(args, 'resolved_pr', None) or fetch_pr(org, project, repo, pr_id)
     commit = ((pr or {}).get('lastMergeSourceCommit') or {}).get('commitId')
     if not commit:
         raise ValueError("Failed to read the PR source commit for comment history")
@@ -1744,44 +1754,44 @@ def cmd_pr_comments(args):
     posting = (message or post or any(getattr(args, flag, None) for flag in ('reply', 'resolve', 'file', 'line'))
                or getattr(args, 'parent', 1) != 1)
     if (hash_only or as_json or history) and posting:
-        cli.emit_error("--hash, --json and --history cannot be combined with comment posting options")
+        terminal.emit_error("--hash, --json and --history cannot be combined with comment posting options")
         return 1
     # Posting is explicit so a stray argument can never become a PR comment.
     if posting and not (post or getattr(args, 'reply', None)):
-        cli.emit_error("Nothing posted: use --post to open a new thread or --reply THREAD_ID to answer one")
+        terminal.emit_error("Nothing posted: use --post to open a new thread or --reply THREAD_ID to answer one")
         return 1
     if post and getattr(args, 'reply', None):
-        cli.emit_error("--post opens a new thread; --reply answers an existing one")
+        terminal.emit_error("--post opens a new thread; --reply answers an existing one")
         return 1
     if post and not message:
-        cli.emit_error("--post needs comment text")
+        terminal.emit_error("--post needs comment text")
         return 1
     if getattr(args, 'reply', None) and not message and not getattr(args, 'resolve', False):
-        cli.emit_error("--reply needs comment text or --resolve")
+        terminal.emit_error("--reply needs comment text or --resolve")
         return 1
     if hash_only and as_json:
-        cli.emit_error("--hash and --json are separate read modes")
+        terminal.emit_error("--hash and --json are separate read modes")
         return 1
     if history and (hash_only or as_json or getattr(args, 'active', False)):
-        cli.emit_error("--history cannot be combined with other read modes")
+        terminal.emit_error("--history cannot be combined with other read modes")
         return 1
     if last is not None and (not history or last < 1):
-        cli.emit_error("--last requires --history and a positive count")
+        terminal.emit_error("--last requires --history and a positive count")
         return 1
-    ctx = cli._resolve_pr_context(args)
+    ctx = resolve_pr_context(args)
     if not ctx:
         return 1
     org, project, repo, _, pr_id, _, _ = ctx
 
     if not pr_id:
-        cli.emit_error("No active PR found for this branch")
+        terminal.emit_error("No active PR found for this branch")
         return 1
 
     if history:
         try:
             _show_pr_comment_history(ctx, 10 if last is None else last)
         except (OSError, ValueError) as error:
-            cli.emit_error(f"Cannot read comment history: {error}")
+            terminal.emit_error(f"Cannot read comment history: {error}")
             return 1
         return 0
 
@@ -1790,14 +1800,14 @@ def cmd_pr_comments(args):
 
     threads = _fetch_pr_threads(org, project, repo, pr_id)
     if threads is None:
-        cli.emit_error(f"Failed to fetch threads for PR !{pr_id}")
+        terminal.emit_error(f"Failed to fetch threads for PR !{pr_id}")
         return 1
 
     try:
         hashes = _pr_comment_hash_rows(threads)
         _record_pr_comment_snapshot(ctx, args, hashes)
     except (OSError, ValueError) as error:
-        cli.emit_error(f"Cannot save comment snapshot: {error}")
+        terminal.emit_error(f"Cannot save comment snapshot: {error}")
         return 1
     if hash_only:
         for thread_id, comment_id, digest in hashes:
@@ -1808,7 +1818,8 @@ def cmd_pr_comments(args):
         print(json.dumps(_pr_comment_threads_json(threads, getattr(args, 'active', False)), indent=2))
         return 0
 
-    print(f"{cli.Colors.BLUE}PR !{pr_id}{cli.Colors.NC} {cli.Colors.GREY}({org}/{project}/{repo}){cli.Colors.NC}")
+    print(f"{terminal.Colors.BLUE}PR !{pr_id}{terminal.Colors.NC} "
+          f"{terminal.Colors.GREY}({org}/{project}/{repo}){terminal.Colors.NC}")
     print()
 
     active_only = getattr(args, 'active', False)
@@ -1824,8 +1835,8 @@ def cmd_pr_comments(args):
 
         thread_id = thread.get('id')
         status_label = f"{status}, resolved" if status in PR_RESOLVED_THREAD_STATUSES else status
-        print(f"{cli.Colors.CYAN}[>]{cli.Colors.NC} {loc}  "
-              f"{cli.Colors.GREY}thread {thread_id} ({status_label}){cli.Colors.NC}")
+        print(f"{terminal.Colors.CYAN}[>]{terminal.Colors.NC} {loc}  "
+              f"{terminal.Colors.GREY}thread {thread_id} ({status_label}){terminal.Colors.NC}")
         for comment in comments:
             comment_id = comment.get('id')
             author = (comment.get('author') or {}).get('displayName', 'unknown')
@@ -1838,10 +1849,10 @@ def cmd_pr_comments(args):
                 tags.append(f"reply to #{parent_id}")
             if ctype and ctype != 'text':
                 tags.append(ctype)
-            tag_str = f" {cli.Colors.GREY}({', '.join(tags)}){cli.Colors.NC}" if tags else ''
-            print(f"  {cli.Colors.YELLOW}#{comment_id}{cli.Colors.NC} "
-                  f"{cli.Colors.GREEN}{author}{cli.Colors.NC} "
-                  f"{cli.Colors.GREY}{published}{cli.Colors.NC}{tag_str}")
+            tag_str = f" {terminal.Colors.GREY}({', '.join(tags)}){terminal.Colors.NC}" if tags else ''
+            print(f"  {terminal.Colors.YELLOW}#{comment_id}{terminal.Colors.NC} "
+                  f"{terminal.Colors.GREEN}{author}{terminal.Colors.NC} "
+                  f"{terminal.Colors.GREY}{published}{terminal.Colors.NC}{tag_str}")
             for line in content.split('\n'):
                 print(f"    {line}")
         print()
@@ -1849,9 +1860,10 @@ def cmd_pr_comments(args):
 
     if printed == 0:
         if active_only:
-            print(f"{cli.Colors.YELLOW}[!]{cli.Colors.NC} PR !{pr_id} has no active (unresolved) comment threads")
+            print(f"{terminal.Colors.YELLOW}[!]{terminal.Colors.NC} PR !{pr_id} has no active (unresolved) comment "
+                  "threads")
         else:
-            print(f"{cli.Colors.YELLOW}[!]{cli.Colors.NC} PR !{pr_id} has no human or bot comment threads")
+            print(f"{terminal.Colors.YELLOW}[!]{terminal.Colors.NC} PR !{pr_id} has no human or bot comment threads")
 
     return 0
 
@@ -2003,3 +2015,174 @@ def run(args):
     else:
         _PARSERS['pr'].print_help()
     return 0
+
+
+ADO_STACK_API_VERSION = '7.2-preview.1'
+
+
+ADO_STACK_PR_API_VERSION = '7.2-preview.2'
+
+
+def fetch_pr(org, project, repo, pr_id, api_version=ado_client.ADO_API_VERSION, include_work_items=False):
+    """Fetch PR details from ADO REST API. Returns the PR dict or None."""
+    base = f'https://dev.azure.com/{org}/{project}/_apis/git/repositories'
+    refs = '&includeWorkItemRefs=true' if include_work_items else ''
+    return ado_client.ado_get_json(f'{base}/{repo}/pullrequests/{pr_id}?api-version={api_version}{refs}')
+
+
+def _pr_list_entry(project_url, record, creator):
+    pr_id = record['pullRequestId']
+    try:
+        repo = record['repository']['name']
+        project_id = record['repository']['project']['id']
+        title, draft = record['title'], record['isDraft']
+        source, target = record['sourceRefName'], record['targetRefName']
+        author = record['createdBy']['id']
+    except (KeyError, TypeError) as error:
+        raise ValueError(f'Incomplete metadata for PR {pr_id}') from error
+    if (not isinstance(pr_id, int) or pr_id < 1 or not isinstance(draft, bool)
+            or not all(isinstance(value, str) and value.strip()
+                       for value in (repo, project_id, title, source, target, author))):
+        raise ValueError(f'Invalid metadata for PR {pr_id}')
+    if record.get('status') != 'active' or creator.casefold() != author.casefold():
+        raise ValueError(f'PR {pr_id} did not match the active-author query')
+    return project_id, {
+        'id': pr_id, 'repository': repo, 'title': title, 'draft': draft,
+        'source': source, 'target': target,
+        'url': f'{project_url}/_git/{urllib.parse.quote(repo, safe="")}/pullrequest/{pr_id}',
+    }
+
+
+def discover_authored_prs(org, project):
+    org_url = f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}'
+    project_url = f'{org_url}/{urllib.parse.quote(project, safe="")}'
+    creator = ado_client.authenticated_ado_user(org_url)
+    records = ado_client.ado_list_pages(f'{project_url}/_apis/git/pullrequests', {
+        'searchCriteria.creatorId': creator, 'searchCriteria.status': 'active',
+        'api-version': ado_client.ADO_API_VERSION,
+    }, 'pullRequestId')
+    return [_pr_list_entry(project_url, record, creator) for record in records]
+
+
+def pr_presence(org, project_id, pr_id, head, records=None):
+    """Why the PR still needs its author's Proof of Presence for `head` (`pr_policies.presence_needed`), or None. It
+    reads the policy evaluations unfiltered, since `pr.policyExclude` may hide this human gate from readiness views;
+    an unreadable read is needed, not passed."""
+    if records is None:
+        try:
+            records = pr_policies.fetch_pr_policy_evaluations(org, project_id, pr_id)
+        except (OSError, ValueError) as error:
+            return f"couldn't read its policies: {error}"
+    if not isinstance(records, list):
+        return "couldn't read its policies"
+    return pr_policies.presence_needed(records, head)
+
+
+def pr_link(pr_id):
+    """`[PR <id> <title>](<url>)` for one PR, with its repository and URL resolved from ADO; None if it can't be."""
+    lookup = argparse.Namespace(id=pr_id, resolved_pr=None)
+    ctx = resolve_pr_context(lookup)
+    if not ctx:
+        return None
+    org, project, repo = ctx[:3]
+    url = (f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_git/'
+           f'{urllib.parse.quote(repo, safe="")}/pullrequest/{pr_id}')
+    label = re.sub(r'([][])', r'\\\1', f"PR {pr_id} {(lookup.resolved_pr or {}).get('title', '')}".rstrip())
+    return f'[{label}]({url})'
+
+
+# Every comment posted via `dev pr comments` is stamped with this marker so it is
+# clearly attributable to the automated code-review agent rather than a human.
+BOT_COMMENT_PREFIX = 'Code-review-bot:'
+
+
+def _read_pr_git(repo_path, *cmd_args):
+    """Return the status and stripped stdout of a no-pager Git read for PR commands."""
+    result = subprocess.run(
+        ['git', '--no-pager', '-C', repo_path] + list(cmd_args),
+        capture_output=True, text=True)
+    return result.returncode, result.stdout.strip()
+
+
+def resolve_pr_context(args):
+    """Resolve repo path, branch, ADO remote, and find existing PR.
+
+    If args.id is provided, fetches the PR directly by ID (repo/branch not needed).
+    Returns (org, project, repo, branch, pr_id, az_cmd, git) or prints error and
+    returns None.
+    """
+    az_cmd = shutil.which('az') or 'az'
+
+    if getattr(args, 'id', None):
+        pr_id = args.id
+        token = ado_client.get_ado_token()
+        if not token:
+            terminal.emit_error("Failed to get ADO token")
+            return None
+
+        projects_to_try = []
+        try:
+            for entry in dev_config.load_config().get('repos', []):
+                parsed = ado_client.parse_ado_remote(entry.get('remoteUrl', ''))
+                if parsed and parsed[:2] not in projects_to_try:
+                    projects_to_try.append(parsed[:2])
+        except (OSError, json.JSONDecodeError):
+            pass
+
+        for org, project in projects_to_try:
+            pr = ado_client.ado_get_json(f'https://dev.azure.com/{org}/{project}/_apis/git/pullrequests/'
+                                         f'{pr_id}?api-version={ado_client.ADO_API_VERSION}')
+            if pr:
+                repo = pr['repository']['name']
+                branch = pr['sourceRefName'].replace('refs/heads/', '')
+                # Stash the fetched PR so callers (e.g. cmd_pr_diff) can reuse it
+                # instead of issuing a second identical GET.
+                args.resolved_pr = pr
+                return org, project, repo, branch, pr_id, az_cmd, None
+
+        terminal.emit_error(f"PR !{pr_id} not found in known projects")
+        return None
+
+    repo_path = args.repo or '.'
+    git = partial(_read_pr_git, repo_path)
+
+    branch = args.branch
+    if not branch:
+        rc, branch = git('branch', '--show-current')
+        if rc != 0 or not branch:
+            terminal.emit_error("Not on a branch")
+            return None
+
+    rc, remote_url = git('remote', 'get-url', 'origin')
+    if rc != 0 or not remote_url:
+        terminal.emit_error("No origin remote found")
+        return None
+
+    parsed = ado_client.parse_ado_remote(remote_url)
+    if not parsed:
+        terminal.emit_error(f"Could not parse ADO remote: {remote_url}")
+        return None
+    org, project, repo = parsed
+
+    az_cmd = shutil.which('az') or 'az'
+
+    list_result = subprocess.run(
+        [az_cmd, 'repos', 'pr', 'list',
+         '--org', f'https://dev.azure.com/{org}',
+         '--project', project,
+         '--repository', repo,
+         '--source-branch', branch,
+         '--status', 'active',
+         '--output', 'json'],
+        capture_output=True, text=True)
+
+    pr_id = None
+    if list_result.returncode == 0 and list_result.stdout.strip():
+        try:
+            prs = json.loads(list_result.stdout)
+            if prs:
+                pr_id = prs[0].get('pullRequestId', prs[0].get('codeReviewId'))
+        except (json.JSONDecodeError, KeyError):
+            pass
+
+    return org, project, repo, branch, pr_id, az_cmd, git

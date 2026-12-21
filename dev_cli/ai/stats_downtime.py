@@ -22,6 +22,7 @@ from dev_cli.dev.pr import policies as pr_policies
 from dev_cli.core import user as team_user
 from dev_cli.dev import work as work_check
 from dev_cli.dev.work.join import NESTED_UNDER
+from dev_cli.core import ado_client
 
 MACHINE = ('Build', 'Status')
 RUNNING = ('queued', 'running')
@@ -38,7 +39,7 @@ def _time(stamp):
     return moment if moment.tzinfo else moment.astimezone()
 
 
-def _duration(delta):
+def duration(delta):
     minutes = int(delta.total_seconds() // 60)
     return f'{minutes // 1440}d{minutes // 60 % 24:02}h' if minutes >= 1440 else f'{minutes // 60}h{minutes % 60:02}m'
 
@@ -56,7 +57,7 @@ def last_progress(pr, iterations, threads):
     return max(stamps, default=_time(pr['creationDate']))
 
 
-def _policies(evaluations, states, started=None, stale=False):
+def policies(evaluations, states, started=None, stale=False):
     """The blocking machine checks (builds and status checks) in `states`; with `started`, only builds with (True)
     or without (False) a live run behind them: an evaluation that went back to queued when its pass expired keeps the
     old run's buildId, so `pr_policies.needs_run` decides, not the buildId; with `stale`, only passes ADO no longer
@@ -98,9 +99,9 @@ def _user_needed(pr, threads):
 
 def waits_on(pr, threads, evaluations, owner):
     """(what an active PR waits on, why)."""
-    running, failed = _policies(evaluations, RUNNING, started=True), _policies(evaluations, FAILED)
-    unqueued = [name for name in _policies(evaluations, RUNNING, started=False) if name not in running]
-    stale = _policies(evaluations, ('approved',), stale=True)
+    running, failed = policies(evaluations, RUNNING, started=True), policies(evaluations, FAILED)
+    unqueued = [name for name in policies(evaluations, RUNNING, started=False) if name not in running]
+    stale = policies(evaluations, ('approved',), stale=True)
     unanswered = [str(thread['id']) for thread in threads
                   if thread.get('status') in ('active', 'pending')
                   and not (thread.get('properties') or {}).get('CodeReviewThreadType')
@@ -155,7 +156,7 @@ class ReadOnce:  # pylint: disable=too-few-public-methods
     and then and reads fine minutes later; its outcome, failure included, is kept for the run, so other readers don't
     wait on it again."""
 
-    KEPT = ('_ado_request', '_fetch_pr_policy_evaluations')
+    KEPT = ('ado_request', 'fetch_pr_policy_evaluations')
 
     def __init__(self, dev):
         self._dev, self._reads = dev, {}
@@ -166,7 +167,7 @@ class ReadOnce:  # pylint: disable=too-few-public-methods
             return target
 
         def read(*args):
-            if name == '_ado_request' and args[:1] != ('GET',):
+            if name == 'ado_request' and args[:1] != ('GET',):
                 return target(*args)
             if (name, args) not in self._reads:
                 self._reads[name, args] = _attempt(target, args)
@@ -209,7 +210,7 @@ def failure(error):
 def _get(dev, url, what):
     """An ADO JSON body; raises ValueError naming `what` and the failure's class when it can't be read."""
     try:
-        body = dev._ado_request('GET', url)  # pylint: disable=protected-access
+        body = dev.ado_request('GET', url)
     except (OSError, ValueError) as error:
         raise ValueError(f'could not read {what} ({failure(error)})') from error
     if body is None:
@@ -217,22 +218,22 @@ def _get(dev, url, what):
     return body
 
 
-def _pr_url(dev, org, project, repo, pr_id, tail=''):
+def _pr_url(org, project, repo, pr_id, tail=''):
     parts = [urllib.parse.quote(urllib.parse.unquote(part), safe='') for part in (org, project, repo)]
     return (f'https://dev.azure.com/{parts[0]}/{parts[1]}/_apis/git/repositories/{parts[2]}/pullrequests/{pr_id}'
-            f'{tail}?api-version={dev.ADO_API_VERSION}')
+            f'{tail}?api-version={ado_client.ADO_API_VERSION}')
 
 
 def read_threads(dev, org, project, repo, pr_id, closed_since=None):
     """(pr, threads) for an active PR, or for one closed at or after `closed_since`; None for another closed one;
     raises when unreadable."""
-    pr = _get(dev, _pr_url(dev, org, project, repo, pr_id), f'PR {pr_id}')
+    pr = _get(dev, _pr_url(org, project, repo, pr_id), f'PR {pr_id}')
     if not isinstance(pr, dict) or pr.get('pullRequestId') != pr_id:
         raise ValueError(f'could not read PR {pr_id}')
     if pr.get('status') != 'active' and not (
             closed_since and isinstance(pr.get('closedDate'), str) and _time(pr['closedDate']) >= closed_since):
         return None
-    threads = _get(dev, _pr_url(dev, org, project, repo, pr_id, '/threads'), f'PR {pr_id} threads')
+    threads = _get(dev, _pr_url(org, project, repo, pr_id, '/threads'), f'PR {pr_id} threads')
     if not isinstance(threads, dict) or not isinstance(threads.get('value'), list) or not all(
             isinstance(thread, dict) for thread in threads['value']):
         raise ValueError(f'could not read PR {pr_id} threads')
@@ -245,23 +246,23 @@ def read_pr(dev, org, project, repo, pr_id):
     if read is None:
         return None
     pr, threads = read
-    iterations = _get(dev, _pr_url(dev, org, project, repo, pr_id, '/iterations'), f'PR {pr_id} iterations')
+    iterations = _get(dev, _pr_url(org, project, repo, pr_id, '/iterations'), f'PR {pr_id} iterations')
     if not isinstance(iterations, dict) or not isinstance(iterations.get('value'), list):
         raise ValueError(f'could not read PR {pr_id} iterations')
     project_id = pr['repository']['project']['id']
     organization = urllib.parse.quote(urllib.parse.unquote(org), safe='')
     try:
-        evaluations = dev._fetch_pr_policy_evaluations(organization, project_id, pr_id)  # pylint: disable=protected-access
+        evaluations = dev.fetch_pr_policy_evaluations(organization, project_id, pr_id)
     except (OSError, ValueError) as error:
         raise ValueError(f'could not read PR {pr_id} policies ({failure(error)})') from error
-    exclude = dev._pr_policy_exclusions()  # pylint: disable=protected-access
-    included = [item for item in evaluations if dev._pr_policy_included(item, exclude)]  # pylint: disable=protected-access
+    exclude = dev.pr_policy_exclusions()
+    included = [item for item in evaluations if dev.pr_policy_included(item, exclude)]
     return pr, iterations['value'], threads, included
 
 
 def read_statuses(dev, org, project, repo, pr_id):
     """The PR's statuses, such as an aggregate policy service's; raises when unreadable."""
-    statuses = _get(dev, _pr_url(dev, org, project, repo, pr_id, '/statuses'), f'PR {pr_id} statuses')
+    statuses = _get(dev, _pr_url(org, project, repo, pr_id, '/statuses'), f'PR {pr_id} statuses')
     if not isinstance(statuses, dict) or not isinstance(statuses.get('value'), list):
         raise ValueError(f'could not read PR {pr_id} statuses')
     return statuses['value']
@@ -307,7 +308,7 @@ def _task(text, header, dev, now):
     if not work_check.PR_SECTION.search(text):
         return None, '?', 'no "Work items and PRs" section to measure'
     try:
-        links = work_check._linked_prs(text)  # pylint: disable=protected-access
+        links = work_check.linked_prs(text)
         found = [(link[3], read) for link in links if (read := read_pr(dev, *link))]
     except (OSError, ValueError, KeyError, TypeError) as error:
         return None, '?', f'unknown: {error}'
@@ -321,10 +322,10 @@ def _task(text, header, dev, now):
     return now - last_progress(pr, iterations, threads), waits, f'!{pr_id} {reason}'
 
 
-def _outside_coverage(text):
+def outside_coverage(text):
     """The WIP's text outside every Review coverage section (sections may nest)."""
     outside, covered = [], 0
-    for start, end in work_check._coverage_sections(text):  # pylint: disable=protected-access
+    for start, end in work_check.coverage_sections(text):
         if start > covered:
             outside.append(text[covered:start])
         covered = max(covered, end)
@@ -333,7 +334,7 @@ def _outside_coverage(text):
 
 def _own_section(text, pr_id):
     """The WIP's Review coverage section for this PR: its heading names the PR, or it is the WIP's only one."""
-    sections = [text[start:end] for start, end in work_check._coverage_sections(text)]  # pylint: disable=protected-access
+    sections = [text[start:end] for start, end in work_check.coverage_sections(text)]
     own = [section for section in sections if str(pr_id) in section.splitlines()[0]]
     if not own and len(sections) == 1:
         own = sections
@@ -345,7 +346,7 @@ def handoff_due(text, pr_id, pr):
     review, every check cell passes, and every cell's pinned source is the PR's current head."""
     section = _own_section(text, pr_id)
     head = (pr.get('lastMergeSourceCommit') or {}).get('commitId', '')
-    if section is None or not head or work_check._unreviewed_coverage(section):  # pylint: disable=protected-access
+    if section is None or not head or work_check.unreviewed_coverage(section):
         return False
     table = [line for line in section.splitlines() if line.startswith('|')]
     pins = [pin for line in table for pin in CELL_PIN.findall(line)]
@@ -361,9 +362,9 @@ def review_stage(text, pr_id, pr):
     if section is None:
         return 'review', 'draft with green checks'
     head, ready = (pr.get('lastMergeSourceCommit') or {}).get('commitId', ''), team_user.pattern(READY, re.IGNORECASE)
-    if head and any(head.startswith(sha) for sha in ready.findall(section) + ready.findall(_outside_coverage(text))):
+    if head and any(head.startswith(sha) for sha in ready.findall(section) + ready.findall(outside_coverage(text))):
         return team_user.name(), 'ready (draft), waiting for publish'
-    if work_check.HANDED_OFF.search(section) and not work_check._unreviewed_coverage(section):  # pylint: disable=protected-access
+    if work_check.HANDED_OFF.search(section) and not work_check.unreviewed_coverage(section):
         handoff = [line for line in section.splitlines() if work_check.HANDED_OFF.search(line)][-1]
         pinned = HEAD.search(handoff)
         if not (pinned and head and not head.startswith(pinned.group(1))):
@@ -384,7 +385,7 @@ def active_wips(work_path):
         entry = path.stem[len('wip-'):]
         try:
             text = path.read_text(encoding='utf-8-sig')
-            header = work_check._tracking_header(text)  # pylint: disable=protected-access
+            header = work_check.tracking_header(text)
         except (OSError, UnicodeDecodeError, ValueError) as error:
             wips[entry] = (None, None, f'unreadable: {error}')
             continue
@@ -435,7 +436,7 @@ def tasks(work_path, dev, now):
 def report(rows):
     """Worst first, then the unmeasured tasks, then the idle time summed by what it waits on."""
     known = sorted((row for row in rows if row[0] is not None), key=lambda row: row[0], reverse=True)
-    lines = [f'{_duration(idle):>7}  {waits:<8}  {entry} ({owner}): {reason}' for idle, waits, entry, owner, reason
+    lines = [f'{duration(idle):>7}  {waits:<8}  {entry} ({owner}): {reason}' for idle, waits, entry, owner, reason
              in known]
     lines += [f"{'-':>7}  {waits:<8}  {entry} ({owner}): {reason}" for idle, waits, entry, owner, reason in rows
               if idle is None]
@@ -443,7 +444,7 @@ def report(rows):
     for idle, waits, *_ in known:
         totals[waits] = totals.get(waits, timedelta()) + idle
     if totals:
-        lines.append('waiting: ' + ', '.join(f'{waits} {_duration(total)}' for waits, total
+        lines.append('waiting: ' + ', '.join(f'{waits} {duration(total)}' for waits, total
                                              in sorted(totals.items(), key=lambda item: item[1], reverse=True)))
     return lines
 

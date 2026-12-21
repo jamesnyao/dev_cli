@@ -312,7 +312,7 @@ def _stats(request, member, start, now):
         params['cursor'] = cursor
     else:
         return 'unknown'
-    intervals = stats._merged(spans, start.timestamp(), now.timestamp())  # pylint: disable=protected-access
+    intervals = stats.merged_spans(spans, start.timestamp(), now.timestamp())
     busy = round(sum(b - a for a, b in intervals))
     return f'busy {busy}s  idle {round((now - start).total_seconds()) - busy}s'
 
@@ -328,7 +328,7 @@ def _inspect(args, members, greeting):
     start = None
     if args.action == 'stats':
         try:
-            start = stats._since(args.since, now)  # pylint: disable=protected-access
+            start = stats.parse_since(args.since, now)
         except OverflowError:
             raise ValueError('Invalid stats window.') from None
     if args.action == 'presence':
@@ -338,7 +338,7 @@ def _inspect(args, members, greeting):
             if greeting is not None and not isinstance(greeting, dict):
                 raise ValueError('Invalid teamGreeting configuration.')
             greeting = {**(greeting or {}), 'message': _read_message(args.msg_path)}
-        team._check_greeting(members, greeting)  # pylint: disable=protected-access
+        team.check_greeting(members, greeting)
         members = {k: v for k, v in members.items() if k not in greeting.get('except', [])
                    and v['thread_id'] != os.getenv('CODEX_THREAD_ID')}
     failed = False

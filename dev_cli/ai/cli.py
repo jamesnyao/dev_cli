@@ -16,6 +16,13 @@ from dev_cli.core.config import load_jsonc
 from dev_cli.ai import app as app_bridge
 from dev_cli.ai import teammate as team
 from dev_cli.ai import _commands as team_commands
+from dev_cli.core import ado_client
+from dev_cli.core import dev_config
+from dev_cli.core import terminal
+from dev_cli.dev import pr as pr_commands
+from dev_cli.dev.work import join as work_join
+from dev_cli.dev.pr import policies as pr_policies
+from dev_cli.core.config import expand_config_path
 
 
 MODE_FLAGS = {'--mode', '--autopilot', '--plan'}
@@ -125,41 +132,41 @@ def _create_directory_link(link, target):
         os.symlink(target, link, target_is_directory=True)
 
 
-def _link_directory(link, target, what, dev):
+def _link_directory(link, target, what):
     """Link `link` to `target` unless something else is already there, which is preserved and reported."""
     if _is_link(link):
         if _same_path(link, target):
-            dev.emit_ok(f"{what.capitalize()} are linked: {link}")
+            terminal.emit_ok(f"{what.capitalize()} are linked: {link}")
         else:
-            dev.emit_warn(f"Preserving {link}, which links elsewhere; point it at {target} for {what}.")
+            terminal.emit_warn(f"Preserving {link}, which links elsewhere; point it at {target} for {what}.")
     elif link.exists():
-        dev.emit_warn(f"Preserving existing {link}; replace it with a link to {target} for {what}.")
+        terminal.emit_warn(f"Preserving existing {link}; replace it with a link to {target} for {what}.")
     else:
         link.parent.mkdir(parents=True, exist_ok=True)
         _create_directory_link(link, target)
-        dev.emit_ok(f"Linked {what}: {link} -> {target}")
+        terminal.emit_ok(f"Linked {what}: {link} -> {target}")
 
 
-def _link_skills(dev):
+def _link_skills():
     """Link the bundled skills into ~/.agents/skills and the default profile's skills into ~/.copilot/skills. Both
     are user skill locations, which Copilot lists with their descriptions; a configured skill directory is listed after
     plugin skills, so a long listing shows its skills by name only."""
     target = bundled_skills().resolve()
-    _link_directory(skills_link(), target, 'bundled skills', dev)
+    _link_directory(skills_link(), target, 'bundled skills')
     personal = Path.home() / '.copilot' / 'skills'
     profile = profiles_root() / DEFAULT_PROFILE / 'skills'
     if profile.is_dir():
-        _link_directory(personal, profile.resolve(), 'profile skills', dev)
+        _link_directory(personal, profile.resolve(), 'profile skills')
     extensions = profiles_root() / DEFAULT_PROFILE / 'extensions'
     if extensions.is_dir():
-        _link_directory(Path.home() / '.copilot' / 'extensions', extensions.resolve(), 'profile extensions', dev)
+        _link_directory(Path.home() / '.copilot' / 'extensions', extensions.resolve(), 'profile extensions')
     for source in sorted(target.iterdir()) if not (_is_link(personal) and _same_path(personal, profile)) else []:
         shadow = personal / source.name
         if (source / 'SKILL.md').is_file() and (shadow.exists() or _is_link(shadow)):
-            dev.emit_warn(f"Personal skill {shadow} takes precedence over the bundled {source.name} skill.")
+            terminal.emit_warn(f"Personal skill {shadow} takes precedence over the bundled {source.name} skill.")
     for skill in sorted(profiles_root().glob('*/skills/*/SKILL.md')):
         if (target / skill.parent.name / 'SKILL.md').is_file():
-            dev.emit_warn(f"Bundled {skill.parent.name} skill hides {skill.parent}; rename the profile skill.")
+            terminal.emit_warn(f"Bundled {skill.parent.name} skill hides {skill.parent}; rename the profile skill.")
 
 
 def bundled_skills():
@@ -210,10 +217,10 @@ def _plugin_specs(directory, workspace):
     return specs
 
 
-def _update_checkout(url, checkout, dev):
+def _update_checkout(url, checkout):
     if not (checkout / '.git').is_dir():
         checkout.parent.mkdir(parents=True, exist_ok=True)
-        dev.emit_info(f"Cloning plugin repository {url}")
+        terminal.emit_info(f"Cloning plugin repository {url}")
         subprocess.run(['git', 'clone', '--depth', '1', url, str(checkout)], check=True, timeout=600)
     else:
         subprocess.run(['git', '-C', str(checkout), 'fetch', '--depth', '1', 'origin', 'HEAD'],
@@ -222,14 +229,14 @@ def _update_checkout(url, checkout, dev):
                        check=True, timeout=60)
 
 
-def plugin_dirs(directory, workspace, dev, update=False):
+def plugin_dirs(directory, workspace, update=False):
     """Resolve a profile's plugin folders, cloning missing git sources and updating them when asked."""
     folders, updated = [], set()
     for spec in _plugin_specs(directory, workspace):
         if len(spec) == 3:
             url, checkout, subpath = spec
             if checkout not in updated and (update or not (checkout / '.git').is_dir()):
-                _update_checkout(url, checkout, dev)
+                _update_checkout(url, checkout)
                 updated.add(checkout)
             folder = checkout / subpath
         else:
@@ -240,13 +247,13 @@ def plugin_dirs(directory, workspace, dev, update=False):
     return folders
 
 
-def update_plugins(config, dev):
+def update_plugins(config):
     """Update every profile's git plugin sources; used by dev init and dev repo sync."""
     root = profiles_root()
     for directory in sorted(root.iterdir() if root.is_dir() else []):
         if directory.is_dir() and PROFILE_NAME.match(directory.name) and (directory / 'plugins.json').is_file():
-            for folder in plugin_dirs(directory, dev.get_base_path(config), dev, update=True):
-                dev.emit_ok(f"{directory.name} plugin ready: {folder}")
+            for folder in plugin_dirs(directory, dev_config.get_base_path(config), update=True):
+                terminal.emit_ok(f"{directory.name} plugin ready: {folder}")
 
 
 def _profile_env(name, directory, profile, workspace):
@@ -261,13 +268,28 @@ def _profile_env(name, directory, profile, workspace):
     return env
 
 
-def _team_metrics(config, dev):
+class Reads:  # pylint: disable=too-few-public-methods
+    """The ADO and PR reads and writes the team commands take as `dev`. Each name is looked up in its home when it is
+    used, so a test passes a fake `dev` instead, or patches the home."""
+
+    HOMES = {**{name: ado_client for name in ('ado_request', 'ado_list_pages', 'authenticated_ado_user')},
+             **{name: pr_policies for name in ('fetch_pr_policy_evaluations', 'pr_policy_exclusions',
+                                               'pr_policy_included')},
+             **{name: pr_commands for name in ('pr_presence', 'resolve_pr_context', 'pr_link')}}
+
+    def __getattr__(self, name):
+        if name not in self.HOMES:
+            raise AttributeError(name)
+        return getattr(self.HOMES[name], name)
+
+
+def _team_metrics(config):
     """`now -> lines` of the team's improvement metrics (`team_metrics`), from `ai.teamLogs`, the work lists, and the
     live fix-squad reader."""
     def collect(now):
         from dev_cli.ai import stats as team_metrics  # pylint: disable=import-outside-toplevel
         return team_metrics.collect(config.get('workLists'), config.get('ai', {}).get('teamLogs'),
-                                    dev.expand_config_path, dev.fix_squad_reader(config), now)
+                                    expand_config_path, work_join.fix_squad_reader(config), now)
     return collect
 
 
@@ -278,24 +300,24 @@ def _heartbeat(config, dev, workspace, always=False):
         return None
     from dev_cli.ai import session_heartbeat  # pylint: disable=import-outside-toplevel
     return session_heartbeat.Heartbeat(config, dev, _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
-                                       _team_metrics(config, dev), _hourly(config, dev))
+                                       _team_metrics(config), _hourly(config, dev))
 
 
 def _team_command(config, arguments, workspace, dev):  # pylint: disable=too-many-return-statements
     """Run one of the team's commands, `ai <command> ...`, as `team_commands.TREE` lists them."""
     name, rest, ai = arguments[0], arguments[1:], config.get('ai', {})
     agents, expand, work_lists = _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace), \
-        dev.expand_config_path, config.get('workLists')
+        expand_config_path, config.get('workLists')
     if name == 'app':
-        return app_bridge.main(rest, dev, team.aliases(ai.get('team', {}), agents))
+        return app_bridge.main(rest, team.aliases(ai.get('team', {}), agents))
     if name == 'teammate':
         return team.main(ai.get('team', {}), rest, workspace, agents, work_lists, expand, ai.get('teamTables'),
-                         ai.get('teamGreeting'), dev.OVERRIDE_CONFIG_FILE)
+                         ai.get('teamGreeting'), dev_config.OVERRIDE_CONFIG_FILE)
     if name == 'stats':
         from dev_cli.ai import stats as team_metrics  # pylint: disable=import-outside-toplevel
         from dev_cli.ai import stats_downtime as team_downtime  # pylint: disable=import-outside-toplevel
         return team_metrics.main(ai.get('team', {}), rest, agents, work_lists, expand,
-                                 metrics=_team_metrics(config, dev),
+                                 metrics=_team_metrics(config),
                                  downtime=lambda: team_downtime.main(work_lists, expand, dev))
     if name == 'session-heartbeat':
         from dev_cli.ai import session_heartbeat  # pylint: disable=import-outside-toplevel
@@ -307,7 +329,7 @@ def _team_command(config, arguments, workspace, dev):  # pylint: disable=too-man
     if name == 'work-monitor':
         from dev_cli.ai import work_monitor as team_tick  # pylint: disable=import-outside-toplevel
         return team_tick.main(ai.get('team', {}), ai.get('teamTick'), agents, work_lists, expand, rest, dev,
-                              metrics=_team_metrics(config, dev), hourly=_hourly(config, dev))
+                              metrics=_team_metrics(config), hourly=_hourly(config, dev))
     if name == 'proxy-monitor':
         from dev_cli.ai import proxy_monitor as team_calls  # pylint: disable=import-outside-toplevel
         return team_calls.main(config, rest)
@@ -318,7 +340,7 @@ def _team_command(config, arguments, workspace, dev):  # pylint: disable=too-man
         from dev_cli.ai import status_update as team_hourly  # pylint: disable=import-outside-toplevel
         return team_hourly.status_update(rest, _hourly(config, dev),
                                          lead=lambda: _heartbeat(config, dev, workspace, always=True).lead_session(),
-                                         run_lint=lambda file: team_hourly.lint(ai.get('briefLint'), file, dev))
+                                         run_lint=lambda file: team_hourly.lint(ai.get('briefLint'), file))
     if name == 'blocked':
         from dev_cli.ai import blocked as team_order  # pylint: disable=import-outside-toplevel
         return team_order.main(ai.get('teamTick'), work_lists, expand, rest, dev, ai.get('team'))
@@ -327,7 +349,7 @@ def _team_command(config, arguments, workspace, dev):  # pylint: disable=too-man
         return team_box.main(rest, ai.get('approvalPage'))
     from dev_cli.ai import summary_report as team_report  # pylint: disable=import-outside-toplevel
     return team_report.main(ai.get('team', {}), ai.get('teamReport'), agents, expand, rest, work_lists,
-                            _team_metrics(config, dev))
+                            _team_metrics(config))
 
 
 def _hourly(config, dev):
@@ -381,27 +403,27 @@ def _expand(value, workspace):
     return environments.resolve({'cwd': value}, workspace)['cwd']
 
 
-def _setup_ghcopilot(skills, dev):
+def _setup_ghcopilot(skills):
     command = _copilot_command()
     if command:
         _verify_copilot(command)
     else:
-        dev.emit_info("Installing GitHub Copilot CLI using its native installer.")
+        terminal.emit_info("Installing GitHub Copilot CLI using its native installer.")
         command = _install_copilot()
-    dev.emit_ok(f"Copilot CLI is runnable: {command}")
+    terminal.emit_ok(f"Copilot CLI is runnable: {command}")
     if skills:
-        _link_skills(dev)
-    dev.emit_info(
+        _link_skills()
+    terminal.emit_info(
         "Authentication was not changed or checked. Run copilot and use /login if sign-in is required.")
     return command
 
 
-def _setup_claude(skills, dev):
+def _setup_claude(skills):
     raise NotImplementedError("Claude setup is not implemented yet. Choose ghcopilot or none.")
 
 
-def _setup_none(skills, dev):
-    dev.emit_info("AI setup disabled (ai.provider: none).")
+def _setup_none(skills):
+    terminal.emit_info("AI setup disabled (ai.provider: none).")
 
 
 PROVIDERS = {
@@ -506,16 +528,16 @@ def _agent_pins_model(agent, directories):
     return 'model' in team.front_matter(agent, directories)
 
 
-def setup_ai(config, dev):
+def setup_ai(config):
     """Run the selected provider's setup, reporting unavailable providers explicitly."""
     try:
         provider = provider_name(config)
-        PROVIDERS[provider](_skills_enabled(config.get('ai', {})), dev)
+        PROVIDERS[provider](_skills_enabled(config.get('ai', {})))
         if provider == 'ghcopilot' and _skills_enabled(config.get('ai', {})):
-            update_plugins(config, dev)
+            update_plugins(config)
         return 0
     except (OSError, ValueError, RuntimeError, http.client.HTTPException, subprocess.SubprocessError) as error:
-        dev.emit_error(f"AI setup failed: {error}")
+        terminal.emit_error(f"AI setup failed: {error}")
         return 1
 
 
@@ -549,7 +571,7 @@ def _add_arguments(arguments):
     return name, flags
 
 
-def add_profile(config, arguments, dev):
+def add_profile(config, arguments):
     """Register a profile with --NAME and any extra flags, and create its configuration folder."""
     name, flags = _add_arguments(arguments)
     if name is None:
@@ -563,7 +585,7 @@ def add_profile(config, arguments, dev):
         flags += [short] if short else []
     if name == DEFAULT_PROFILE or not PROFILE_NAME.match(name):
         raise ValueError(f'Invalid profile name {name!r}; use letters, digits, "-" and "_", not "default".')
-    override = load_jsonc(dev.OVERRIDE_CONFIG_FILE) if dev.OVERRIDE_CONFIG_FILE.is_file() else {}
+    override = load_jsonc(dev_config.OVERRIDE_CONFIG_FILE) if dev_config.OVERRIDE_CONFIG_FILE.is_file() else {}
     profiles = {**config.get('ai', {}).get('profiles', {}), **override.get('ai', {}).get('profiles', {})}
     profile = dict(profiles.get(name, {}))
     wanted = list(dict.fromkeys([*profile.get('flags', []), f'--{name}', *flags]))
@@ -572,18 +594,18 @@ def add_profile(config, arguments, dev):
     _profiles(candidate)
     for flag in wanted:
         if flag in CONTINUE_FLAGS:
-            dev.emit_warn(f"{flag} now selects the {name} profile; use --continue to continue a session.")
+            terminal.emit_warn(f"{flag} now selects the {name} profile; use --continue to continue a session.")
     override['ai'] = {**override.get('ai', {}),
                       'profiles': {**override.get('ai', {}).get('profiles', {}), name: profile}}
-    dev.save_config(override)
+    dev_config.save_config(override)
     directory = profiles_root() / name
     (directory / 'skills').mkdir(parents=True, exist_ok=True)
     (directory / '.github' / 'instructions').mkdir(parents=True, exist_ok=True)
-    dev.emit_ok(f"Profile {name} uses {directory}; launch it with {' or '.join('ai ' + flag for flag in wanted)}.")
+    terminal.emit_ok(f"Profile {name} uses {directory}; launch it with {' or '.join('ai ' + flag for flag in wanted)}.")
     return 0
 
 
-def _launch_command(config, requested, arguments, workspace, dev):
+def _launch_command(config, requested, arguments, workspace):
     """Resolve the profile's launch; return (command, run options)."""
     options = config.get('ai', {})
     profiles = _profiles(options)
@@ -596,7 +618,7 @@ def _launch_command(config, requested, arguments, workspace, dev):
     launch, plugins = {}, []
     if directory.is_dir() or name in profiles:
         launch['env'] = _profile_env(name, directory, profile, workspace)
-        for folder in plugin_dirs(directory, workspace, dev):
+        for folder in plugin_dirs(directory, workspace):
             plugins += ['--plugin-dir', str(folder)]
     if 'defaultModel' in profile:
         options = {**options, 'defaultModel': profile['defaultModel']}
@@ -614,7 +636,7 @@ def _launch_command(config, requested, arguments, workspace, dev):
     else:
         command = _copilot_command()
         if not command:
-            command = _setup_ghcopilot(_skills_enabled(options), dev)
+            command = _setup_ghcopilot(_skills_enabled(options))
     mode = [] if any(arg in MODE_FLAGS or arg.startswith('--mode=') for arg in arguments) \
         else ['--mode', 'interactive']
     agent = [] if not profile.get('agent') or explicit_agent or resumed else ['--agent', profile['agent']]
@@ -624,7 +646,7 @@ def _launch_command(config, requested, arguments, workspace, dev):
     return [command, '--allow-all', *mode, *model, *agent, *add_dir, *plugins, *arguments], launch
 
 
-def run_chat(config, arguments, workspace, dev):
+def run_chat(config, arguments, workspace):
     """Bootstrap the configured chat CLI, and launch it from the workspace root."""
     try:
         provider = provider_name(config)
@@ -642,14 +664,14 @@ def run_chat(config, arguments, workspace, dev):
         if arguments[:1] in (['-h'], ['--help']):
             print(team_commands.help_text(), flush=True)  # before Copilot's own help, which it runs next
         elif arguments[:1] and arguments[0] in team_commands.NAMES:
-            return _team_command(config, list(arguments), workspace, dev)
+            return _team_command(config, list(arguments), workspace, Reads())
         if arguments[:1] == ['--add-env']:
-            return add_profile(config, list(arguments), dev)
+            return add_profile(config, list(arguments))
         requested, arguments = _profile_argument(list(arguments), profiles)
-        command, launch = _launch_command(config, requested, arguments, workspace, dev)
+        command, launch = _launch_command(config, requested, arguments, workspace)
         return subprocess.run(command, cwd=workspace, check=False, **launch).returncode
     except (OSError, ValueError, RuntimeError, http.client.HTTPException, subprocess.SubprocessError) as error:
-        dev.emit_error(f"AI chat failed: {error}")
+        terminal.emit_error(f"AI chat failed: {error}")
         return 1
     except KeyboardInterrupt:
         return 130

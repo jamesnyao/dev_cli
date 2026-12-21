@@ -91,7 +91,7 @@ class TestSend(unittest.TestCase):
         # by a person, so its message is that person's.
         allowed = {('dev_cli/ai/_session_runtime.py', 'send'), ('dev_cli/ai/teammate.py', 'kickoff'),
                    ('dev_cli/ai/teammate.py', 'probe'), ('dev_cli/ai/pop.py', 'notify'), ('dev_cli/ai/app.py', 'main'),
-                   ('dev_cli/ai/status_update.py', '_at_pc_first')}
+                   ('dev_cli/ai/status_update.py', 'at_pc_first')}
         self.assertEqual(_senders(ROOT), allowed)
         not_user = team_user.pattern(team_watchdog.NOT_USER)
         self.assertTrue(not_user.match(team.RELOAD_LEAD.format(name='proxy', user=team_user.name())))
@@ -145,23 +145,23 @@ class TestInFlight(unittest.TestCase):
             self.assertEqual(team_hours.in_flight({'work.txt': 'work'})[1], [])
 
     def test_a_failed_run_is_a_wake_line_and_an_unreadable_one_fails_closed(self):
-        dev = SimpleNamespace(_ado_request=Mock())
+        dev = SimpleNamespace(ado_request=Mock())
         item = {'entry': 'a', 'owner': 'Alfa', 'prod': True, 'project': ('org', 'proj'), 'run': 101}
-        dev._ado_request.return_value = {'id': 101, 'status': 'inProgress'}
+        dev.ado_request.return_value = {'id': 101, 'status': 'inProgress'}
         self.assertIsNone(team_hours.poll(item, dev))
-        dev._ado_request.return_value = {'id': 101, 'status': 'completed', 'result': 'failed'}
+        dev.ado_request.return_value = {'id': 101, 'status': 'completed', 'result': 'failed'}
         self.assertEqual(team_hours.poll(item, dev), 'a (Alfa): run 101 failed (Prod): '
                                                      'https://dev.azure.com/org/proj/_build/results?buildId=101')
-        dev._ado_request.side_effect = OSError('401 Unauthorized')
+        dev.ado_request.side_effect = OSError('401 Unauthorized')
         self.assertEqual(team_hours.poll(item, dev), "a (Alfa): can't see run 101: 401 Unauthorized")
-        dev._ado_request.side_effect = None
-        dev._ado_request.return_value = {'value': [{'id': 7, 'status': 'completed', 'result': 'succeeded'},
+        dev.ado_request.side_effect = None
+        dev.ado_request.return_value = {'value': [{'id': 7, 'status': 'completed', 'result': 'succeeded'},
                                                    {'id': 8, 'status': 'completed', 'result': 'canceled'}]}
         ruled = {**item, 'prod': False, 'definition': 300, 'after': local(*FRIDAY, 18, 0)}
         del ruled['run']
         self.assertEqual(team_hours.poll(ruled, dev), 'a (Alfa): run 8 canceled: '
                                                       'https://dev.azure.com/org/proj/_build/results?buildId=8')
-        self.assertIn('definitions=300&minTime=', dev._ado_request.call_args.args[1])
+        self.assertIn('definitions=300&minTime=', dev.ado_request.call_args.args[1])
 
 
 if __name__ == '__main__':

@@ -389,7 +389,7 @@ class TestScheduledTask(unittest.TestCase):
         def lines(task_xml, code=0, error=''):
             task = subprocess.CompletedProcess([], code, task_xml, error)
             with patch.dict(sys.modules, {'winreg': registry}), \
-                    patch.object(team_watchdog, '_schtasks', return_value=task):
+                    patch.object(team_watchdog, 'schtasks', return_value=task):
                 return team_watchdog.power_lines()
         self.assertEqual([line.split(';')[0].split(' (')[0] for line in lines(xml)],
                          ['power: a Windows Update restart is pending', f'power: {team_watchdog.TASK} cannot wake '

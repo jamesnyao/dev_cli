@@ -17,6 +17,8 @@ from dev_cli.ai import pop as team_box
 from dev_cli.core import user as team_user
 from dev_cli.dev import work as work_check
 from tests import ROOT
+from dev_cli.core import dev_config
+from dev_cli.core import config as configuration
 
 
 class TestUserName(unittest.TestCase):
@@ -44,8 +46,8 @@ class TestUserName(unittest.TestCase):
                 ai.provider_name({'ai': {'user': value}})
 
     def test_loading_the_config_sets_the_name(self):
-        with patch.object(dev.configuration, 'load_config', return_value={'ai': {'user': 'Alice'}}):
-            dev.load_config()
+        with patch.object(configuration, 'load_config', return_value={'ai': {'user': 'Alice'}}):
+            dev_config.load_config()
         self.assertEqual(team_user.name(), 'Alice')
 
     def test_the_formats_and_the_decision_gate_take_the_configured_name(self):

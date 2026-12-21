@@ -14,6 +14,8 @@ from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 import dev
 from dev_cli.dev import pr as pr_commands
+from dev_cli.core import ado_client
+from dev_cli.dev.pr import policies as pr_policies
 
 
 def setUpModule():
@@ -26,7 +28,7 @@ def setUpModule():
 class TestRequirePr(unittest.TestCase):
 
     def require(self, context):
-        with patch('dev._resolve_pr_context', return_value=context), patch('dev.emit_error') as error:
+        with patch('dev_cli.dev.pr.resolve_pr_context', return_value=context), patch('dev_cli.core.terminal.emit_error') as error:
             return pr_commands._require_pr(argparse.Namespace()), error
 
     def test_a_failed_lookup_adds_no_second_error(self):
@@ -114,7 +116,7 @@ class TestCmdPrLink(unittest.TestCase):
             args.resolved_pr = {'title': 'Fix [it]'}
             return ('contoso', 'My Project', {1: 'tools.infra', 2: 'tools'}[args.id], 'b', args.id, 'az', None)
 
-        with patch('dev._resolve_pr_context', side_effect=resolve), \
+        with patch('dev_cli.dev.pr.resolve_pr_context', side_effect=resolve), \
                 patch('sys.stdout', new_callable=StringIO) as out:
             rc = pr_commands.cmd_pr_link(argparse.Namespace(id=1, ids=[2, 1, 99]))
         self.assertEqual(rc, 1)
@@ -134,8 +136,8 @@ class TestCmdPrDesc(unittest.TestCase):
         defaults.update(kwargs)
         return argparse.Namespace(**defaults)
 
-    @patch('dev.get_ado_token', return_value='fake-token')
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.core.ado_client.get_ado_token', return_value='fake-token')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_no_input_reads_description(self, mock_ctx, mock_token):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'main', 42, 'az', None)
         pr_json = json.dumps({'description': 'existing desc'}).encode()
@@ -144,13 +146,13 @@ class TestCmdPrDesc(unittest.TestCase):
             rc = pr_commands.cmd_pr_desc(self._make_args())
         self.assertEqual(rc, 0)
 
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_no_pr_found_returns_error(self, mock_ctx):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'main', None, 'az', None)
         rc = pr_commands.cmd_pr_desc(self._make_args())
         self.assertEqual(rc, 1)
 
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_empty_description_reads_current(self, mock_ctx):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'main', 42, 'az', None)
         pr_json = json.dumps({'description': 'existing desc'}).encode()
@@ -159,14 +161,14 @@ class TestCmdPrDesc(unittest.TestCase):
             '__enter__': lambda self: self,
             '__exit__': lambda *a: None,
         })()
-        with patch('dev.get_ado_token', return_value='fake-token'), \
+        with patch('dev_cli.core.ado_client.get_ado_token', return_value='fake-token'), \
              patch('urllib.request.urlopen', return_value=mock_resp):
             rc = pr_commands.cmd_pr_desc(self._make_args(description=[]))
         self.assertEqual(rc, 0)
 
     @patch('dev_cli.dev.pr._print_pr_description', return_value=0)
     @patch('subprocess.run')
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_description_updates(self, mock_ctx, mock_run, mock_print):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'main', 42, 'az', None)
         mock_run.return_value = type('R', (), {'returncode': 0})()
@@ -176,7 +178,7 @@ class TestCmdPrDesc(unittest.TestCase):
 
     @patch('dev_cli.dev.pr._print_pr_description', return_value=0)
     @patch('subprocess.run')
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_multiline_description_updates(self, mock_ctx, mock_run, mock_print):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'main', 42, 'az', None)
         mock_run.return_value = type('R', (), {'returncode': 0})()
@@ -185,7 +187,7 @@ class TestCmdPrDesc(unittest.TestCase):
         mock_print.assert_called_once()
 
     @patch('dev_cli.dev.pr._print_pr_description', return_value=0)
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_description_pr_links_are_sent_as_mentions(self, mock_ctx, _print):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'main', 42, 'az', None)
         sent = []
@@ -202,11 +204,11 @@ class TestCmdPrDesc(unittest.TestCase):
         self.pending.assert_called_once_with('contoso', 42, 'Base: !41', None)
         self.remember.assert_called_once_with('contoso', 'Platform', 'repo', 42, 'Base: !41', None)
 
-    @patch('dev._resolve_pr_context', return_value=('contoso', 'Platform', 'repo', 'main', 42, 'az', None))
+    @patch('dev_cli.dev.pr.resolve_pr_context', return_value=('contoso', 'Platform', 'repo', 'main', 42, 'az', None))
     def test_a_title_alone_is_set_recorded_with_the_live_description_and_warned(self, _ctx):
         live = {'pullRequestId': 42, 'description': 'Body.'}
         with patch('subprocess.run', return_value=type('R', (), {'returncode': 0})()) as run, \
-                patch('dev._fetch_pr', return_value=live), patch('dev_cli.dev.pr._print_pr_description', return_value=0), \
+                patch('dev_cli.dev.pr.fetch_pr', return_value=live), patch('dev_cli.dev.pr._print_pr_description', return_value=0), \
                 patch('sys.stdout', new_callable=StringIO) as out:
             self.assertEqual(pr_commands.cmd_pr_desc(self._make_args(title='[A] Fix x, add y')), 0)
         command = run.call_args.args[0]
@@ -216,13 +218,13 @@ class TestCmdPrDesc(unittest.TestCase):
         self.remember.assert_called_once_with('contoso', 'Platform', 'repo', 42, 'Body.', '[A] Fix x, add y')
         self.assertIn('Title: the title joins changes (",")', out.getvalue())
 
-    @patch('dev._resolve_pr_context', return_value=('contoso', 'Platform', 'repo', 'main', 42, 'az', None))
+    @patch('dev_cli.dev.pr.resolve_pr_context', return_value=('contoso', 'Platform', 'repo', 'main', 42, 'az', None))
     def test_a_description_breaking_an_exact_rule_is_not_sent_and_check_reads_the_live_one(self, _ctx):
         own = {'pullRequestId': 42, 'repository': {'project': {'id': 'pid'}}, 'description': 'Fix it.\n\n'
                'Test run: https://dev.azure.com/contoso/Platform/_build/results?buildId=9'}
         with patch('subprocess.run') as run, patch('sys.stderr', new_callable=StringIO) as err, \
-                patch('dev._fetch_pr', return_value=own), \
-                patch('dev._fetch_pr_policy_evaluations', return_value=[{'context': {'buildId': 9}}]):
+                patch('dev_cli.dev.pr.fetch_pr', return_value=own), \
+                patch('dev_cli.dev.pr.policies.fetch_pr_policy_evaluations', return_value=[{'context': {'buildId': 9}}]):
             self.assertEqual(pr_commands.cmd_pr_desc(self._make_args(description=['Fix it \u2014 now.'])), 1)
             run.assert_not_called()
             self.assertIn('an em or en dash', err.getvalue())
@@ -238,11 +240,11 @@ class TestRememberDescription(unittest.TestCase):
         from dev_cli.dev.pr import descriptions as pr_descriptions  # pylint: disable=import-outside-toplevel
         record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'record.json'
         with patch.object(pr_descriptions, 'RECORD', record), \
-                patch('dev._fetch_pr', return_value={'description': 'Fix it.\r\n'}):
+                patch('dev_cli.dev.pr.fetch_pr', return_value={'description': 'Fix it.\r\n'}):
             pr_commands._remember_description('contoso', 'Platform', 'repo', 42, 'Fix it.')
         self.assertEqual(pr_descriptions.written('contoso', 42, record), {pr_descriptions.fingerprint('Fix it.')})
 
-    @patch('dev._resolve_pr_context', return_value=('contoso', 'Platform', 'repo', 'main', 42, 'az', None))
+    @patch('dev_cli.dev.pr.resolve_pr_context', return_value=('contoso', 'Platform', 'repo', 'main', 42, 'az', None))
     def test_reviewed_records_the_named_live_text_and_refuses_one_that_changed_since(self, _ctx):
         from dev_cli.dev.pr import descriptions as pr_descriptions  # pylint: disable=import-outside-toplevel
         record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'record.json'
@@ -250,7 +252,7 @@ class TestRememberDescription(unittest.TestCase):
         live = {'pullRequestId': 42, 'description': 'His.', 'title': '[A] Ours'}
         his = pr_descriptions.fingerprint('His.')
         args = argparse.Namespace(description=None, repo=None, branch=None, id=42)
-        with patch.object(pr_descriptions, 'RECORD', record), patch('dev._fetch_pr', return_value=live), \
+        with patch.object(pr_descriptions, 'RECORD', record), patch('dev_cli.dev.pr.fetch_pr', return_value=live), \
                 patch('sys.stdout', new_callable=StringIO), patch('sys.stderr', new_callable=StringIO) as err:
             for stale in (pr_descriptions.fingerprint('An older edit.')[:12], his[:7]):
                 self.assertEqual(pr_commands.cmd_pr_desc(argparse.Namespace(**vars(args), reviewed=[stale])), 1)
@@ -296,7 +298,7 @@ class TestCmdPrCreate(unittest.TestCase):
                 'az', lambda *a: (0, 'main'))
 
     @patch('subprocess.run')
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_default_is_draft_true(self, mock_ctx, mock_run):
         mock_ctx.return_value = self._ctx()
         mock_run.return_value = type('R', (), {'returncode': 0})()
@@ -308,7 +310,7 @@ class TestCmdPrCreate(unittest.TestCase):
         self.assertEqual(cmd[idx + 1], 'true')
 
     @patch('subprocess.run')
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_draft_false_is_active(self, mock_ctx, mock_run):
         mock_ctx.return_value = self._ctx()
         mock_run.return_value = type('R', (), {'returncode': 0})()
@@ -320,7 +322,7 @@ class TestCmdPrCreate(unittest.TestCase):
         self.assertEqual(cmd[idx + 1], 'false')
 
     @patch('subprocess.run')
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_existing_pr_short_circuits(self, mock_ctx, mock_run):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'feature-branch', 99,
                                  'az', lambda *a: (0, 'main'))
@@ -336,11 +338,11 @@ class TestNativePrCreate(unittest.TestCase):
         self.args = argparse.Namespace(title='Next layer', description_file=None, repo=None,
                                        branch=None, id=None, draft=True, base_pr=42)
         self.git = Mock(return_value=(0, 'Commit title'))
-        self.context = self.enterContext(patch('dev._resolve_pr_context', return_value=(
+        self.context = self.enterContext(patch('dev_cli.dev.pr.resolve_pr_context', return_value=(
             'contoso', 'Platform', 'repo', 'feature/child', None, 'az', self.git)))
-        self.fetch = self.enterContext(patch('dev._fetch_pr'))
-        self.post = self.enterContext(patch('dev._ado_post_json', return_value={'pullRequestId': 99}))
-        self.patch = self.enterContext(patch('dev._ado_patch_json'))
+        self.fetch = self.enterContext(patch('dev_cli.dev.pr.fetch_pr'))
+        self.post = self.enterContext(patch('dev_cli.core.ado_client.ado_post_json', return_value={'pullRequestId': 99}))
+        self.patch = self.enterContext(patch('dev_cli.core.ado_client.ado_patch_json'))
         self.parent = {'pullRequestId': 42, 'status': 'active', 'targetRefName': 'refs/heads/release'}
         self.child = {
             'pullRequestId': 99, 'basePullRequestId': 42, 'sourceRefName': 'refs/heads/feature/child',
@@ -434,7 +436,7 @@ class TestCmdPrStack(unittest.TestCase):
 
     def setUp(self):
         self.args = argparse.Namespace(id=99, repo=None, branch=None, json=False)
-        self.context = self.enterContext(patch('dev._resolve_pr_context', return_value=(
+        self.context = self.enterContext(patch('dev_cli.dev.pr.resolve_pr_context', return_value=(
             'contoso', 'Platform', 'repo', 'feature/child', 99, 'az', None)))
         self.stack = {
             'stackId': 7,
@@ -444,9 +446,9 @@ class TestCmdPrStack(unittest.TestCase):
                  'status': 'active', 'isDraft': True},
             ],
         }
-        self.get = self.enterContext(patch('dev._ado_get_json', return_value=self.stack))
-        self.post = self.enterContext(patch('dev._ado_post_json'))
-        self.patch = self.enterContext(patch('dev._ado_patch_json'))
+        self.get = self.enterContext(patch('dev_cli.core.ado_client.ado_get_json', return_value=self.stack))
+        self.post = self.enterContext(patch('dev_cli.core.ado_client.ado_post_json'))
+        self.patch = self.enterContext(patch('dev_cli.core.ado_client.ado_patch_json'))
 
     def test_lists_native_members_in_server_order_with_full_urls(self):
         with patch('sys.stdout', new_callable=StringIO) as out:
@@ -491,8 +493,8 @@ class TestCmdPrDiff(unittest.TestCase):
 
     def test_pr_git_read_preserves_status_and_strips_only_stdout(self):
         response = subprocess.CompletedProcess([], 3, ' origin/main\n', 'not stdout')
-        with patch('dev.subprocess.run', return_value=response) as run:
-            result = dev._read_pr_git('working repo', 'rev-parse', '--abbrev-ref', 'origin/HEAD')
+        with patch('subprocess.run', return_value=response) as run:
+            result = pr_commands._read_pr_git('working repo', 'rev-parse', '--abbrev-ref', 'origin/HEAD')
         self.assertEqual(result, (3, 'origin/main'))
         run.assert_called_once_with(
             ['git', '--no-pager', '-C', 'working repo', 'rev-parse', '--abbrev-ref', 'origin/HEAD'],
@@ -503,15 +505,15 @@ class TestCmdPrDiff(unittest.TestCase):
         defaults.update(kwargs)
         return argparse.Namespace(**defaults)
 
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_returns_error_when_no_context(self, mock_ctx):
         mock_ctx.return_value = None
         rc = pr_commands.cmd_pr_diff(self._make_args())
         self.assertEqual(rc, 1)
 
     @patch('subprocess.run')
-    @patch('dev.get_ado_token', return_value='fake-token')
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.core.ado_client.get_ado_token', return_value='fake-token')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_fetches_target_from_pr_api(self, mock_ctx, mock_token, mock_run):
         git_fn = lambda *a: (0, '')
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'feat', 42, 'az', git_fn)
@@ -530,7 +532,7 @@ class TestCmdPrDiff(unittest.TestCase):
         self.assertIn('origin/main...HEAD', ' '.join(diff_call[-1][0][0]))
 
     @patch('subprocess.run')
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_falls_back_to_default_branch(self, mock_ctx, mock_run):
         def git_fn(*cmd_args):
             if 'rev-parse' in cmd_args:
@@ -542,7 +544,7 @@ class TestCmdPrDiff(unittest.TestCase):
         self.assertEqual(rc, 0)
 
     @patch('subprocess.run')
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_id_mode_uses_remote_refs(self, mock_ctx, mock_run):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'feat', None, 'az', None)
         mock_run.return_value = subprocess.CompletedProcess([], 0, stdout='origin/master\n', stderr='')
@@ -553,7 +555,7 @@ class TestCmdPrDiff(unittest.TestCase):
         self.assertIn('origin/feat', ' '.join(diff_call[-1][0][0]))
 
     @patch('subprocess.run')
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_extra_args_passed_to_git_diff(self, mock_ctx, mock_run):
         git_fn = lambda *a: (0, 'origin/main')
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'feat', None, 'az', git_fn)
@@ -565,9 +567,9 @@ class TestCmdPrDiff(unittest.TestCase):
         self.assertIn('--stat', diff_call[-1][0][0])
 
 
-    @patch('dev._fetch_pr')
+    @patch('dev_cli.dev.pr.fetch_pr')
     @patch('subprocess.run')
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_reuses_resolved_pr_without_refetch(self, mock_ctx, mock_run, mock_fetch):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'feat', 42, 'az', None)
         mock_run.return_value = subprocess.CompletedProcess([], 0, stdout='origin/master\n', stderr='')
@@ -601,7 +603,7 @@ class TestCmdPrReviewDoc(unittest.TestCase):
                                   'lastMergeSourceCommit': {'commitId': 'e33c34b108bf2cee'}}
             return ('contoso', 'Platform', 'repo one', 'feature', 5, 'az', None)
 
-        self.resolve = self.enterContext(patch('dev._resolve_pr_context', side_effect=resolve))
+        self.resolve = self.enterContext(patch('dev_cli.dev.pr.resolve_pr_context', side_effect=resolve))
 
     def write(self, review=None):
         path = self.tmp / 'review.json'
@@ -681,10 +683,10 @@ Nothing has been posted or voted.
         self.assertEqual(self.run_doc(), 1)
         self.assertEqual(list((self.tmp / 'out').iterdir()), [])
         self.lint.return_value = 0
-        with patch('dev.load_config', return_value={}):
+        with patch('dev_cli.core.dev_config.load_config', return_value={}):
             self.assertEqual(self.run_doc(out=None), 1)
         self.assertIn('set pr.reviewDir', self.errors.getvalue())
-        with patch('dev.load_config', return_value={'pr': {'reviewDir': str(self.tmp / 'reviews')}}):
+        with patch('dev_cli.core.dev_config.load_config', return_value={'pr': {'reviewDir': str(self.tmp / 'reviews')}}):
             self.assertEqual(self.run_doc(out=None), 0)
         self.assertTrue((self.tmp / 'reviews' / '5.md').exists())
 
@@ -693,12 +695,12 @@ class TestCmdPrPolicy(unittest.TestCase):
 
     def setUp(self):
         self.pr = {'repository': {'project': {'id': 'project-id'}}}
-        self.ctx = self.enterContext(patch('dev._resolve_pr_context', return_value=(
+        self.ctx = self.enterContext(patch('dev_cli.dev.pr.resolve_pr_context', return_value=(
             'contoso', 'Platform', 'repo', 'feature', 42, 'az', None)))
-        self.config = self.enterContext(patch('dev.load_config', return_value={}))
-        self.fetch = self.enterContext(patch('dev._fetch_pr_policy_evaluations', return_value=[]))
-        self.get = self.enterContext(patch('dev._ado_get_json'))
-        self.post = self.enterContext(patch('dev._ado_post_json'))
+        self.config = self.enterContext(patch('dev_cli.core.dev_config.load_config', return_value={}))
+        self.fetch = self.enterContext(patch('dev_cli.dev.pr.policies.fetch_pr_policy_evaluations', return_value=[]))
+        self.get = self.enterContext(patch('dev_cli.core.ado_client.ado_get_json'))
+        self.post = self.enterContext(patch('dev_cli.core.ado_client.ado_post_json'))
         self.output = self.enterContext(patch('sys.stdout', new_callable=StringIO))
         self.errors = self.enterContext(patch('sys.stderr', new_callable=StringIO))
 
@@ -917,7 +919,7 @@ class TestCmdPrPolicy(unittest.TestCase):
         self.post.assert_not_called()
 
     def test_evaluation_pagination_uses_project_artifact(self):
-        with patch('dev._ado_request') as get:
+        with patch('dev_cli.core.ado_client.ado_request') as get:
             page = [self._policy(i) for i in range(100)]
             get.side_effect = [{'value': page}, {'value': [self._policy(100)]}]
             records = self._real_fetch('contoso', 'project-id', 42)
@@ -928,11 +930,11 @@ class TestCmdPrPolicy(unittest.TestCase):
         self.assertEqual(query['$skip'], ['100'])
         self.assertEqual(query['api-version'], ['7.1-preview.1'])
 
-    _real_fetch = staticmethod(dev._fetch_pr_policy_evaluations)
+    _real_fetch = staticmethod(pr_policies.fetch_pr_policy_evaluations)
 
     def test_malformed_evaluation_response_fails(self):
         for response in (None, {}, {'value': None}, {'value': [None]}):
-            with self.subTest(response=response), patch('dev._ado_request', return_value=response):
+            with self.subTest(response=response), patch('dev_cli.core.ado_client.ado_request', return_value=response):
                 with self.assertRaises(ValueError):
                     self._real_fetch('contoso', 'project-id', 42)
 
@@ -941,8 +943,8 @@ class TestCmdPrList(unittest.TestCase):
 
     def setUp(self):
         self.args = argparse.Namespace(project='contoso/Platform', json=True)
-        self.request = self.enterContext(patch('dev._ado_request'))
-        self.enterContext(patch('dev.load_config', return_value={'pr': {'policyExclude': ['legacy-*']}}))
+        self.request = self.enterContext(patch('dev_cli.core.ado_client.ado_request'))
+        self.enterContext(patch('dev_cli.core.dev_config.load_config', return_value={'pr': {'policyExclude': ['legacy-*']}}))
         self.output = self.enterContext(patch('sys.stdout', new_callable=StringIO))
         self.errors = self.enterContext(patch('sys.stderr', new_callable=StringIO))
         self.identity = {'authenticatedUser': {'id': 'current-user'}, 'authorizedUser': {'id': 'different-user'}}
@@ -1063,10 +1065,10 @@ class TestCmdPrList(unittest.TestCase):
 class TestCmdPrTag(unittest.TestCase):
 
     def setUp(self):
-        self.enterContext(patch('dev._resolve_pr_context', return_value=(
+        self.enterContext(patch('dev_cli.dev.pr.resolve_pr_context', return_value=(
             'contoso', 'Platform', 'repo', 'feature', 42, 'az', None)))
         self.names = self.enterContext(patch('dev_cli.dev.pr._pr_tag_names', return_value={'working', 'feature'}))
-        self.post = self.enterContext(patch('dev._ado_post_json', return_value={'name': 'done'}))
+        self.post = self.enterContext(patch('dev_cli.core.ado_client.ado_post_json', return_value={'name': 'done'}))
         self.delete = self.enterContext(patch('dev_cli.dev.pr._delete_pr_tag'))
         self.output = self.enterContext(patch('sys.stdout', new_callable=StringIO))
         self.errors = self.enterContext(patch('sys.stderr', new_callable=StringIO))
@@ -1145,9 +1147,9 @@ class TestCmdPrShow(unittest.TestCase):
           'workItemRefs': [{'id': '123'}, {'id': '456'}]}
 
     def setUp(self):
-        self.ctx = self.enterContext(patch('dev._resolve_pr_context', return_value=(
+        self.ctx = self.enterContext(patch('dev_cli.dev.pr.resolve_pr_context', return_value=(
             'contoso', 'Platform', 'my repo', 'fix', 42, 'az', None)))
-        self.request = self.enterContext(patch('dev._ado_request', return_value=dict(self.PR)))
+        self.request = self.enterContext(patch('dev_cli.core.ado_client.ado_request', return_value=dict(self.PR)))
         self.tags = self.enterContext(patch('dev_cli.dev.pr._pr_tag_names', return_value={'working', 'reviewed'}))
         self.threads = self.enterContext(patch('dev_cli.dev.pr._fetch_pr_threads', return_value=[]))
         self.output = self.enterContext(patch('sys.stdout', new_callable=StringIO))
@@ -1178,7 +1180,7 @@ class TestCmdPrShow(unittest.TestCase):
         self.assertEqual(lines[5], '  reviewers: Gamma (approved, required); Beta (no vote)')
 
     def test_a_failed_or_mismatched_read_prints_nothing_and_fails(self):
-        for response in (OSError('timed out'), dev.AdoError('ADO GET failed (404): gone', 404),
+        for response in (OSError('timed out'), ado_client.AdoError('ADO GET failed (404): gone', 404),
                          {**self.PR, 'pullRequestId': 7}, {'pullRequestId': 42}):
             with self.subTest(response=response):
                 self.request.side_effect = response if isinstance(response, Exception) else None
@@ -1196,13 +1198,13 @@ class TestPrPolicyQueue(unittest.TestCase):
 
     def setUp(self):
         self.pr = {'repository': {'project': {'id': 'project-id'}}}
-        self.enterContext(patch('dev._resolve_pr_context', return_value=(
+        self.enterContext(patch('dev_cli.dev.pr.resolve_pr_context', return_value=(
             'contoso', 'Platform', 'repo', 'feature', 42, 'az', None)))
-        self.config = self.enterContext(patch('dev.load_config', return_value={}))
-        self.fetch = self.enterContext(patch('dev._fetch_pr_policy_evaluations', return_value=[]))
+        self.config = self.enterContext(patch('dev_cli.core.dev_config.load_config', return_value={}))
+        self.fetch = self.enterContext(patch('dev_cli.dev.pr.policies.fetch_pr_policy_evaluations', return_value=[]))
         self.output = self.enterContext(patch('sys.stdout', new_callable=StringIO))
         self.errors = self.enterContext(patch('sys.stderr', new_callable=StringIO))
-        self.request = self.enterContext(patch('dev._ado_request', return_value={
+        self.request = self.enterContext(patch('dev_cli.core.ado_client.ado_request', return_value={
             'status': 'queued', 'context': {'buildId': 900}}))
 
     _policy = staticmethod(TestCmdPrPolicy._policy)
@@ -1314,7 +1316,7 @@ class TestPrPolicyQueue(unittest.TestCase):
 
     def test_failed_requests_return_nonzero_and_say_whether_a_run_may_have_started(self):
         self.fetch.return_value = [self._build(1, 'rejected', 'A'), self._build(2, 'rejected', 'B')]
-        self.request.side_effect = [dev.AdoError('ADO PATCH failed (403)', 403), OSError('timed out')]
+        self.request.side_effect = [ado_client.AdoError('ADO PATCH failed (403)', 403), OSError('timed out')]
         self.assertEqual(self.queue(), 1)
         self.assertIn('A (definition 1) was rejected', self.errors.getvalue())
         self.assertIn('B (definition 2) failed; it may still have started', self.errors.getvalue())
@@ -1330,7 +1332,7 @@ class TestPrPolicyAndTagWiring(unittest.TestCase):
 
     def test_pr_list_accepts_project_and_json_without_a_pr_id(self):
         with patch('sys.argv', ['dev', 'pr', 'list', '--project', 'contoso/Platform', '--json']), \
-                patch('dev.trust_claude_workspace'), patch('dev.get_base_path', return_value='.'), \
+                patch('dev.trust_claude_workspace'), patch('dev_cli.core.dev_config.get_base_path', return_value='.'), \
                 patch('dev_cli.dev.pr.cmd_pr_list', return_value=7) as dispatch:
             self.assertEqual(dev.main(), 7)
         self.assertEqual(dispatch.call_args.args[0].project, 'contoso/Platform')
@@ -1345,7 +1347,7 @@ class TestPrPolicyAndTagWiring(unittest.TestCase):
                  'cmd_pr_tag')):
             with self.subTest(command=command), \
                     patch('sys.argv', ['dev', 'pr', command, '--id', '42', *flags]), \
-                    patch('dev.trust_claude_workspace'), patch('dev.get_base_path', return_value='.'), \
+                    patch('dev.trust_claude_workspace'), patch('dev_cli.core.dev_config.get_base_path', return_value='.'), \
                     patch(f'dev_cli.dev.pr.{handler}', return_value=7) as dispatch:
                 self.assertEqual(dev.main(), 7)
                 self.assertEqual(dispatch.call_args.args[0].id, 42)
@@ -1353,7 +1355,7 @@ class TestPrPolicyAndTagWiring(unittest.TestCase):
 
     def test_native_base_pr_create_flag_reaches_handler(self):
         with patch('sys.argv', ['dev', 'pr', 'create', '--base-pr', '42', '--title', 'Next layer']), \
-                patch('dev.trust_claude_workspace'), patch('dev.get_base_path', return_value='.'), \
+                patch('dev.trust_claude_workspace'), patch('dev_cli.core.dev_config.get_base_path', return_value='.'), \
                 patch('dev_cli.dev.pr.cmd_pr_create', return_value=7) as dispatch:
             self.assertEqual(dev.main(), 7)
         self.assertEqual(dispatch.call_args.args[0].base_pr, 42)
@@ -1363,7 +1365,7 @@ class TestPrPolicyAndTagWiring(unittest.TestCase):
 class TestPrCommentHashes(unittest.TestCase):
 
     def setUp(self):
-        self.ctx = self.enterContext(patch('dev._resolve_pr_context', return_value=(
+        self.ctx = self.enterContext(patch('dev_cli.dev.pr.resolve_pr_context', return_value=(
             'contoso', 'Platform', 'repo', 'feature', 42, 'az', None)))
         self.fetch = self.enterContext(patch('dev_cli.dev.pr._fetch_pr_threads'))
         self.post = self.enterContext(patch('dev_cli.dev.pr._post_pr_comment'))
@@ -1463,9 +1465,9 @@ class TestPrCommentHashes(unittest.TestCase):
 
     def test_malformed_api_response_is_not_an_empty_snapshot(self):
         for response in (None, {}, [], {'value': None}, {'value': [None]}):
-            with self.subTest(response=response), patch('dev._ado_get_json', return_value=response):
+            with self.subTest(response=response), patch('dev_cli.core.ado_client.ado_get_json', return_value=response):
                 self.assertIsNone(self._real_fetch('contoso', 'Platform', 'repo', 42))
-        with patch('dev._ado_get_json', return_value={'value': []}):
+        with patch('dev_cli.core.ado_client.ado_get_json', return_value={'value': []}):
             self.assertEqual(self._real_fetch('contoso', 'Platform', 'repo', 42), [])
 
     _real_fetch = staticmethod(pr_commands._fetch_pr_threads)
@@ -1501,7 +1503,7 @@ class TestPrCommentHashes(unittest.TestCase):
 
     def test_cli_hash_flag(self):
         with patch('sys.argv', ['dev', 'pr', 'comments', '--id', '42', '--hash']), \
-                patch('dev.trust_claude_workspace'), patch('dev.get_base_path', return_value='.'), \
+                patch('dev.trust_claude_workspace'), patch('dev_cli.core.dev_config.get_base_path', return_value='.'), \
                 patch('dev_cli.dev.pr.cmd_pr_comments', return_value=0) as command:
             self.assertEqual(dev.main(), 0)
             self.assertTrue(command.call_args.args[0].hash)
@@ -1511,11 +1513,11 @@ class TestPrCommentHistory(unittest.TestCase):
 
     def setUp(self):
         self.directory = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch('dev.DEV_TEMP_DIR', Path(self.directory)))
+        self.enterContext(patch('dev_cli.core.dev_config.DEV_TEMP_DIR', Path(self.directory)))
         self.enterContext(patch.dict(os.environ, {'COPILOT_AGENT_SESSION_ID': 'owning-session'}))
         self.ctx = ('contoso', 'Platform', 'repo', 'feature', 42, 'az', None)
-        self.enterContext(patch('dev._resolve_pr_context', return_value=self.ctx))
-        self.pr = self.enterContext(patch('dev._fetch_pr', return_value={
+        self.enterContext(patch('dev_cli.dev.pr.resolve_pr_context', return_value=self.ctx))
+        self.pr = self.enterContext(patch('dev_cli.dev.pr.fetch_pr', return_value={
             'lastMergeSourceCommit': {'commitId': 'source-sha'}}))
         self.fetch = self.enterContext(patch('dev_cli.dev.pr._fetch_pr_threads', return_value=[{
             'id': 100, 'status': 'active',
@@ -1599,7 +1601,7 @@ class TestPrCommentHistory(unittest.TestCase):
         self.output.truncate()
         with patch('dev_cli.dev.pr._fetch_pr_threads', return_value=None):
             self.assertEqual(pr_commands.cmd_pr_comments(self._args(hash=True)), 1)
-        with patch('dev._fetch_pr', return_value=None):
+        with patch('dev_cli.dev.pr.fetch_pr', return_value=None):
             self.assertEqual(pr_commands.cmd_pr_comments(self._args(hash=True)), 1)
         with patch.object(Path, 'replace', side_effect=OSError('disk unavailable')):
             self.assertEqual(pr_commands.cmd_pr_comments(self._args(hash=True)), 1)
@@ -1624,7 +1626,7 @@ class TestPrCommentHistory(unittest.TestCase):
 
     def test_history_flags_parse(self):
         with patch('sys.argv', ['dev', 'pr', 'comments', '--id', '42', '--history', '--last', '2']), \
-                patch('dev.trust_claude_workspace'), patch('dev.get_base_path', return_value='.'), \
+                patch('dev.trust_claude_workspace'), patch('dev_cli.core.dev_config.get_base_path', return_value='.'), \
                 patch('dev_cli.dev.pr.cmd_pr_comments', return_value=0) as command:
             self.assertEqual(dev.main(), 0)
             self.assertTrue(command.call_args.args[0].history)
@@ -1641,27 +1643,27 @@ class TestCmdPrComments(unittest.TestCase):
         defaults.update(kwargs)
         return argparse.Namespace(**defaults)
 
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_returns_error_when_no_context(self, mock_ctx):
         mock_ctx.return_value = None
         rc = pr_commands.cmd_pr_comments(self._make_args())
         self.assertEqual(rc, 1)
 
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_no_pr_id_returns_error(self, mock_ctx):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'main', None, 'az', None)
         rc = pr_commands.cmd_pr_comments(self._make_args())
         self.assertEqual(rc, 1)
 
     @patch('dev_cli.dev.pr._fetch_pr_threads', return_value=None)
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_fetch_failure_returns_error(self, mock_ctx, mock_threads):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'main', 42, 'az', None)
         rc = pr_commands.cmd_pr_comments(self._make_args())
         self.assertEqual(rc, 1)
 
     @patch('dev_cli.dev.pr._fetch_pr_threads', return_value=[])
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_no_active_threads_returns_ok(self, mock_ctx, mock_threads):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'main', 42, 'az', None)
         from io import StringIO
@@ -1672,7 +1674,7 @@ class TestCmdPrComments(unittest.TestCase):
         self.assertIn('no human or bot comment threads', buf.getvalue())
 
     @patch('dev_cli.dev.pr._fetch_pr_threads')
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_active_threads_include_ids(self, mock_ctx, mock_threads):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'main', 42, 'az', None)
         mock_threads.return_value = [
@@ -1786,7 +1788,7 @@ class TestCmdPrComments(unittest.TestCase):
         self.assertNotIn('deleted', out)
 
     @patch('dev_cli.dev.pr._fetch_pr_threads')
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_active_flag_hides_resolved_threads(self, mock_ctx, mock_threads):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'main', 42, 'az', None)
         mock_threads.return_value = [
@@ -1837,7 +1839,7 @@ class TestCmdPrComments(unittest.TestCase):
         self.assertNotIn('by design', out)
 
     @patch('dev_cli.dev.pr._fetch_pr_threads')
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_active_flag_no_active_threads_message(self, mock_ctx, mock_threads):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'main', 42, 'az', None)
         mock_threads.return_value = [{
@@ -1859,7 +1861,7 @@ class TestCmdPrComments(unittest.TestCase):
         self.assertIn('no active (unresolved) comment threads', out)
 
     @patch('dev_cli.dev.pr._fetch_pr_threads')
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_pr_level_thread_no_file(self, mock_ctx, mock_threads):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'main', 42, 'az', None)
         mock_threads.return_value = [{
@@ -1886,7 +1888,7 @@ class TestCmdPrComments(unittest.TestCase):
         self.assertIn('Build failed.', out)
 
     @patch('dev_cli.dev.pr._fetch_pr_threads')
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_mixed_thread_keeps_system_entries(self, mock_ctx, mock_threads):
         # A thread with at least one human/bot comment is kept, and its
         # interleaved system entries are shown for context.
@@ -1937,7 +1939,7 @@ class TestPrCommentPosting(unittest.TestCase):
 
     @patch('dev_cli.dev.pr._post_pr_thread_reply')
     @patch('dev_cli.dev.pr._post_pr_thread_new')
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_text_posts_only_with_an_explicit_post_or_reply(self, ctx, new, reply):
         for label, options, expected in (
                 ('stray id', {'message': ['17892846']}, 'Nothing posted'),
@@ -1962,7 +1964,7 @@ class TestPrCommentPosting(unittest.TestCase):
         self.assertEqual(out.count('Code-review-bot:'), 1)
 
     @patch('dev_cli.dev.pr._post_pr_thread_new', return_value={'id': 1})
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_posting_pre_prefixed_message_not_doubled(self, mock_ctx, mock_new):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'feat', 42, 'az', None)
         buf = StringIO()
@@ -1973,7 +1975,7 @@ class TestPrCommentPosting(unittest.TestCase):
         self.assertEqual(content.count('Code-review-bot:'), 1)
 
     @patch('dev_cli.dev.pr._post_pr_thread_new', return_value={'id': 555})
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_posting_new_pr_level_thread_stamps_prefix(self, mock_ctx, mock_new):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'feat', 42, 'az', None)
         buf = StringIO()
@@ -1985,7 +1987,7 @@ class TestPrCommentPosting(unittest.TestCase):
         self.assertIn('some\nfeedback', content)
 
     @patch('dev_cli.dev.pr._post_pr_thread_reply', return_value={'id': 9})
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_posting_reply_uses_thread_and_parent(self, mock_ctx, mock_reply):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'feat', 42, 'az', None)
         buf = StringIO()
@@ -1998,7 +2000,7 @@ class TestPrCommentPosting(unittest.TestCase):
         self.assertTrue(pos[6].startswith('Code-review-bot:'))
 
     @patch('dev_cli.dev.pr._post_pr_thread_new', return_value={'id': 1})
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_posting_file_anchored_thread(self, mock_ctx, mock_new):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'feat', 42, 'az', None)
         buf = StringIO()
@@ -2008,13 +2010,13 @@ class TestPrCommentPosting(unittest.TestCase):
         self.assertEqual(mock_new.call_args[0][5], 'src/a.cs')
         self.assertEqual(mock_new.call_args[0][6], 10)
 
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_line_without_file_errors(self, mock_ctx):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'feat', 42, 'az', None)
         rc = pr_commands.cmd_pr_comments(self._make_args(message=['x'], line=5))
         self.assertEqual(rc, 1)
 
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_reply_with_file_errors(self, mock_ctx):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'feat', 42, 'az', None)
         rc = pr_commands.cmd_pr_comments(self._make_args(message=['x'], reply=1, file='src/a.cs'))
@@ -2022,7 +2024,7 @@ class TestPrCommentPosting(unittest.TestCase):
 
     @patch('dev_cli.dev.pr._set_pr_thread_status', return_value={'id': 700})
     @patch('dev_cli.dev.pr._post_pr_thread_reply', return_value={'id': 9})
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_reply_with_resolve_marks_thread_fixed(self, mock_ctx, mock_reply, mock_status):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'feat', 42, 'az', None)
         buf = StringIO()
@@ -2035,7 +2037,7 @@ class TestPrCommentPosting(unittest.TestCase):
 
     @patch('dev_cli.dev.pr._set_pr_thread_status', return_value={'id': 700})
     @patch('dev_cli.dev.pr._post_pr_thread_reply')
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_resolve_without_message_skips_reply(self, mock_ctx, mock_reply, mock_status):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'feat', 42, 'az', None)
         buf = StringIO()
@@ -2047,7 +2049,7 @@ class TestPrCommentPosting(unittest.TestCase):
 
     @patch('dev_cli.dev.pr._set_pr_thread_status', return_value={'id': 812})
     @patch('dev_cli.dev.pr._post_pr_thread_new', return_value={'id': 812})
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_new_thread_with_resolve_marks_created_thread_fixed(self, mock_ctx, mock_new, mock_status):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'feat', 42, 'az', None)
         buf = StringIO()
@@ -2058,7 +2060,7 @@ class TestPrCommentPosting(unittest.TestCase):
         self.assertEqual(mock_status.call_args[0][4], 812)
         self.assertEqual(mock_status.call_args[0][5], 'fixed')
 
-    @patch('dev._resolve_pr_context')
+    @patch('dev_cli.dev.pr.resolve_pr_context')
     def test_resolve_without_message_or_reply_errors(self, mock_ctx):
         mock_ctx.return_value = ('contoso', 'Platform', 'repo', 'feat', 42, 'az', None)
         rc = pr_commands.cmd_pr_comments(self._make_args(resolve=True))
@@ -2075,8 +2077,8 @@ class TestPushPresence(unittest.TestCase):
                 patch('dev_cli.dev.pr._push_problem', return_value=None), patch('dev_cli.dev.pr._git_out', return_value=head), \
                 patch('dev_cli.dev.pr._push_command', return_value=['push']), \
                 patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, '', '')), \
-                patch('dev._fetch_pr', return_value=pr), \
-                patch('dev._fetch_pr_policy_evaluations', side_effect=[presence] if not isinstance(presence, Exception)
+                patch('dev_cli.dev.pr.fetch_pr', return_value=pr), \
+                patch('dev_cli.dev.pr.policies.fetch_pr_policy_evaluations', side_effect=[presence] if not isinstance(presence, Exception)
                       else presence), \
                 patch('sys.stdout', new_callable=StringIO), patch('sys.stderr', new_callable=StringIO) as err:
             return pr_commands.cmd_pr_push(args), err.getvalue()

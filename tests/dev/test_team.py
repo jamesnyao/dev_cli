@@ -13,6 +13,7 @@ from uuid import uuid4
 
 import dev
 from tests import ROOT
+from dev_cli.core import dev_config
 
 
 class TeamTests(unittest.TestCase):
@@ -78,7 +79,7 @@ class TeamTests(unittest.TestCase):
                                          '--message', 'test & more'], cwd=Path.home(), timeout=30)
 
     def test_existing_commands(self):
-        with patch.object(dev, 'load_config', return_value={}), patch.object(dev, 'get_base_path'), \
+        with patch.object(dev_config, 'load_config', return_value={}), patch.object(dev_config, 'get_base_path'), \
                 patch.object(dev.ai, 'run_chat', return_value=27) as chat:
             for action in ('specs', 'check', 'stats', 'ack', 'presence', 'greet', 'watchdog'):
                 self.assertEqual(self.invoke(action)[0], 27)
@@ -99,7 +100,7 @@ class TeamTests(unittest.TestCase):
             with patch.dict(os.environ, COPILOT_AGENT_SESSION_ID='agent'):
                 self.assertEqual(self.invoke('queue', 'writer', '--message', 'test')[0], 1)
                 self.assertEqual(self.invoke('--app', 'codex', 'roster')[0], 0)
-                with patch.object(dev, 'load_config', return_value={}), patch.object(dev, 'get_base_path'), \
+                with patch.object(dev_config, 'load_config', return_value={}), patch.object(dev_config, 'get_base_path'), \
                         patch.object(dev.ai, 'run_chat', return_value=27) as chat:
                     self.assertEqual(self.invoke('--app', 'ghcopilot', 'stats')[0], 27)
                     self.assertEqual(chat.call_args.args[1], ['team', 'stats'])

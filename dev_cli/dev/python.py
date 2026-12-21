@@ -1,7 +1,7 @@
 """`dev python`: the configured Python runtime."""
 
 from dev_cli.core import runtime
-from dev_cli.dev import cli  # pylint: disable=cyclic-import
+from dev_cli.core import terminal
 
 
 def register(subparsers):
@@ -20,5 +20,5 @@ def cmd_python(args):
     if args.python_command == 'path':
         print(runtime.python_bin())
     else:
-        cli.emit_ok(f"Configured Python is ready: {runtime.ensure_python()}")
+        terminal.emit_ok(f"Configured Python is ready: {runtime.ensure_python()}")
     return 0

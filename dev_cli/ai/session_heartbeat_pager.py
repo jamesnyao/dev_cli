@@ -78,8 +78,8 @@ def main(config, arguments):
                          '`ai session-heartbeat-pager run` with cron.')
     left = ()
     if action == 'uninstall':
-        result = team_watchdog._schtasks('/Delete', '/TN', TASK, '/F')  # pylint: disable=protected-access
-        left = team_watchdog._remove_legacy(LEGACY_TASKS)  # pylint: disable=protected-access
+        result = team_watchdog.schtasks('/Delete', '/TN', TASK, '/F')
+        left = team_watchdog.remove_legacy(LEGACY_TASKS)
     else:
         missing = [name for name in team_watchdog.CONTEXT if not os.environ.get(name)]
         if missing:
@@ -91,11 +91,11 @@ def main(config, arguments):
         user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}".lstrip('\\')
         with tempfile.TemporaryDirectory() as folder:
             definition = Path(folder) / 'task.xml'
-            definition.write_text(team_watchdog._task_xml(str(command), arguments, os.environ['DEV'], user,  # pylint: disable=protected-access
-                                                          every=5), encoding='utf-16')
-            result = team_watchdog._schtasks('/Create', '/TN', TASK, '/XML', str(definition), '/F')  # pylint: disable=protected-access
+            definition.write_text(team_watchdog.task_xml(str(command), arguments, os.environ['DEV'], user,
+                                                         every=5), encoding='utf-16')
+            result = team_watchdog.schtasks('/Create', '/TN', TASK, '/XML', str(definition), '/F')
         if result.returncode == 0:
-            left = team_watchdog._remove_legacy(LEGACY_TASKS)  # pylint: disable=protected-access
+            left = team_watchdog.remove_legacy(LEGACY_TASKS)
     print((result.stdout or result.stderr).strip())
     return result.returncode or (1 if left else 0)
 
@@ -105,7 +105,7 @@ def _status(now):
     was paged; exit 0 only when the task is enabled and the heartbeat finished a run within `STALE`, so a watcher that
     reads only the exit status still hears a stopped heartbeat."""
     if team_watchdog.WINDOWS:
-        query = team_watchdog._schtasks('/Query', '/TN', TASK, '/V', '/FO', 'LIST')  # pylint: disable=protected-access
+        query = team_watchdog.schtasks('/Query', '/TN', TASK, '/V', '/FO', 'LIST')
         state = 'not installed' if query.returncode else next(
             (line.partition(':')[2].strip() for line in query.stdout.splitlines()
              if line.partition(':')[0].strip() == 'Scheduled Task State'), '?')

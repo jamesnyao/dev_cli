@@ -4,9 +4,9 @@ import glob
 from pathlib import Path
 import subprocess
 
-from dev_cli.dev import cli  # pylint: disable=cyclic-import
-# The helpers every family shares stay in cli, some with private names, until they move to dev_cli.core.
-# pylint: disable=protected-access
+from dev_cli.core.config import expand_config_path
+from dev_cli.core import dev_config
+from dev_cli.core import terminal
 
 
 def register(subparsers):
@@ -24,11 +24,11 @@ def run(args):
 
 def cmd_md(args):
     """Lint Markdown offline. Exit 0 clean, 1 violations, 2 when nothing could be linted."""
-    config_path = args.config or (cli.load_config().get('markdown') or {}).get('lintConfig')
+    config_path = args.config or (dev_config.load_config().get('markdown') or {}).get('lintConfig')
     if config_path:
-        config_path = cli.expand_config_path(config_path)
+        config_path = expand_config_path(config_path)
         if not Path(config_path).is_file():
-            cli.emit_error(f"Markdown lint config not found: {config_path}")
+            terminal.emit_error(f"Markdown lint config not found: {config_path}")
             return 2
     paths = []
     for pattern in args.paths:
@@ -36,17 +36,17 @@ def cmd_md(args):
         matches = sorted(glob.glob(pattern, recursive=True)) if glob.has_magic(pattern) else (
             [pattern] if Path(pattern).exists() else [])
         if not matches:
-            cli.emit_error(f"No Markdown files match: {pattern}")
+            terminal.emit_error(f"No Markdown files match: {pattern}")
             return 2
         paths.extend(matches)
-    command = cli._markdownlint_command()
+    command = terminal.markdownlint_command()
     if command is None:
-        cli.emit_error("Markdown lint unavailable: no installed markdownlint and none cached for npm offline use. "
-                       "Run dev init online to cache it; until then this is not a pass.")
+        terminal.emit_error("Markdown lint unavailable: no installed markdownlint and none cached for npm offline use. "
+                            "Run dev init online to cache it; until then this is not a pass.")
         return 2
     config_args = ['--config', config_path] if config_path else []
     rc = subprocess.run([*command, *config_args, *paths]).returncode
     if rc not in (0, 1):
-        cli.emit_error(f"markdownlint failed (exit {rc}); nothing was linted")
+        terminal.emit_error(f"markdownlint failed (exit {rc}); nothing was linted")
         return 2
     return rc

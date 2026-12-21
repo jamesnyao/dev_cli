@@ -85,7 +85,7 @@ def _work_ids(text):
     return all_ids, active_ids
 
 
-def _item_ids(text, org, project):
+def item_ids(text, org, project):
     definitions = dict(re.findall(r'^\[([^]\n]+)\]:[ \t]*(\S+)', text, re.MULTILINE))
 
     def ids(lines):
@@ -108,12 +108,12 @@ def _tracked_items(path, text, org, project):
         document = wip if wip.exists() else path.parent / f'{entry_id}.md'
         if document.exists():
             text = document.read_text(encoding='utf-8-sig')
-            links, primary = _item_ids(text, org, project)
+            links, primary = item_ids(text, org, project)
             tracked.update(links)
             if entry_id in active_ids and len(primary) == 1:
                 primaries[entry_id] = primary.pop()
             try:
-                if work_check.awaits_rollout(work_check._tracking_header(text)):  # pylint: disable=protected-access
+                if work_check.awaits_rollout(work_check.tracking_header(text)):
                     rollout.add(entry_id)
             except ValueError:
                 pass  # The WIP checks report a malformed header.
@@ -135,9 +135,10 @@ def check(path, text, board, login):
     except (AttributeError, KeyError, TypeError) as error:
         raise ValueError('Invalid Azure DevOps iteration response') from error
     board_rows = _query(org_url, f'[System.TeamProject] = {_wiql_text(project)} AND [System.AssignedTo] = @Me '
-                        f'AND [System.IterationPath] UNDER {_wiql_text(cycle)} AND '
-                        "(([System.WorkItemType] IN ('Deliverable', 'Task') AND [System.State] = 'Started') OR "
-                        "([System.WorkItemType] IN ('Bug', 'Measure') AND [System.State] = 'Active'))")
+                                 f'AND [System.IterationPath] UNDER {_wiql_text(cycle)} AND '
+                                 "(([System.WorkItemType] IN ('Deliverable', 'Task') "
+                                 "AND [System.State] = 'Started') OR "
+                                 "([System.WorkItemType] IN ('Bug', 'Measure') AND [System.State] = 'Active'))")
     for fields in board_rows.values():
         assigned = fields.get('System.AssignedTo')
         if not isinstance(assigned, dict) or str(assigned.get('uniqueName', '')).casefold() != login.casefold():

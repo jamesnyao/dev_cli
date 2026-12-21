@@ -3,10 +3,10 @@
 The headline answers the question being waited on: when the named step (`--until`), or else the run, ends.
 """
 
+from datetime import datetime, timedelta, timezone
 import re
 import statistics
 import urllib.parse
-from datetime import datetime, timedelta, timezone
 
 from dev_cli.dev.pipeline import API
 
@@ -20,8 +20,8 @@ COMPILE = re.compile(r'ninja|siso|compile', re.IGNORECASE)
 
 def _get(dev, url, text=False, **query):
     query['api-version'] = API
-    return dev._ado_request('GET', f'{url}?{urllib.parse.urlencode(query, safe="$")}',  # pylint: disable=protected-access
-                            text=text)
+    return dev.ado_request('GET', f'{url}?{urllib.parse.urlencode(query, safe="$")}',
+                           text=text)
 
 
 class _Reads:
@@ -30,9 +30,9 @@ class _Reads:
     def __init__(self, dev):
         self.dev, self.done = dev, {}
 
-    def _ado_request(self, method, url, text=False):
+    def ado_request(self, method, url, text=False):
         if (url, text) not in self.done:
-            self.done[url, text] = self.dev._ado_request(method, url, text=text)  # pylint: disable=protected-access
+            self.done[url, text] = self.dev.ado_request(method, url, text=text)
         return self.done[url, text]
 
 

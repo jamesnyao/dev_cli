@@ -193,13 +193,13 @@ class TestTeamStats(unittest.TestCase):
         self.assertNotIn('idle', lines)
 
     def test_since_takes_durations_and_iso_times(self):
-        self.assertEqual(team_metrics._since('90m', self.NOW), self.NOW - timedelta(minutes=90))  # pylint: disable=protected-access
-        self.assertEqual(team_metrics._since('2026-12-14T09:30:00Z', self.NOW),  # pylint: disable=protected-access
+        self.assertEqual(team_metrics.parse_since('90m', self.NOW), self.NOW - timedelta(minutes=90))  # pylint: disable=protected-access
+        self.assertEqual(team_metrics.parse_since('2026-12-14T09:30:00Z', self.NOW),  # pylint: disable=protected-access
                          datetime(2026, 12, 14, 9, 30, tzinfo=timezone.utc))
         with self.assertRaisesRegex(ValueError, 'duration such as 90m, 2h, or 1d'):
-            team_metrics._since('bogus', self.NOW)  # pylint: disable=protected-access
+            team_metrics.parse_since('bogus', self.NOW)  # pylint: disable=protected-access
         with self.assertRaisesRegex(ValueError, 'must be in the past'):
-            team_metrics._since('2026-12-15T09:30:00Z', self.NOW)  # pylint: disable=protected-access
+            team_metrics.parse_since('2026-12-15T09:30:00Z', self.NOW)  # pylint: disable=protected-access
 
 
 if __name__ == '__main__':

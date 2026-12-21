@@ -14,9 +14,12 @@ from unittest.mock import MagicMock, Mock, patch
 import urllib.error
 
 from dev_cli.ai import cli as ai
+from dev_cli.core.config import expand_config_path
 import dev
 from tests.core.test_checkouts import CheckoutTestCase
 from tests import ROOT
+from dev_cli.core import dev_config
+from dev_cli.core import terminal
 
 
 class TestAI(unittest.TestCase):
@@ -29,6 +32,10 @@ class TestAI(unittest.TestCase):
         self.dev = SimpleNamespace(
             get_base_path=Mock(return_value=self.home),
             emit_ok=Mock(), emit_info=Mock(), emit_warn=Mock(), emit_error=Mock())
+        # The commands report and resolve the workspace through these, so each mock stands in where it lives.
+        for name in ('emit_ok', 'emit_info', 'emit_warn', 'emit_error'):
+            self.enterContext(patch.object(terminal, name, getattr(self.dev, name)))
+        self.enterContext(patch.object(dev_config, 'get_base_path', self.dev.get_base_path))
         self.enterContext(patch.object(ai.Path, 'home', return_value=self.home))
         self.enterContext(patch.object(ai.checkouts, '_git', return_value=None))
         self.enterContext(patch.dict(os.environ, {
@@ -65,7 +72,7 @@ class TestAI(unittest.TestCase):
         self.run.reset_mock()
 
     def setup_ai(self, config):
-        return ai.setup_ai(config, self.dev)
+        return ai.setup_ai(config)
 
     def linked(self):
         return os.path.lexists(self.link)
@@ -94,7 +101,7 @@ class TestAI(unittest.TestCase):
             with self.subTest(config=config), patch.dict(
                     ai.PROVIDERS, {'ghcopilot': Mock()}) as providers:
                 self.assertEqual(self.setup_ai(config), 0)
-                providers['ghcopilot'].assert_called_once_with(skills, self.dev)
+                providers['ghcopilot'].assert_called_once_with(skills)
 
     def test_claude_reaches_unimplemented_handler_without_copilot_side_effects(self):
         with patch.object(ai, 'bundled_skills') as bundled, patch.object(ai.Path, 'home') as home:
@@ -357,7 +364,7 @@ class TestAI(unittest.TestCase):
         for config in ({}, self.config):
             with self.subTest(config=config):
                 self.run.reset_mock()
-                self.assertEqual(ai.run_chat(config, arguments, workspace, self.dev), 23)
+                self.assertEqual(ai.run_chat(config, arguments, workspace), 23)
                 self.run.assert_called_once_with(
                     ['native-copilot', '--allow-all', '--mode', 'interactive', '--add-dir', str(workspace), *arguments],
                     cwd=workspace, check=False)
@@ -394,7 +401,7 @@ class TestAI(unittest.TestCase):
                 ({'continueModel': 'auto'}, ['-c'], [], ['--continue'])):
             with self.subTest(options=options, arguments=arguments):
                 self.reset_launches()
-                self.assertEqual(ai.run_chat({'ai': options}, arguments, self.home, self.dev), 0)
+                self.assertEqual(ai.run_chat({'ai': options}, arguments, self.home), 0)
                 command, launch = self.launched()
                 self.assertEqual(command, ['native-copilot', '--allow-all', '--mode', 'interactive', *model,
                                            '--add-dir', str(self.home), *rest])
@@ -402,7 +409,7 @@ class TestAI(unittest.TestCase):
 
     def test_chat_rejects_a_tier_with_an_explicit_model(self):
         self.which.return_value = 'native-copilot'
-        self.assertEqual(ai.run_chat({}, ['auto', '--model', 'other'], self.home, self.dev), 1)
+        self.assertEqual(ai.run_chat({}, ['auto', '--model', 'other'], self.home), 1)
         self.assertIn('not both', self.dev.emit_error.call_args.args[0])
         self.run.assert_not_called()
 
@@ -414,7 +421,7 @@ class TestAI(unittest.TestCase):
                 ['--autopilot'], ['--plan']):
             with self.subTest(arguments=arguments):
                 self.reset_launches()
-                self.assertEqual(ai.run_chat({}, arguments, self.home, self.dev), 0)
+                self.assertEqual(ai.run_chat({}, arguments, self.home), 0)
                 self.assertEqual(self.launched()[0],
                                  ['native-copilot', '--allow-all', '--add-dir', str(self.home), *arguments])
         self.dev.emit_ok.assert_not_called()
@@ -422,7 +429,7 @@ class TestAI(unittest.TestCase):
 
     def test_chat_bootstraps_missing_copilot_and_skills_then_launches(self):
         with patch.object(ai, '_install_copilot', return_value='installed-copilot') as install:
-            self.assertEqual(ai.run_chat(self.config, [], self.home, self.dev), 0)
+            self.assertEqual(ai.run_chat(self.config, [], self.home), 0)
         install.assert_called_once_with()
         self.assertTrue((self.link / 'dev-cli' / 'SKILL.md').is_file())
         self.run.assert_called_once()
@@ -433,14 +440,14 @@ class TestAI(unittest.TestCase):
         for error in (OSError('offline'), RuntimeError('installer failed'),
                       subprocess.CalledProcessError(7, 'installer')):
             with self.subTest(error=error), patch.object(ai, '_install_copilot', side_effect=error):
-                self.assertEqual(ai.run_chat(self.config, [], self.home, self.dev), 1)
+                self.assertEqual(ai.run_chat(self.config, [], self.home), 1)
         self.run.assert_not_called()
         self.assertEqual(self.dev.emit_error.call_count, 3)
 
     def test_chat_does_not_launch_after_failed_skill_setup(self):
         with patch.object(ai, '_install_copilot', return_value='installed-copilot'), \
                 patch.object(ai, '_link_skills', side_effect=OSError('skill write failed')):
-            self.assertEqual(ai.run_chat(self.config, [], self.home, self.dev), 1)
+            self.assertEqual(ai.run_chat(self.config, [], self.home), 1)
         self.run.assert_not_called()
         self.assertIn('skill write failed', self.dev.emit_error.call_args.args[0])
 
@@ -451,7 +458,7 @@ class TestAI(unittest.TestCase):
                 ({'ai': {'provider': 'invalid'}}, 'ai.provider must be'),
                 ({'ai': None}, 'ai must be')):
             with self.subTest(config=config):
-                self.assertEqual(ai.run_chat(config, [], self.home, self.dev), 1)
+                self.assertEqual(ai.run_chat(config, [], self.home), 1)
                 self.assertIn(message, self.dev.emit_error.call_args.args[0])
         self.which.assert_not_called()
         self.run.assert_not_called()
@@ -462,12 +469,12 @@ class TestAI(unittest.TestCase):
         for error, expected in ((OSError('not executable'), 1), (KeyboardInterrupt(), 130)):
             with self.subTest(error=error):
                 self.run.side_effect = error
-                self.assertEqual(ai.run_chat(self.config, [], self.home, self.dev), expected)
+                self.assertEqual(ai.run_chat(self.config, [], self.home), expected)
         self.assertIn('not executable', self.dev.emit_error.call_args.args[0])
 
     def test_chat_rejects_missing_workspace_before_bootstrap(self):
         missing = self.home / 'missing workspace'
-        self.assertEqual(ai.run_chat(self.config, [], missing, self.dev), 1)
+        self.assertEqual(ai.run_chat(self.config, [], missing), 1)
         self.assertIn('Workspace root does not exist', self.dev.emit_error.call_args.args[0])
         self.which.assert_not_called()
         self.run.assert_not_called()
@@ -505,7 +512,7 @@ class TestAI(unittest.TestCase):
                 (['-c', '--continue'], 'work', 'base', ['--continue'])):
             with self.subTest(arguments=arguments):
                 self.reset_launches()
-                self.assertEqual(ai.run_chat(self.flagged_config(), arguments, self.home, self.dev), 0)
+                self.assertEqual(ai.run_chat(self.flagged_config(), arguments, self.home), 0)
                 command, launch = self.launched()
                 self.assertEqual(command, ['native-copilot', '--allow-all', '--mode', 'interactive', *rest])
                 self.assert_profile_env(launch['env'], profile)
@@ -514,13 +521,13 @@ class TestAI(unittest.TestCase):
 
     def test_continue_shorthand_without_profile_flags_is_unchanged(self):
         self.which.return_value = 'native-copilot'
-        self.assertEqual(ai.run_chat(self.config, ['-c'], self.home, self.dev), 0)
+        self.assertEqual(ai.run_chat(self.config, ['-c'], self.home), 0)
         self.assertEqual(self.launched()[0][-1], '--continue')
 
     def test_chat_uses_the_default_profile_folder_when_present(self):
         self.profile('default', skills=['mine'])
         self.which.return_value = 'native-copilot'
-        self.assertEqual(ai.run_chat(self.config, [], self.home, self.dev), 0)
+        self.assertEqual(ai.run_chat(self.config, [], self.home), 0)
         self.assertEqual(self.launched()[0],
                          ['native-copilot', '--allow-all', '--mode', 'interactive', '--add-dir', str(self.home)])
         self.assert_profile_env(self.launched()[1]['env'], 'default')
@@ -531,7 +538,7 @@ class TestAI(unittest.TestCase):
         self.which.return_value = 'native-copilot'
         config = {'ai': {'profiles': {'default': {'agent': 'primary-agent'}}}}
 
-        self.assertEqual(ai.run_chat(config, [], self.home, self.dev), 0)
+        self.assertEqual(ai.run_chat(config, [], self.home), 0)
 
         self.assertEqual(self.launched()[0], [
             'native-copilot', '--allow-all', '--mode', 'interactive', '--agent', 'primary-agent',
@@ -542,14 +549,14 @@ class TestAI(unittest.TestCase):
         self.which.return_value = 'native-copilot'
         for arguments in (['--profile', 'scratch'], ['--profile=scratch']):
             with self.subTest(arguments=arguments):
-                self.assertEqual(ai.run_chat(self.config, arguments, self.home, self.dev), 0)
+                self.assertEqual(ai.run_chat(self.config, arguments, self.home), 0)
                 self.assert_profile_env(self.launched()[1]['env'], 'scratch')
 
     def test_default_profile_selects_its_native_agent(self):
         self.which.return_value = 'native-copilot'
         config = {'ai': {'profiles': {'default': {'agent': 'primary-agent'}}}}
 
-        self.assertEqual(ai.run_chat(config, [], self.home, self.dev), 0)
+        self.assertEqual(ai.run_chat(config, [], self.home), 0)
 
         self.assertEqual(self.launched()[0], [
             'native-copilot', '--allow-all', '--mode', 'interactive',
@@ -561,7 +568,7 @@ class TestAI(unittest.TestCase):
         config = {'ai': {'profiles': {'default': {'agent': 'primary-agent'}}}}
         for arguments in (['--agent', 'selected-agent'], ['--agent=selected-agent']):
             with self.subTest(arguments=arguments):
-                self.assertEqual(ai.run_chat(config, arguments, self.home, self.dev), 0)
+                self.assertEqual(ai.run_chat(config, arguments, self.home), 0)
                 self.assertEqual(self.launched()[0], [
                     'native-copilot', '--allow-all', '--mode', 'interactive',
                     '--add-dir', str(self.home), *arguments])
@@ -588,7 +595,7 @@ class TestAI(unittest.TestCase):
                 (['--agent', 'unpinned'], 'fast-model'), (['--resume=s', '--agent', 'unpinned'], 'strong-model'),
                 (['high'], 'strong-model'), (['--model', 'chosen'], 'chosen')):
             with self.subTest(arguments=arguments):
-                command = ai._launch_command(config, None, arguments, self.home, self.dev)[0]
+                command = ai._launch_command(config, None, arguments, self.home)[0]
                 models = [command[index + 1] for index, value in enumerate(command) if value == '--model']
                 self.assertEqual(models, [] if expected is None else [expected])
 
@@ -609,7 +616,7 @@ class TestAI(unittest.TestCase):
                 (['--', '--resume'], ['fast-model'], ['primary-agent']),
                 ([], ['fast-model'], ['primary-agent'])):
             with self.subTest(arguments=arguments):
-                command = ai._launch_command(config, None, arguments, self.home, self.dev)[0]
+                command = ai._launch_command(config, None, arguments, self.home)[0]
                 self.assertEqual([command[i + 1] for i, value in enumerate(command) if value == '--model'], models)
                 self.assertEqual([command[i + 1] for i, value in enumerate(command) if value == '--agent'], agents)
 
@@ -619,7 +626,7 @@ class TestAI(unittest.TestCase):
                                      'review': {'agent': 'review-agent'}, 'plain': {}}}}
         for name, agent in (('review', ['--agent', 'review-agent']), ('plain', [])):
             with self.subTest(profile=name):
-                self.assertEqual(ai.run_chat(config, ['--profile', name], self.home, self.dev), 0)
+                self.assertEqual(ai.run_chat(config, ['--profile', name], self.home), 0)
                 self.assertEqual(self.launched()[0], [
                     'native-copilot', '--allow-all', '--mode', 'interactive',
                     *agent, '--add-dir', str(self.home)])
@@ -632,7 +639,7 @@ class TestAI(unittest.TestCase):
                              'command': '$DEV/launch.cmd', 'addWorkspace': False, 'defaultModel': 'high',
                              'env': {'EXTRA': '$DEV/extra', 'DROPPED': None}}}}}
         with patch.dict(os.environ, {'DROPPED': 'yes'}):
-            self.assertEqual(ai.run_chat(config, ['--profile', 'conductor', '-p', 'x'], workspace, self.dev), 0)
+            self.assertEqual(ai.run_chat(config, ['--profile', 'conductor', '-p', 'x'], workspace), 0)
         self.assertEqual(self.run.call_args.args[0], [
             os.path.normpath(str(workspace / 'launch.cmd')), '--allow-all', '--mode', 'interactive',
             '--model', 'strong-model', '-p', 'x'])
@@ -663,7 +670,7 @@ class TestAI(unittest.TestCase):
                                          {'repo': 'https://example.com/a/b.git'}])
         self.which.return_value = 'native-copilot'
         self.fake_git(created=['plugins/x'])
-        self.assertEqual(ai.run_chat(self.config, ['-p', 'x'], self.home, self.dev), 0)
+        self.assertEqual(ai.run_chat(self.config, ['-p', 'x'], self.home), 0)
         clones = [call.args[0] for call in self.run.call_args_list if call.args[0][:2] == ['git', 'clone']]
         self.assertEqual(clones, [
             ['git', 'clone', '--depth', '1', 'https://github.com/owner/repo.git', str(self.cache('github.com', 'owner', 'repo'))],
@@ -674,7 +681,7 @@ class TestAI(unittest.TestCase):
             '--plugin-dir', str(self.cache('github.com', 'owner', 'repo', 'plugins', 'x')),
             '--plugin-dir', str(self.cache('example.com', 'a', 'b')), '-p', 'x'])
         self.run.reset_mock()
-        self.assertEqual(ai.run_chat(self.config, [], self.home, self.dev), 0)
+        self.assertEqual(ai.run_chat(self.config, [], self.home), 0)
         self.assertEqual([call.args[0][0] for call in self.run.call_args_list], ['native-copilot'])
 
     def test_update_plugins_refreshes_existing_checkouts_once_per_repository(self):
@@ -703,7 +710,7 @@ class TestAI(unittest.TestCase):
             with self.subTest(manifest=manifest):
                 directory = self.profile('default')
                 (directory / 'plugins.json').write_text(manifest, encoding='utf-8')
-                self.assertEqual(ai.run_chat(self.config, [], self.home, self.dev), 1)
+                self.assertEqual(ai.run_chat(self.config, [], self.home), 1)
         self.run.assert_not_called()
         self.assertFalse(self.cache().exists())
 
@@ -711,7 +718,7 @@ class TestAI(unittest.TestCase):
         self.profile('default', plugins=[{'repo': 'owner/repo'}])
         self.which.return_value = 'native-copilot'
         self.run.side_effect = subprocess.CalledProcessError(128, 'git clone')
-        self.assertEqual(ai.run_chat(self.config, [], self.home, self.dev), 1)
+        self.assertEqual(ai.run_chat(self.config, [], self.home), 1)
         self.assertEqual(self.run.call_count, 1)
         self.assertIn('AI chat failed', self.dev.emit_error.call_args.args[0])
 
@@ -719,17 +726,16 @@ class TestAI(unittest.TestCase):
         self.profile('default', plugins=[{'repo': 'owner/repo', 'path': 'plugins/missing'}])
         self.which.return_value = 'native-copilot'
         self.fake_git()
-        self.assertEqual(ai.run_chat(self.config, [], self.home, self.dev), 1)
+        self.assertEqual(ai.run_chat(self.config, [], self.home), 1)
         self.assertIn('Plugin folder does not exist', self.dev.emit_error.call_args.args[0])
 
     def add(self, arguments, config=None, override=None):
         override_file = self.home / 'dev_config.json'
         if override is not None:
             override_file.write_text(json.dumps(override), encoding='utf-8')
-        self.dev.OVERRIDE_CONFIG_FILE = override_file
-        self.dev.save_config = Mock(side_effect=lambda data: override_file.write_text(
-            json.dumps(data), encoding='utf-8'))
-        result = ai.run_chat(config or self.config, arguments, self.home, self.dev)
+        save = Mock(side_effect=lambda data: override_file.write_text(json.dumps(data), encoding='utf-8'))
+        with patch.object(dev_config, 'OVERRIDE_CONFIG_FILE', override_file), patch.object(dev_config, 'save_config', save):
+            result = ai.run_chat(config or self.config, arguments, self.home)
         saved = json.loads(override_file.read_text()) if override_file.is_file() else None
         return result, saved
 
@@ -792,7 +798,7 @@ class TestAI(unittest.TestCase):
                                    (['--profile='], 'Unknown AI profile'),
                                    (['--profile'], 'requires a profile name')):
             with self.subTest(arguments=arguments):
-                self.assertEqual(ai.run_chat(self.config, arguments, self.home, self.dev), 1)
+                self.assertEqual(ai.run_chat(self.config, arguments, self.home), 1)
                 self.assertIn(message, self.dev.emit_error.call_args.args[0])
         self.run.assert_not_called()
         self.assertFalse((self.home / 'dev_ai').exists())
@@ -833,8 +839,9 @@ class TestCheckoutAI(CheckoutTestCase):
     def test_bundled_skill_link_targets_stable_primary_from_linked_tool(self):
         result = self.checkout.module_python(
             'from dev_cli.ai import cli as ai\nfrom unittest.mock import Mock, patch\n'
-            'with patch.object(ai, "_create_directory_link") as link:\n'
-            '    ai._link_skills(Mock())\n'
+            'with patch.object(ai, "_create_directory_link") as link, patch.object(ai.terminal, "emit_ok"), '
+            'patch.object(ai.terminal, "emit_warn"):\n'
+            '    ai._link_skills()\n'
             '    print(json.dumps([[str(path) for path in call.args] for call in link.call_args_list]))\n',
             tool=self.checkout.paired, cwd=self.checkout.private)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -860,7 +867,7 @@ class TestCheckoutAI(CheckoutTestCase):
             'with patch.object(ai, "_copilot_command", return_value="fixture-copilot"), '
             'patch.object(ai.subprocess, "run", side_effect=run):\n'
             '    status = ai.run_chat({"ai": {"provider": "ghcopilot"}}, '
-            '["-p", "fixture only"], Path.cwd(), Mock())\n'
+            '["-p", "fixture only"], Path.cwd())\n'
             'print(json.dumps({"status": status, "launches": launches}))\n',
             cwd=self.checkout.private, environment={'COPILOT_HOME': str(copilot_home)})
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -881,31 +888,31 @@ class TestChatCommand(unittest.TestCase):
         for arguments in ([], ['--', '--help'], ['--', '-p', 'quoted "prompt"', '', '--', '--version']):
             with self.subTest(arguments=arguments), \
                     patch('sys.argv', ['dev', 'ai', *arguments]), \
-                    patch.object(dev, 'load_config', return_value={'ai': {'provider': 'ghcopilot'}}), \
-                    patch.object(dev, 'get_base_path', return_value='configured workspace'), \
+                    patch.object(dev_config, 'load_config', return_value={'ai': {'provider': 'ghcopilot'}}), \
+                    patch.object(dev_config, 'get_base_path', return_value='configured workspace'), \
                     patch.object(dev, 'trust_claude_workspace') as trust, \
                     patch.object(ai, 'run_chat', return_value=27) as chat:
                 self.assertEqual(dev.main(), 27)
                 chat.assert_called_once_with(
                     {'ai': {'provider': 'ghcopilot'}}, arguments[1:] if arguments else [],
-                    'configured workspace', dev)
+                    'configured workspace')
                 trust.assert_not_called()
 
     def test_team_leaves_work_lists_to_stats_so_a_malformed_config_cannot_break_specs(self):
         config = {'ai': {'provider': 'ghcopilot', 'teamTables': ['team.md'], 'teamGreeting': {'message': 'hi'},
                          'teamTick': {'state': 's.md'}}, 'workLists': ['work.txt']}
         with patch.object(ai.team, 'main', return_value=0) as team_main:
-            self.assertEqual(ai.run_chat(config, ['teammate', 'list'], str(Path.cwd()), dev), 0)
+            self.assertEqual(ai.run_chat(config, ['teammate', 'list'], str(Path.cwd())), 0)
         self.assertEqual(team_main.call_args.args[:2], ({}, ['list']))
-        self.assertEqual(team_main.call_args.args[4:], (['work.txt'], dev.expand_config_path, ['team.md'],
-                                                        {'message': 'hi'}, dev.OVERRIDE_CONFIG_FILE))
+        self.assertEqual(team_main.call_args.args[4:], (['work.txt'], expand_config_path, ['team.md'],
+                                                        {'message': 'hi'}, dev_config.OVERRIDE_CONFIG_FILE))
         with patch('dev_cli.ai.work_monitor.main', return_value=0) as tick_main:
-            self.assertEqual(ai.run_chat(config, ['work-monitor', 'status'], str(Path.cwd()), dev), 0)
+            self.assertEqual(ai.run_chat(config, ['work-monitor', 'status'], str(Path.cwd())), 0)
         self.assertEqual(tick_main.call_args.args[1], {'state': 's.md'})
 
     def test_an_old_team_command_runs_its_new_name_with_a_notice_on_stderr(self):
         with patch.object(ai.team, 'main', return_value=0) as team_main, redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(ai.run_chat({'ai': {}}, ['team', 'set-session', 'alice-agent', 's1'], str(Path.cwd()), dev),
+            self.assertEqual(ai.run_chat({'ai': {}}, ['team', 'set-session', 'alice-agent', 's1'], str(Path.cwd())),
                              0)
         self.assertEqual(team_main.call_args.args[:2], ({}, ['set', 'alice-agent', 's1']))
         self.assertEqual(err.getvalue(), 'renamed: use ai teammate set\n')
@@ -933,8 +940,8 @@ class TestChatCommand(unittest.TestCase):
 
     def test_configuration_error_is_reported_without_launching(self):
         with patch('sys.argv', ['dev', 'ai']), \
-                patch.object(dev, 'load_config', side_effect=ValueError('invalid configuration')), \
-                patch.object(dev, 'emit_error') as error, patch.object(ai, 'run_chat') as chat:
+                patch.object(dev_config, 'load_config', side_effect=ValueError('invalid configuration')), \
+                patch.object(terminal, 'emit_error') as error, patch.object(ai, 'run_chat') as chat:
             self.assertEqual(dev.main(), 1)
         error.assert_called_once_with('AI configuration failed: invalid configuration')
         chat.assert_not_called()

@@ -12,6 +12,9 @@ from unittest.mock import Mock, patch
 
 import dev
 from dev_cli.dev import pipeline as pipelines
+from dev_cli.core import ado_client
+from dev_cli.core import dev_config
+from dev_cli.core import terminal
 
 
 YAML = '''trigger: none
@@ -41,13 +44,16 @@ DEFINITION = {
 class PipelineTestCase(unittest.TestCase):
     def setUp(self):
         self.dev = SimpleNamespace(
-            _parse_ado_remote=dev._parse_ado_remote,  # pylint: disable=protected-access
             load_config=Mock(return_value={'repos': [
                 {'remoteUrl': 'https://dev.azure.com/org/Proj/_git/a'},
                 {'remoteUrl': 'https://github.com/someone/b.git'}]}),
-            _ado_get_json=Mock(side_effect=self.get),
-            _ado_post_json=Mock(return_value={'finalYaml': 'expanded: yaml'}),
-            _ado_request=Mock(), AdoError=dev.AdoError, emit_ok=Mock(), emit_error=Mock())
+            ado_get_json=Mock(side_effect=self.get),
+            ado_post_json=Mock(return_value={'finalYaml': 'expanded: yaml'}),
+            ado_request=Mock(), emit_ok=Mock(), emit_error=Mock())
+        # The ADO reads come through the injected `dev`; the settings and the output are read where they live.
+        self.enterContext(patch.object(dev_config, 'load_config', self.dev.load_config))
+        self.enterContext(patch.object(terminal, 'emit_ok', self.dev.emit_ok))
+        self.enterContext(patch.object(terminal, 'emit_error', self.dev.emit_error))
         self.origin = self.enterContext(patch.object(
             pipelines.subprocess, 'run', return_value=subprocess.CompletedProcess([], 128, '', 'not a repo')))
 
@@ -68,20 +74,20 @@ class PipelineTestCase(unittest.TestCase):
 
 class TestProject(PipelineTestCase):
     def test_explicit_then_origin_then_the_only_configured_project(self):
-        self.assertEqual(pipelines.project(SimpleNamespace(project='o/p'), self.dev), ('o', 'p'))
+        self.assertEqual(pipelines.project(SimpleNamespace(project='o/p')), ('o', 'p'))
         self.origin.return_value = subprocess.CompletedProcess([], 0, 'git@ssh.dev.azure.com:v3/x/Y/r\n', '')
-        self.assertEqual(pipelines.project(SimpleNamespace(project=None), self.dev), ('x', 'Y'))
+        self.assertEqual(pipelines.project(SimpleNamespace(project=None)), ('x', 'Y'))
         self.origin.return_value = subprocess.CompletedProcess([], 128, '', '')
-        self.assertEqual(pipelines.project(SimpleNamespace(project=None), self.dev), ('org', 'Proj'))
+        self.assertEqual(pipelines.project(SimpleNamespace(project=None)), ('org', 'Proj'))
 
     def test_ambiguous_or_invalid_project_is_an_error(self):
         self.dev.load_config.return_value = {'repos': [{'remoteUrl': 'https://dev.azure.com/o/A/_git/a'},
                                                        {'remoteUrl': 'https://dev.azure.com/o/B/_git/b'}]}
         with self.assertRaisesRegex(ValueError, 'o/A, o/B'):
-            pipelines.project(SimpleNamespace(project=None), self.dev)
+            pipelines.project(SimpleNamespace(project=None))
         for value in ('noslash', 'o/', 'o/p/x'):
             with self.subTest(value=value), self.assertRaises(ValueError):
-                pipelines.project(SimpleNamespace(project=value), self.dev)
+                pipelines.project(SimpleNamespace(project=value))
 
 
 class TestCommands(PipelineTestCase):
@@ -100,7 +106,7 @@ class TestCommands(PipelineTestCase):
 
     def test_show_reads_tags_as_tags_and_rejects_other_refs(self):
         self.run_command('show', '42', '--branch', 'refs/tags/v1')
-        items = [call.args[0] for call in self.dev._ado_get_json.call_args_list if '/items?' in call.args[0]]  # pylint: disable=protected-access
+        items = [call.args[0] for call in self.dev.ado_get_json.call_args_list if '/items?' in call.args[0]]  # pylint: disable=protected-access
         self.assertIn('versionDescriptor.version=v1&versionDescriptor.versionType=tag', items[-1])
         status, _ = self.run_command('show', '42', '--branch', 'refs/pull/7/merge')
         self.assertEqual(status, 1)
@@ -121,14 +127,14 @@ class TestCommands(PipelineTestCase):
         status, output = self.run_command('run', '42', '--preview', '--yaml', '-b', 'user/me/x',
                                           '--commit', 'abc123', '--param', 'Target=Preprod')
         self.assertEqual((status, output), (0, 'expanded: yaml\n'))
-        self.dev._ado_post_json.assert_called_once_with(  # pylint: disable=protected-access
+        self.dev.ado_post_json.assert_called_once_with(  # pylint: disable=protected-access
             'https://dev.azure.com/org/Proj/_apis/pipelines/42/runs?api-version=7.1',
             {'previewRun': True, 'templateParameters': {'Target': 'Preprod'},
              'resources': {'repositories': {'self': {'refName': 'refs/heads/user/me/x', 'version': 'abc123'}}}})
         self.assertIn('no run was created', self.dev.emit_ok.call_args.args[0])
 
     def test_preview_names_each_pool_its_other_recent_users_and_a_tag_only_template_off_its_tag(self):
-        self.dev._ado_post_json.return_value = {'finalYaml': '''resources:
+        self.dev.ado_post_json.return_value = {'finalYaml': '''resources:
   repositories:
   - repository: 1esPipelines
     type: git
@@ -151,7 +157,7 @@ stages:
                     {'queueTime': '2026-12-16T20:00:00Z', 'definition': {'id': 7, 'name': 'Official Mac'}},
                     {'queueTime': '2026-12-17T21:00:00Z', 'definition': {'id': 42, 'name': 'Query'}},
                     {'queueTime': '2026-12-01T20:00:00Z', 'definition': {'id': 9, 'name': 'Old'}}]
-        self.dev._ado_get_json.side_effect = lambda url, timeout=None: (  # pylint: disable=protected-access
+        self.dev.ado_get_json.side_effect = lambda url, timeout=None: (  # pylint: disable=protected-access
             {'value': [{'id': 4698, 'name': 'mac-stateless'}]} if 'poolName=mac-stateless' in url
             else {'value': requests} if '/pools/4698/jobrequests' in url else None)
         with patch.object(pipelines, 'datetime', wraps=pipelines.datetime) as clock:
@@ -165,14 +171,14 @@ stages:
             'Template templates: Edge/templates at refs/heads/main'])
 
     def test_rejected_preview_and_bad_requests_never_queue(self):
-        self.dev._ado_post_json.return_value = None  # pylint: disable=protected-access
+        self.dev.ado_post_json.return_value = None  # pylint: disable=protected-access
         self.assertEqual(self.run_command('run', '42', '-b', 'main')[0], 1)
         self.assertIn('rejected the request on refs/heads/main', self.dev.emit_error.call_args.args[0])
-        self.assertEqual(self.dev._ado_post_json.call_count, 1)  # pylint: disable=protected-access
-        self.dev._ado_post_json.reset_mock()  # pylint: disable=protected-access
+        self.assertEqual(self.dev.ado_post_json.call_count, 1)  # pylint: disable=protected-access
+        self.dev.ado_post_json.reset_mock()  # pylint: disable=protected-access
         self.assertEqual(self.run_command('run', '42', '-b', 'main', '--param', 'Target')[0], 1)
         self.assertIn('NAME=VALUE', self.dev.emit_error.call_args.args[0])
-        self.dev._ado_post_json.assert_not_called()  # pylint: disable=protected-access
+        self.dev.ado_post_json.assert_not_called()  # pylint: disable=protected-access
 
 
 class QueueTestCase(PipelineTestCase):
@@ -181,10 +187,10 @@ class QueueTestCase(PipelineTestCase):
 
     def setUp(self):
         super().setUp()
-        self.dev._ado_request.return_value = {'id': 7, '_links': {'web': {'href': 'https://example.invalid/7'}}}  # pylint: disable=protected-access
-        self.dev._ado_patch_json = Mock(return_value={'status': 'cancelling'})  # pylint: disable=protected-access
+        self.dev.ado_request.return_value = {'id': 7, '_links': {'web': {'href': 'https://example.invalid/7'}}}  # pylint: disable=protected-access
+        self.dev.ado_patch_json = Mock(return_value={'status': 'cancelling'})  # pylint: disable=protected-access
         self.build = dict(self.BUILD)
-        self.dev._ado_get_json.side_effect = lambda url, timeout=None: (  # pylint: disable=protected-access
+        self.dev.ado_get_json.side_effect = lambda url, timeout=None: (  # pylint: disable=protected-access
             self.build if '/build/builds/7' in url else self.get(url))
 
     def queue(self, *params):
@@ -196,30 +202,30 @@ class TestQueue(QueueTestCase):
     def test_a_boolean_parameter_matches_regardless_of_case(self):
         self.build['templateParameters'] = {'Target': 'Preprod', 'Fast': 'True'}
         self.assertEqual(self.queue('--param', 'Fast=true'), 0, self.dev.emit_error.call_args)
-        self.dev._ado_patch_json.assert_not_called()  # pylint: disable=protected-access
+        self.dev.ado_patch_json.assert_not_called()  # pylint: disable=protected-access
 
     def test_a_lost_or_empty_queue_response_says_a_run_may_exist(self):
         for response in (TimeoutError('timed out'), OSError('ADO POST response is not JSON'), None, {}):
             with self.subTest(response=response):
-                self.dev._ado_request.side_effect = [response] if response is not None else None  # pylint: disable=protected-access
-                self.dev._ado_request.return_value = response  # pylint: disable=protected-access
+                self.dev.ado_request.side_effect = [response] if response is not None else None  # pylint: disable=protected-access
+                self.dev.ado_request.return_value = response  # pylint: disable=protected-access
                 self.assertEqual(self.queue(), 1)
                 self.assertIn('may have created a run', self.dev.emit_error.call_args.args[0])
-        self.dev._ado_patch_json.assert_not_called()  # pylint: disable=protected-access
+        self.dev.ado_patch_json.assert_not_called()  # pylint: disable=protected-access
 
     def test_a_matching_build_is_queued_after_its_preview_and_kept(self):
         self.assertEqual(self.queue(), 0, self.dev.emit_error.call_args)
-        preview, queued = self.dev._ado_post_json.call_args.args[1], self.dev._ado_request.call_args.args[2]  # pylint: disable=protected-access
+        preview, queued = self.dev.ado_post_json.call_args.args[1], self.dev.ado_request.call_args.args[2]  # pylint: disable=protected-access
         self.assertEqual(preview, {**queued, 'previewRun': True})
         self.assertNotIn('previewRun', queued)
-        self.dev._ado_patch_json.assert_not_called()  # pylint: disable=protected-access
+        self.dev.ado_patch_json.assert_not_called()  # pylint: disable=protected-access
         self.assertIn('build 7 on refs/heads/main at abc123: https://example.invalid/7',
                       self.dev.emit_ok.call_args.args[0])
 
     def test_a_build_that_differs_from_the_request_is_cancelled_at_once(self):
         self.build.update(sourceBranch='refs/heads/other', templateParameters={'Target': 'Prod'})
         self.assertEqual(self.queue(), 1)
-        self.dev._ado_patch_json.assert_called_once_with(  # pylint: disable=protected-access
+        self.dev.ado_patch_json.assert_called_once_with(  # pylint: disable=protected-access
             'https://dev.azure.com/org/Proj/_apis/build/builds/7?api-version=7.1', {'status': 'cancelling'})
         message = self.dev.emit_error.call_args.args[0]
         for part in ('branch refs/heads/other instead of refs/heads/main', 'Target=Prod instead of Preprod',
@@ -228,7 +234,7 @@ class TestQueue(QueueTestCase):
 
     def test_an_unreadable_build_is_cancelled_and_a_failed_cancel_is_loud(self):
         self.build = None
-        self.dev._ado_patch_json.return_value = None  # pylint: disable=protected-access
+        self.dev.ado_patch_json.return_value = None  # pylint: disable=protected-access
         self.assertEqual(self.queue(), 1)
         message = self.dev.emit_error.call_args.args[0]
         self.assertIn('could not be re-read', message)
@@ -236,19 +242,19 @@ class TestQueue(QueueTestCase):
 
     def test_a_lost_cancel_response_is_loud(self):
         self.build = None
-        self.dev._ado_patch_json.side_effect = TimeoutError('timed out')  # pylint: disable=protected-access
+        self.dev.ado_patch_json.side_effect = TimeoutError('timed out')  # pylint: disable=protected-access
         self.assertEqual(self.queue(), 1)
         message = self.dev.emit_error.call_args.args[0]
         self.assertIn('CANCEL FAILED', message)
         self.assertIn('Build 7', message)
 
     def test_a_failed_queue_cancels_nothing_and_cancel_cancels_a_build(self):
-        self.dev._ado_request.side_effect = dev.AdoError('ADO POST failed (400): bad parameter', 400)  # pylint: disable=protected-access
+        self.dev.ado_request.side_effect = ado_client.AdoError('ADO POST failed (400): bad parameter', 400)  # pylint: disable=protected-access
         self.assertEqual(self.queue(), 1)
         self.assertIn('(400): bad parameter); no run was created', self.dev.emit_error.call_args.args[0])
-        self.dev._ado_patch_json.assert_not_called()  # pylint: disable=protected-access
+        self.dev.ado_patch_json.assert_not_called()  # pylint: disable=protected-access
         self.assertEqual(self.run_command('cancel', '5')[0], 0)
-        self.dev._ado_patch_json.assert_called_once_with(  # pylint: disable=protected-access
+        self.dev.ado_patch_json.assert_called_once_with(  # pylint: disable=protected-access
             'https://dev.azure.com/org/Proj/_apis/build/builds/5?api-version=7.1', {'status': 'cancelling'})
 
 
@@ -278,7 +284,7 @@ class TestAuthorization(QueueTestCase):
         self.register = folder / 'register.md'
         self.register.write_text(REGISTER, encoding='utf-8')
         self.dev.load_config.return_value = {**self.dev.load_config.return_value, 'pipelineRegister': '~/register.md'}
-        self.dev.expand_config_path = Mock(return_value=str(self.register))
+        self.enterContext(patch.object(pipelines, 'expand_config_path', return_value=str(self.register)))
 
     def test_allowed_names_the_covering_grant_and_its_condition(self):
         status, out = self.run_command('allowed', '43', '-b', 'refs/heads/user/x/probe', '--param', 'Query=anything')
@@ -305,7 +311,7 @@ class TestAuthorization(QueueTestCase):
         arguments = ['run', '45', '-b', 'main', '--param', 'Delete=false', '--param', 'Days=30']
         self.assertEqual(self.run_command(*arguments, '--commit', 'abc123')[0], 1)
         self.assertIn('Not authorized', self.dev.emit_error.call_args.args[0])
-        self.dev._ado_request.assert_not_called()  # pylint: disable=protected-access
+        self.dev.ado_request.assert_not_called()  # pylint: disable=protected-access
         self.build.update(templateParameters={'Delete': 'false', 'Days': '30'})
         self.assertEqual(self.run_command(*arguments)[0], 0, self.dev.emit_error.call_args)
         self.assertIn('(authorized by PA-048)', self.dev.emit_ok.call_args.args[0])
@@ -314,13 +320,13 @@ class TestAuthorization(QueueTestCase):
         self.assertEqual(self.queue(), 1)
         self.assertIn('Not authorized: no standing grant in register.md covers pipeline 42',
                       self.dev.emit_error.call_args.args[0])
-        self.dev._ado_post_json.assert_not_called()  # pylint: disable=protected-access
-        self.dev._ado_request.assert_not_called()  # pylint: disable=protected-access
+        self.dev.ado_post_json.assert_not_called()  # pylint: disable=protected-access
+        self.dev.ado_request.assert_not_called()  # pylint: disable=protected-access
 
     def test_run_previews_an_uncovered_run_and_says_so(self):
         self.assertEqual(self.run_command('run', '42', '-b', 'main', '--preview')[0], 0)
         self.assertIn('No standing grant covers it.', self.dev.emit_ok.call_args.args[0])
-        self.dev._ado_request.assert_not_called()  # pylint: disable=protected-access
+        self.dev.ado_request.assert_not_called()  # pylint: disable=protected-access
 
     def test_run_queues_with_an_approved_decision_and_names_it(self):
         self.assertEqual(self.queue('--pa', 'PA-099'), 0, self.dev.emit_error.call_args)
@@ -329,11 +335,11 @@ class TestAuthorization(QueueTestCase):
                                            ('42', 'PA-097', 'is Approved standing'),
                                            ('46', 'PA-099', 'does not name pipeline 46')):
             with self.subTest(decision=decision, pipeline=pipeline):
-                self.dev._ado_request.reset_mock()  # pylint: disable=protected-access
+                self.dev.ado_request.reset_mock()  # pylint: disable=protected-access
                 self.assertEqual(self.run_command('run', pipeline, '-b', 'main', '--pa', decision)[0], 1)
                 self.assertIn(f'--pa {decision} {reason}'.replace(f'{decision} has', f'{decision}: the register has'),
                               self.dev.emit_error.call_args.args[0])
-                self.dev._ado_request.assert_not_called()  # pylint: disable=protected-access
+                self.dev.ado_request.assert_not_called()  # pylint: disable=protected-access
 
     def test_a_standing_delegation_runs_only_with_use_and_records_each_use_with_its_run(self):
         for arguments, reason in ((('--pa', 'PA-096'), 'is a standing delegation; add --use'),
@@ -342,10 +348,10 @@ class TestAuthorization(QueueTestCase):
             with self.subTest(arguments=arguments):
                 self.assertEqual(self.queue(*arguments), 1)
                 self.assertIn(reason, self.dev.emit_error.call_args.args[0])
-        self.dev._ado_request.assert_not_called()  # pylint: disable=protected-access
+        self.dev.ado_request.assert_not_called()  # pylint: disable=protected-access
         self.assertEqual(self.queue('--pa', 'PA-096', '--use', 'Read-only check, approved by the lead 14:40.'), 0,
                          self.dev.emit_error.call_args)
-        self.dev._ado_request.side_effect = dev.AdoError('ADO POST failed (400): bad parameter', 400)  # pylint: disable=protected-access
+        self.dev.ado_request.side_effect = ado_client.AdoError('ADO POST failed (400): bad parameter', 400)  # pylint: disable=protected-access
         self.assertEqual(self.queue('--pa', 'PA-096', '--use', 'Retry with a fixed parameter'), 1)
         row = next(line for line in self.register.read_text(encoding='utf-8').splitlines()
                    if line.startswith('| PA-096 |'))
@@ -369,7 +375,7 @@ class TestAuthorization(QueueTestCase):
                 self.register.write_text(text, encoding='utf-8')
                 self.assertEqual(self.run_command('allowed', '43', '-b', 'main')[0], 1)
                 self.assertEqual(self.queue(), 1)
-                self.dev._ado_request.assert_not_called()  # pylint: disable=protected-access
+                self.dev.ado_request.assert_not_called()  # pylint: disable=protected-access
 
 
 class TestDispatch(unittest.TestCase):

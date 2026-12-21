@@ -206,7 +206,7 @@ def user_lines(lists, dev, since=None):
         if header is None:
             continue
         try:
-            links = work_check._linked_prs(text)  # pylint: disable=protected-access
+            links = work_check.linked_prs(text)
         except ValueError as error:
             unknown.append(f'{key}: unknown: {entry}: {error}')
             continue
@@ -243,7 +243,7 @@ def policy_lines(lists, dev):
             continue
         try:
             done = []
-            for link in work_check._linked_prs(text):  # pylint: disable=protected-access
+            for link in work_check.linked_prs(text):
                 read = team_downtime.read_pr(dev, *link)
                 if read:
                     pr, iterations, _, evaluations = read
@@ -272,7 +272,7 @@ def desc_lines(lists, dev):
     found, seen = {}, set()
     for entry, header, text in _work_wips(lists):
         try:
-            links = work_check._linked_prs(text) if header else []  # pylint: disable=protected-access
+            links = work_check.linked_prs(text) if header else []
         except ValueError:
             continue
         for link in links:
@@ -322,7 +322,7 @@ def final_look_lines(lists, now, dev=None):
     for entry, header, text in _work_wips(lists):
         if header is None:
             continue
-        for start, end in work_check._coverage_sections(text):  # pylint: disable=protected-access
+        for start, end in work_check.coverage_sections(text):
             section = text[start:end]
             handoffs = list(work_check.HANDED_OFF.finditer(section))
             if not handoffs:
@@ -353,7 +353,7 @@ def _ready_at(handoff, section, text):
     pinned = team_downtime.HEAD.search(handoff)
     if not pinned:
         return False
-    outside = team_downtime._outside_coverage(text)  # pylint: disable=protected-access
+    outside = team_downtime.outside_coverage(text)
     ready = team_user.pattern(team_downtime.READY, re.IGNORECASE)
     readies = ready.findall(section) + ready.findall(outside)
     return any(sha.startswith(pinned.group(1)) or pinned.group(1).startswith(sha) for sha in readies)
@@ -364,7 +364,7 @@ def _held(text, section, dev, owner):
     ("unknown", error) when it cannot be read, else (None, None): it waits on nothing else, is closed, or the section
     names no one PR."""
     try:
-        links = work_check._linked_prs(text)  # pylint: disable=protected-access
+        links = work_check.linked_prs(text)
     except ValueError:
         return None, None
     first = section.splitlines()[0]
@@ -392,7 +392,7 @@ def handoff_lines(lists, dev, now):
         if header is None or header.get('Waiting on'):
             continue
         try:
-            links = work_check._linked_prs(text)  # pylint: disable=protected-access
+            links = work_check.linked_prs(text)
         except ValueError:
             continue  # user_lines reports the WIP
         for link in links:
@@ -410,7 +410,7 @@ def handoff_lines(lists, dev, now):
                     or not team_downtime.handoff_due(text, pr_id, pr)):
                 continue
             head = pr['lastMergeSourceCommit']['commitId'][:10]
-            quiet = team_downtime._duration(idle)  # pylint: disable=protected-access
+            quiet = team_downtime.duration(idle)
             found[f'{pr_id}:{head}'] = (f"handoff: !{pr_id} ({entry}) passes every cell at head {head} with green "
                                         f"checks, idle {quiet}, but has no final-look handoff: "
                                         f"{header['Owner']}")

@@ -568,7 +568,7 @@ class LauncherTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'nt', 'native Windows shell test')
     def test_git_bash_submodule_update_preserves_console_and_prompt(self):
-        bash = terminal._git_bash()  # pylint: disable=protected-access
+        bash = terminal.git_bash()  # pylint: disable=protected-access
         if not bash:
             self.skipTest('Git Bash is required for the native console regression')
         with patch.dict(os.environ, {

@@ -3,7 +3,8 @@
 import json
 
 from dev_cli.core import checkouts
-from dev_cli.dev import cli  # pylint: disable=cyclic-import
+from dev_cli.core import dev_config
+from dev_cli.core import terminal
 
 
 def register(subparsers):
@@ -36,11 +37,11 @@ def cmd_config_get(args):
     back to a generic default.
     """
     try:
-        config = cli.load_config()
+        config = dev_config.load_config()
     except (OSError, json.JSONDecodeError) as error:
         # Quiet only for a missing key: a config that can't be read or parsed is a setup error to fix.
         detail = f'{error.filename}: {error.strerror}' if isinstance(error, OSError) and error.filename else error
-        cli.emit_error(f"Can't read the dev config ({detail}); fix that file, then rerun.")
+        terminal.emit_error(f"Can't read the dev config ({detail}); fix that file, then rerun.")
         return 1
     value = config
     for part in args.key.split('.'):
@@ -56,7 +57,7 @@ def cmd_config_get(args):
 
 def cmd_config_context(args):
     """Print derived checkout paths without exposing configuration values."""
-    context = checkouts.resolve_context(cli.SCRIPT_DIR)
+    context = checkouts.resolve_context(dev_config.SCRIPT_DIR)
     paths = {
         'toolRoot': str(context.tool_root),
         'primaryRoot': str(context.primary_root),

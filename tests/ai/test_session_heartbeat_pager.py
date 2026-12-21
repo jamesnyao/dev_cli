@@ -28,7 +28,7 @@ class TestTimers(unittest.TestCase):
                  ('Enabled', None, 1), ('Disabled', timedelta(minutes=5), 1)]
         for state, age, status in cases:
             with self.subTest(state=state, age=age), patch('dev_cli.ai._session_runtime.WINDOWS', True), \
-                    patch('dev_cli.ai._session_runtime._schtasks', return_value=subprocess.CompletedProcess([], 0, listing.format(state))), \
+                    patch('dev_cli.ai._session_runtime.schtasks', return_value=subprocess.CompletedProcess([], 0, listing.format(state))), \
                     patch('dev_cli.ai._session_runtime.last_checked', return_value=now - age if age else None), \
                     redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(team_timers.main({}, ['status']), status)

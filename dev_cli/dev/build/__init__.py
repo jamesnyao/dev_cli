@@ -4,9 +4,10 @@ import argparse
 import json
 import urllib.parse
 
-from dev_cli.dev import cli  # pylint: disable=cyclic-import
 from dev_cli.dev.build import progress as build_progress
 from dev_cli.dev.pipeline import API, project
+from dev_cli.core import ado_client
+from dev_cli.core import terminal
 
 
 def register(subparsers):
@@ -15,11 +16,11 @@ def register(subparsers):
 
 
 def run(args):
-    return main(args.build_args, cli)
+    return main(args.build_args, ado_client)
 
 
 def _get(dev, url, *, text=False):
-    return dev._ado_request('GET', f'{url}?api-version={API}', text=text)  # pylint: disable=protected-access
+    return dev.ado_request('GET', f'{url}?api-version={API}', text=text)
 
 
 def _records(response, key, description):
@@ -126,7 +127,7 @@ def _progress(args, dev, project_url):
             for line in build_progress.lines(dev, project_url, build, reference, args.until):
                 print(line)
         except (OSError, ValueError, KeyError, TypeError) as error:
-            dev.emit_error(f'Build {build} progress incomplete: {error}')
+            terminal.emit_error(f'Build {build} progress incomplete: {error}')
             failed = True
     return 1 if failed else 0
 
@@ -155,16 +156,16 @@ def main(arguments, dev):
     args = parser.parse_args(arguments)
     if args.action == 'progress':
         try:
-            org, name = project(args, dev)
+            org, name = project(args)
         except (OSError, ValueError) as error:
-            dev.emit_error(f'Build progress incomplete: {error}')
+            terminal.emit_error(f'Build progress incomplete: {error}')
             return 1
         return _progress(args, dev, f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}/'
                                     f'{urllib.parse.quote(name, safe="")}')
     try:
         if args.build < 1:
             raise ValueError('BUILD_ID must be a positive integer')
-        org, name = project(args, dev)
+        org, name = project(args)
         project_url = f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}/{urllib.parse.quote(name, safe="")}'
         endpoint = f'{project_url}/_apis/build/builds/{args.build}'
         if args.action == 'show':
@@ -172,6 +173,6 @@ def main(arguments, dev):
         else:
             _log(args, dev, endpoint)
     except (OSError, ValueError) as error:
-        dev.emit_error(f'Build {args.build} {args.action} incomplete: {error}')
+        terminal.emit_error(f'Build {args.build} {args.action} incomplete: {error}')
         return 1
     return 0

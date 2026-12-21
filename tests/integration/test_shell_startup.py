@@ -18,6 +18,7 @@ from dev_cli.core import terminal
 from dev_cli.dev import init
 from tests.core.test_checkouts import CheckoutTestCase
 from tests import ROOT
+from dev_cli.core import dev_config
 
 HERE = ROOT
 INSTALLED = HERE == (Path.home() / 'dev_cli').resolve()
@@ -39,7 +40,7 @@ def _shells():
                     # -NoExit loads the interactive profile, as a terminal tab does.
                     yield shell, lambda command, shell=shell: [
                         shell, '-NoLogo', '-NoExit', '-Command', f'{command}; exit $LASTEXITCODE']
-        bash = terminal._git_bash()  # pylint: disable=protected-access
+        bash = terminal.git_bash()  # pylint: disable=protected-access
         if bash and _registered('.bashrc', init.BASHRC_SOURCE_LINE):
             yield 'git-bash', lambda command: [str(bash), '--login', '-i', '-c', command]
         return
@@ -292,7 +293,7 @@ class TestNewShellStartsAndRunsAi(unittest.TestCase):
         shells = list(_shells())
         if not shells:
             self.skipTest('no shell profile registered by dev init')
-        enabled = ai.provider_name(dev.load_config()) == 'ghcopilot'
+        enabled = ai.provider_name(dev_config.load_config()) == 'ghcopilot'
         command = 'ai --version' if enabled else 'dev repo root'
         environment = {key: value for key, value in os.environ.items()
                        if key not in SESSION_VARIABLES}

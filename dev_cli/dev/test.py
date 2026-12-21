@@ -1,13 +1,20 @@
-"""Run discovered unittest classes in separate processes."""
+"""`dev test`: run discovered unittest classes in separate processes, then lint.
+
+Each worker runs this file by its path, in checkouts and fixtures without dev_cli on sys.path, so the module imports
+nothing from dev_cli at the top; the `dev test` command's own functions import what they use when called.
+"""
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import fnmatch
 import importlib
+import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tarfile
 import unittest
 
 
@@ -188,6 +195,117 @@ def run(root, workers=None):
           f"{counts['skipped']} skipped ({total} total)"
           f"{' (incomplete: worker failed)' if incomplete else ''}", flush=True)
     return int(counts['failed'] > 0 or incomplete)
+
+
+def _working_tree_tar(root):
+    """Tar the checkout as tests see it: tracked files with git's modes, plus untracked unignored files."""
+    def git_paths(*arguments):
+        listing = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', *arguments],
+                                 capture_output=True, check=True).stdout
+        return [entry.decode('utf-8') for entry in listing.split(b'\0') if entry]
+
+    modes = {}
+    for entry in git_paths('-s'):
+        info, path = entry.split('\t', 1)
+        modes[path] = int(info.split()[0], 8) & 0o777
+    for path in git_paths('-o', '--exclude-standard'):
+        modes.setdefault(path, 0o644)
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode='w') as archive:
+        for path, mode in sorted(modes.items()):
+            source = root / path
+            if source.is_file():
+                member = archive.gettarinfo(str(source), arcname=path)
+                member.mode = mode
+                with source.open('rb') as content:
+                    archive.addfile(member, content)
+    return buffer.getvalue()
+
+
+def _test_wsl():
+    """Run the unit suite in WSL against a throwaway copy of this checkout's working tree."""
+    from dev_cli.core import dev_config, terminal  # pylint: disable=import-outside-toplevel
+    if terminal.get_os_type() != 'windows' or not shutil.which('wsl'):
+        terminal.emit_error("dev test --wsl needs Windows with WSL installed")
+        return 1
+    print(f"\n{terminal.Colors.BLUE}Running tests in WSL...{terminal.Colors.NC}", flush=True)
+    script = ('dir=$(mktemp -d) && trap \'rm -rf "$dir"\' EXIT && cd "$dir" && tar -x && '
+              'python3 -u -m unittest discover -p "test_*.py" -b')
+    return subprocess.run(['wsl', '-e', 'bash', '-c', script],
+                          input=_working_tree_tar(dev_config.SCRIPT_DIR), check=False).returncode
+
+
+def register(subparsers):
+    test_parser = subparsers.add_parser('test', help='Run unit tests and pylint')
+    test_parser.add_argument('--serial', action='store_true',
+                             help='Run unittest discovery in a single process')
+    test_parser.add_argument('--wsl', action='store_true',
+                             help='Also run the unit suite in WSL on a copy of this working tree (Windows)')
+
+
+def cmd_test(args):
+    """Run the full unit suite and lint the production Python modules."""
+    from dev_cli.core import dev_config, terminal  # pylint: disable=import-outside-toplevel
+    if not (dev_config.SCRIPT_DIR / 'tests').is_dir():
+        terminal.emit_error("tests/ not found")
+        return 1
+
+    print(f"{terminal.Colors.BLUE}Running tests...{terminal.Colors.NC}", flush=True)
+    if args.serial:
+        result = subprocess.run(
+            [sys.executable, '-u', '-m', 'unittest', 'discover', '-p', 'test_*.py', '-b'],
+            cwd=str(dev_config.SCRIPT_DIR))
+        test_status = result.returncode
+    else:
+        test_status = run(dev_config.SCRIPT_DIR)
+    if args.wsl:
+        wsl_status = _test_wsl()
+        test_status = test_status or wsl_status
+
+    print(f"\n{terminal.Colors.BLUE}Running pylint...{terminal.Colors.NC}", flush=True)
+    lint = subprocess.run(
+        [sys.executable, '-u', '-m', 'pylint', 'dev_cli',
+         *sorted(path.name for path in dev_config.SCRIPT_DIR.glob('*.py') if not path.name.startswith('test_'))],
+        cwd=str(dev_config.SCRIPT_DIR))
+    names_status = _check_public_names(dev_config.SCRIPT_DIR)
+    return test_status or lint.returncode or names_status
+
+
+def _public_name_findings(root, names):
+    """`path:line: name` for each roster name in tracked files, the branch name, or unpublished commit messages."""
+    from dev_cli.core import public_names  # pylint: disable=import-outside-toplevel
+    def git(*command):
+        result = subprocess.run(['git', '-C', str(root), *command], capture_output=True, text=True,
+                                encoding='utf-8', errors='replace', check=False)
+        return result.stdout if result.returncode == 0 else None
+
+    findings = []
+    for relative in (git('ls-files', '-z') or '').split('\0'):
+        try:
+            lines = (root / relative).read_text(encoding='utf-8').splitlines() if relative else []
+        except (OSError, UnicodeDecodeError):
+            continue
+        findings += [f'{relative}:{number}: {", ".join(found)}' for number, line in enumerate(lines, 1)
+                     if (found := public_names.named_teammates(line, names))]
+    for label, text in (('branch', git('rev-parse', '--abbrev-ref', 'HEAD')),
+                        ('unpublished commit messages', git('log', '--format=%B', '@{upstream}..HEAD')
+                         or git('log', '--format=%B', 'origin/main..HEAD'))):
+        if found := public_names.named_teammates(text, names):
+            findings.append(f'{label}: {", ".join(found)}')
+    return findings
+
+
+def _check_public_names(root):
+    """Fail when dev_cli's public files, branch or unpublished messages name a teammate from the private roster."""
+    from dev_cli.core import public_names, terminal  # pylint: disable=import-outside-toplevel
+    names = public_names.teammate_names()
+    if not names:
+        return 0
+    print(f"\n{terminal.Colors.BLUE}Checking public text for teammate names...{terminal.Colors.NC}", flush=True)
+    findings = _public_name_findings(Path(root), names)
+    for finding in findings:
+        terminal.emit_error(f'Teammate name in public text: {finding}')
+    return 1 if findings else 0
 
 
 if __name__ == '__main__':
