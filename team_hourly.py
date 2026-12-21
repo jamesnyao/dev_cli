@@ -19,8 +19,8 @@ import subprocess
 import tempfile
 import time
 
-import team_order
 from dev_cli.ai import app as app_bridge
+from dev_cli.ai import blocked as team_order
 from dev_cli.core import user as team_user
 import team_watchdog
 import work_check

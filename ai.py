@@ -312,7 +312,7 @@ def _team_command(config, arguments, workspace, dev):  # pylint: disable=too-man
                                         lead=lambda: _heartbeat(config, dev, workspace, always=True).lead_session(),
                                         lint=lambda file: team.brief(ai.get('briefLint'), file, dev))
     if name == 'blocked':
-        import team_order  # pylint: disable=import-outside-toplevel
+        from dev_cli.ai import blocked as team_order  # pylint: disable=import-outside-toplevel
         return team_order.main(ai.get('teamTick'), work_lists, expand, rest, dev, ai.get('team'))
     if name == 'pop':
         import team_box  # pylint: disable=import-outside-toplevel

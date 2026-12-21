@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import dev as dev_cli
-import team_order
+from dev_cli.ai import blocked as team_order
 
 STATE = """# Team state
 

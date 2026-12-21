@@ -13,7 +13,7 @@ from unittest.mock import patch
 import ai
 import dev
 import team_box
-import team_order
+from dev_cli.ai import blocked as team_order
 from dev_cli.core import user as team_user
 import work_check
 from tests import ROOT
