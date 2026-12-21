@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import dev
-import diff_view
+from dev_cli.dev import diff as diff_view
 
 
 class TestDiffView(unittest.TestCase):
@@ -29,8 +29,8 @@ class TestDiffView(unittest.TestCase):
             'diffs': [['before/SKILL.md', str(self.after)]],
         }
         self._save()
-        self.enterContext(patch('diff_view.shutil.which', return_value='code'))
-        self.launch = self.enterContext(patch('diff_view.subprocess.run'))
+        self.enterContext(patch.object(diff_view.shutil, 'which', return_value='code'))
+        self.launch = self.enterContext(patch.object(diff_view.subprocess, 'run'))
 
     def _save(self):
         self.manifest.write_text(json.dumps(self.review), encoding='utf-8')
@@ -120,7 +120,7 @@ class TestDiffView(unittest.TestCase):
         self.assertEqual(self.after.read_bytes(), b'user changes\r\n')
 
     def test_missing_vscode_fails_before_creating_a_workspace(self):
-        with patch('diff_view.shutil.which', return_value=None):
+        with patch.object(diff_view.shutil, 'which', return_value=None):
             with self.assertRaisesRegex(FileNotFoundError, 'VS Code was not found'):
                 diff_view.open_review(self.manifest)
         self.launch.assert_not_called()
@@ -130,7 +130,7 @@ class TestDiffView(unittest.TestCase):
         self.launch.side_effect = subprocess.CalledProcessError(
             1, ['code'], stderr='editor launch rejected')
         with patch('sys.stderr', new_callable=StringIO) as errors:
-            result = dev.cmd_diff(argparse.Namespace(review_file=self.manifest))
+            result = diff_view.run(argparse.Namespace(review_file=self.manifest))
         self.assertEqual(result, 1)
         self.assertIn('editor launch rejected', errors.getvalue())
         self.assertEqual(self.before.read_bytes(), b'baseline\r\n')

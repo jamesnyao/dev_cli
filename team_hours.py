@@ -183,7 +183,7 @@ def _project_url(item, dev):
 
 
 def _default_project(dev):
-    import pipelines  # pylint: disable=import-outside-toplevel
+    from dev_cli.dev import pipeline as pipelines  # pylint: disable=import-outside-toplevel
     return pipelines.project(types.SimpleNamespace(project=None), dev)
 
 

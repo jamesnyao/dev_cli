@@ -34,10 +34,9 @@ from functools import partial
 from pathlib import Path
 
 import ai
-import diff_view
 import team_commands
 import team_dispatch
-from dev_cli.core import checkouts, environments, runtime, terminal
+from dev_cli.core import checkouts, runtime, terminal
 from dev_cli.core import config as configuration
 from dev_cli.core import user as team_user
 from dev_cli.core.config import expand_config_path, load_jsonc
@@ -1552,84 +1551,6 @@ def cmd_repo_root(args):
     return 0
 
 
-def cmd_set(args):
-    """List named environments, or emit shell code that switches to one.
-
-    The `dev` shell function (installed by the dev_cli profiles) appends
-    `--shell` and evaluates the output, because a child process cannot change
-    the calling shell's variables or directory.
-    """
-    try:
-        config = load_config()
-    except (OSError, json.JSONDecodeError) as error:
-        emit_error(f"Could not read config: {error}")
-        return 1
-    envs = config.get('environments') or {}
-    if not args.name:
-        if not envs:
-            emit_info(f"No environments configured. Add an \"environments\" map to {OVERRIDE_CONFIG_FILE}.")
-            return 0
-        current = os.environ.get('DEV_ENV')
-        for name in sorted(envs):
-            marker = '*' if name == current else ' '
-            description = envs[name].get('description', '') if isinstance(envs[name], dict) else ''
-            print(f"{marker} {name:<16} {description}".rstrip())
-        return 0
-    if args.name not in envs:
-        emit_error(f"Unknown environment '{args.name}'. Available: {', '.join(sorted(envs)) or '(none)'}")
-        return 1
-    if not args.shell:
-        emit_error("`dev set <name>` must run through the dev shell function; open a new shell after `dev init`.")
-        return 1
-    try:
-        resolved = environments.resolve(envs[args.name], get_base_path(config))
-    except ValueError as error:
-        emit_error(f"Environment '{args.name}': {error}")
-        return 1
-    for entry in resolved['path']:
-        if not os.path.isdir(entry):
-            emit_warn(f"PATH entry does not exist: {entry}")
-    script = environments.render(args.name, resolved, args.shell)
-    if not args.quiet:
-        description = envs[args.name].get('description') or args.name
-        message = f"[OK] {args.name}: {description}"
-        if args.shell == 'pwsh':
-            script += f"Write-Host {environments.pwsh_quote(message)}\n"
-        else:
-            script += f"printf '%s\\n' {environments.sh_quote(message)}\n"
-    sys.stdout.write(script)
-    return 0
-
-
-def cmd_config_get(args):
-    """Print a dotted-path value from the merged config (e.g. `identity.gitEmail`):
-    SAMPLE_CONFIG_FILE (dev_cli/dev_config.json) overridden by
-    OVERRIDE_CONFIG_FILE (the selected private checkout's dev_config.json).
-
-    Lets non-Python callers (shell/PowerShell setup scripts) read the same
-    config dev.py uses, instead of hardcoding personal values. Exits 1 with
-    no output if the key is missing anywhere, so callers can fall
-    back to a generic default.
-    """
-    try:
-        config = load_config()
-    except (OSError, json.JSONDecodeError) as error:
-        # Quiet only for a missing key: a config that can't be read or parsed is a setup error to fix.
-        detail = f'{error.filename}: {error.strerror}' if isinstance(error, OSError) and error.filename else error
-        emit_error(f"Can't read the dev config ({detail}); fix that file, then rerun.")
-        return 1
-    value = config
-    for part in args.key.split('.'):
-        if isinstance(value, dict) and part in value:
-            value = value[part]
-        else:
-            return 1
-    if value is None:
-        return 1
-    print(value if isinstance(value, str) else json.dumps(value))
-    return 0
-
-
 def _fetch_ado_prs_for_branches(ado_info, branch_names, creator_prefix=None):
     """Fetch ADO PRs for a list of branch names. Returns {branch_name: [pr_dict, ...]} for branches with PRs and
     {branch_name: None} for branches whose lookup failed, or None without a token.
@@ -2609,20 +2530,6 @@ def cmd_python(args):
     return 0
 
 
-def cmd_config_context(args):
-    """Print derived checkout paths without exposing configuration values."""
-    context = checkouts.resolve_context(SCRIPT_DIR)
-    paths = {
-        'toolRoot': str(context.tool_root),
-        'primaryRoot': str(context.primary_root),
-        'privateRoot': str(context.private_root),
-        'configFile': str(context.config_file),
-        'stateDir': str(context.state_dir),
-    }
-    print(paths[args.field] if args.field else json.dumps(paths, indent=2))
-    return 0
-
-
 def _working_tree_tar(root):
     """Tar the checkout as tests see it: tracked files with git's modes, plus untracked unignored files."""
     def git_paths(*arguments):
@@ -2798,21 +2705,6 @@ def _check_public_names(root):
     for finding in findings:
         emit_error(f'Teammate name in public text: {finding}')
     return 1 if findings else 0
-
-
-def cmd_diff(args):
-    """Open a manifest's existing files as isolated, editable VS Code diffs."""
-    try:
-        workspace = diff_view.open_review(args.review_file)
-    except subprocess.CalledProcessError as error:
-        detail = error.stderr.strip() if error.stderr else str(error)
-        emit_error(f'Diff review failed: {detail}')
-        return 1
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        emit_error(f'Diff review failed: {error}')
-        return 1
-    emit_ok(f'Diff review opened: {workspace}')
-    return 0
 
 
 # =============================================================================
@@ -3174,7 +3066,7 @@ def _ado_item_ref(ref):
 
 def cmd_ado_file(args):
     """Read text or item metadata from an Azure Repos repository without a checkout."""
-    import pipelines  # pylint: disable=import-outside-toplevel
+    from dev_cli.dev import pipeline as pipelines  # pylint: disable=import-outside-toplevel
     try:
         if not args.repository.strip() or not args.path.strip():
             raise ValueError('Repository and item path must not be empty')
@@ -3352,7 +3244,7 @@ def cmd_ado_wi(args):
     """Show work items by ID, or the items a flat WIQL query returns, as text or JSON."""
     if args.wi_command == 'update':
         return cmd_ado_wi_update(args)
-    import pipelines  # pylint: disable=import-outside-toplevel
+    from dev_cli.dev import pipeline as pipelines  # pylint: disable=import-outside-toplevel
     try:
         org, project = pipelines.project(args, sys.modules[__name__])
         if args.wi_command == 'query':
@@ -3438,7 +3330,7 @@ def _wi_mismatches(item, expected, markdown):
 
 def cmd_ado_wi_update(args):
     """Update a work item's Markdown fields, state and reasons, or add a Markdown comment, then read it back."""
-    import pipelines  # pylint: disable=import-outside-toplevel
+    from dev_cli.dev import pipeline as pipelines  # pylint: disable=import-outside-toplevel
     texts = {flag: path for flag, path in (('description', args.description_file), ('repro', args.repro_file)) if path}
     if not texts and args.comment is None and all(value is None for value in (
             args.state, args.reason, args.resolved_reason)):
@@ -3673,7 +3565,7 @@ def _discover_authored_prs(org, project):
 
 def cmd_pr_list(args):
     """List all active PRs by the authenticated user in one Azure DevOps project."""
-    import pipelines  # pylint: disable=import-outside-toplevel
+    from dev_cli.dev import pipeline as pipelines  # pylint: disable=import-outside-toplevel
     try:
         org, project = pipelines.project(args, sys.modules[__name__])
         exclude = _pr_policy_exclusions()
@@ -5753,6 +5645,11 @@ def main():
 
 
 def _dispatch():
+    # Families share this module's runtime helpers, so load them only after the entry module is initialized.
+    from dev_cli.dev import build, diff, pipeline  # pylint: disable=import-outside-toplevel
+    from dev_cli.dev import config as config_command  # pylint: disable=import-outside-toplevel
+    from dev_cli.dev import set as set_command  # pylint: disable=import-outside-toplevel
+
     parser = argparse.ArgumentParser(
         prog='dev',
         description='Dev CLI - cross-platform development workflow tool.',
@@ -5783,9 +5680,7 @@ def _dispatch():
     parser.add_argument('--no-color', action='store_true', help='Disable colored output')
     subparsers = parser.add_subparsers(dest='command', help='Available commands')
 
-    diff_parser = subparsers.add_parser('diff', help='Open isolated VS Code review diffs')
-    diff_parser.add_argument('--review-file', required=True, type=Path,
-                             help='JSON manifest with 1-8 [before, working_file] pairs in diffs')
+    diff.register(subparsers)
 
     # repo subcommand
     repo_parser = subparsers.add_parser('repo', help='Manage tracked repositories')
@@ -6012,26 +5907,10 @@ def _dispatch():
     pr_tag_p.add_argument('--expect', metavar='NAME',
                           help='Fail without writing if this tag is missing (not an atomic lock)')
 
-    pipeline_parser = subparsers.add_parser('pipeline', help='Show a pipeline, or preview, queue, or cancel a run')
-    pipeline_parser.add_argument('pipeline_args', nargs=argparse.REMAINDER,
-                                 help='show|run|cancel ... (see dev pipeline -h)')
-
-    build_parser = subparsers.add_parser('build', help='Read Azure DevOps build state and logs')
-    build_parser.add_argument('build_args', nargs=argparse.REMAINDER, help='show|log|progress ... (see dev build -h)')
-
-    # Config subcommand
-    config_parser = subparsers.add_parser('config', help='Read values from the dev_config.json file')
-    config_sub = config_parser.add_subparsers(dest='config_command')
-    config_get_p = config_sub.add_parser('get', help='Print a dotted-path value (e.g. identity.gitEmail)')
-    config_get_p.add_argument('key')
-    context_p = config_sub.add_parser('context', help='Show selected checkout and state paths')
-    context_p.add_argument('--field', choices=['toolRoot', 'primaryRoot', 'privateRoot', 'configFile', 'stateDir'])
-
-    set_parser = subparsers.add_parser(
-        'set', help='Switch this shell to a named environment from dev_config.json (no name lists them)')
-    set_parser.add_argument('name', nargs='?', help='Environment name')
-    set_parser.add_argument('--quiet', action='store_true', help='Do not print a confirmation line')
-    set_parser.add_argument('--shell', choices=environments.SHELLS, help=argparse.SUPPRESS)
+    pipeline.register(subparsers)
+    build.register(subparsers)
+    config_command.register(subparsers)
+    set_command.register(subparsers)
 
     # Init command
     subparsers.add_parser('init', help='Set up pinned Python, shell profiles, and custom hooks')
@@ -6168,20 +6047,15 @@ def _dispatch():
     elif args.command == 'wt':
         return cmd_wt_stale(args)
     elif args.command == 'diff':
-        return cmd_diff(args)
+        return diff.run(args)
     elif args.command == 'python':
         return cmd_python(args)
     elif args.command == 'md':
         return cmd_md(args)
     elif args.command == 'config':
-        if args.config_command == 'get':
-            return cmd_config_get(args)
-        elif args.config_command == 'context':
-            return cmd_config_context(args)
-        else:
-            config_parser.print_help()
+        return config_command.run(args)
     elif args.command == 'set':
-        return cmd_set(args)
+        return set_command.run(args)
     elif args.command == '__bg_sync__':
         return cmd_bg_sync(args)
     elif args.command == 'ado':
@@ -6221,11 +6095,9 @@ def _dispatch():
         else:
             pr_parser.print_help()
     elif args.command == 'pipeline':
-        import pipelines  # pylint: disable=import-outside-toplevel
-        return pipelines.main(args.pipeline_args, sys.modules[__name__])
+        return pipeline.run(args)
     elif args.command == 'build':
-        import builds  # pylint: disable=import-outside-toplevel
-        return builds.main(args.build_args, sys.modules[__name__])
+        return build.run(args)
     elif args.command == 'repo':
         cmd_map = {
             'add': cmd_repo_add,

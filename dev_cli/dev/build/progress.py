@@ -8,7 +8,7 @@ import statistics
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 
-from pipelines import API
+from dev_cli.dev.pipeline import API
 
 HISTORY = 100  # recent completed runs of the definition searched for a reference
 LOOKUPS = 25  # reference timelines read at most

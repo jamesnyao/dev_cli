@@ -17,6 +17,8 @@ import subprocess
 import tempfile
 import urllib.parse
 
+from dev_cli.dev import cli  # pylint: disable=cyclic-import
+
 
 API = '7.1'
 PARAMETERS = re.compile(r'^parameters:\s*(#.*)?$')
@@ -29,6 +31,16 @@ POOL = re.compile(r'^(\s*)pool:\s*(.*?)\s*$')
 TAG_ONLY = {'1espipelinetemplates/1espipelinetemplates': 'refs/tags/release'}
 RECENT_DAYS = 7
 SHOWN = 8  # a pool's busiest other definitions named in a preview
+
+
+def register(subparsers):
+    parser = subparsers.add_parser('pipeline', help='Show a pipeline, or preview, queue, or cancel a run')
+    parser.add_argument('pipeline_args', nargs=argparse.REMAINDER,
+                        help='show|run|cancel ... (see dev pipeline -h)')
+
+
+def run(args):
+    return main(args.pipeline_args, cli)
 
 
 def parameters_block(text):
@@ -524,25 +536,26 @@ def main(arguments, dev):
     show.add_argument('pipeline', type=int, help='Pipeline (definition) ID')
     show.add_argument('--branch', '-b', help='Read parameters at this branch (default: the default branch)')
     show.add_argument('--json', action='store_true', help='Print JSON')
-    run = actions.add_parser('run', help='Queue one build after a preview, verify it, and cancel it on mismatch')
-    run.add_argument('pipeline', type=int, help='Pipeline (definition) ID')
-    run.add_argument('--branch', '-b', required=True, help='Source branch (refs/heads/ is added if missing)')
-    run.add_argument('--commit', help='Source commit (default: the branch tip)')
-    run.add_argument('--param', action='append', metavar='NAME=VALUE', help='Template parameter (repeatable)')
-    run.add_argument('--preview', action='store_true', help='Only validate the request; create no run')
-    run.add_argument('--yaml', action='store_true', help='Also print the expanded YAML')
-    run.add_argument('--pa', metavar='DECISION', help='Approved register decision that authorizes this run when no '
-                                                      'standing grant covers it: a one-off, or a standing delegation '
-                                                      'with --use')
-    run.add_argument('--use', metavar='TEXT', help="With a standing delegation's --pa: what this use is, who approved "
-                                                   "it and when; recorded in its register row with the run ID")
+    queue = actions.add_parser('run', help='Queue one build after a preview, verify it, and cancel it on mismatch')
+    queue.add_argument('pipeline', type=int, help='Pipeline (definition) ID')
+    queue.add_argument('--branch', '-b', required=True, help='Source branch (refs/heads/ is added if missing)')
+    queue.add_argument('--commit', help='Source commit (default: the branch tip)')
+    queue.add_argument('--param', action='append', metavar='NAME=VALUE', help='Template parameter (repeatable)')
+    queue.add_argument('--preview', action='store_true', help='Only validate the request; create no run')
+    queue.add_argument('--yaml', action='store_true', help='Also print the expanded YAML')
+    queue.add_argument('--pa', metavar='DECISION', help='Approved register decision that authorizes this run when no '
+                                                       'standing grant covers it: a one-off, or a standing delegation '
+                                                       'with --use')
+    queue.add_argument('--use', metavar='TEXT',
+                       help="With a standing delegation's --pa: what this use is, who approved "
+                            "it and when; recorded in its register row with the run ID")
     allowed = actions.add_parser('allowed', help="Print the register's standing grant that covers a run")
     allowed.add_argument('pipeline', type=int, help='Pipeline (definition) ID')
     allowed.add_argument('--branch', '-b', required=True, help='Source branch (refs/heads/ is added if missing)')
     allowed.add_argument('--param', action='append', metavar='NAME=VALUE', help='Template parameter (repeatable)')
     cancel = actions.add_parser('cancel', help='Cancel a build')
     cancel.add_argument('build', type=int, help='Build (run) ID')
-    for action in (show, run, allowed, cancel):
+    for action in (show, queue, allowed, cancel):
         action.add_argument('--project', metavar='ORG/PROJECT',
                             help="ADO project (default: this repository's origin, else the only configured one)")
     args = parser.parse_args(arguments)

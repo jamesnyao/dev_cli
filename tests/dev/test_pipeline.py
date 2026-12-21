@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import dev
-import pipelines
+from dev_cli.dev import pipeline as pipelines
 
 
 YAML = '''trigger: none

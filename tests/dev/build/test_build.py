@@ -9,8 +9,8 @@ from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-import build_progress
-import builds
+from dev_cli.dev import build as builds
+from dev_cli.dev.build import progress as build_progress
 import dev
 
 
@@ -117,7 +117,7 @@ class TestBuildCommands(unittest.TestCase):
     def test_build_cli_dispatch_passes_subcommand_options_to_reader(self):
         with patch('sys.argv', ['dev', 'build', 'log', '701', '--step', 'Tests']), \
                 patch('dev.trust_claude_workspace'), patch('dev.get_base_path', return_value='.'), \
-                patch('builds.main', return_value=7) as dispatch:
+                patch.object(builds, 'main', return_value=7) as dispatch:
             self.assertEqual(dev.main(), 7)
         dispatch.assert_called_once_with(['log', '701', '--step', 'Tests'], dev)
 

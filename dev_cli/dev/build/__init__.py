@@ -4,8 +4,18 @@ import argparse
 import json
 import urllib.parse
 
-import build_progress
-from pipelines import API, project
+from dev_cli.dev import cli  # pylint: disable=cyclic-import
+from dev_cli.dev.build import progress as build_progress
+from dev_cli.dev.pipeline import API, project
+
+
+def register(subparsers):
+    parser = subparsers.add_parser('build', help='Read Azure DevOps build state and logs')
+    parser.add_argument('build_args', nargs=argparse.REMAINDER, help='show|log|progress ... (see dev build -h)')
+
+
+def run(args):
+    return main(args.build_args, cli)
 
 
 def _get(dev, url, *, text=False):

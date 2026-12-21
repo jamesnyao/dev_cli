@@ -367,62 +367,6 @@ class TestExpandConfigPath(unittest.TestCase):
         self.assertEqual(dev._resolve_override_config_file(), Path('/home/tester/config/settings.json').resolve())
 
 
-class TestConfigGet(unittest.TestCase):
-    """Test `dev config get <dotted.key>` reading from the singleton config file."""
-
-    def setUp(self):
-        self.temp_dir = _isolate_config(self, 'no-sample-here.json')
-        dev.CONFIG_DIR.mkdir(parents=True)
-
-    def _args(self, key):
-        return argparse.Namespace(key=key)
-
-    def test_missing_config_file_returns_1(self):
-        self.assertEqual(dev.cmd_config_get(self._args('identity.gitEmail')), 1)
-
-    def test_top_level_string_value(self):
-        dev.OVERRIDE_CONFIG_FILE.write_text(json.dumps({'description': 'hello'}))
-        buf = StringIO()
-        with patch('sys.stdout', buf):
-            rc = dev.cmd_config_get(self._args('description'))
-        self.assertEqual(rc, 0)
-        self.assertEqual(buf.getvalue().strip(), 'hello')
-
-    def test_nested_dotted_key(self):
-        dev.OVERRIDE_CONFIG_FILE.write_text(json.dumps({'identity': {'gitEmail': 'you@example.com'}}))
-        buf = StringIO()
-        with patch('sys.stdout', buf):
-            rc = dev.cmd_config_get(self._args('identity.gitEmail'))
-        self.assertEqual(rc, 0)
-        self.assertEqual(buf.getvalue().strip(), 'you@example.com')
-
-    def test_missing_key_returns_1(self):
-        dev.OVERRIDE_CONFIG_FILE.write_text(json.dumps({'identity': {}}))
-        out, err = StringIO(), StringIO()
-        with patch('sys.stdout', out), patch('sys.stderr', err):
-            self.assertEqual(dev.cmd_config_get(self._args('identity.gitEmail')), 1)
-        # Callers fall back to a default on this quiet exit, so it stays silent.
-        self.assertEqual((out.getvalue(), err.getvalue()), ('', ''))
-
-    def test_malformed_json_returns_1_and_names_the_file_without_its_content(self):
-        dev.OVERRIDE_CONFIG_FILE.write_text('{not valid')
-        out, err = StringIO(), StringIO()
-        with patch('sys.stdout', out), patch('sys.stderr', err):
-            self.assertEqual(dev.cmd_config_get(self._args('identity.gitEmail')), 1)
-        self.assertEqual(out.getvalue(), '')
-        self.assertIn(str(dev.OVERRIDE_CONFIG_FILE), err.getvalue())
-        self.assertIn('line 1 column 2', err.getvalue())
-        self.assertNotIn('not valid', err.getvalue())
-
-    def test_unreadable_config_returns_1_and_names_the_file(self):
-        denied = PermissionError(13, 'Permission denied', str(dev.OVERRIDE_CONFIG_FILE))
-        out, err = StringIO(), StringIO()
-        with patch('dev.load_config', side_effect=denied), patch('sys.stdout', out), patch('sys.stderr', err):
-            self.assertEqual(dev.cmd_config_get(self._args('identity.gitEmail')), 1)
-        self.assertEqual(out.getvalue(), '')
-        self.assertIn(str(dev.OVERRIDE_CONFIG_FILE), err.getvalue())
-
-
 class TestRepoStatusConfig(unittest.TestCase):
     """A command without a workspace root for DEVCONFIG is a setup error, not a traceback."""
 
@@ -450,42 +394,6 @@ class TestCheckoutConfigCommand(CheckoutTestCase):
         super().setUpClass()
         cls.checkout.copy_modules(cls.checkout.primary)
         cls.checkout.copy_modules(cls.checkout.paired)
-
-    def context(self, *arguments, environment=None):
-        return self.checkout.python(
-            [str(self.checkout.primary / 'dev.py'), 'config', 'context', *arguments],
-            cwd=self.checkout.private, environment=environment)
-
-    def test_context_fields_print_only_the_requested_derived_path(self):
-        expected = {
-            'toolRoot': self.checkout.paired, 'primaryRoot': self.checkout.primary,
-            'privateRoot': self.checkout.private, 'configFile': self.checkout.private / 'dev_config.json',
-            'stateDir': self.checkout.home / '.dev_temp',
-        }
-        for field, path in expected.items():
-            with self.subTest(field=field):
-                result = self.context('--field', field)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.strip(), str(path))
-
-    def test_context_json_contains_paths_not_configuration_values(self):
-        result = self.context()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), {
-            'toolRoot': str(self.checkout.paired), 'primaryRoot': str(self.checkout.primary),
-            'privateRoot': str(self.checkout.private),
-            'configFile': str(self.checkout.private / 'dev_config.json'),
-            'stateDir': str(self.checkout.home / '.dev_temp'),
-        })
-
-    def test_context_explicit_override_does_not_change_private_root(self):
-        override = self.checkout.root / 'explicit settings.json'
-        environment = {'DEV_CONFIG_OVERRIDE': str(override)}
-        for field, expected in (('configFile', override), ('privateRoot', self.checkout.private)):
-            with self.subTest(field=field):
-                result = self.context('--field', field, environment=environment)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.strip(), str(expected))
 
     def test_credentials_and_comment_history_stay_in_actual_home(self):
         result = self.checkout.module_python(
@@ -1222,7 +1130,7 @@ class TestShellWorkspace(unittest.TestCase):
         self.home = Path(self.temp.name)
         tool = self.home / 'dev_cli'
         (tool / 'shell').mkdir(parents=True)
-        for name in ('dev', 'dev.py', 'diff_view.py', 'team_commands.py', 'team_dispatch.py',
+        for name in ('dev', 'dev.py', 'team_commands.py', 'team_dispatch.py',
                      'team.py', 'team_watchdog.py', 'app_bridge.py', 'dev_config.json',
                      'shell/zsh.sh', 'shell/context.sh'):
             shutil.copy2(ROOT / name, tool / name)
@@ -4267,14 +4175,14 @@ class TestCmdAdoWiUpdate(unittest.TestCase):
                                  ({'description_file': empty}, 'is empty'),
                                  ({'description_file': '-', 'repro_file': '-'}, 'can read stdin')):
             with self.subTest(message=message):
-                with patch('pipelines.project', return_value=('contoso', 'Team Project')):
+                with patch('dev_cli.dev.pipeline.project', return_value=('contoso', 'Team Project')):
                     self.assertEqual(self.update(**options), 1)
                 self.assertIn(message, self.errors.getvalue())
         self.assertEqual(self.calls, [])
 
     def test_text_naming_a_teammate_is_refused_before_any_request(self):
         with patch('dev.load_config', return_value={'ai': {'team': {'blake': {}}}}), \
-                patch('pipelines.project', return_value=('contoso', 'Team Project')):
+                patch('dev_cli.dev.pipeline.project', return_value=('contoso', 'Team Project')):
             self.assertEqual(self.update(description_file=self.write('d.md', 'Blake found it\n')), 1)
             self.assertEqual(self.update(comment='Over to blake'), 1)
         self.assertIn('Not sent: the text names teammates (blake)', self.errors.getvalue())

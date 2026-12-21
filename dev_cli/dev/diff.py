@@ -6,6 +6,29 @@ import shutil
 import subprocess
 import tempfile
 
+from dev_cli.dev import cli  # pylint: disable=cyclic-import
+
+
+def register(subparsers):
+    parser = subparsers.add_parser('diff', help='Open isolated VS Code review diffs')
+    parser.add_argument('--review-file', required=True, type=Path,
+                        help='JSON manifest with 1-8 [before, working_file] pairs in diffs')
+
+
+def run(args):
+    """Open a manifest's existing files as isolated, editable VS Code diffs."""
+    try:
+        workspace = open_review(args.review_file)
+    except subprocess.CalledProcessError as error:
+        detail = error.stderr.strip() if error.stderr else str(error)
+        cli.emit_error(f'Diff review failed: {detail}')
+        return 1
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        cli.emit_error(f'Diff review failed: {error}')
+        return 1
+    cli.emit_ok(f'Diff review opened: {workspace}')
+    return 0
+
 
 def _read_review(review_file):
     review = json.loads(review_file.read_text(encoding='utf-8-sig'))
