@@ -22,7 +22,8 @@ from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 from dev_cli.core import checkouts
-import dev
+import dev
+from dev_cli.dev import repo as dev_repo
 from tests.core.test_checkouts import CheckoutTestCase
 from tests import ROOT
 
@@ -147,7 +148,7 @@ class TestConfig(unittest.TestCase):
         with self.assertRaises(json.JSONDecodeError):
             dev.load_config()
 
-    @patch('dev._sync_repo_dir')
+    @patch('dev_cli.dev.repo._sync_repo_dir')
     @patch('dev.get_base_path')
     def test_bootstrap_path_uses_linked_sync_repository(self, mock_base, mock_sync_root):
         tool = Path(self.temp_dir) / 'dev_cli'
@@ -160,9 +161,9 @@ class TestConfig(unittest.TestCase):
             'pathLinksTo': str(tool),
             'bootstrap': True,
         }]}
-        self.assertEqual(dev._bootstrap_repo_path(config), tool)
+        self.assertEqual(dev_repo._bootstrap_repo_path(config), tool)
 
-    @patch('dev._sync_repo_dir')
+    @patch('dev_cli.dev.repo._sync_repo_dir')
     @patch('dev.get_base_path')
     def test_duplicate_bootstrap_entries_fail_before_sync(self, mock_base, mock_sync_root):
         mock_base.return_value = self.temp_dir
@@ -172,7 +173,7 @@ class TestConfig(unittest.TestCase):
             {'path': 'two', 'bootstrap': True},
         ]}
         with patch('sys.stderr', new_callable=StringIO) as errors:
-            self.assertFalse(dev._bootstrap_repo_path(config))
+            self.assertFalse(dev_repo._bootstrap_repo_path(config))
         mock_sync_root.assert_not_called()
         self.assertIn('Only one repository', errors.getvalue())
 
@@ -183,7 +184,7 @@ class TestConfig(unittest.TestCase):
             'bootstrap': True,
             'skipOn': ['skip-machine'],
         }]}
-        self.assertIsNone(dev._bootstrap_repo_path(config))
+        self.assertIsNone(dev_repo._bootstrap_repo_path(config))
 
     def test_repo_add_rejects_files_and_non_git_directories(self):
         file = Path(self.temp_dir) / 'note.txt'
@@ -192,7 +193,7 @@ class TestConfig(unittest.TestCase):
         directory.mkdir()
         for target in (file, directory):
             with self.subTest(target=target), patch('sys.stderr', new_callable=StringIO) as errors:
-                self.assertEqual(dev.cmd_repo_add(argparse.Namespace(path=str(target))), 1)
+                self.assertEqual(dev_repo.cmd_repo_add(argparse.Namespace(path=str(target))), 1)
                 self.assertIn('Not a Git repository', errors.getvalue())
         self.assertFalse(dev.OVERRIDE_CONFIG_FILE.exists())
         self.assertEqual(file.read_text(), 'keep this file')
@@ -207,10 +208,10 @@ class TestConfig(unittest.TestCase):
         marker.write_text('keep this file')
         dev.save_config({'repos': []})
         with patch('dev.get_base_path', return_value=self.temp_dir):
-            self.assertEqual(dev.cmd_repo_add(argparse.Namespace(path=str(repo))), 0)
+            self.assertEqual(dev_repo.cmd_repo_add(argparse.Namespace(path=str(repo))), 0)
         self.assertEqual(dev.load_config(), {
             'repos': [{'path': 'project', 'remoteUrl': url}]})
-        self.assertEqual(dev.cmd_repo_remove(argparse.Namespace(name='project')), 0)
+        self.assertEqual(dev_repo.cmd_repo_remove(argparse.Namespace(name='project')), 0)
         self.assertEqual(dev.load_config(), {'repos': []})
         self.assertEqual(marker.read_text(), 'keep this file')
 
@@ -220,13 +221,13 @@ class TestConfig(unittest.TestCase):
         repo = home / 'target'
         link = home / 'project'
         subprocess.run(['git', 'init', str(repo)], check=True, capture_output=True)
-        dev._ensure_link(link, repo)
+        dev_repo._ensure_link(link, repo)
         dev.save_config({'repos': []})
         with patch('dev.get_base_path', return_value=str(home)), \
              patch('dev.Path.home', return_value=home), \
              patch.object(Path, 'lstat', side_effect=PermissionError('fixture access denied')), \
              patch.object(dev, 'emit_warn') as warn:
-            self.assertEqual(dev.cmd_repo_add(argparse.Namespace(path=str(link))), 0)
+            self.assertEqual(dev_repo.cmd_repo_add(argparse.Namespace(path=str(link))), 0)
         self.assertEqual(dev.load_config()['repos'][0]['pathLinksTo'], '$HOME/target')
         self.assertTrue(any('fixture access denied' in call.args[0] for call in warn.call_args_list))
 
@@ -238,14 +239,14 @@ class TestConfig(unittest.TestCase):
         url = 'https://example.com/dotfiles.git'
         subprocess.run(['git', '-C', str(home), 'remote', 'add', 'origin', url],
                        check=True, capture_output=True)
-        dev._ensure_link(link, home)
+        dev_repo._ensure_link(link, home)
         (workspace / '.gclient').touch()
         for existing in ([], [{'path': 'home', 'bootstrap': True, 'skipOn': ['other-machine']}]):
             with self.subTest(existing=bool(existing)):
                 dev.save_config({'repos': existing})
                 with patch('dev.get_base_path', return_value=str(workspace)), \
                      patch('dev.Path.home', return_value=home):
-                    self.assertEqual(dev.cmd_repo_add(argparse.Namespace(path=str(link))), 0)
+                    self.assertEqual(dev_repo.cmd_repo_add(argparse.Namespace(path=str(link))), 0)
                 expected = dict(existing[0]) if existing else {}
                 expected.update(path='home', remoteUrl=url, pathLinksTo='~')
                 self.assertEqual(dev.load_config()['repos'], [expected])
@@ -260,14 +261,14 @@ class TestComputeRepoName(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / 'my-repo'
             repo.mkdir()
-            name = dev.compute_repo_name(repo)
+            name = dev_repo.compute_repo_name(repo)
             self.assertEqual(name, 'my-repo')
 
     def test_workspace_gclient_does_not_prefix_top_level_repo(self):
         with tempfile.TemporaryDirectory() as tmp:
             workspace = Path(tmp)
             (workspace / '.gclient').touch()
-            self.assertEqual(dev.compute_repo_name(workspace / 'home', workspace), 'home')
+            self.assertEqual(dev_repo.compute_repo_name(workspace / 'home', workspace), 'home')
     
     def test_nested_gclient_repo(self):
         """Repo under gclient enlistment should use parent/name format"""
@@ -279,7 +280,7 @@ class TestComputeRepoName(unittest.TestCase):
             src = team / 'src'
             src.mkdir()
             
-            name = dev.compute_repo_name(src)
+            name = dev_repo.compute_repo_name(src)
             self.assertEqual(name, 'team/src')
 
 
@@ -459,86 +460,86 @@ class TestCmdRepoOldIdentity(unittest.TestCase):
         return argparse.Namespace(path=str(self.repo_path), prefix=prefix, days=days, delete=delete)
 
     @patch('dev.get_remote_url', return_value='')
-    @patch('dev._scan_old_branches_git', return_value=[])
-    @patch('dev._git_config_value', return_value='')
+    @patch('dev_cli.dev.repo._scan_old_branches_git', return_value=[])
+    @patch('dev_cli.dev.repo._git_config_value', return_value='')
     @patch('dev.load_config', return_value={})
     def test_no_email_anywhere_errors(self, mock_load, mock_git_cfg, mock_scan, mock_remote):
-        rc = dev.cmd_repo_old(self._args())
+        rc = dev_repo.cmd_repo_old(self._args())
         self.assertEqual(rc, 1)
         mock_scan.assert_not_called()
 
     @patch('dev.get_remote_url', return_value='')
-    @patch('dev._scan_old_branches_git', return_value=[])
-    @patch('dev._git_config_value', return_value='someone@example.com')
+    @patch('dev_cli.dev.repo._scan_old_branches_git', return_value=[])
+    @patch('dev_cli.dev.repo._git_config_value', return_value='someone@example.com')
     @patch('dev.load_config', return_value={})
     def test_falls_back_to_environment_and_git_email(self, mock_load, mock_git_cfg, mock_scan, mock_remote):
-        rc = dev.cmd_repo_old(self._args())
+        rc = dev_repo.cmd_repo_old(self._args())
         self.assertEqual(rc, 0)
         _, prefix_arg, email_arg, _cutoff = mock_scan.call_args[0]
         self.assertEqual(email_arg, 'someone@example.com')
         self.assertEqual(prefix_arg, 'user/windows-user/')
 
     @patch('dev.get_remote_url', return_value='')
-    @patch('dev._scan_old_branches_git', return_value=[])
-    @patch('dev._git_config_value', return_value='someone@example.com')
+    @patch('dev_cli.dev.repo._scan_old_branches_git', return_value=[])
+    @patch('dev_cli.dev.repo._git_config_value', return_value='someone@example.com')
     @patch('dev.load_config', return_value={})
     def test_unix_username_fallback(self, mock_load, mock_git_cfg, mock_scan, mock_remote):
         os.environ.pop('USERNAME', None)
-        self.assertEqual(dev.cmd_repo_old(self._args()), 0)
+        self.assertEqual(dev_repo.cmd_repo_old(self._args()), 0)
         self.assertEqual(mock_scan.call_args.args[1], 'user/unix-user/')
 
     @patch('dev.get_remote_url', return_value='')
-    @patch('dev._scan_old_branches_git', return_value=[])
-    @patch('dev._git_config_value', return_value='someone@example.com')
+    @patch('dev_cli.dev.repo._scan_old_branches_git', return_value=[])
+    @patch('dev_cli.dev.repo._git_config_value', return_value='someone@example.com')
     @patch('dev.load_config', return_value={'identity': {'username': 'configured-user'}})
     def test_configured_username_overrides_environment(self, mock_load, mock_git_cfg, mock_scan, mock_remote):
-        self.assertEqual(dev.cmd_repo_old(self._args()), 0)
+        self.assertEqual(dev_repo.cmd_repo_old(self._args()), 0)
         self.assertEqual(mock_scan.call_args.args[1], 'user/configured-user/')
 
     @patch('dev.getpass.getuser', return_value='login-user')
     @patch('dev.get_remote_url', return_value='')
-    @patch('dev._scan_old_branches_git', return_value=[])
-    @patch('dev._git_config_value', return_value='someone@example.com')
+    @patch('dev_cli.dev.repo._scan_old_branches_git', return_value=[])
+    @patch('dev_cli.dev.repo._git_config_value', return_value='someone@example.com')
     @patch('dev.load_config', return_value={})
     def test_login_fallback_without_environment(self, mock_load, mock_git_cfg, mock_scan, mock_remote, mock_user):
         os.environ.pop('USERNAME', None)
         os.environ.pop('USER', None)
-        self.assertEqual(dev.cmd_repo_old(self._args()), 0)
+        self.assertEqual(dev_repo.cmd_repo_old(self._args()), 0)
         self.assertEqual(mock_scan.call_args.args[1], 'user/login-user/')
 
     @patch('dev.get_remote_url', return_value='')
-    @patch('dev._scan_old_branches_git', return_value=[])
-    @patch('dev._git_config_value', return_value='')
+    @patch('dev_cli.dev.repo._scan_old_branches_git', return_value=[])
+    @patch('dev_cli.dev.repo._git_config_value', return_value='')
     @patch('dev.load_config', return_value={'identity': {'branchPrefix': 'user/alice/',
                                                           'creatorEmail': 'alice@example.com'}})
     def test_identity_config_used_when_present(self, mock_load, mock_git_cfg, mock_scan, mock_remote):
-        rc = dev.cmd_repo_old(self._args())
+        rc = dev_repo.cmd_repo_old(self._args())
         self.assertEqual(rc, 0)
         _, prefix_arg, email_arg, _cutoff = mock_scan.call_args[0]
         self.assertEqual(prefix_arg, 'user/alice/')
         self.assertEqual(email_arg, 'alice@example.com')
 
     @patch('dev.get_remote_url', return_value='')
-    @patch('dev._scan_old_branches_git', return_value=[])
-    @patch('dev._git_config_value', return_value='')
+    @patch('dev_cli.dev.repo._scan_old_branches_git', return_value=[])
+    @patch('dev_cli.dev.repo._git_config_value', return_value='')
     @patch('dev.load_config', return_value={'identity': {'creatorEmail': 'alice@example.com'}})
     def test_explicit_prefix_flag_overrides_identity(self, mock_load, mock_git_cfg, mock_scan, mock_remote):
-        rc = dev.cmd_repo_old(self._args(prefix='user/explicit/'))
+        rc = dev_repo.cmd_repo_old(self._args(prefix='user/explicit/'))
         self.assertEqual(rc, 0)
         _, prefix_arg, _email_arg, _cutoff = mock_scan.call_args[0]
         self.assertEqual(prefix_arg, 'user/explicit/')
 
     @patch('builtins.input', return_value='yes')
-    @patch('dev._delete_ado_branch', return_value=(True, ''))
+    @patch('dev_cli.dev.repo._delete_ado_branch', return_value=(True, ''))
     @patch('dev._ado_get_json', return_value=None)
     @patch('dev.get_ado_token', return_value='tok')
     @patch('dev.get_remote_url', return_value='https://dev.azure.com/org/proj/_git/repo')
-    @patch('dev._scan_old_branches_ado', return_value=[('origin/user/alice/x', datetime(2026, 1, 1), 300)])
+    @patch('dev_cli.dev.repo._scan_old_branches_ado', return_value=[('origin/user/alice/x', datetime(2026, 1, 1), 300)])
     @patch('dev.load_config', return_value={'identity': {'creatorEmail': 'alice@example.com'}})
     def test_delete_stops_before_confirming_when_a_pr_lookup_fails(self, *mocks):
         confirm, delete = mocks[-1], mocks[-2]
         with patch('sys.stdout', new_callable=StringIO) as out, patch('dev.emit_error') as error:
-            self.assertEqual(dev.cmd_repo_old(self._args(delete=True)), 1)
+            self.assertEqual(dev_repo.cmd_repo_old(self._args(delete=True)), 1)
         self.assertIn('PR lookup failed', out.getvalue())
         self.assertIn('nothing was deleted', error.call_args.args[0])
         confirm.assert_not_called()
@@ -585,7 +586,7 @@ class TestCmdRepoPublish(unittest.TestCase):
         return subprocess.list2cmdline(arguments) if os.name == 'nt' else shlex.join(arguments)
 
     def publish(self, *checks):
-        return dev.cmd_repo_publish(argparse.Namespace(path=str(self.work), target='main', check=list(checks)))
+        return dev_repo.cmd_repo_publish(argparse.Namespace(path=str(self.work), target='main', check=list(checks)))
 
     def test_rebases_onto_a_moved_origin_then_pushes(self):
         self.commit(self.other, 'b.txt', 'b\n', 'theirs')
@@ -636,16 +637,16 @@ class TestCmdRepoPublish(unittest.TestCase):
 
     def test_a_dev_cli_checkout_defaults_to_its_own_dev_test(self):
         (self.work / 'dev.py').write_text('')
-        self.assertEqual(dev._publish_checks(self.work, None), [dev._check_markdown])
+        self.assertEqual(dev_repo._publish_checks(self.work, None), [dev_repo._check_markdown])
         # Either layout's test runner marks a dev_cli checkout: the package, or the root path older installs check.
         for runner in ('dev_cli/dev/test.py', 'parallel_tests.py'):
             with self.subTest(runner=runner), patch('dev.get_os_type', return_value='windows'):
                 (self.work / runner).parent.mkdir(parents=True, exist_ok=True)
                 (self.work / runner).write_text('')
-                self.assertEqual(dev._publish_checks(self.work, None),
-                                 [dev._check_markdown, [sys.executable, 'dev.py', 'test', '--wsl']])
+                self.assertEqual(dev_repo._publish_checks(self.work, None),
+                                 [dev_repo._check_markdown, [sys.executable, 'dev.py', 'test', '--wsl']])
                 (self.work / runner).unlink()
-        self.assertEqual(dev._publish_checks(self.work, ['make']), [dev._check_markdown, 'make'])
+        self.assertEqual(dev_repo._publish_checks(self.work, ['make']), [dev_repo._check_markdown, 'make'])
 
     def test_changed_markdown_may_keep_older_lint_findings_but_never_gains_one(self):
         lint = self.tmp / 'lint.py'
@@ -697,10 +698,10 @@ class TestCmdRepoPublish(unittest.TestCase):
         self.git(self.work, 'update-index', '--add', '--cacheinfo', f'160000,{pin},dev_cli')
         self.git(self.work, 'add', 'dev_config.json')
         self.git(self.work, 'commit', '-q', '-m', 'config ahead of its tool')
-        self.assertEqual(dev._publish_checks(self.work, ['make'])[1], dev._check_pinned_config)
+        self.assertEqual(dev_repo._publish_checks(self.work, ['make'])[1], dev_repo._check_pinned_config)
         (self.work / 'checks.py').write_text('import sys\nsys.exit(3 if sys.argv[1:] == ["abc123"] else 4)\n')
-        self.assertEqual(dev._publish_checks(self.work, ['make'])[1:3], [dev._check_pinned_config, dev._check_private])
-        self.assertEqual(dev._check_private(self.work, 'abc123'), 3)
+        self.assertEqual(dev_repo._publish_checks(self.work, ['make'])[1:3], [dev_repo._check_pinned_config, dev_repo._check_private])
+        self.assertEqual(dev_repo._check_private(self.work, 'abc123'), 3)
         (self.work / 'checks.py').unlink()
         with patch('dev.SCRIPT_DIR', tool):
             self.assertEqual(self.publish(self.command('-c', 'pass')), 1)
@@ -858,7 +859,7 @@ class TestBuildCommitMessage(unittest.TestCase):
         Path(self.temp_dir, 'existing.txt').write_text('v2')
         os.remove(Path(self.temp_dir, 'to_delete.txt'))
         subprocess.run(['git', 'add', '.'], cwd=self.temp_dir, capture_output=True)
-        msg = dev._build_commit_message()
+        msg = dev_repo._build_commit_message()
         self.assertIn('A: new.txt', msg)
         self.assertIn('M: existing.txt', msg)
         self.assertIn('D: to_delete.txt', msg)
@@ -868,7 +869,7 @@ class TestBuildCommitMessage(unittest.TestCase):
         for i in range(30):
             Path(self.temp_dir, f'file_{i:02d}_with_long_name.txt').write_text(f'content{i}')
         subprocess.run(['git', 'add', '.'], cwd=self.temp_dir, capture_output=True)
-        msg = dev._build_commit_message()
+        msg = dev_repo._build_commit_message()
         self.assertIn('30 files', msg)
         self.assertIn('30 added', msg)
         self.assertLessEqual(len(msg), 200)
@@ -1887,7 +1888,7 @@ class TestSelfUpdate(unittest.TestCase):
         self.repo_path = dev.SCRIPT_DIR
         for target, value in (('_sync_submodules', True),
                               ('_sync_upstream', 'origin/main')):
-            patcher = patch(f'dev.{target}', return_value=value)
+            patcher = patch(f'dev_cli.dev.repo.{target}', return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -1900,7 +1901,7 @@ class TestSelfUpdate(unittest.TestCase):
                 return (True, '0\t0')
             return (True, '')
         mock_git.side_effect = side_effect
-        self.assertTrue(dev._self_update(self.repo_path))
+        self.assertTrue(dev_repo._self_update(self.repo_path))
         calls = [c[0][1:] for c in mock_git.call_args_list]
         self.assertIn(('rev-parse', 'HEAD'), calls)
         self.assertNotIn('rebase', str(calls))
@@ -1914,13 +1915,13 @@ class TestSelfUpdate(unittest.TestCase):
                 return (True, 'abc123')
             return (True, '')
         mock_git.side_effect = side_effect
-        self.assertFalse(dev._self_update(self.repo_path))
+        self.assertFalse(dev_repo._self_update(self.repo_path))
 
     @patch('dev.emit_error')
     @patch('dev.run_git')
     def test_commit_failure_stops_both_callers(self, mock_git, mock_error):
-        callers = {'_self_update': lambda: dev._self_update(self.repo_path),
-                   'sync_rcfiles_push': dev.sync_rcfiles_push}
+        callers = {'_self_update': lambda: dev_repo._self_update(self.repo_path),
+                   'sync_rcfiles_push': dev_repo.sync_rcfiles_push}
         for name, call in callers.items():
             for step, verb in (('add', 'stage'), ('status', 'inspect'), ('commit', 'commit')):
                 with self.subTest(caller=name, step=step):
@@ -1929,13 +1930,13 @@ class TestSelfUpdate(unittest.TestCase):
                     mock_git.side_effect = lambda path, *args, step=step: (
                         (False, 'boom') if args[0] == step
                         else (True, {'status': 'M dev.py', 'symbolic-ref': 'main'}.get(args[0], '')))
-                    with patch('dev._sync_repo_dir', return_value=self.repo_path):
+                    with patch('dev_cli.dev.repo._sync_repo_dir', return_value=self.repo_path):
                         self.assertFalse(call())
                     mock_error.assert_called_once_with(f'Cannot {verb} rcfiles: boom')
                     self.assertNotIn('rev-list', [c.args[1] for c in mock_git.call_args_list])
 
     @patch('subprocess.run')
-    @patch('dev.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
     @patch('dev.run_git')
     def test_sets_pulled_rcfiles_on_remote_rebase(self, mock_git, mock_branch, mock_subprocess):
         """_self_update sets _DEV_PULLED_RCFILES only when remote commits are pulled."""
@@ -1958,13 +1959,13 @@ class TestSelfUpdate(unittest.TestCase):
         mock_subprocess.return_value = subprocess.CompletedProcess(args=[], returncode=0)
         os.environ.pop('_DEV_PULLED_RCFILES', None)
         with self.assertRaises(SystemExit) as ctx:
-            dev._self_update(self.repo_path)
+            dev_repo._self_update(self.repo_path)
         self.assertEqual(ctx.exception.code, 0)
         mock_subprocess.assert_called_once()
         self.assertEqual(os.environ.pop('_DEV_PULLED_RCFILES'), 'abc123 some commit')
 
     @patch('subprocess.run')
-    @patch('dev.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
     @patch('dev.run_git')
     def test_no_pulled_rcfiles_on_local_commit_only(self, mock_git, mock_branch, mock_subprocess):
         """_self_update does NOT set _DEV_PULLED_RCFILES for local-only commits."""
@@ -1985,7 +1986,7 @@ class TestSelfUpdate(unittest.TestCase):
         mock_subprocess.return_value = subprocess.CompletedProcess(args=[], returncode=0)
         os.environ.pop('_DEV_PULLED_RCFILES', None)
         with self.assertRaises(SystemExit):
-            dev._self_update(self.repo_path)
+            dev_repo._self_update(self.repo_path)
         self.assertNotIn('_DEV_PULLED_RCFILES', os.environ)
 
 
@@ -2001,7 +2002,7 @@ class TestSyncSubmodules(unittest.TestCase):
 
     @patch('dev.run_git')
     def test_noop_without_gitmodules(self, mock_git):
-        self.assertTrue(dev._sync_submodules(self.base_path))
+        self.assertTrue(dev_repo._sync_submodules(self.base_path))
         mock_git.assert_not_called()
 
     @patch('dev.run_git')
@@ -2016,7 +2017,7 @@ class TestSyncSubmodules(unittest.TestCase):
             self.fail(f"unexpected git call: {args}")
         mock_git.side_effect = side_effect
 
-        self.assertFalse(dev._sync_submodules(self.base_path))
+        self.assertFalse(dev_repo._sync_submodules(self.base_path))
         calls = [c.args[1] for c in mock_git.call_args_list]
         self.assertNotIn('commit', calls)
 
@@ -2062,9 +2063,9 @@ class TestSplitRepositorySync(unittest.TestCase):
                               capture_output=True, text=True).stdout.strip()
 
     def test_sync_root_is_parent_not_workspace(self):
-        self.assertEqual(dev._sync_repo_dir().resolve(), self.parent.resolve())
+        self.assertEqual(dev_repo._sync_repo_dir().resolve(), self.parent.resolve())
         with patch('dev.SCRIPT_DIR', self.tool):
-            self.assertEqual(dev._sync_repo_dir().resolve(), self.tool.resolve())
+            self.assertEqual(dev_repo._sync_repo_dir().resolve(), self.tool.resolve())
 
     def test_updates_detached_submodule_without_committing_parent_edits(self):
         self.git(self.child, 'checkout', '--detach')
@@ -2073,7 +2074,7 @@ class TestSplitRepositorySync(unittest.TestCase):
         (self.tool / 'dev.py').write_text('print("updated tool")\n')
         self.git(self.tool, 'commit', '-am', 'update tool')
         self.git(self.tool, 'push', 'origin', 'main')
-        self.assertTrue(dev._sync_submodules(self.parent))
+        self.assertTrue(dev_repo._sync_submodules(self.parent))
         self.assertEqual(self.git(self.child, 'rev-parse', 'HEAD'),
                          self.git(self.tool, 'rev-parse', 'HEAD'))
         self.assertEqual(self.git(self.parent, 'rev-parse', 'HEAD'), parent_head)
@@ -2082,7 +2083,7 @@ class TestSplitRepositorySync(unittest.TestCase):
 
     def test_dirty_child_blocks_parent_sync(self):
         (self.child / 'dev.py').write_text('uncommitted work\n')
-        self.assertFalse(dev._self_update(self.parent))
+        self.assertFalse(dev_repo._self_update(self.parent))
         self.assertEqual((self.child / 'dev.py').read_text(), 'uncommitted work\n')
         self.assertEqual(self.git(self.parent, 'diff', '--cached'), '')
 
@@ -2091,13 +2092,13 @@ class TestSplitRepositorySync(unittest.TestCase):
         (self.child / 'dev.py').write_text('local work\n')
         self.git(self.child, 'commit', '-am', 'change tool locally')
         before = self.git(self.child, 'rev-parse', 'HEAD')
-        self.assertFalse(dev._sync_submodules(self.parent))
+        self.assertFalse(dev_repo._sync_submodules(self.parent))
         self.assertEqual(self.git(self.child, 'rev-parse', 'HEAD'), before)
 
     def test_initializes_submodule_in_fresh_clone(self):
         clone = self.base / 'fresh-home'
         self.git(self.base, 'clone', str(self.parent_remote), str(clone))
-        self.assertTrue(dev._sync_submodules(clone))
+        self.assertTrue(dev_repo._sync_submodules(clone))
         self.assertTrue((clone / 'dev_cli' / 'dev.py').is_file())
 
     def test_push_updates_parent_feature_branch_only(self):
@@ -2107,12 +2108,12 @@ class TestSplitRepositorySync(unittest.TestCase):
         main_before = self.git(self.parent_remote, 'rev-parse', 'main')
         tool_before = self.git(self.remote, 'rev-parse', 'main')
         (self.parent / 'private.txt').write_text('private configuration\n')
-        self.assertTrue(dev.sync_rcfiles_push())
+        self.assertTrue(dev_repo.sync_rcfiles_push())
         self.assertEqual(self.git(self.parent_remote, 'rev-parse', branch),
                          self.git(self.parent, 'rev-parse', 'HEAD'))
         self.assertEqual(self.git(self.parent_remote, 'rev-parse', 'main'), main_before)
         self.assertEqual(self.git(self.remote, 'rev-parse', 'main'), tool_before)
-        self.assertEqual(dev._sync_upstream(self.parent), f'origin/{branch}')
+        self.assertEqual(dev_repo._sync_upstream(self.parent), f'origin/{branch}')
 
     def test_bootstrap_entry_needs_no_url_or_second_sync(self):
         config = {'repos': [{
@@ -2120,14 +2121,14 @@ class TestSplitRepositorySync(unittest.TestCase):
             'pathLinksTo': str(self.parent),
             'bootstrap': True,
         }]}
-        with patch('dev._self_update', return_value=True), \
-             patch('dev.sync_rcfiles_push', return_value=True), \
+        with patch('dev_cli.dev.repo._self_update', return_value=True), \
+             patch('dev_cli.dev.repo.sync_rcfiles_push', return_value=True), \
              patch('dev.load_config', return_value=config), \
              patch('dev.get_base_path', return_value=str(self.parent)), \
-             patch('dev._sync_repo_latest') as repo_sync, \
-             patch('dev._ensure_link'), \
+             patch('dev_cli.dev.repo._sync_repo_latest') as repo_sync, \
+             patch('dev_cli.dev.repo._ensure_link'), \
              patch('dev.emit_ok') as success:
-            self.assertEqual(dev.cmd_repo_sync(argparse.Namespace()), 0)
+            self.assertEqual(dev_repo.cmd_repo_sync(argparse.Namespace()), 0)
         success.assert_called_once_with('home (updated during bootstrap)')
         repo_sync.assert_not_called()
 
@@ -2137,9 +2138,9 @@ class TestSplitRepositorySync(unittest.TestCase):
         with patch('dev.Path.home', return_value=self.parent), \
              patch('dev.load_config', return_value=config), \
              patch('dev.get_base_path', return_value=str(workspace)):
-            self.assertEqual(dev.cmd_repo_sync(argparse.Namespace()), 0)
+            self.assertEqual(dev_repo.cmd_repo_sync(argparse.Namespace()), 0)
         self.assertEqual((workspace / 'home').resolve(), self.parent.resolve())
-        self.assertEqual(dev._sync_repo_dir().resolve(), self.parent.resolve())
+        self.assertEqual(dev_repo._sync_repo_dir().resolve(), self.parent.resolve())
 
     def test_linked_clone_uses_home_not_workspace(self):
         workspace = self.base / 'workspace'
@@ -2152,7 +2153,7 @@ class TestSplitRepositorySync(unittest.TestCase):
              patch('dev.load_config', return_value=config), \
              patch('dev.get_base_path', return_value=str(workspace)), \
              patch('dev.confirm', return_value=True):
-            self.assertEqual(dev.cmd_repo_sync(argparse.Namespace()), 0)
+            self.assertEqual(dev_repo.cmd_repo_sync(argparse.Namespace()), 0)
         self.assertTrue((home / '.git').is_dir())
         self.assertEqual((workspace / 'home').resolve(), home.resolve())
         self.assertEqual(self.git(home, 'rev-parse', 'HEAD'),
@@ -2175,7 +2176,7 @@ class TestSplitRepositorySync(unittest.TestCase):
                  patch('dev.get_base_path', return_value=str(workspace)), \
                  patch('dev.confirm') as confirm, \
                  patch('sys.stderr', new_callable=StringIO) as errors:
-                self.assertEqual(dev.cmd_repo_sync(argparse.Namespace()), 1)
+                self.assertEqual(dev_repo.cmd_repo_sync(argparse.Namespace()), 1)
                 self.assertIn(str(home), errors.getvalue())
                 confirm.assert_not_called()
             self.assertEqual(profile.read_text(), 'keep my profile\n')
@@ -2201,7 +2202,7 @@ class TestEnsureLink(unittest.TestCase):
 
         link_path = self.base / 'workspace' / 'test'
 
-        dev._ensure_link(link_path, repo_path)
+        dev_repo._ensure_link(link_path, repo_path)
 
         self.assertTrue(dev._is_dir_link(link_path))
         self.assertEqual(link_path.resolve(), repo_path.resolve())
@@ -2211,7 +2212,7 @@ class TestEnsureLink(unittest.TestCase):
         repo_path = self.base / 'repo'
         repo_path.mkdir()
 
-        dev._ensure_link(repo_path, repo_path)
+        dev_repo._ensure_link(repo_path, repo_path)
 
         self.assertFalse(repo_path.is_symlink())
 
@@ -2223,10 +2224,10 @@ class TestEnsureLink(unittest.TestCase):
         new_target.mkdir()
 
         link_path = self.base / 'link'
-        dev._ensure_link(link_path, old_target)
+        dev_repo._ensure_link(link_path, old_target)
         self.assertEqual(link_path.resolve(), old_target.resolve())
 
-        dev._ensure_link(link_path, new_target)
+        dev_repo._ensure_link(link_path, new_target)
 
         self.assertTrue(dev._is_dir_link(link_path))
         self.assertEqual(link_path.resolve(), new_target.resolve())
@@ -2239,7 +2240,7 @@ class TestEnsureLink(unittest.TestCase):
         link_path.mkdir()
         (link_path / 'file.txt').write_text('data')
 
-        dev._ensure_link(link_path, repo_path)
+        dev_repo._ensure_link(link_path, repo_path)
 
         self.assertFalse(link_path.is_symlink())
         self.assertTrue((link_path / 'file.txt').exists())
@@ -2249,9 +2250,9 @@ class TestEnsureLink(unittest.TestCase):
         repo_path = self.base / 'repo'
         repo_path.mkdir()
         link_path = self.base / 'link'
-        dev._ensure_link(link_path, repo_path)
+        dev_repo._ensure_link(link_path, repo_path)
 
-        dev._ensure_link(link_path, repo_path)
+        dev_repo._ensure_link(link_path, repo_path)
 
         self.assertTrue(dev._is_dir_link(link_path))
         self.assertEqual(link_path.resolve(), repo_path.resolve())
@@ -2262,38 +2263,38 @@ class TestNormalizeUrlForComparison(unittest.TestCase):
     def test_ado_with_credentials_matches_without(self):
         url1 = 'https://AzToken123@dev.azure.com/contoso/Platform/_git/bigrepo.infra'
         url2 = 'https://contoso@dev.azure.com/contoso/Platform/_git/bigrepo.infra'
-        self.assertEqual(dev._normalize_url_for_comparison(url1),
-                         dev._normalize_url_for_comparison(url2))
+        self.assertEqual(dev_repo._normalize_url_for_comparison(url1),
+                         dev_repo._normalize_url_for_comparison(url2))
 
     def test_ado_without_credentials_matches_config(self):
         url1 = 'https://dev.azure.com/contoso/Platform/_git/internal.service'
         url2 = 'https://contoso@dev.azure.com/contoso/Platform/_git/internal.service'
-        self.assertEqual(dev._normalize_url_for_comparison(url1),
-                         dev._normalize_url_for_comparison(url2))
+        self.assertEqual(dev_repo._normalize_url_for_comparison(url1),
+                         dev_repo._normalize_url_for_comparison(url2))
 
     def test_github_ssh_alias_matches_plain(self):
         url1 = 'git@github.com-exampleuser:exampleuser/dotfiles.git'
         url2 = 'git@github.com:exampleuser/dotfiles.git'
-        self.assertEqual(dev._normalize_url_for_comparison(url1),
-                         dev._normalize_url_for_comparison(url2))
+        self.assertEqual(dev_repo._normalize_url_for_comparison(url1),
+                         dev_repo._normalize_url_for_comparison(url2))
 
     def test_github_work_alias_matches_plain(self):
         url1 = 'git@github.com-acme:acme-corp/acme-tools.git'
         url2 = 'git@github.com:acme-corp/acme-tools.git'
-        self.assertEqual(dev._normalize_url_for_comparison(url1),
-                         dev._normalize_url_for_comparison(url2))
+        self.assertEqual(dev_repo._normalize_url_for_comparison(url1),
+                         dev_repo._normalize_url_for_comparison(url2))
 
     def test_trailing_dot_git_ignored(self):
         url1 = 'https://dev.azure.com/contoso/Platform/_git/repo.git'
         url2 = 'https://dev.azure.com/contoso/Platform/_git/repo'
-        self.assertEqual(dev._normalize_url_for_comparison(url1),
-                         dev._normalize_url_for_comparison(url2))
+        self.assertEqual(dev_repo._normalize_url_for_comparison(url1),
+                         dev_repo._normalize_url_for_comparison(url2))
 
     def test_different_repos_do_not_match(self):
         url1 = 'https://dev.azure.com/contoso/Platform/_git/repo-a'
         url2 = 'https://dev.azure.com/contoso/Platform/_git/repo-b'
-        self.assertNotEqual(dev._normalize_url_for_comparison(url1),
-                            dev._normalize_url_for_comparison(url2))
+        self.assertNotEqual(dev_repo._normalize_url_for_comparison(url1),
+                            dev_repo._normalize_url_for_comparison(url2))
 
     def test_sync_skips_non_ado_repos(self):
         """_parse_ado_remote returns None for non-ADO URLs, so sync won't fix them."""
@@ -2876,7 +2877,7 @@ class TestSyncStateHelpers(unittest.TestCase):
 
     def setUp(self):
         self.tmpdir = Path(tempfile.mkdtemp(prefix='dev_sync_state_'))
-        self.patcher = patch.object(dev, 'SYNC_STATE_DIR', self.tmpdir)
+        self.patcher = patch.object(dev_repo, 'SYNC_STATE_DIR', self.tmpdir)
         self.patcher.start()
 
     def tearDown(self):
@@ -2884,32 +2885,32 @@ class TestSyncStateHelpers(unittest.TestCase):
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
     def test_state_paths_safe_for_slashes(self):
-        state_path, log_path = dev._sync_state_paths('team/src')
+        state_path, log_path = dev_repo._sync_state_paths('team/src')
         self.assertEqual(state_path.name, 'team__src.json')
         self.assertEqual(log_path.name, 'team__src.log')
 
     def test_save_load_clear_roundtrip(self):
-        dev._save_sync_state('team/src', {'pid': 1234, 'status': 'running'})
-        loaded = dev._load_sync_state('team/src')
+        dev_repo._save_sync_state('team/src', {'pid': 1234, 'status': 'running'})
+        loaded = dev_repo._load_sync_state('team/src')
         self.assertEqual(loaded['pid'], 1234)
         self.assertEqual(loaded['status'], 'running')
-        dev._clear_sync_state('team/src')
-        self.assertIsNone(dev._load_sync_state('team/src'))
+        dev_repo._clear_sync_state('team/src')
+        self.assertIsNone(dev_repo._load_sync_state('team/src'))
 
     def test_load_returns_none_when_missing(self):
-        self.assertIsNone(dev._load_sync_state('nope'))
+        self.assertIsNone(dev_repo._load_sync_state('nope'))
 
     def test_format_duration(self):
-        self.assertEqual(dev._format_duration(5), '5s')
-        self.assertEqual(dev._format_duration(125), '2m 5s')
-        self.assertEqual(dev._format_duration(3725), '1h 2m')
+        self.assertEqual(dev_repo._format_duration(5), '5s')
+        self.assertEqual(dev_repo._format_duration(125), '2m 5s')
+        self.assertEqual(dev_repo._format_duration(3725), '1h 2m')
 
 
 class TestReportBackgroundSyncStatus(unittest.TestCase):
 
     def setUp(self):
         self.tmpdir = Path(tempfile.mkdtemp(prefix='dev_sync_state_'))
-        self.patcher = patch.object(dev, 'SYNC_STATE_DIR', self.tmpdir)
+        self.patcher = patch.object(dev_repo, 'SYNC_STATE_DIR', self.tmpdir)
         self.patcher.start()
 
     def tearDown(self):
@@ -2917,43 +2918,43 @@ class TestReportBackgroundSyncStatus(unittest.TestCase):
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
     def test_no_state_returns_false(self):
-        self.assertFalse(dev._report_background_sync_status('team/src'))
+        self.assertFalse(dev_repo._report_background_sync_status('team/src'))
 
-    @patch('dev._is_pid_alive', return_value=True)
+    @patch('dev_cli.dev.repo._is_pid_alive', return_value=True)
     def test_running_alive_returns_true(self, _mock_alive):
-        dev._save_sync_state('team/src', {
+        dev_repo._save_sync_state('team/src', {
             'pid': 1234, 'status': 'running', 'label': 'switching',
             'started_at': datetime.now(timezone.utc).isoformat(),
             'log_path': 'some/path.log',
         })
-        self.assertTrue(dev._report_background_sync_status('team/src'))
-        self.assertIsNotNone(dev._load_sync_state('team/src'))  # not cleared
+        self.assertTrue(dev_repo._report_background_sync_status('team/src'))
+        self.assertIsNotNone(dev_repo._load_sync_state('team/src'))  # not cleared
 
-    @patch('dev._is_pid_alive', return_value=False)
+    @patch('dev_cli.dev.repo._is_pid_alive', return_value=False)
     def test_running_dead_clears_state(self, _mock_alive):
-        dev._save_sync_state('team/src', {
+        dev_repo._save_sync_state('team/src', {
             'pid': 1234, 'status': 'running', 'label': 'switching',
             'started_at': datetime.now(timezone.utc).isoformat(),
             'log_path': 'some/path.log',
         })
-        self.assertFalse(dev._report_background_sync_status('team/src'))
-        self.assertIsNone(dev._load_sync_state('team/src'))
+        self.assertFalse(dev_repo._report_background_sync_status('team/src'))
+        self.assertIsNone(dev_repo._load_sync_state('team/src'))
 
     def test_succeeded_clears_state(self):
-        dev._save_sync_state('team/src', {
+        dev_repo._save_sync_state('team/src', {
             'pid': 1234, 'status': 'succeeded', 'label': 'switching',
             'log_path': 'some/path.log',
         })
-        self.assertFalse(dev._report_background_sync_status('team/src'))
-        self.assertIsNone(dev._load_sync_state('team/src'))
+        self.assertFalse(dev_repo._report_background_sync_status('team/src'))
+        self.assertIsNone(dev_repo._load_sync_state('team/src'))
 
     def test_failed_clears_state(self):
-        dev._save_sync_state('team/src', {
+        dev_repo._save_sync_state('team/src', {
             'pid': 1234, 'status': 'failed', 'exit_code': 1,
             'label': 'switching', 'log_path': 'some/path.log',
         })
-        self.assertFalse(dev._report_background_sync_status('team/src'))
-        self.assertIsNone(dev._load_sync_state('team/src'))
+        self.assertFalse(dev_repo._report_background_sync_status('team/src'))
+        self.assertIsNone(dev_repo._load_sync_state('team/src'))
 
 
 class TestCmdBgSync(unittest.TestCase):
@@ -2975,7 +2976,7 @@ class TestCmdBgSync(unittest.TestCase):
     @patch('subprocess.run')
     def test_success_writes_succeeded_state(self, mock_run):
         mock_run.return_value = type('R', (), {'returncode': 0})()
-        rc = dev.cmd_bg_sync(self._payload([
+        rc = dev_repo.cmd_bg_sync(self._payload([
             {'argv': ['git', 'fetch', 'origin'], 'cwd': str(self.tmpdir)},
         ]))
         self.assertEqual(rc, 0)
@@ -2990,7 +2991,7 @@ class TestCmdBgSync(unittest.TestCase):
             type('R', (), {'returncode': 0})(),
             type('R', (), {'returncode': 1})(),
         ]
-        rc = dev.cmd_bg_sync(self._payload([
+        rc = dev_repo.cmd_bg_sync(self._payload([
             {'argv': ['git', 'fetch', 'origin'], 'cwd': str(self.tmpdir)},
             {'argv': ['git', 'checkout', '-f', 'main'], 'cwd': str(self.tmpdir)},
             {'argv': ['git', 'reset', '--hard', 'origin/main'], 'cwd': str(self.tmpdir)},
@@ -3005,7 +3006,7 @@ class TestCmdBgSync(unittest.TestCase):
     def test_mixed_ops_uses_per_op_cwd(self, mock_run):
         mock_run.return_value = type('R', (), {'returncode': 0})()
         gclient_cwd = str(self.tmpdir / 'parent')
-        rc = dev.cmd_bg_sync(self._payload([
+        rc = dev_repo.cmd_bg_sync(self._payload([
             {'argv': ['git', 'fetch', 'origin'], 'cwd': str(self.tmpdir)},
             {'argv': ['gclient', 'sync', '-Df'], 'cwd': gclient_cwd},
         ]))
@@ -3020,21 +3021,21 @@ class TestCheckStaleBranchSlowSync(unittest.TestCase):
     """Op composition; the unblock helpers are covered by their own tests."""
 
     def setUp(self):
-        for target, value in (('dev._clear_pinned_index_bits', []),
-                              ('dev._stash_before_switch', None)):
+        for target, value in (('dev_cli.dev.repo._clear_pinned_index_bits', []),
+                              ('dev_cli.dev.repo._stash_before_switch', None)):
             patcher = patch(target, return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    @patch('dev._spawn_background_sync', return_value=99999)
-    @patch('dev._sync_state_paths', return_value=(Path('s.json'), Path('s.log')))
-    @patch('dev.get_default_branch', return_value='main')
-    @patch('dev.get_branch_age_days', return_value=30)
-    @patch('dev.get_current_branch', return_value='user/x/old')
+    @patch('dev_cli.dev.repo._spawn_background_sync', return_value=99999)
+    @patch('dev_cli.dev.repo._sync_state_paths', return_value=(Path('s.json'), Path('s.log')))
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_branch_age_days', return_value=30)
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='user/x/old')
     @patch('builtins.input', return_value='y')
     def test_slow_sync_spawns_bg_and_returns(self, _i, _c, _a, _d, _sp, mock_spawn):
         with patch('subprocess.run') as mock_run:
-            dev.check_stale_branch(Path('/tmp/repo'), 'team/src', slow_sync=True)
+            dev_repo.check_stale_branch(Path('/tmp/repo'), 'team/src', slow_sync=True)
             mock_run.assert_not_called()
             mock_spawn.assert_called_once()
             ops = mock_spawn.call_args[0][1]
@@ -3042,14 +3043,14 @@ class TestCheckStaleBranchSlowSync(unittest.TestCase):
             # No sync hook when none configured
             self.assertTrue(all(op['argv'][0] == 'git' for op in ops))
 
-    @patch('dev._spawn_background_sync', return_value=99999)
-    @patch('dev._sync_state_paths', return_value=(Path('s.json'), Path('s.log')))
-    @patch('dev.get_default_branch', return_value='main')
-    @patch('dev.get_branch_age_days', return_value=30)
-    @patch('dev.get_current_branch', return_value='user/x/old')
+    @patch('dev_cli.dev.repo._spawn_background_sync', return_value=99999)
+    @patch('dev_cli.dev.repo._sync_state_paths', return_value=(Path('s.json'), Path('s.log')))
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_branch_age_days', return_value=30)
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='user/x/old')
     @patch('builtins.input', return_value='y')
     def test_slow_sync_with_sync_command_appends_op(self, _i, _c, _a, _d, _sp, mock_spawn):
-        dev.check_stale_branch(Path('/tmp/repo'), 'team/src',
+        dev_repo.check_stale_branch(Path('/tmp/repo'), 'team/src',
                                slow_sync=True, sync_command='gclient sync -Df')
         ops = mock_spawn.call_args[0][1]
         self.assertEqual(len(ops), 4)
@@ -3057,24 +3058,24 @@ class TestCheckStaleBranchSlowSync(unittest.TestCase):
         # cwd should be parent of repo
         self.assertEqual(ops[-1]['cwd'], str(Path('/tmp/repo').parent))
 
-    @patch('dev.get_default_branch', return_value='main')
-    @patch('dev.get_branch_age_days', return_value=30)
-    @patch('dev.get_current_branch', return_value='user/x/old')
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_branch_age_days', return_value=30)
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='user/x/old')
     @patch('builtins.input', return_value='y')
     @patch('subprocess.run')
     def test_no_slow_sync_runs_synchronously(self, mock_run, _i, _c, _a, _d):
         mock_run.return_value = type('R', (), {'returncode': 0})()
-        dev.check_stale_branch(Path('/tmp/repo'), 'team/src', slow_sync=False)
+        dev_repo.check_stale_branch(Path('/tmp/repo'), 'team/src', slow_sync=False)
         self.assertEqual(mock_run.call_count, 3)
 
-    @patch('dev.get_default_branch', return_value='main')
-    @patch('dev.get_branch_age_days', return_value=30)
-    @patch('dev.get_current_branch', return_value='user/x/old')
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_branch_age_days', return_value=30)
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='user/x/old')
     @patch('builtins.input', return_value='y')
     @patch('subprocess.run')
     def test_no_slow_sync_with_sync_command_runs_four(self, mock_run, _i, _c, _a, _d):
         mock_run.return_value = type('R', (), {'returncode': 0})()
-        dev.check_stale_branch(Path('/tmp/repo'), 'team/src',
+        dev_repo.check_stale_branch(Path('/tmp/repo'), 'team/src',
                                slow_sync=False, sync_command='gclient sync -Df')
         self.assertEqual(mock_run.call_count, 4)
         # Last call should be the sync hook
@@ -3110,54 +3111,54 @@ class TestCheckStaleBranchForce(unittest.TestCase):
     """Test check_stale_branch honors assume_yes (dev repo sync -f)."""
 
     def setUp(self):
-        for target, value in (('dev._clear_pinned_index_bits', []),
-                              ('dev._stash_before_switch', None)):
+        for target, value in (('dev_cli.dev.repo._clear_pinned_index_bits', []),
+                              ('dev_cli.dev.repo._stash_before_switch', None)):
             patcher = patch(target, return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    @patch('dev.get_default_branch', return_value='main')
-    @patch('dev.get_branch_age_days', return_value=30)
-    @patch('dev.get_current_branch', return_value='user/x/old')
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_branch_age_days', return_value=30)
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='user/x/old')
     @patch('builtins.input', side_effect=AssertionError('should not prompt'))
     @patch('subprocess.run')
     def test_assume_yes_switches_without_prompt(self, mock_run, _i, _c, _a, _d):
         mock_run.return_value = type('R', (), {'returncode': 0})()
-        dev.check_stale_branch(Path('/tmp/repo'), 'team/src', assume_yes=True)
+        dev_repo.check_stale_branch(Path('/tmp/repo'), 'team/src', assume_yes=True)
         self.assertEqual(mock_run.call_count, 3)
 
-    @patch('dev.get_default_branch', return_value='main')
-    @patch('dev.get_branch_age_days', return_value=30)
-    @patch('dev.get_current_branch', return_value='user/x/old')
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_branch_age_days', return_value=30)
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='user/x/old')
     @patch('builtins.input', side_effect=EOFError)
     @patch('subprocess.run')
     def test_without_force_eof_does_not_switch(self, mock_run, _i, _c, _a, _d):
-        dev.check_stale_branch(Path('/tmp/repo'), 'team/src')
+        dev_repo.check_stale_branch(Path('/tmp/repo'), 'team/src')
         mock_run.assert_not_called()
 
     @patch('dev.emit_ok')
     @patch('dev.emit_error')
-    @patch('dev.get_default_branch', return_value='main')
-    @patch('dev.get_branch_age_days', return_value=30)
-    @patch('dev.get_current_branch', return_value='user/x/old')
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_branch_age_days', return_value=30)
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='user/x/old')
     @patch('subprocess.run')
     def test_failed_op_reports_error_and_stops(self, mock_run, _c, _a, _d, mock_err, mock_ok):
         mock_run.return_value = type('R', (), {'returncode': 1})()
-        dev.check_stale_branch(Path('/tmp/repo'), 'team/src', assume_yes=True)
+        dev_repo.check_stale_branch(Path('/tmp/repo'), 'team/src', assume_yes=True)
         self.assertEqual(mock_run.call_count, 1)
         mock_ok.assert_not_called()
         mock_err.assert_called_once()
         self.assertIn('user/x/old', mock_err.call_args[0][0])
 
-    @patch('dev._stash_before_switch', return_value='dev-sync user/x/old 2026-01-01 00:00:00')
-    @patch('dev._clear_pinned_index_bits', return_value=['pinned/skip.ts'])
-    @patch('dev.get_default_branch', return_value='main')
-    @patch('dev.get_branch_age_days', return_value=30)
-    @patch('dev.get_current_branch', return_value='user/x/old')
+    @patch('dev_cli.dev.repo._stash_before_switch', return_value='dev-sync user/x/old 2026-01-01 00:00:00')
+    @patch('dev_cli.dev.repo._clear_pinned_index_bits', return_value=['pinned/skip.ts'])
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_branch_age_days', return_value=30)
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='user/x/old')
     @patch('subprocess.run')
     def test_unblocks_before_switching(self, mock_run, _c, _a, _d, mock_clear, mock_stash):
         mock_run.return_value = type('R', (), {'returncode': 0})()
-        dev.check_stale_branch(Path('/tmp/repo'), 'pump.ui', assume_yes=True)
+        dev_repo.check_stale_branch(Path('/tmp/repo'), 'pump.ui', assume_yes=True)
         mock_clear.assert_called_once()
         mock_stash.assert_called_once()
         # Unpin + stash happen before the checkout, never after it.
@@ -3176,7 +3177,7 @@ class TestClearPinnedIndexBits(unittest.TestCase):
         with patch('dev.run_git', return_value=(True, listing)), \
              patch('subprocess.run') as mock_run:
             mock_run.return_value = type('R', (), {'returncode': 0})()
-            cleared = dev._clear_pinned_index_bits(Path('/tmp/repo'))
+            cleared = dev_repo._clear_pinned_index_bits(Path('/tmp/repo'))
         self.assertEqual(sorted(cleared), ['assumed.props', 'pinned/skip.ts'])
         # Each bit needs its own invocation; git honors only the last flag when both
         # are passed together, silently leaving the other bit set.
@@ -3189,7 +3190,7 @@ class TestClearPinnedIndexBits(unittest.TestCase):
         with patch('dev.run_git', return_value=(True, 'H a.txt\nS b.ts\n')), \
              patch('subprocess.run') as mock_run:
             mock_run.return_value = type('R', (), {'returncode': 0})()
-            cleared = dev._clear_pinned_index_bits(Path('/tmp/repo'))
+            cleared = dev_repo._clear_pinned_index_bits(Path('/tmp/repo'))
         self.assertEqual(cleared, ['b.ts'])
         self.assertEqual(mock_run.call_count, 1)
         self.assertIn('--no-skip-worktree', mock_run.call_args[0][0])
@@ -3197,14 +3198,14 @@ class TestClearPinnedIndexBits(unittest.TestCase):
     def test_no_pinned_files_runs_nothing(self):
         with patch('dev.run_git', return_value=(True, 'H a.txt\nH b.txt\n')), \
              patch('subprocess.run') as mock_run:
-            self.assertEqual(dev._clear_pinned_index_bits(Path('/tmp/repo')), [])
+            self.assertEqual(dev_repo._clear_pinned_index_bits(Path('/tmp/repo')), [])
             mock_run.assert_not_called()
 
     def test_failed_update_index_reports_nothing_cleared(self):
         with patch('dev.run_git', return_value=(True, 'S a.txt\n')), \
              patch('subprocess.run') as mock_run:
             mock_run.return_value = type('R', (), {'returncode': 1})()
-            self.assertEqual(dev._clear_pinned_index_bits(Path('/tmp/repo')), [])
+            self.assertEqual(dev_repo._clear_pinned_index_bits(Path('/tmp/repo')), [])
 
 
 class TestStashBeforeSwitch(unittest.TestCase):
@@ -3213,14 +3214,14 @@ class TestStashBeforeSwitch(unittest.TestCase):
     def test_clean_tree_stashes_nothing(self):
         with patch('dev.run_git', return_value=(True, '')), \
              patch('subprocess.run') as mock_run:
-            self.assertIsNone(dev._stash_before_switch(Path('/tmp/repo'), 'user/x/old'))
+            self.assertIsNone(dev_repo._stash_before_switch(Path('/tmp/repo'), 'user/x/old'))
             mock_run.assert_not_called()
 
     def test_dirty_tree_is_stashed_with_label(self):
         with patch('dev.run_git', return_value=(True, ' M a.txt')), \
              patch('subprocess.run') as mock_run:
             mock_run.return_value = type('R', (), {'returncode': 0})()
-            label = dev._stash_before_switch(Path('/tmp/repo'), 'user/x/old')
+            label = dev_repo._stash_before_switch(Path('/tmp/repo'), 'user/x/old')
         self.assertIsNotNone(label)
         self.assertTrue(label.startswith('dev-sync user/x/old '))
         argv = mock_run.call_args[0][0]
@@ -3231,14 +3232,14 @@ class TestStashBeforeSwitch(unittest.TestCase):
         with patch('dev.run_git', return_value=(True, ' M a.txt')), \
              patch('subprocess.run') as mock_run:
             mock_run.return_value = type('R', (), {'returncode': 1})()
-            self.assertIsNone(dev._stash_before_switch(Path('/tmp/repo'), 'user/x/old'))
+            self.assertIsNone(dev_repo._stash_before_switch(Path('/tmp/repo'), 'user/x/old'))
 
 
 class TestSyncRepoLatest(unittest.TestCase):
     """Test _sync_repo_latest: safe fetch + default-branch update."""
 
     def setUp(self):
-        changes = patch('dev.get_dirty_paths', return_value=[])
+        changes = patch('dev_cli.dev.repo.get_dirty_paths', return_value=[])
         self.changes = changes.start()
         self.addCleanup(changes.stop)
 
@@ -3266,24 +3267,24 @@ class TestSyncRepoLatest(unittest.TestCase):
             return (True, '')
         return se
 
-    @patch('dev.get_current_branch', return_value='main')
-    @patch('dev.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
     def test_on_default_clean_behind_resets(self, _d, _c):
         with patch('subprocess.run', side_effect=self._subproc()), \
              patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
-            status, default = dev._sync_repo_latest(Path('/tmp/repo'))
+            status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
         self.assertEqual((status, default), ('updated', 'main'))
 
-    @patch('dev.get_current_branch', return_value='main')
-    @patch('dev.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
     def test_on_default_up_to_date_is_current(self, _d, _c):
         with patch('subprocess.run', side_effect=self._subproc()), \
              patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='aaa')):
-            status, default = dev._sync_repo_latest(Path('/tmp/repo'))
+            status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
         self.assertEqual((status, default), ('current', 'main'))
 
-    @patch('dev.get_current_branch', return_value='main')
-    @patch('dev.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
     def test_on_default_dirty_is_not_reset(self, _d, _c):
         self.changes.return_value = ['f.py']
         reset_called = {'n': 0}
@@ -3294,14 +3295,14 @@ class TestSyncRepoLatest(unittest.TestCase):
             return type('R', (), {'returncode': 0, 'stdout': '', 'stderr': ''})()
 
         with patch('subprocess.run', side_effect=se), \
-             patch('dev.get_dirty_age_days', return_value=1), \
+             patch('dev_cli.dev.repo.get_dirty_age_days', return_value=1), \
              patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
-            status, default = dev._sync_repo_latest(Path('/tmp/repo'))
+            status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
         self.assertEqual((status, default), ('dirty', 'main'))
         self.assertEqual(reset_called['n'], 0)
 
-    @patch('dev.get_current_branch', return_value='main')
-    @patch('dev.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
     def test_on_default_stale_dirty_is_stashed_then_reset(self, _d, _c):
         self.changes.side_effect = [['f.py'], []]
         calls = []
@@ -3311,9 +3312,9 @@ class TestSyncRepoLatest(unittest.TestCase):
             return type('R', (), {'returncode': 0, 'stdout': '', 'stderr': ''})()
 
         with patch('subprocess.run', side_effect=se), \
-             patch('dev.get_dirty_age_days', return_value=dev.STALE_DAYS), \
+             patch('dev_cli.dev.repo.get_dirty_age_days', return_value=dev_repo.STALE_DAYS), \
              patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
-            status, default = dev._sync_repo_latest(Path('/tmp/repo'))
+            status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
         self.assertEqual((status, default), ('reset', 'main'))
         stash = [c for c in calls if 'stash' in c]
         reset = [c for c in calls if 'reset' in c]
@@ -3323,8 +3324,8 @@ class TestSyncRepoLatest(unittest.TestCase):
         # The stash must happen before the reset, or the changes are gone.
         self.assertLess(calls.index(stash[0]), calls.index(reset[0]))
 
-    @patch('dev.get_current_branch', return_value='main')
-    @patch('dev.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
     def test_stale_dirty_at_origin_sha_is_stashed_without_reset(self, _d, _c):
         self.changes.side_effect = [['f.py'], []]
         calls = []
@@ -3334,15 +3335,15 @@ class TestSyncRepoLatest(unittest.TestCase):
             return type('R', (), {'returncode': 0, 'stdout': '', 'stderr': ''})()
 
         with patch('subprocess.run', side_effect=se), \
-             patch('dev.get_dirty_age_days', return_value=99), \
+             patch('dev_cli.dev.repo.get_dirty_age_days', return_value=99), \
              patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='aaa')):
-            status, default = dev._sync_repo_latest(Path('/tmp/repo'))
+            status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
         self.assertEqual((status, default), ('reset', 'main'))
         self.assertEqual(len([c for c in calls if 'stash' in c]), 1)
         self.assertEqual(len([c for c in calls if 'reset' in c]), 0)
 
-    @patch('dev.get_current_branch', return_value='main')
-    @patch('dev.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
     def test_stash_that_does_not_clean_tree_is_preserved(self, _d, _c):
         self.changes.side_effect = [['f.py'], ['still-dirty.py']]
         calls = []
@@ -3352,30 +3353,30 @@ class TestSyncRepoLatest(unittest.TestCase):
             return type('R', (), {'returncode': 0, 'stdout': '', 'stderr': ''})()
 
         with patch('subprocess.run', side_effect=se), \
-             patch('dev.get_dirty_age_days', return_value=99), \
+             patch('dev_cli.dev.repo.get_dirty_age_days', return_value=99), \
              patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
-            status, default = dev._sync_repo_latest(Path('/tmp/repo'))
+            status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
 
         self.assertEqual((status, default), ('stash-incomplete', 'main'))
         self.assertEqual(len([c for c in calls if 'stash' in c]), 1)
         self.assertEqual(len([c for c in calls if 'drop' in c]), 0)
         self.assertEqual(len([c for c in calls if 'reset' in c]), 0)
 
-    @patch('dev.get_current_branch', return_value='main')
-    @patch('dev.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
     def test_failed_inspection_never_resets_or_drops_stash(self, _d, _c):
         for changes in ([None], [['f.py'], None]):
             with self.subTest(changes=changes), \
                  patch('subprocess.run', side_effect=self._subproc()) as mock_run, \
-                 patch('dev.get_dirty_age_days', return_value=99), \
+                 patch('dev_cli.dev.repo.get_dirty_age_days', return_value=99), \
                  patch('dev.run_git', side_effect=self._rungit()):
                 self.changes.side_effect = changes
-                self.assertEqual(dev._sync_repo_latest(Path('/tmp/repo')), ('failed', 'main'))
+                self.assertEqual(dev_repo._sync_repo_latest(Path('/tmp/repo')), ('failed', 'main'))
                 self.assertFalse(any('reset' in c.args[0] or 'drop' in c.args[0]
                                      for c in mock_run.call_args_list))
 
-    @patch('dev.get_current_branch', return_value='main')
-    @patch('dev.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
     def test_failed_stash_does_not_reset(self, _d, _c):
         self.changes.return_value = ['f.py']
         calls = []
@@ -3386,14 +3387,14 @@ class TestSyncRepoLatest(unittest.TestCase):
             return type('R', (), {'returncode': rc, 'stdout': '', 'stderr': ''})()
 
         with patch('subprocess.run', side_effect=se), \
-             patch('dev.get_dirty_age_days', return_value=99), \
+             patch('dev_cli.dev.repo.get_dirty_age_days', return_value=99), \
              patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
-            status, default = dev._sync_repo_latest(Path('/tmp/repo'))
+            status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
         self.assertEqual((status, default), ('stash-failed', 'main'))
         self.assertEqual(len([c for c in calls if 'reset' in c]), 0)
 
-    @patch('dev.get_current_branch', return_value='main')
-    @patch('dev.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
     def test_undatable_dirty_tree_is_not_reset(self, _d, _c):
         self.changes.return_value = ['gone.py']
         calls = []
@@ -3403,40 +3404,40 @@ class TestSyncRepoLatest(unittest.TestCase):
             return type('R', (), {'returncode': 0, 'stdout': '', 'stderr': ''})()
 
         with patch('subprocess.run', side_effect=se), \
-             patch('dev.get_dirty_age_days', return_value=None), \
+             patch('dev_cli.dev.repo.get_dirty_age_days', return_value=None), \
              patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
-            status, default = dev._sync_repo_latest(Path('/tmp/repo'))
+            status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
         self.assertEqual((status, default), ('dirty-unknown', 'main'))
         self.assertEqual(len([c for c in calls if 'reset' in c or 'stash' in c]), 0)
 
-    @patch('dev.get_current_branch', return_value='user/x/feat')
-    @patch('dev.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='user/x/feat')
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
     def test_on_feature_fastforwards_default(self, _d, _c):
         with patch('subprocess.run', side_effect=self._subproc(ff=0)), \
              patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
-            status, default = dev._sync_repo_latest(Path('/tmp/repo'))
+            status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
         self.assertEqual((status, default), ('updated', 'main'))
 
-    @patch('dev.get_current_branch', return_value='user/x/feat')
-    @patch('dev.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='user/x/feat')
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
     def test_on_feature_nonff_is_diverged(self, _d, _c):
         with patch('subprocess.run', side_effect=self._subproc(ff=1)), \
              patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')):
-            status, default = dev._sync_repo_latest(Path('/tmp/repo'))
+            status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
         self.assertEqual((status, default), ('diverged', 'main'))
 
-    @patch('dev.get_default_branch', return_value='main')
+    @patch('dev_cli.dev.repo.get_default_branch', return_value='main')
     def test_fetch_failure_is_failed(self, _d):
         with patch('subprocess.run', side_effect=self._subproc(fetch=1)):
-            status, default = dev._sync_repo_latest(Path('/tmp/repo'))
+            status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'))
         self.assertEqual(status, 'failed')
 
-    @patch('dev.get_current_branch', return_value='mirror/main')
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='mirror/main')
     def test_configured_default_is_passed_through(self, _c):
         with patch('subprocess.run', side_effect=self._subproc()), \
              patch('dev.run_git', side_effect=self._rungit(origin_sha='aaa', local_sha='bbb')), \
-             patch('dev.get_default_branch', return_value='mirror/main') as mock_default:
-            status, default = dev._sync_repo_latest(Path('/tmp/repo'), 'mirror/main')
+             patch('dev_cli.dev.repo.get_default_branch', return_value='mirror/main') as mock_default:
+            status, default = dev_repo._sync_repo_latest(Path('/tmp/repo'), 'mirror/main')
         self.assertEqual((status, default), ('updated', 'mirror/main'))
         self.assertEqual(mock_default.call_args[0][1], 'mirror/main')
 
@@ -3447,7 +3448,7 @@ class TestGetDirtyPaths(unittest.TestCase):
         with patch('subprocess.run', return_value=result), \
              patch('dev.run_git', side_effect=lambda repo, *args:
                    (True, '' if args[0] == 'rev-parse' else raw_sha)):
-            return dev.get_dirty_paths(Path('/tmp/repo'))
+            return dev_repo.get_dirty_paths(Path('/tmp/repo'))
 
     def test_clean_and_byte_identical_files_are_excluded(self):
         self.assertEqual(self._inspect(''), [])
@@ -3485,7 +3486,7 @@ class TestGetDirtyPaths(unittest.TestCase):
             [], 0, os.fsencode(f'1 .M N... 100644 100644 100644 abc abc {path}\0'), b'')
         with patch('subprocess.run', return_value=result), \
              patch('dev.run_git', side_effect=[(True, ''), (True, 'abc')]) as mock_git:
-            self.assertEqual(dev.get_dirty_paths(Path('/tmp/repo')), [])
+            self.assertEqual(dev_repo.get_dirty_paths(Path('/tmp/repo')), [])
         mock_git.assert_any_call(
             Path('/tmp/repo'), 'hash-object', '--no-filters', '--', path)
 
@@ -3499,12 +3500,12 @@ class TestGetDirtyPaths(unittest.TestCase):
             with self.subTest(result=result), patch('subprocess.run', return_value=result), \
                  patch('dev.run_git', return_value=(True, '')), \
                  patch('sys.stderr', new_callable=StringIO) as output:
-                self.assertIsNone(dev.get_dirty_paths(Path('/tmp/repo')))
+                self.assertIsNone(dev_repo.get_dirty_paths(Path('/tmp/repo')))
                 self.assertIn('[X]', output.getvalue())
         for error in (OSError('cannot run git'), subprocess.TimeoutExpired('git', 30)):
             with self.subTest(error=error), patch('subprocess.run', side_effect=error), \
                  patch('sys.stderr', new_callable=StringIO):
-                self.assertIsNone(dev.get_dirty_paths(Path('/tmp/repo')))
+                self.assertIsNone(dev_repo.get_dirty_paths(Path('/tmp/repo')))
 
     def test_hash_failure_is_not_treated_as_clean(self):
         result = subprocess.CompletedProcess(
@@ -3512,7 +3513,7 @@ class TestGetDirtyPaths(unittest.TestCase):
         with patch('subprocess.run', return_value=result), \
              patch('dev.run_git', side_effect=[(True, ''), (False, '')]), \
              patch('sys.stderr', new_callable=StringIO):
-            self.assertIsNone(dev.get_dirty_paths(Path('/tmp/repo')))
+            self.assertIsNone(dev_repo.get_dirty_paths(Path('/tmp/repo')))
 
 
 class TestNormalizationSync(unittest.TestCase):
@@ -3560,29 +3561,29 @@ class TestNormalizationSync(unittest.TestCase):
         return result.stdout
 
     def test_phantom_changes_sync_without_stashing_or_rewriting_on_repeat(self):
-        self.assertEqual(dev.get_dirty_paths(self.repo), [])
-        self.assertEqual(dev._sync_repo_latest(self.repo), ('updated', 'main'))
+        self.assertEqual(dev_repo.get_dirty_paths(self.repo), [])
+        self.assertEqual(dev_repo._sync_repo_latest(self.repo), ('updated', 'main'))
         self.assertEqual(self._git(self.repo, 'rev-parse', 'HEAD'),
                          self._git(self.upstream, 'rev-parse', 'HEAD'))
         mtime = (self.repo / 'sample.cs').stat().st_mtime_ns
-        self.assertEqual(dev._sync_repo_latest(self.repo), ('current', 'main'))
+        self.assertEqual(dev_repo._sync_repo_latest(self.repo), ('current', 'main'))
         self.assertEqual((self.repo / 'sample.cs').stat().st_mtime_ns, mtime)
         self.assertEqual(self._git(self.repo, 'stash', 'list'), b'')
 
     def test_renamed_remote_default_preserves_current_branch(self):
         self._git(self.upstream, 'branch', '-m', 'main', 'master')
-        self.assertEqual(dev._sync_repo_latest(self.repo), ('updated', 'master'))
+        self.assertEqual(dev_repo._sync_repo_latest(self.repo), ('updated', 'master'))
         self.assertEqual(self._git(self.repo, 'rev-parse', 'HEAD'), self.initial)
         self.assertEqual(self._git(self.repo, 'branch', '--show-current'), b'main\n')
         self.assertEqual(self._git(self.repo, 'rev-parse', 'master'),
                          self._git(self.upstream, 'rev-parse', 'HEAD'))
-        self.assertEqual(dev._sync_repo_latest(self.repo), ('current', 'master'))
+        self.assertEqual(dev_repo._sync_repo_latest(self.repo), ('current', 'master'))
 
     def test_real_edits_including_line_endings_are_protected(self):
         for contents in (b'class Changed {}\r\n', b'class Sample {}\n', b'class Sample {} \r\n'):
             with self.subTest(contents=contents):
                 (self.repo / 'sample.cs').write_bytes(contents)
-                self.assertEqual(dev._sync_repo_latest(self.repo), ('dirty', 'main'))
+                self.assertEqual(dev_repo._sync_repo_latest(self.repo), ('dirty', 'main'))
                 self.assertEqual((self.repo / 'sample.cs').read_bytes(), contents)
                 self.assertEqual(self._git(self.repo, 'rev-parse', 'HEAD'), self.initial)
                 self.assertEqual(self._git(self.repo, 'stash', 'list'), b'')
@@ -3591,8 +3592,8 @@ class TestNormalizationSync(unittest.TestCase):
         self._git(self.repo, 'config', 'status.showUntrackedFiles', 'no')
         self._git(self.repo, 'add', '--renormalize', 'sample.cs')
         (self.repo / 'new.txt').write_bytes(b'untracked\n')
-        self.assertEqual(set(dev.get_dirty_paths(self.repo)), {'sample.cs', 'new.txt'})
-        self.assertEqual(dev._sync_repo_latest(self.repo), ('dirty', 'main'))
+        self.assertEqual(set(dev_repo.get_dirty_paths(self.repo)), {'sample.cs', 'new.txt'})
+        self.assertEqual(dev_repo._sync_repo_latest(self.repo), ('dirty', 'main'))
         self.assertEqual(self._git(self.repo, 'rev-parse', 'HEAD'), self.initial)
         self.assertEqual((self.repo / 'new.txt').read_bytes(), b'untracked\n')
         self.assertIn(b'sample.cs', self._git(self.repo, 'diff', '--cached', '--name-only'))
@@ -3602,33 +3603,33 @@ class TestNormalizationSync(unittest.TestCase):
         for name in ('notes.txt', 'new.txt'):
             (self.repo / name).write_bytes(b'local work\n')
             os.utime(self.repo / name, (old_time, old_time))
-        self.assertEqual(dev.get_dirty_age_days(self.repo), 40)
-        self.assertEqual(dev._sync_repo_latest(self.repo), ('reset', 'main'))
+        self.assertEqual(dev_repo.get_dirty_age_days(self.repo), 40)
+        self.assertEqual(dev_repo._sync_repo_latest(self.repo), ('reset', 'main'))
         self.assertEqual((self.repo / 'notes.txt').read_bytes(), b'upstream\n')
         self.assertFalse((self.repo / 'new.txt').exists())
         self.assertEqual(self._git(self.repo, 'show', 'stash@{0}:notes.txt'), b'local work\n')
         self.assertEqual(self._git(self.repo, 'show', 'stash@{0}^3:new.txt'), b'local work\n')
         stash = self._git(self.repo, 'rev-parse', 'refs/stash')
-        self.assertEqual(dev._sync_repo_latest(self.repo), ('current', 'main'))
+        self.assertEqual(dev_repo._sync_repo_latest(self.repo), ('current', 'main'))
         self.assertEqual(self._git(self.repo, 'rev-parse', 'refs/stash'), stash)
 
     def test_sync_from_subdirectory_uses_relative_paths_regardless_of_config(self):
         nested = self.repo / 'nested'
         nested.mkdir()
         self._git(self.repo, 'config', 'status.relativePaths', 'false')
-        self.assertEqual(dev.get_dirty_paths(nested), [])
+        self.assertEqual(dev_repo.get_dirty_paths(nested), [])
         (self.repo / 'notes.txt').write_bytes(b'local work\n')
-        self.assertEqual(dev.get_dirty_paths(nested), ['../notes.txt'])
-        self.assertEqual(dev._sync_repo_latest(nested), ('dirty', 'main'))
+        self.assertEqual(dev_repo.get_dirty_paths(nested), ['../notes.txt'])
+        self.assertEqual(dev_repo._sync_repo_latest(nested), ('dirty', 'main'))
         self.assertEqual(self._git(self.repo, 'rev-parse', 'HEAD'), self.initial)
         self.assertEqual((self.repo / 'notes.txt').read_bytes(), b'local work\n')
 
     def test_repo_sync_command_reports_success_and_specific_skip_reasons(self):
         config = {'repos': [{'path': 'repo', 'remoteUrl': str(self.upstream)}]}
-        with patch('dev._self_update'), patch('dev.sync_rcfiles_push'), \
+        with patch('dev_cli.dev.repo._self_update'), patch('dev_cli.dev.repo.sync_rcfiles_push'), \
              patch('dev.load_config', return_value=config), \
              patch('dev.get_base_path', return_value=str(self.root)), \
-             patch('dev._report_background_sync_status', return_value=False), \
+             patch('dev_cli.dev.repo._report_background_sync_status', return_value=False), \
              patch('sys.argv', ['dev', 'repo', 'sync']), \
              patch('sys.stdout', new_callable=StringIO) as output:
             self.assertEqual(dev.main(), 0)
@@ -3641,7 +3642,7 @@ class TestNormalizationSync(unittest.TestCase):
                 ('stash-incomplete', 'local changes remain after stashing; stash preserved'),
             ):
                 with self.subTest(status=status), \
-                     patch('dev._sync_repo_latest', return_value=(status, 'main')):
+                     patch('dev_cli.dev.repo._sync_repo_latest', return_value=(status, 'main')):
                     output.seek(0)
                     output.truncate(0)
                     self.assertEqual(dev.main(), 0)
@@ -3652,26 +3653,26 @@ class TestNormalizationSync(unittest.TestCase):
 
     def test_repo_sync_command_returns_failure_for_failed_update(self):
         config = {'repos': [{'path': 'repo', 'remoteUrl': str(self.upstream)}]}
-        with patch('dev.sync_rcfiles_push', return_value=True), \
+        with patch('dev_cli.dev.repo.sync_rcfiles_push', return_value=True), \
              patch('dev.load_config', return_value=config), \
              patch('dev.get_base_path', return_value=str(self.root)), \
-             patch('dev._report_background_sync_status', return_value=False), \
-             patch('dev._sync_repo_latest', return_value=('failed', None)), \
-             patch('dev.check_stale_branch'), \
+             patch('dev_cli.dev.repo._report_background_sync_status', return_value=False), \
+             patch('dev_cli.dev.repo._sync_repo_latest', return_value=('failed', None)), \
+             patch('dev_cli.dev.repo.check_stale_branch'), \
              patch('sys.stdout', new_callable=StringIO) as output:
-            self.assertEqual(dev.cmd_repo_sync(argparse.Namespace()), 1)
+            self.assertEqual(dev_repo.cmd_repo_sync(argparse.Namespace()), 1)
             self.assertIn('Synced: 0 | Skipped: 0 | Failed: 1', output.getvalue())
 
     def test_repo_sync_command_returns_failure_for_failed_clone(self):
         config = {'repos': [{'path': 'missing', 'remoteUrl': str(self.upstream)}]}
-        with patch('dev.sync_rcfiles_push', return_value=True), \
+        with patch('dev_cli.dev.repo.sync_rcfiles_push', return_value=True), \
              patch('dev.load_config', return_value=config), \
              patch('dev.get_base_path', return_value=str(self.root)), \
-             patch('dev._report_background_sync_status', return_value=False), \
+             patch('dev_cli.dev.repo._report_background_sync_status', return_value=False), \
              patch('dev.confirm', return_value=True), \
              patch('dev.subprocess.run', return_value=subprocess.CompletedProcess([], 1)), \
              patch('sys.stdout', new_callable=StringIO) as output:
-            self.assertEqual(dev.cmd_repo_sync(argparse.Namespace()), 1)
+            self.assertEqual(dev_repo.cmd_repo_sync(argparse.Namespace()), 1)
             self.assertIn('Synced: 0 | Skipped: 0 | Failed: 1', output.getvalue())
 
 
@@ -3691,40 +3692,40 @@ class TestGetDirtyAgeDays(unittest.TestCase):
         return path
 
     def test_clean_tree_is_none(self):
-        with patch('dev.get_dirty_paths', return_value=[]):
-            self.assertIsNone(dev.get_dirty_age_days(Path(self.tmp)))
+        with patch('dev_cli.dev.repo.get_dirty_paths', return_value=[]):
+            self.assertIsNone(dev_repo.get_dirty_age_days(Path(self.tmp)))
 
     def test_uses_newest_change(self):
         self._touch('old.py', 90)
         self._touch('new.py', 2)
-        with patch('dev.get_dirty_paths', return_value=['old.py', 'new.py']):
-            self.assertEqual(dev.get_dirty_age_days(Path(self.tmp)), 2)
+        with patch('dev_cli.dev.repo.get_dirty_paths', return_value=['old.py', 'new.py']):
+            self.assertEqual(dev_repo.get_dirty_age_days(Path(self.tmp)), 2)
 
     def test_supplied_paths_do_not_repeat_inspection(self):
         self._touch('old.py', 40)
         self._touch('other.py', 80)
-        with patch('dev.get_dirty_paths') as mock_paths:
-            self.assertEqual(dev.get_dirty_age_days(Path(self.tmp), ['old.py', 'other.py']), 40)
+        with patch('dev_cli.dev.repo.get_dirty_paths') as mock_paths:
+            self.assertEqual(dev_repo.get_dirty_age_days(Path(self.tmp), ['old.py', 'other.py']), 40)
         mock_paths.assert_not_called()
 
     def test_stale_change_reports_its_age(self):
         self._touch('old.py', 40)
-        with patch('dev.get_dirty_paths', return_value=['old.py']):
-            self.assertEqual(dev.get_dirty_age_days(Path(self.tmp)), 40)
+        with patch('dev_cli.dev.repo.get_dirty_paths', return_value=['old.py']):
+            self.assertEqual(dev_repo.get_dirty_age_days(Path(self.tmp)), 40)
 
     def test_rename_uses_destination_path(self):
         self._touch('new.py', 30)
-        with patch('dev.get_dirty_paths', return_value=['new.py']):
-            self.assertEqual(dev.get_dirty_age_days(Path(self.tmp)), 30)
+        with patch('dev_cli.dev.repo.get_dirty_paths', return_value=['new.py']):
+            self.assertEqual(dev_repo.get_dirty_age_days(Path(self.tmp)), 30)
 
     def test_deletions_only_is_none(self):
-        with patch('dev.get_dirty_paths', return_value=['gone.py']):
-            self.assertIsNone(dev.get_dirty_age_days(Path(self.tmp)))
+        with patch('dev_cli.dev.repo.get_dirty_paths', return_value=['gone.py']):
+            self.assertIsNone(dev_repo.get_dirty_age_days(Path(self.tmp)))
 
     def test_spaced_path(self):
         self._touch('spaced name.py', 25)
-        with patch('dev.get_dirty_paths', return_value=['spaced name.py']):
-            self.assertEqual(dev.get_dirty_age_days(Path(self.tmp)), 25)
+        with patch('dev_cli.dev.repo.get_dirty_paths', return_value=['spaced name.py']):
+            self.assertEqual(dev_repo.get_dirty_age_days(Path(self.tmp)), 25)
 
 
 class TestGetDefaultBranch(unittest.TestCase):
@@ -3743,68 +3744,68 @@ class TestGetDefaultBranch(unittest.TestCase):
 
     def test_configured_branch_wins_over_origin_head(self):
         with patch('dev.run_git', side_effect=self._rungit({'master', 'main', 'mirror/main'})):
-            self.assertEqual(dev.get_default_branch(Path('/tmp/repo'), 'mirror/main'), 'mirror/main')
+            self.assertEqual(dev_repo.get_default_branch(Path('/tmp/repo'), 'mirror/main'), 'mirror/main')
 
     def test_missing_configured_branch_falls_back_to_origin_head(self):
         with patch('dev.run_git', side_effect=self._rungit({'master'})):
-            self.assertEqual(dev.get_default_branch(Path('/tmp/repo'), 'mirror/main'), 'master')
+            self.assertEqual(dev_repo.get_default_branch(Path('/tmp/repo'), 'mirror/main'), 'master')
 
     def test_no_configured_branch_uses_origin_head(self):
         with patch('dev.run_git', side_effect=self._rungit({'master'})):
-            self.assertEqual(dev.get_default_branch(Path('/tmp/repo')), 'master')
+            self.assertEqual(dev_repo.get_default_branch(Path('/tmp/repo')), 'master')
 
     def test_falls_back_to_main_when_no_origin_head(self):
         with patch('dev.run_git', side_effect=self._rungit({'main'}, origin_head='')):
-            self.assertEqual(dev.get_default_branch(Path('/tmp/repo')), 'main')
+            self.assertEqual(dev_repo.get_default_branch(Path('/tmp/repo')), 'main')
 
     def test_stale_origin_head_falls_back_to_existing_branch(self):
         with patch('dev.run_git', side_effect=self._rungit(
                 {'master'}, origin_head='refs/remotes/origin/main')):
-            self.assertEqual(dev.get_default_branch(Path('/tmp/repo')), 'master')
+            self.assertEqual(dev_repo.get_default_branch(Path('/tmp/repo')), 'master')
 
     def test_stale_origin_head_without_fallback_returns_none(self):
         with patch('dev.run_git', side_effect=self._rungit(set())):
-            self.assertIsNone(dev.get_default_branch(Path('/tmp/repo')))
+            self.assertIsNone(dev_repo.get_default_branch(Path('/tmp/repo')))
 
 
 class TestCheckStaleBranchConfiguredDefault(unittest.TestCase):
     """A mirror/* branch is only exempt from the stale prompt when it is not the default."""
 
     def setUp(self):
-        for target, value in (('dev._clear_pinned_index_bits', []),
-                              ('dev._stash_before_switch', None)):
+        for target, value in (('dev_cli.dev.repo._clear_pinned_index_bits', []),
+                              ('dev_cli.dev.repo._stash_before_switch', None)):
             patcher = patch(target, return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    @patch('dev.get_branch_age_days', return_value=365)
-    @patch('dev.get_current_branch', return_value='mirror/main')
+    @patch('dev_cli.dev.repo.get_branch_age_days', return_value=365)
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='mirror/main')
     @patch('builtins.input', return_value='y')
     @patch('subprocess.run')
     def test_configured_mirror_default_is_not_prompted(self, mock_run, _i, _c, _a):
-        with patch('dev.get_default_branch', return_value='mirror/main'):
-            dev.check_stale_branch(Path('/tmp/repo'), 'bigrepo.infra',
+        with patch('dev_cli.dev.repo.get_default_branch', return_value='mirror/main'):
+            dev_repo.check_stale_branch(Path('/tmp/repo'), 'bigrepo.infra',
                                    default_branch='mirror/main')
         mock_run.assert_not_called()
 
-    @patch('dev.get_branch_age_days', return_value=365)
-    @patch('dev.get_current_branch', return_value='mirror/old')
+    @patch('dev_cli.dev.repo.get_branch_age_days', return_value=365)
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='mirror/old')
     @patch('builtins.input', return_value='y')
     @patch('subprocess.run')
     def test_other_mirror_branch_still_exempt(self, mock_run, _i, _c, _a):
-        with patch('dev.get_default_branch', return_value='mirror/main'):
-            dev.check_stale_branch(Path('/tmp/repo'), 'bigrepo.infra',
+        with patch('dev_cli.dev.repo.get_default_branch', return_value='mirror/main'):
+            dev_repo.check_stale_branch(Path('/tmp/repo'), 'bigrepo.infra',
                                    default_branch='mirror/main')
         mock_run.assert_not_called()
 
-    @patch('dev.get_branch_age_days', return_value=365)
-    @patch('dev.get_current_branch', return_value='user/x/old')
+    @patch('dev_cli.dev.repo.get_branch_age_days', return_value=365)
+    @patch('dev_cli.dev.repo.get_current_branch', return_value='user/x/old')
     @patch('builtins.input', return_value='y')
     @patch('subprocess.run')
     def test_feature_branch_switches_to_configured_default(self, mock_run, _i, _c, _a):
         mock_run.return_value = type('R', (), {'returncode': 0})()
-        with patch('dev.get_default_branch', return_value='mirror/main'):
-            dev.check_stale_branch(Path('/tmp/repo'), 'bigrepo.infra',
+        with patch('dev_cli.dev.repo.get_default_branch', return_value='mirror/main'):
+            dev_repo.check_stale_branch(Path('/tmp/repo'), 'bigrepo.infra',
                                    default_branch='mirror/main')
         self.assertEqual(mock_run.call_count, 3)
         self.assertIn('mirror/main', mock_run.call_args_list[1].args[0])
@@ -5731,12 +5732,12 @@ class TestAdoRequest(unittest.TestCase):
     def test_callers_keep_their_return_shapes(self):
         with patch('urllib.request.urlopen', return_value=self.response(lambda _self: b'')):
             dev._delete_pr_tag('http://x')  # an empty successful body is not an error
-            self.assertTrue(dev._abandon_ado_pr(('org', 'proj', 'repo'), 7))
+            self.assertTrue(dev_repo._abandon_ado_pr(('org', 'proj', 'repo'), 7))
         with patch('urllib.request.urlopen', side_effect=self.rejection(403)), \
                 patch('dev.subprocess.run', return_value=subprocess.CompletedProcess([], 0, 'abc\n', '')):
-            self.assertEqual(dev._delete_ado_branch(('org', 'proj', 'repo'), 'b', '.'), (False, 'HTTP 403'))
+            self.assertEqual(dev_repo._delete_ado_branch(('org', 'proj', 'repo'), 'b', '.'), (False, 'HTTP 403'))
         with patch('urllib.request.urlopen', side_effect=dev.urllib.error.URLError('down')):
-            self.assertFalse(dev._abandon_ado_pr(('org', 'proj', 'repo'), 7))
+            self.assertFalse(dev_repo._abandon_ado_pr(('org', 'proj', 'repo'), 7))
             with self.assertRaises(OSError):
                 dev._delete_pr_tag('http://x')
 
