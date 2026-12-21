@@ -89,6 +89,17 @@ class TestProject(PipelineTestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 dev_pipeline.project(SimpleNamespace(project=value))
 
+    def test_an_encoded_origin_or_configured_remote_names_the_project_and_is_quoted_once(self):
+        remote = 'https://dev.azure.com/contoso/Team%20Project/_git/r'
+        self.origin.return_value = subprocess.CompletedProcess([], 0, remote + '\n', '')
+        self.assertEqual(dev_pipeline.project(SimpleNamespace(project=None)), ('contoso', 'Team Project'))
+        self.assertEqual(self.run_command('show', '42')[0], 0)
+        self.assertIn('/contoso/Team%20Project/_apis/build/definitions/42',
+                      self.dev.ado_get_json.call_args_list[0].args[0])
+        self.origin.return_value = subprocess.CompletedProcess([], 128, '', '')
+        self.dev.load_config.return_value = {'repos': [{'remoteUrl': remote}]}
+        self.assertEqual(dev_pipeline.project(SimpleNamespace(project=None)), ('contoso', 'Team Project'))
+
 
 class TestCommands(PipelineTestCase):
     def test_parameters_block_is_the_top_level_block_as_written(self):

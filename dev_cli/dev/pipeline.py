@@ -61,7 +61,8 @@ def parameters_block(text):
 
 
 def project(args):
-    """The ADO organization and project: --project, else this repository's origin, else the only configured one."""
+    """The ADO organization and project names: --project, else this repository's origin, else the only configured
+    one."""
     if args.project:
         org, _, name = args.project.partition('/')
         if not org or not name or '/' in name:
@@ -70,13 +71,19 @@ def project(args):
     origin = subprocess.run(['git', 'remote', 'get-url', 'origin'], capture_output=True, text=True, check=False)
     parsed = ado_client.parse_ado_remote(origin.stdout.strip()) if origin.returncode == 0 else None
     if parsed:
-        return parsed[:2]
-    known = sorted({parsed[:2] for parsed in (ado_client.parse_ado_remote(entry.get('remoteUrl', ''))
-                                              for entry in dev_config.load_config().get('repos', [])) if parsed})
+        return _names(parsed)
+    known = sorted({_names(parsed) for parsed in (ado_client.parse_ado_remote(entry.get('remoteUrl', ''))
+                                                  for entry in dev_config.load_config().get('repos', [])) if parsed})
     if len(known) == 1:
         return known[0]
     listed = ', '.join('/'.join(pair) for pair in known) or 'none configured'
     raise ValueError(f'Choose a project with --project ORGANIZATION/PROJECT ({listed}).')
+
+
+def _names(remote):
+    """A parsed remote's organization and project, decoded from the URL ("Team%20Project" is "Team Project"), since
+    every URL built from them quotes them again."""
+    return tuple(urllib.parse.unquote(part) for part in remote[:2])
 
 
 def _base(org, name):
