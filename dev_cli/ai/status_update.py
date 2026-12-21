@@ -7,9 +7,15 @@ items. `Hourly.send` lints it with the brief lint (`ai.briefLint`), sends it to 
 once more after 30 seconds, and records the send. When the full draft fails the lint it sends a short summary instead,
 so an update always goes out. The work monitor calls `Hourly.send` itself on any run where `due` finds no update
 recorded in the last 45 minutes, unless the state file says the team is at EOD.
+
+`ai status-update` (`status_update`) records the lines for the user's 5-minute updates (`update`, `updates`), which
+the session heartbeat sends while they are active; at the PC an update shows as a toast (`show_at_pc`).
 """
 
-from datetime import datetime, timedelta
+import argparse
+import base64
+from datetime import datetime, timedelta, timezone
+import html
 import json
 import os
 from pathlib import Path
@@ -23,6 +29,7 @@ from dev_cli.ai import app as app_bridge
 from dev_cli.ai import blocked as team_order
 from dev_cli.core import user as team_user
 from dev_cli.ai import _session_runtime as team_watchdog
+from dev_cli.ai import work_monitor as team_tick  # pylint: disable=cyclic-import
 from dev_cli.dev import work as work_check
 
 DUE = timedelta(minutes=45)
@@ -324,3 +331,141 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
             if attempt == 1:
                 sleep(RETRY_AFTER)
         return False, 'not sent, twice: ' + ((result.stderr or result.stdout or '').strip()[:200] or 'no output')
+
+
+# At the PC, an update shows as a toast under Windows PowerShell's app ID, which Windows shows toasts for out of the
+# box; a toast writes nothing into any session, so it starts no turn.
+TOAST_APP = r'{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+
+
+TOAST = """$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{app}')
+if ([int]$notifier.Setting -ne 0) {{ [Console]::Error.Write("toasts are $($notifier.Setting)"); exit 3 }}
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+$xml.LoadXml([IO.File]::ReadAllText('{xml}', [Text.Encoding]::UTF8))
+$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+$toast.Tag = 'status'
+$toast.Group = 'team'
+$notifier.Show($toast)
+"""
+
+
+def show_at_pc(text, run=subprocess.run):
+    """Show `text` at the PC as a silent toast that replaces the last update's; clicking it opens the full text.
+    Returns the completed process: nonzero when it can't show (not Windows, or toasts are off for `TOAST_APP`)."""
+    if os.name != 'nt':
+        return subprocess.CompletedProcess([], 1, '', 'toasts need Windows')
+    folder = team_watchdog.state_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    full, xml = folder / 'update-latest.txt', folder / 'update-latest.xml'
+    full.write_text(text, encoding='utf-8')
+    title, _, body = text.strip().partition('\n')
+    lines = f'<text>{html.escape(title)}</text>' + (f'<text>{html.escape(body.strip())}</text>' if body.strip() else '')
+    xml.write_text(f'<toast activationType="protocol" launch="{html.escape(full.as_uri())}"><visual>'
+                   f'<binding template="ToastGeneric">{lines}</binding></visual><audio silent="true"/></toast>',
+                   encoding='utf-8')
+    script = TOAST.format(app=TOAST_APP, xml=str(xml).replace("'", "''"))
+    return run(['powershell.exe', '-NoProfile', '-NonInteractive', '-EncodedCommand',
+                base64.b64encode(script.encode('utf-16-le')).decode('ascii')], capture_output=True, text=True,
+               errors='replace', timeout=60, check=False, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
+
+def _at_pc_first(github, session, text):
+    """`Hourly.send`'s transport while the user is at the PC: the toast, or the relay's chat when it can't show,
+    including when PowerShell times out or a file can't be written."""
+    try:
+        shown = show_at_pc(text)
+    except (OSError, subprocess.SubprocessError) as error:
+        shown = subprocess.CompletedProcess([], 1, '', str(error))
+    return shown if shown.returncode == 0 else app_bridge.send_message(github, session, text)
+
+
+UPDATE_USAGE = ('usage: ai status-update add "<text>": one plain line for the user, sent within 5 minutes while '
+                'they are active, such as ai status-update add "PR 123 merged"')
+
+
+def updates_path():
+    return team_watchdog.state_dir() / 'updates.jsonl'
+
+
+def updates():
+    """(time, text) for each line `ai status-update add` recorded; an unreadable line is skipped."""
+    found = []
+    try:
+        lines = updates_path().read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+            found.append((datetime.fromisoformat(entry['at']), str(entry['text'])))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return found
+
+
+def update(hourly, text, now=None, lead=None):
+    """`ai status-update add "<text>"`: one line for the user, in plain words, when something lands, is decided or
+    blocks. It must pass the hourly's brief lint, and is recorded stamped from the clock; the heartbeat sends it while
+    they are active. With `lead` (a callable giving the lead's live session ID), only that session may
+    record."""
+    now, text = now or datetime.now(timezone.utc), ' '.join(text.split())
+    if text in ('-h', '--help'):
+        print(UPDATE_USAGE)
+        return 0
+    if lead is not None and (not (caller := os.environ.get(team_tick.RUNNER_ENV)) or caller != lead()):
+        # Only the lead curates what reaches the user; a teammate sends her the news instead.
+        raise ValueError('only the lead records status lines for the user; send her your news instead')
+    if not text or text.startswith('-'):
+        # An option-like line is a mistyped command, never news for the user.
+        raise ValueError(f'ai status-update add records one line for the user; {UPDATE_USAGE}')
+    findings = hourly().check(f'- {text}\n')
+    if findings:
+        print(f'not recorded: the brief lint flags it:\n{findings}')
+        return 1
+    path = updates_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a', encoding='utf-8') as stream:
+        stream.write(json.dumps({'at': now.isoformat(timespec='seconds'), 'text': text}) + '\n')
+    print(f'recorded at {clock(now)}; it goes to the user within 5 minutes while they are active')
+    return 0
+
+
+def status_update(arguments, hourly, lead=None, lint=None, now=None):
+    """`ai status-update add|list|send|lint`: the lines in the user's 5- and 45-minute updates. `hourly()` gives the
+    `team_hourly.Hourly` that drafts and sends them, `lead()` the lead's live session (only it adds), and
+    `lint(file)` runs the brief lint."""
+    parser = argparse.ArgumentParser(prog='ai status-update', description="The lines in the user's 5- and 45-minute "
+                                                                          'updates.')
+    actions = parser.add_subparsers(dest='action', required=True)
+    adding = actions.add_parser('add', help='Record one plain line for the user, sent within 5 minutes while they '
+                                            "are active (the lead's session only)")
+    adding.add_argument('text', nargs='+', help='The line, in plain words')
+    actions.add_parser('list', help="Print today's lines, whether each went out, and the 45-minute draft")
+    sending = actions.add_parser('send', help='Send the 45-minute status now, linted and recorded')
+    sending.add_argument('--file', metavar='FILE', help="Send this text instead of the draft; it opens like the "
+                                                        "draft, with the time")
+    linting = actions.add_parser('lint', help="Check a brief for the user against the brief lint's rules")
+    linting.add_argument('file', nargs='?', help='The brief as UTF-8 text; stdin without it')
+    args = parser.parse_args(list(arguments))
+    now = now or datetime.now(timezone.utc)
+    if args.action == 'add':
+        return update(hourly, ' '.join(args.text), now, lead)
+    if args.action == 'lint':
+        return lint(args.file)
+    if args.action == 'send':
+        text = Path(args.file).read_text(encoding='utf-8-sig') if args.file else None
+        sent, detail = hourly().send(now, text)
+        print(detail)
+        return 0 if sent else 1
+    last = last_sent(team_watchdog.state_dir() / 'update-sent.json')
+    today = [(at, text) for at, text in updates() if at.astimezone().date() == now.astimezone().date()]
+    for at, text in today:
+        print(f"{clock(at)}  {'sent' if last and at <= last else 'queued'}  {text}")
+    if not today:
+        print('no lines today')
+    print('\n45-minute draft:\n' + hourly().draft(now), end='')
+    return 0

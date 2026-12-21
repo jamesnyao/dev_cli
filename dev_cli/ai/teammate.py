@@ -867,7 +867,7 @@ def main(command, options, arguments, workspace, agents, work_lists=None, expand
     """Run `ai teammate`, `ai stats` or `ai session-heartbeat` (`command`). `config_file` is the roster's file, for
     `teammate set`; `agents` are the agent directories in Copilot's precedence order; `work_lists` is the `workLists`
     config, for owner fields in stats, and `team_tables` the `ai.teamTables` files that check compares; `expand`
-    resolves both's paths. `heartbeat` (`team_hours.Heartbeat`, with ai.teamTick keepalive) runs the work monitor
+    resolves both's paths. `heartbeat` (`session_heartbeat.Heartbeat`, with ai.teamTick keepalive) runs the work monitor
     after each heartbeat run, which then also repairs at EOD, as off hours. `downtime()` runs `ai stats downtime`."""
     parser = argparse.ArgumentParser(prog=f'ai {command}', description=DESCRIPTIONS[command])
     actions = parser.add_subparsers(dest='action', required=True)
@@ -980,7 +980,7 @@ def main(command, options, arguments, workspace, agents, work_lists=None, expand
         if refused:
             raise ValueError(refused)
         if args.repair and heartbeat and not heartbeat.full_due():
-            return 0 if heartbeat.guarded(heartbeat.status) else 1
+            return 0 if heartbeat.guarded(heartbeat.send_status_update_if_due) else 1
         state = team_watchdog.ledger_state(work_lists, expand)
         repair = args.repair and (state == 'running' or bool(heartbeat) and state == 'EOD')
         if args.repair and not repair:
@@ -996,7 +996,7 @@ def main(command, options, arguments, workspace, agents, work_lists=None, expand
         ran = not (repair and heartbeat) or heartbeat.guarded(heartbeat.run)
         if args.repair and ran:
             team_watchdog.mark_checked(datetime.now(timezone.utc))
-        if args.repair and heartbeat and not heartbeat.guarded(heartbeat.status):
+        if args.repair and heartbeat and not heartbeat.guarded(heartbeat.send_status_update_if_due):
             status = 1
         return status if ran else 1
     if args.action == 'team':

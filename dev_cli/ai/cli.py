@@ -272,13 +272,13 @@ def _team_metrics(config, dev):
 
 
 def _heartbeat(config, dev, workspace, always=False):
-    """`team_hours.Heartbeat` when ai.teamTick has keepalive set (or `always`, for `ai off-hours` and
+    """`session_heartbeat.Heartbeat` when ai.teamTick has keepalive set (or `always`, for `ai off-hours` and
     `ai status-update`); else None."""
     if not (always or ((config.get('ai') or {}).get('teamTick') or {}).get('keepalive')):
         return None
-    from dev_cli.ai import off_hours as team_hours  # pylint: disable=import-outside-toplevel
-    return team_hours.Heartbeat(config, dev, _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
-                                _team_metrics(config, dev), _hourly(config, dev))
+    from dev_cli.ai import session_heartbeat  # pylint: disable=import-outside-toplevel
+    return session_heartbeat.Heartbeat(config, dev, _agent_directories(profiles_root() / DEFAULT_PROFILE, workspace),
+                                       _team_metrics(config, dev), _hourly(config, dev))
 
 
 def _team_command(config, arguments, workspace, dev):  # pylint: disable=too-many-return-statements
@@ -304,13 +304,14 @@ def _team_command(config, arguments, workspace, dev):  # pylint: disable=too-man
     if name == 'proxy-monitor':
         from dev_cli.ai import proxy_monitor as team_calls  # pylint: disable=import-outside-toplevel
         return team_calls.main(config, rest)
-    if name in ('off-hours', 'status-update'):
+    if name == 'off-hours':
         from dev_cli.ai import off_hours as team_hours  # pylint: disable=import-outside-toplevel
-        if name == 'off-hours':
-            return team_hours.main(_heartbeat(config, dev, workspace, always=True), rest)
-        return team_hours.status_update(rest, _hourly(config, dev),
-                                        lead=lambda: _heartbeat(config, dev, workspace, always=True).lead_session(),
-                                        lint=lambda file: team.brief(ai.get('briefLint'), file, dev))
+        return team_hours.main(_heartbeat(config, dev, workspace, always=True), rest)
+    if name == 'status-update':
+        from dev_cli.ai import status_update as team_hourly  # pylint: disable=import-outside-toplevel
+        return team_hourly.status_update(rest, _hourly(config, dev),
+                                         lead=lambda: _heartbeat(config, dev, workspace, always=True).lead_session(),
+                                         lint=lambda file: team.brief(ai.get('briefLint'), file, dev))
     if name == 'blocked':
         from dev_cli.ai import blocked as team_order  # pylint: disable=import-outside-toplevel
         return team_order.main(ai.get('teamTick'), work_lists, expand, rest, dev, ai.get('team'))
