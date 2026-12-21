@@ -665,6 +665,23 @@ class TestCmdRepoPublish(unittest.TestCase):
                 (self.work / runner).unlink()
         self.assertEqual(dev_repo._publish_checks(self.work, ['make']), [dev_repo._check_markdown, 'make'])
 
+    def test_a_configured_publish_identity_refuses_any_other_author_or_committer(self):
+        self.enterContext(patch('dev_cli.core.dev_config.load_config',
+                                return_value={'publishIdentities': {'origin': 'Team <team@example.com>'}}))
+        self.commit(self.work, 'c.txt', 'c\n', 'mine')
+        self.assertEqual(self.publish(self.command('-c', 'pass')), 1)
+        self.assertIn('author Dev <dev@example.com>, committer Dev <dev@example.com>', self.stderr.getvalue())
+        self.assertIn('git config user.name "Team"', self.stderr.getvalue())
+        self.git(self.work, 'commit', '-q', '--amend', '--no-edit', '--author', 'Team <team@example.com>')
+        self.assertEqual(self.publish(), 1)
+        self.assertIn('author Team <team@example.com>, committer Dev <dev@example.com>', self.stderr.getvalue())
+        self.assertEqual(self.published(), ['initial'])
+        self.git(self.work, 'config', 'user.name', 'Team')
+        self.git(self.work, 'config', 'user.email', 'team@example.com')
+        self.git(self.work, 'rebase', '-q', '--exec', 'git commit --amend --no-edit --reset-author', 'origin/main')
+        self.assertEqual(self.publish(), 0)
+        self.assertEqual(self.published(), ['mine', 'initial'])
+
     def test_changed_markdown_may_keep_older_lint_findings_but_never_gains_one(self):
         lint = self.tmp / 'lint.py'
         lint.write_text('import pathlib, sys\nfound = 0\nfor name in sys.argv[1:]:\n'

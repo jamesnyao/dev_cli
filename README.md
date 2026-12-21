@@ -1280,6 +1280,17 @@ configuration never goes live ahead of the code that accepts it, and runs its
 own `checks.py`, when it has one, as `python checks.py <origin/<target>
 revision>`, so it can check what the commits change.
 
+Optional `publishIdentities` in `dev_config.json` maps a repository, named by
+the end of its origin URL (`owner/name`), to the `Name <email>` its published
+commits carry. Publishing that repository first checks every commit it would
+push, and refuses one whose author or committer is anyone else, printing how to
+set the identity and re-author the commits. A configuration shared across
+machines keeps every machine's commits under the one identity.
+
+```json
+{"publishIdentities": {"owner/tool": "Tool contributors <contributors@example.com>"}}
+```
+
 Every publish also lints the Markdown files its commits change, with the same
 markdownlint and `markdown.lintConfig` as `dev md lint` (else the repository's
 own `.markdownlint.*`). A file may keep findings it already had at

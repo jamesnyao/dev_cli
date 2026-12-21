@@ -1811,14 +1811,45 @@ def _check_private(root, base):
     return subprocess.run([sys.executable, 'checks.py', base], cwd=str(root), check=False).returncode
 
 
+def _publish_identity(root):
+    """The `Name <email>` that `publishIdentities` in dev_config.json sets for this repository, by the end of its
+    origin URL (`owner/name`); None when it sets none."""
+    origin = _publish_git(root, 'remote', 'get-url', 'origin').stdout.strip().replace('\\', '/')
+    origin = re.sub(r'(\.git)?/*$', '', origin).casefold()
+    identities = dev_config.load_config().get('publishIdentities') or {}
+    return next((identity for repository, identity in identities.items()
+                 if origin.endswith(('/' + repository.casefold(), ':' + repository.casefold()))), None)
+
+
+def _check_identity(root, base):
+    """Every commit is authored and committed by the repository's publish identity"""
+    identity = _publish_identity(root)
+    match = isinstance(identity, str) and re.fullmatch(r'([^<>]+) <([^<>]+)>', identity)
+    if not match:
+        terminal.emit_error(f"publishIdentities sets {identity!r} for this repository, not 'Name <email>'")
+        return 2
+    log = _publish_git(root, 'log', '--format=%h%x00%an <%ae>%x00%cn <%ce>', f'{base}..HEAD').stdout
+    wrong = [fields for fields in (line.split('\0') for line in log.splitlines()) if fields[1:] != [identity] * 2]
+    for sha, author, committer in wrong:
+        print(f'{sha} author {author}, committer {committer}', file=sys.stderr)
+    if wrong:
+        name, email = match.groups()
+        terminal.emit_error(f'Commits here must be authored and committed as {identity}. Set it in this repository '
+                            f'with `git config user.name "{name}"` and `git config user.email {email}`, then '
+                            f're-author them with `git rebase --exec "git commit --amend --no-edit --reset-author" '
+                            f'{base[:12]}`')
+    return 1 if wrong else 0
+
+
 def _publish_checks(root, checks):
     """What must pass before a push.
 
-    Markdown the commits change never gains lint findings. A private configuration checkout (dev_config.json beside
-    a dev_cli submodule) always loads its configuration with the pinned dev_cli, then runs its own checks.py, when it
-    has one, with the base revision. Then come --check commands, else a dev_cli checkout's own `dev test`.
+    A repository with a `publishIdentities` entry first has every commit carry that identity. Markdown the commits
+    change never gains lint findings. A private configuration checkout (dev_config.json beside a dev_cli submodule)
+    always loads its configuration with the pinned dev_cli, then runs its own checks.py, when it has one, with the
+    base revision. Then come --check commands, else a dev_cli checkout's own `dev test`.
     """
-    required = [_check_markdown]
+    required = [_check_identity, _check_markdown] if _publish_identity(root) else [_check_markdown]
     if (root / 'dev_config.json').is_file() and \
             _publish_git(root, 'ls-tree', 'HEAD', 'dev_cli').stdout.startswith('160000 '):
         required.append(_check_pinned_config)
