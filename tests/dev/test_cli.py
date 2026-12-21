@@ -21,10 +21,10 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
-sys.path.insert(0, str(Path(__file__).parent))
 import checkouts
 import dev
-from test_checkouts import CheckoutTestCase
+from tests.core.test_checkouts import CheckoutTestCase
+from tests import ROOT
 
 
 def _sanitize_environment():
@@ -727,11 +727,16 @@ class TestCmdRepoPublish(unittest.TestCase):
         self.assertEqual(self.published(), ['initial'])
 
     def test_a_dev_cli_checkout_defaults_to_its_own_dev_test(self):
-        for name in ('dev.py', 'parallel_tests.py'):
-            (self.work / name).write_text('')
-        with patch('dev.get_os_type', return_value='windows'):
-            self.assertEqual(dev._publish_checks(self.work, None),
-                             [dev._check_markdown, [sys.executable, 'dev.py', 'test', '--wsl']])
+        (self.work / 'dev.py').write_text('')
+        self.assertEqual(dev._publish_checks(self.work, None), [dev._check_markdown])
+        # Either layout's test runner marks a dev_cli checkout: the package, or the root path older installs check.
+        for runner in ('dev_cli/dev/test.py', 'parallel_tests.py'):
+            with self.subTest(runner=runner), patch('dev.get_os_type', return_value='windows'):
+                (self.work / runner).parent.mkdir(parents=True, exist_ok=True)
+                (self.work / runner).write_text('')
+                self.assertEqual(dev._publish_checks(self.work, None),
+                                 [dev._check_markdown, [sys.executable, 'dev.py', 'test', '--wsl']])
+                (self.work / runner).unlink()
         self.assertEqual(dev._publish_checks(self.work, ['make']), [dev._check_markdown, 'make'])
 
     def test_changed_markdown_may_keep_older_lint_findings_but_never_gains_one(self):
@@ -1218,7 +1223,7 @@ class TestShellWorkspace(unittest.TestCase):
                      'team_commands.py', 'team_dispatch.py', 'team_user.py',
                      'team.py', 'team_watchdog.py', 'app_bridge.py', 'dev_config.json',
                      'shell/zsh.sh', 'shell/context.sh'):
-            shutil.copy2(Path(__file__).parent / name, tool / name)
+            shutil.copy2(ROOT / name, tool / name)
         (tool / 'dev').write_text(
             f'#!/bin/sh\nexec "{sys.executable}" "{tool / "dev.py"}" "$@"\n')
         (tool / 'runtime.py').write_text(

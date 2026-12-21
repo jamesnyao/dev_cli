@@ -10,9 +10,9 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from tests import ROOT
 
 
-ROOT = Path(__file__).resolve().parent
 POWERSHELL = shutil.which('pwsh') or shutil.which('powershell')
 
 

@@ -15,9 +15,10 @@ import unittest
 import ai
 import dev
 import terminal
-from test_checkouts import CheckoutTestCase
+from tests.core.test_checkouts import CheckoutTestCase
+from tests import ROOT
 
-HERE = Path(__file__).resolve().parent
+HERE = ROOT
 INSTALLED = HERE == (Path.home() / 'dev_cli').resolve()
 TIMEOUT = 180
 SESSION_VARIABLES = ('DEV', 'DEVCONFIG', 'DEV_ENV', 'DEV_BASE_PATH', 'DEV_PROMPT_USER')

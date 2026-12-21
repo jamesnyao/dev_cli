@@ -15,10 +15,8 @@ import urllib.error
 
 import ai
 import dev
-from test_checkouts import CheckoutTestCase
-
-
-ROOT = Path(__file__).resolve().parent
+from tests.core.test_checkouts import CheckoutTestCase
+from tests import ROOT
 
 
 class TestAI(unittest.TestCase):

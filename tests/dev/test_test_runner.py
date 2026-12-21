@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import dev
-import parallel_tests
+from dev_cli.dev import test as runner
 
 
 class TestParallelRunner(unittest.TestCase):
@@ -26,7 +26,7 @@ class TestParallelRunner(unittest.TestCase):
     def run_suite(self):
         output = StringIO()
         with redirect_stdout(output):
-            status = parallel_tests.run(self.root, workers=2)
+            status = runner.run(self.root, workers=2)
         return status, output.getvalue()
 
     def test_counts_cases_and_prints_full_failing_module_output(self):
@@ -169,6 +169,26 @@ class Late(unittest.TestCase):
         self.assertEqual(status, 0, output)
         self.assertIn('1 passed, 0 failed, 0 skipped (1 total)', output)
 
+    def test_nested_packages_run_each_class_by_its_dotted_name(self):
+        # tests/ mirrors the code, so two packages can each hold a module with the same name.
+        for package in ('tests', 'tests/alfa', 'tests/beta'):
+            self.write(f'{package}/__init__.py', '')
+        for package in ('alfa', 'beta'):
+            self.write(f'tests/{package}/test_same.py', f'''
+import sys, unittest
+class Same(unittest.TestCase):
+    def test_imported_by_its_dotted_name(self):
+        self.assertEqual(__name__, "tests.{package}.test_same")
+        self.assertNotIn({str(Path(runner.__file__).parent)!r}, sys.path)
+    def test_fails(self): self.fail("{package} marker")
+''')
+        status, output = self.run_suite()
+        self.assertEqual(status, 1)
+        for package in ('alfa', 'beta'):
+            self.assertIn(f'--- tests.{package}.test_same.Same failed ---', output)
+            self.assertIn(f'{package} marker', output)
+        self.assertIn('2 passed, 2 failed, 0 skipped (4 total)', output)
+
     def test_package_load_tests_and_modules_are_discovered_once(self):
         self.write('test_top.py', '''
 import unittest
@@ -198,20 +218,20 @@ class TestDevTestCommand(unittest.TestCase):
 
     def test_teammate_names_fail_an_otherwise_clean_run(self):
         self.names.return_value = 1
-        with patch('parallel_tests.run', return_value=0), \
+        with patch('dev_cli.dev.test.run', return_value=0), \
              patch('dev.subprocess.run', return_value=subprocess.CompletedProcess([], 0)):
             self.assertEqual(dev.cmd_test(argparse.Namespace(serial=False, wsl=False)), 1)
         self.names.assert_called_once_with(dev.SCRIPT_DIR)
 
     def test_parallel_failure_still_runs_pylint(self):
-        with patch('parallel_tests.run', return_value=1) as run, \
+        with patch('dev_cli.dev.test.run', return_value=1) as run, \
              patch('dev.subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as lint:
             self.assertEqual(dev.cmd_test(argparse.Namespace(serial=False, wsl=False)), 1)
         run.assert_called_once_with(dev.SCRIPT_DIR)
         self.assertIn('pylint', lint.call_args.args[0])
 
     def test_lint_failure_is_reported_after_successful_parallel_suite(self):
-        with patch('parallel_tests.run', return_value=0), \
+        with patch('dev_cli.dev.test.run', return_value=0), \
              patch('dev.subprocess.run', return_value=subprocess.CompletedProcess([], 7)):
             self.assertEqual(dev.cmd_test(argparse.Namespace(serial=False, wsl=False)), 7)
 
@@ -231,12 +251,12 @@ class TestDevTestCommand(unittest.TestCase):
         self.assertTrue(command.call_args.args[0].serial)
 
     def test_wsl_runs_after_a_windows_failure_and_lint_still_runs(self):
-        with patch('parallel_tests.run', return_value=1), patch('dev._test_wsl', return_value=2) as wsl, \
+        with patch('dev_cli.dev.test.run', return_value=1), patch('dev._test_wsl', return_value=2) as wsl, \
              patch('dev.subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as lint:
             self.assertEqual(dev.cmd_test(argparse.Namespace(serial=False, wsl=True)), 1)
         wsl.assert_called_once_with()
         self.assertIn('pylint', lint.call_args.args[0])
-        with patch('parallel_tests.run', return_value=0), patch('dev._test_wsl', return_value=2), \
+        with patch('dev_cli.dev.test.run', return_value=0), patch('dev._test_wsl', return_value=2), \
              patch('dev.subprocess.run', return_value=subprocess.CompletedProcess([], 0)):
             self.assertEqual(dev.cmd_test(argparse.Namespace(serial=False, wsl=True)), 2)
 

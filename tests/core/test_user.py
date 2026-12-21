@@ -78,12 +78,13 @@ class TestUserName(unittest.TestCase):
         # A module run as its own script never passes through dev.load_config, so each must configure the name
         # itself or hand off to dev.py; a new script entry point fails here until it does one or the other.
         root = Path(dev.__file__).parent
-        scripts = {path.name for path in root.glob('*.py') if not path.name.startswith('test_')
+        scripts = {path.relative_to(root).as_posix() for path in [*root.glob('*.py'), *root.glob('dev_cli/**/*.py')]
+                   if not path.name.startswith('test_')
                    and re.search(r"^if __name__ == '__main__':", path.read_text(encoding='utf-8'), re.MULTILINE)}
-        self.assertEqual(scripts, {'dev.py', 'team_box.py', 'team_watchdog.py', 'runtime.py', 'parallel_tests.py'})
+        self.assertEqual(scripts, {'dev.py', 'team_box.py', 'team_watchdog.py', 'runtime.py', 'dev_cli/dev/test.py'})
         self.assertIn('team_user.configure_from_files()', (root / 'team_box.py').read_text(encoding='utf-8'))
         self.assertIn("runpy.run_path(dev, run_name='__main__')", (root / 'team_watchdog.py').read_text(encoding='utf-8'))
-        for name in ('runtime.py', 'parallel_tests.py'):
+        for name in ('runtime.py', 'dev_cli/dev/test.py'):
             self.assertNotIn('team_user', (root / name).read_text(encoding='utf-8'))
 
 

@@ -2124,7 +2124,8 @@ def _publish_checks(root, checks):
             required.append(_check_private)
     if checks:
         return required + checks
-    if (root / 'dev.py').is_file() and (root / 'parallel_tests.py').is_file():
+    if (root / 'dev.py').is_file() and any((root / runner).is_file()
+                                          for runner in ('dev_cli/dev/test.py', 'parallel_tests.py')):
         return required + [[sys.executable, 'dev.py', 'test'] + (['--wsl'] if get_os_type() == 'windows' else [])]
     return required
 
@@ -2731,9 +2732,8 @@ def cmd_md(args):
 
 def cmd_test(args):
     """Run the full unit suite and lint the production Python modules."""
-    test_file = SCRIPT_DIR / 'test_dev.py'
-    if not test_file.exists():
-        emit_error("test_dev.py not found")
+    if not (SCRIPT_DIR / 'tests').is_dir():
+        emit_error("tests/ not found")
         return 1
 
     print(f"{Colors.BLUE}Running tests...{Colors.NC}", flush=True)
@@ -2743,15 +2743,15 @@ def cmd_test(args):
             cwd=str(SCRIPT_DIR))
         test_status = result.returncode
     else:
-        import parallel_tests  # pylint: disable=import-outside-toplevel
-        test_status = parallel_tests.run(SCRIPT_DIR)
+        from dev_cli.dev import test as runner  # pylint: disable=import-outside-toplevel
+        test_status = runner.run(SCRIPT_DIR)
     if args.wsl:
         wsl_status = _test_wsl()
         test_status = test_status or wsl_status
 
     print(f"\n{Colors.BLUE}Running pylint...{Colors.NC}", flush=True)
     lint = subprocess.run(
-        [sys.executable, '-u', '-m', 'pylint',
+        [sys.executable, '-u', '-m', 'pylint', 'dev_cli',
          *sorted(path.name for path in SCRIPT_DIR.glob('*.py') if not path.name.startswith('test_'))],
         cwd=str(SCRIPT_DIR))
     names_status = _check_public_names(SCRIPT_DIR)

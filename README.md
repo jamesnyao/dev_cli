@@ -1872,18 +1872,19 @@ register, authorization stays with the caller.
 
 ## Develop
 
-Install pylint with `python -m pip install pylint`, then run `dev test`.
-This discovers all `test_*.py` suites, runs each test class in its own process
-(up to eight at a time), lints the production Python modules, including
-Windows Terminal integration, and checks dev_cli's public text for roster names
-(see Team commands). Failed classes print their full output, and the
-final summary counts passed, failed, and skipped cases. Use `dev test --serial`
-for single-process unittest discovery when debugging. On Windows, `dev test --wsl`
-also runs the unit suite in WSL on a temporary copy of the working tree (tracked
-files with their Git modes plus untracked, unignored files); pylint checks every
-top-level module except `test_*.py`, and runs only on Windows. The tests cover
-onboarding, launchers, and sync using local Git repositories. Run them natively on Windows and Unix after changing shell
-behavior.
+Install pylint with `python -m pip install pylint`, then run `dev test`. This
+discovers the `test_*.py` suites under `tests/`, which mirrors the code it
+covers, runs each test class in its own process (up to eight at a time), lints
+the production Python modules, including Windows Terminal integration, and
+checks dev_cli's public text for roster names (see Team commands). Failed
+classes print their full output, and the final summary counts passed, failed,
+and skipped cases. Use `dev test --serial` for single-process unittest discovery
+when debugging. On Windows, `dev test --wsl` also runs the unit suite in WSL on
+a temporary copy of the working tree (tracked files with their Git modes plus
+untracked, unignored files); pylint checks the `dev_cli` package and every
+top-level module, and runs only on Windows. The tests cover onboarding,
+launchers, and sync using local Git repositories. Run them natively on Windows
+and Unix after changing shell behavior.
 
 Tests that need repository-local temporary files use ignored `.dev_temp/`
 subdirectories and clean up on completion, so an interrupted run does not add

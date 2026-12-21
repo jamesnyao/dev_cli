@@ -16,6 +16,7 @@ import team
 import team_hours
 import team_user
 import team_watchdog
+from tests import ROOT
 
 
 def local(*parts):
@@ -77,7 +78,7 @@ class TestSend(unittest.TestCase):
         allowed = {('team_watchdog.py', 'send'), ('team.py', 'kickoff'), ('team.py', 'probe'),
                    ('team_box.py', 'notify'), ('app_bridge.py', 'main'), ('team_hours.py', '_at_pc_first')}
         found = set()
-        for path in Path(__file__).parent.glob('*.py'):
+        for path in ROOT.glob('*.py'):
             if path.name.startswith('test_'):
                 continue
             tree = ast.parse(path.read_text(encoding='utf-8'))

@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import dev
 import environments
+from tests import ROOT
 
 POWERSHELL = shutil.which('pwsh') or shutil.which('powershell')
 BASH = None if os.name == 'nt' else shutil.which('bash')
@@ -161,9 +162,9 @@ class TestPowerShellDevFunction(unittest.TestCase):
             home = Path(temp).resolve()
             tool = home / 'dev_cli'
             (tool / 'shell').mkdir(parents=True)
-            shutil.copy2(Path(__file__).parent / 'shell' / 'profile.ps1', tool / 'shell')
+            shutil.copy2(ROOT / 'shell' / 'profile.ps1', tool / 'shell')
             (tool / 'setup').mkdir()
-            for original in (Path(__file__).parent / 'setup').glob('install_*.ps1'):
+            for original in (ROOT / 'setup').glob('install_*.ps1'):
                 (tool / 'setup' / original.name).write_text('', encoding='utf-8')
             (tool / 'dev.ps1').write_text(
                 'switch ($args[0]) {\n'

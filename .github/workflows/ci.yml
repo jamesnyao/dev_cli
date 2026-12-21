@@ -55,5 +55,5 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
       - run: >-
           python -m unittest -v
-          test_runtime.LauncherTests.test_unix_launchers_preserve_arguments_symlinks_and_status
-          test_runtime.LauncherTests.test_unix_cold_bootstrap_installer_and_offline_cache_without_python
+          tests.core.test_runtime.LauncherTests.test_unix_launchers_preserve_arguments_symlinks_and_status
+          tests.core.test_runtime.LauncherTests.test_unix_cold_bootstrap_installer_and_offline_cache_without_python

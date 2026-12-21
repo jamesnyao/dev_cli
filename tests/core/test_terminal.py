@@ -9,11 +9,12 @@ import unittest
 from unittest.mock import Mock, patch
 
 import terminal
+from tests import ROOT
 
 
 class TestWindowsTerminal(unittest.TestCase):
     def setUp(self):
-        fixtures = Path(__file__).parent / '.dev_temp' / 'terminal-tests'
+        fixtures = ROOT / '.dev_temp' / 'terminal-tests'
         fixtures.mkdir(parents=True, exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(dir=fixtures)
         self.addCleanup(self.temp.cleanup)

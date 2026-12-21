@@ -18,12 +18,13 @@ from unittest.mock import patch
 import configuration
 import runtime
 import terminal
-from test_checkouts import CheckoutTestCase
+from tests.core.test_checkouts import CheckoutTestCase
+from tests import ROOT
 
 
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
-        fixtures = Path(__file__).parent / '.dev_temp' / 'runtime-tests'
+        fixtures = ROOT / '.dev_temp' / 'runtime-tests'
         fixtures.mkdir(parents=True, exist_ok=True)
         self.scratch = tempfile.TemporaryDirectory(dir=fixtures)
         self.addCleanup(self.scratch.cleanup)
@@ -348,13 +349,13 @@ class TestCheckoutRuntime(CheckoutTestCase):
 
 class LauncherTests(unittest.TestCase):
     def setUp(self):
-        fixtures = Path(__file__).parent / '.dev_temp' / 'launcher-tests'
+        fixtures = ROOT / '.dev_temp' / 'launcher-tests'
         fixtures.mkdir(parents=True, exist_ok=True)
         self.scratch = tempfile.TemporaryDirectory(dir=fixtures)
         self.addCleanup(self.scratch.cleanup)
         self.directory = Path(self.scratch.name) / 'launchers with spaces \u00e9!'
         self.directory.mkdir()
-        self.source = Path(__file__).parent
+        self.source = ROOT
 
     @unittest.skipIf(os.name == 'nt', 'native Unix shell test')
     def test_unix_launchers_preserve_arguments_symlinks_and_status(self):
@@ -579,7 +580,7 @@ class LauncherTests(unittest.TestCase):
                 'import ctypes, sys\n'
                 'from ctypes import wintypes\n'
                 f'sys.path.insert(0, {str(self.source)!r})\n'
-                'from test_bootstrap_sync import TestPrivateBootstrapSync\n'
+                'from tests.dev.test_repo_sync import TestPrivateBootstrapSync\n'
                 'fixture = TestPrivateBootstrapSync()\n'
                 'kernel = ctypes.WinDLL("kernel32", use_last_error=True)\n'
                 'kernel.GetStdHandle.restype = wintypes.HANDLE\n'

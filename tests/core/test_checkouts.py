@@ -12,9 +12,9 @@ from unittest.mock import patch
 
 import checkouts
 import configuration
+from tests import ROOT
 
 
-ROOT = Path(__file__).resolve().parent
 
 
 class CheckoutFixture:
