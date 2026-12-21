@@ -21,7 +21,7 @@ from dev_cli.ai import teammate as team
 from dev_cli.ai import proxy_monitor as team_calls
 from dev_cli.ai import status_update as team_hourly
 from dev_cli.ai import work_monitor as team_tick
-from dev_cli.ai import session_heartbeat_pager as team_timers
+from dev_cli.ai import _work_checks as team_timers
 from dev_cli.ai import app as app_bridge
 from dev_cli.ai import stats_downtime as team_downtime
 from dev_cli.core import user as team_user
@@ -282,11 +282,11 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
 
     @staticmethod
     def saved():
-        return team_timers.load_state('hours.json')
+        return team_watchdog.load_state('hours.json')
 
     @staticmethod
     def _save(state):
-        team_timers.save_state('hours.json', state)
+        team_watchdog.save_state('hours.json', state)
 
     def guarded(self, step, now=None):
         """Run a heartbeat step (`run` or `status`); on any error, print it and tell the lead once per failing stretch,

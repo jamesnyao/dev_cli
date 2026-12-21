@@ -70,6 +70,20 @@ def state_dir():
     return Path.home() / '.dev_temp' / 'dev_cli' / 'team-watchdog'
 
 
+def load_state(name):
+    try:
+        state = json.loads((state_dir() / name).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def save_state(name, state):
+    folder = state_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text(json.dumps(state, indent=2), encoding='utf-8')
+
+
 def _log(now, member, action, session, result):
     folder = state_dir()
     folder.mkdir(parents=True, exist_ok=True)

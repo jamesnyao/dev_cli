@@ -674,7 +674,7 @@ run also sends the status updates (see `status-update`). A run that fails
 tells `ai.teamTimers` `watch` (default the lead) once per failing stretch,
 and the relay too off hours, so a broken run never silences the night.
 
-`team_timers.checks` runs the admin's scheduled checks as plain code for the
+`_work_checks.checks` runs the admin's scheduled checks as plain code for the
 heartbeat's on-hours runs, and sends only findings: PR discovery (`dev work
 check --live`'s total, its change, and each new finding to the lead, and each
 WIP owner her own) and the tooling sync (`dev repo sync --tooling`'s output,
