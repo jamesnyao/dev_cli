@@ -5,7 +5,6 @@ Dev CLI - Cross-platform development workflow tool. The checkout's dev.py runs i
 import argparse
 import base64
 import fnmatch
-import getpass
 import hashlib
 import html
 import http.client
@@ -15,7 +14,6 @@ import ntpath
 import os
 import platform
 import re
-import shlex
 import shutil
 import stat
 import subprocess

@@ -496,7 +496,7 @@ class TestCmdRepoOldIdentity(unittest.TestCase):
         self.assertEqual(dev_repo.cmd_repo_old(self._args()), 0)
         self.assertEqual(mock_scan.call_args.args[1], 'user/configured-user/')
 
-    @patch('dev.getpass.getuser', return_value='login-user')
+    @patch('dev_cli.dev.repo.getpass.getuser', return_value='login-user')
     @patch('dev.get_remote_url', return_value='')
     @patch('dev_cli.dev.repo._scan_old_branches_git', return_value=[])
     @patch('dev_cli.dev.repo._git_config_value', return_value='someone@example.com')
