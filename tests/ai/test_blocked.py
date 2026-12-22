@@ -19,15 +19,15 @@ STATE = """# Team state
 User's ranked queue: the top 1 to 3 at a time.
 
 With User (sent 16:56):
-0. [PC] READY: step 1 of the package.
+0. [PC] READY: step 1 of the package. (blocks: step 2)
 
-1. [browser] Publish 0b 17886617 and solicit reviews.
+1. [browser] Publish 0b 17886617 and solicit reviews. (blocks: the 0b rollout)
 
 Done by User: 17929381 published 15:45
 
 Queued, in order:
-2. [browser] Complete 17889772.
-3. [decide] Abandon 17892069 (recommend yes).
+2. [browser] Complete 17889772. (blocks: the next release)
+3. [decide] Abandon 17892069 (recommend yes). (blocks: the replacement PR)
 
 Waiting on User's own action, not brought: JIT 17828260.
 
@@ -57,10 +57,12 @@ class TestTeamOrder(unittest.TestCase):
         return status, out.getvalue()
 
     def test_add_and_done_renumber_and_leave_every_other_line_as_written(self):
-        self.assertEqual(self.run_order()[1].splitlines()[1], '1. [browser] Publish 0b 17886617 and solicit reviews.')
-        self.run_order('add', 'Publish 17913646.', '--at', '2', '--where', 'browser', '--gate', 'publish')
+        self.assertEqual(self.run_order()[1].splitlines()[1], '1. [browser] Publish 0b 17886617 and solicit reviews. (blocks: the 0b rollout)')
+        self.run_order('add', 'Publish 17913646.', '--at', '2', '--where', 'browser', '--gate', 'publish', '--blocks',
+                       'the insights rollout')
         self.run_order('add', 'Retire pipeline 137595.', '--where', 'decide', '--gate', 'user-decision', '--why',
-                       'its owner left', '--authority', 'preferences: retiring a pipeline is his call')
+                       'its owner left', '--authority', 'preferences: retiring a pipeline is his call', '--blocks',
+                       'the pipeline cleanup')
         with patch.object(blocked, 'datetime') as clock:
             clock.now.return_value = datetime(2026, 12, 16, 20, 5)
             self.run_order('done', '1')
@@ -68,12 +70,14 @@ class TestTeamOrder(unittest.TestCase):
         self.assertNotIn('\n', text.replace('\r\n', ''))
         text = text.replace('\r\n', '\n')
         self.assertEqual([line for line in text.splitlines() if line[:1].isdigit()], [
-            '0. [PC] READY: step 1 of the package.', '1. [browser] Publish 17913646. (gate: publish)',
-            '2. [browser] Complete 17889772.',
-            '3. [decide] Abandon 17892069 (recommend yes).',
+            '0. [PC] READY: step 1 of the package. (blocks: step 2)',
+            '1. [browser] Publish 17913646. (gate: publish) (blocks: the insights rollout)',
+            '2. [browser] Complete 17889772. (blocks: the next release)',
+            '3. [decide] Abandon 17892069 (recommend yes). (blocks: the replacement PR)',
             '4. [decide] Retire pipeline 137595. (gate: user-decision: its owner left; authority: preferences: '
-            'retiring a pipeline is his call)'])
-        self.assertIn('Done by User: 17929381 published 15:45; 20:05 Publish 0b 17886617 and solicit reviews.\n',
+            'retiring a pipeline is his call) (blocks: the pipeline cleanup)'])
+        self.assertIn('Done by User: 17929381 published 15:45; 20:05 Publish 0b 17886617 and solicit reviews. '
+                      '(blocks: the 0b rollout)\n',
                       text)
         for kept in ("User's ranked queue: the top 1 to 3 at a time.", 'With User (sent 16:56):',
                      'Queued, in order:', "Waiting on User's own action, not brought: JIT 17828260.",
@@ -83,14 +87,17 @@ class TestTeamOrder(unittest.TestCase):
             self.run_order('done', '9')
 
     def test_where_and_move_change_one_item_and_todo_groups_the_top_by_place(self):
-        self.run_order('add', 'Approve PA-070; push 17871264.', '--where', 'pc', '--gate', 'push-to-published')
+        self.run_order('add', 'Approve PA-070; push 17871264.', '--where', 'pc', '--gate', 'push-to-published',
+                       '--blocks', 'the PA-070 rollout')
         self.run_order('where', '3', 'browser')
         self.run_order('move', '4', '--to', '1')
         text = self.state.read_bytes().decode('utf-8').replace('\r\n', '\n')
-        self.assertIn('With User (sent 16:56):\n0. [PC] READY: step 1 of the package.\n\n'
-                      '1. [PC] Approve PA-070; push 17871264. (gate: push-to-published)\n\nDone by User:', text)
-        self.assertIn('Queued, in order:\n2. [browser] Publish 0b 17886617 and solicit reviews.\n'
-                      '3. [browser] Complete 17889772.\n4. [browser] Abandon 17892069 (recommend yes).\n\n', text)
+        self.assertIn('With User (sent 16:56):\n0. [PC] READY: step 1 of the package. (blocks: step 2)\n\n'
+                      '1. [PC] Approve PA-070; push 17871264. (gate: push-to-published) (blocks: the PA-070 '
+                      'rollout)\n\nDone by User:', text)
+        self.assertIn('Queued, in order:\n2. [browser] Publish 0b 17886617 and solicit reviews. (blocks: the 0b '
+                      'rollout)\n3. [browser] Complete 17889772. (blocks: the next release)\n4. [browser] Abandon '
+                      '17892069 (recommend yes). (blocks: the replacement PR)\n\n', text)
         dev = type('Dev', (), {})()
         dev.pr_link = lambda pr_id: None if pr_id == 17889772 else f'[PR {pr_id} T](https://x/{pr_id})'
         dev.resolve_pr_context = lambda lookup: None  # pylint: disable=protected-access
@@ -100,27 +107,29 @@ class TestTeamOrder(unittest.TestCase):
             status = blocked.main({'state': str(self.state)}, {}, str, ['todo'], dev)
         self.assertEqual(status, 0)
         self.assertEqual(out.getvalue().splitlines(), [
-            "1. Act at the PC, in the lead's chat", '   - Item 0: READY: step 1 of the package.',
+            "1. Act at the PC, in the lead's chat", '   - Item 0: READY: step 1 of the package.', '   - Blocks: step 2',
             '   - [PR 17871264 T](https://x/17871264)',
             '   - Item 1: Approve PA-070; push [17871264](https://x/17871264). (gate: push-to-published)',
+            '   - Blocks: the PA-070 rollout',
             '2. Act in the browser', '   - [PR 17886617 T](https://x/17886617)',
-            '   - Item 2: Publish 0b [17886617](https://x/17886617) and solicit reviews.',
+            '   - Item 2: Publish 0b [17886617](https://x/17886617) and solicit reviews.', '   - Blocks: the 0b rollout',
             '2 more items in the order.'])
         lines, problems = blocked.todo(blocked.split_section(self.state.read_text(encoding='utf-8'))[1],
                                           dev.pr_link, top=4)
-        self.assertEqual(lines[-2:], ['   - Item 3: Complete 17889772.', '1 more item in the order.'])
+        self.assertEqual(lines[-3:], ['   - Item 3: Complete 17889772.', '   - Blocks: the next release',
+                                      '1 more item in the order.'])
         self.assertEqual(problems, ['item 3: PR 17889772 could not be resolved'])
         with self.assertRaisesRegex(ValueError, 'no item 9'):
             self.run_order('move', '9', '--to', '0')
-        self.run_order('add', 'Untagged.', '--gate', 'importance')
+        self.run_order('add', 'Untagged.', '--gate', 'importance', '--blocks', 'the next plan')
         self.assertIn('order: item 5 has no place; run ai blocked where 5 pc|browser|decide',
                       self.run_order('check')[1].splitlines())
 
     def test_the_to_do_hands_over_three_prs_at_a_time_and_holds_an_item_naming_more(self):
         self.run_order('add', 'Publish 17900001 and 17900002.', '--at', '0', '--where', 'browser', '--gate',
-                       'publish')
+                       'publish', '--blocks', 'the rollout')
         self.run_order('add', 'Publish 17900003, 17900004, 17900005 and 17900006.', '--at', '1', '--where',
-                       'browser', '--gate', 'publish')
+                       'browser', '--gate', 'publish', '--blocks', 'the rollout')
         section = blocked.split_section(self.state.read_text(encoding='utf-8'))[1]
         lines, problems = blocked.todo(section, lambda pr_id: f'[PR {pr_id} T](https://x/{pr_id})', top=5)
         shown = '\n'.join(lines)
@@ -137,10 +146,11 @@ class TestTeamOrder(unittest.TestCase):
         self.assertEqual([blocked.owner_marker(text, marks) for text in
                           ('Publish 17913646 (P2, Alfa).', 'Alfa and Bee both.', 'Alfalfa only.', 'No owner.')],
                          ['\U0001F7E5 ', '', '', ''])
-        self.run_order('add', 'Publish 17913646 (P2, Bee).', '--where', 'browser', '--gate', 'publish')
+        self.run_order('add', 'Publish 17913646 (P2, Bee).', '--where', 'browser', '--gate', 'publish', '--blocks',
+                       "Alfa's deploy")
         with redirect_stdout(io.StringIO()) as out:
             blocked.main({'state': str(self.state)}, {}, str, ['list'], None, roster)
-        self.assertIn('4. \U0001F7E6 [browser] Publish 17913646 (P2, Bee). (gate: publish)',
+        self.assertIn("4. \U0001F7E6 [browser] Publish 17913646 (P2, Bee). (gate: publish) (blocks: Alfa's deploy)",
                       out.getvalue().splitlines())
         section = blocked.split_section(self.state.read_text(encoding='utf-8'))[1]  # pylint: disable=protected-access
         with patch.object(blocked, 'BATCH', 4):  # the marked item is the fourth PR
@@ -162,7 +172,45 @@ class TestTeamOrder(unittest.TestCase):
         self.assertIn('--gate user-decision needs --why', err.getvalue())
         self.assertIn('--gate user-decision needs --authority', err.getvalue())
         self.assertEqual(self.run_order('add', 'Pick a tool.', '--gate', 'user-decision', '--why', 'it is big',
-                                        '--authority', 'User, 15:04: "you pick the tool"')[0], 0)
+                                        '--authority', 'User, 15:04: "you pick the tool"', '--blocks', 'the build')[0],
+                         0)
+
+    def test_add_or_blocks_refuses_an_item_that_names_no_step_it_blocks(self):
+        before = self.state.read_bytes()
+        with redirect_stderr(io.StringIO()) as err:
+            for blocks in ([], ['--blocks', ' ']):
+                self.assertEqual(self.run_order('add', 'Confirm the SDK terms.', '--where', 'decide', '--gate',
+                                                'importance', *blocks)[0], 2)
+            self.assertEqual(self.run_order('blocks', '0', ' ')[0], 2)
+        self.assertEqual(self.state.read_bytes(), before)
+        self.assertEqual(err.getvalue().count("ai blocked add: name the current step that can't move without User"),
+                         2)
+        self.assertIn("ai blocked blocks: name the current step that can't move without User", err.getvalue())
+
+    def test_todo_links_a_pr_its_step_names_without_counting_it(self):
+        self.run_order('blocks', '0', 'merging 17900001 and 17900002')
+        self.run_order('blocks', '1', 'the 17889191 rollout')
+        held = []
+        lines, problems = blocked.todo(blocked.split_section(self.state.read_text(encoding='utf-8'))[1],
+                                       lambda pr_id: f'[PR {pr_id} T](https://x/{pr_id})', top=2,
+                                       hold=lambda pr_id: held.append(pr_id))
+        self.assertEqual((problems, held), ([], [17886617]))
+        self.assertEqual(lines, [
+            "1. Act at the PC, in the lead's chat", '   - Item 0: READY: step 1 of the package.',
+            '   - Blocks: merging [17900001](https://x/17900001) and [17900002](https://x/17900002)',
+            '2. Act in the browser', '   - [PR 17886617 T](https://x/17886617)',
+            '   - Item 1: Publish 0b [17886617](https://x/17886617) and solicit reviews.',
+            '   - Blocks: the [17889191](https://x/17889191) rollout', '2 more items in the order.'])
+
+    def test_check_flags_an_item_that_names_no_step_it_blocks_until_one_is_recorded(self):
+        self.state.write_bytes(self.state.read_bytes().replace(b' (blocks: the next release)', b''))
+        self.assertEqual(self.run_order('check'), (1, 'order: item 2 names no step it blocks; run ai blocked blocks 2 '
+                                                      '"<the step that can\'t move without User>" or drop it\n'
+                                                      '1 finding\n'))
+        self.run_order('blocks', '2', 'the next release')
+        self.run_order('blocks', '2', 'the 2.1 release')
+        self.assertEqual(self.run_order('check'), (0, '0 findings\n'))
+        self.assertIn('2. [browser] Complete 17889772. (blocks: the 2.1 release)', self.run_order()[1].splitlines())
 
     def test_drop_withdraws_an_item_to_its_own_line_and_check_no_longer_counts_it(self):
         with patch.object(blocked, 'datetime') as clock:
@@ -170,9 +218,10 @@ class TestTeamOrder(unittest.TestCase):
             self.run_order('drop', '1', '--reason', 'too thin for User')
             self.run_order('drop', '2', '--reason', 'superseded')
         text = self.state.read_bytes().decode('utf-8').replace('\r\n', '\n')
-        self.assertIn('Queued, in order:\n1. [browser] Complete 17889772.\n\nWithdrawn: 04:05 Publish 0b 17886617 and '
-                      'solicit reviews. (reason: too thin for User); 04:05 Abandon 17892069 (recommend yes). '
-                      '(reason: superseded)\n\nWaiting on', text)
+        self.assertIn('Queued, in order:\n1. [browser] Complete 17889772. (blocks: the next release)\n\nWithdrawn: '
+                      '04:05 Publish 0b 17886617 and solicit reviews. (blocks: the 0b rollout) (reason: too thin for '
+                      'User); 04:05 Abandon 17892069 (recommend yes). (blocks: the replacement PR) (reason: '
+                      'superseded)\n\nWaiting on', text)
         with self.assertRaisesRegex(ValueError, 'drop needs a --reason'):
             self.run_order('drop', '1', '--reason', ' ')
         wips = [('gone', {'State': 'waiting', 'Waiting on': 'User since 2026-12-16 09:00'}, 'gone-text')]
@@ -186,7 +235,8 @@ class TestTeamOrder(unittest.TestCase):
         before = self.run_order()[1]
         self.run_order('drop', '0', '--reason', 'resent')
         self.assertTrue(self.run_order()[1].startswith('0. [browser] Publish 0b 17886617'))
-        self.run_order('add', 'READY: step 1 of the package.', '--at', '0', '--where', 'pc', '--gate', 'publish')
+        self.run_order('add', 'READY: step 1 of the package.', '--at', '0', '--where', 'pc', '--gate', 'publish',
+                       '--blocks', 'step 2')
         self.assertEqual(self.run_order()[1], before.replace('package.', 'package. (gate: publish)', 1))
 
     def test_a_conflicted_pr_holds_its_item_even_a_push_and_check_flags_any_pr_that_cant_be_merged(self):
@@ -207,9 +257,9 @@ class TestTeamOrder(unittest.TestCase):
         self.assertNotIn('17886617', out.getvalue())
         self.assertIn('item 2: PR 17889772 has merge status rejectedByPolicy', err.getvalue())
         self.run_order('add', 'Push the conflict fix to 17886617.', '--at', '0', '--where', 'pc', '--gate',
-                       'push-to-published')
+                       'push-to-published', '--blocks', 'the 0b rollout')
         self.run_order('add', 'Push the policy fix to 17889772.', '--at', '1', '--where', 'pc', '--gate',
-                       'push-to-published')
+                       'push-to-published', '--blocks', 'the next release')
         with redirect_stdout(io.StringIO()) as out, patch('sys.stderr', new_callable=io.StringIO) as err:
             blocked.main({'state': str(self.state)}, {}, str, ['todo', '--top', '1'], dev)
         self.assertIn('Item 1: Push the policy fix to [17889772]', out.getvalue())

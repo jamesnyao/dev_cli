@@ -24,7 +24,7 @@ TREE = (
      'checks that what you saw on a call matches what was sent'),
     ('off-hours', 'status | dry-run',
      "says whether it's off hours, and why"),
-    ('blocked', 'list | todo | add | where | move | done | drop | check',
+    ('blocked', 'list | todo | add | where | blocks | move | done | drop | check',
      'your list of everything waiting on you'),
     ('pop', 'list | arm | watch | check | verify | key (add | list | revoke)',
      'approve pushes from your phone with your passkey'),

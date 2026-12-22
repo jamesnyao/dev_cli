@@ -6,8 +6,10 @@ the user); every other line stays as written. Items are numbered from 0 (FIRST) 
 where the user acts on it, `[PC]`, `[browser]` or `[decide]`, which `todo` groups by. `todo` holds back an item asking
 the user to publish a PR until the PR's live head is one a `Ready for <user>:` line in its WIP names, its merge status
 is succeeded, and every blocking build and status check passed and is still accepted; anything it can't read is held
-too. `check` reports every untagged item, every active WIP waiting on the user that the section never mentions (by PR
-ID or WIP ID), and every item naming a PR that is no longer active.
+too. Every item ends with ` (blocks: <step>)`, the current step that can't move without the user, which `todo` shows
+as the item's why. `check` reports every untagged item, every item that names no step it blocks, every active WIP
+waiting on the user that the section never mentions (by PR ID or WIP ID), and every item naming a PR that is no longer
+active.
 """
 
 import argparse
@@ -31,6 +33,7 @@ PLACES = {'pc': ('PC', "Act at the PC, in the lead's chat"), 'browser': ('browse
           'decide': ('decide', 'Decide')}
 TAG = re.compile(r'^\[(PC|browser|decide)\] ')
 URL = re.compile(r'\]\((\S+)\)$')
+BLOCKS = re.compile(r' \(blocks: (.+)\)$')  # an item's last part: the step that can't move without the user
 # An item asking the user to publish a PR: its gate, or, for items added before gates, its first word.
 PUBLISH = re.compile(r'^Publish\b|\(gate: publish\)')
 PUSH = '(gate: push-to-published)'
@@ -77,6 +80,22 @@ def gated(text, gate, why=None, authority=None):
                          'that makes it their call (a named rule, AGENTS.md, the preferences, a skill, or a PA '
                          'decision)')
     return f"{text} (gate: {gate}{f': {why}' if why else ''}{f'; authority: {authority}' if authority else ''})"
+
+
+def blocking(text, step):
+    """`text` ending with ` (blocks: <step>)`, replacing any step it named; raises ValueError without a step, since an
+    item comes to the user only while a current step can't move without them."""
+    step = ' '.join((step or '').split())
+    if not step:
+        raise ValueError(f"name the current step that can't move without {core_user.name()}; an item that blocks "
+                         'nothing waits until something does')
+    return f'{split_blocks(text)[0]} (blocks: {step})'
+
+
+def split_blocks(text):
+    """(the item's text without its blocks part, the step it blocks or None)."""
+    match = BLOCKS.search(text)
+    return (text[:match.start()], match[1]) if match else (text, None)
 
 
 def split_section(text):
@@ -140,6 +159,14 @@ def where(section, number, spot):
     index, text = _item(section, number)
     ending = '\r' if section[index].endswith('\r') else ''
     section[index] = f'{number}. [{PLACES[spot][0]}] {TAG.sub("", text, count=1)}{ending}'
+    return section
+
+
+def set_blocks(section, number, step):
+    """Record the step item `number` blocks, replacing any it named."""
+    index, text = _item(section, number)
+    ending = '\r' if section[index].endswith('\r') else ''
+    section[index] = f'{number}. {blocking(text, step)}{ending}'
     return section
 
 
@@ -264,11 +291,18 @@ def _conflicted(pr):
     return (pr or {}).get('status') == 'active' and pr.get('mergeStatus') == 'conflicts'
 
 
+def _link_ids(text, links):
+    """`text` with each PR ID that `links` resolves (to a `dev pr link` line) written as a link."""
+    return PR_ID.sub(lambda match: f'[{match[0]}]({URL.search(links[match[0]])[1]})' if links.get(match[0])
+                     else match[0], text)
+
+
 def todo(section, link, top=3, read_pr=None, hold=None, presence=None, marks=None):  # pylint: disable=too-many-arguments
     """The user's to-do: the top `top` items by rank under one numbered heading per place, in the order of each place's
     first item, naming at most `BATCH` PRs between them, since the user takes PRs a batch at a time; the next item
     waits for the next batch. Each item's PRs come first, one `link(pr_id)` line each, then the item's text with its PR
-    IDs linked, then a `Proof of presence needed` line for each of its PRs `presence(pr_id)` says still needs it, since
+    IDs linked, then a `Blocks:` line naming the step it blocks (its why), then a `Proof of presence needed` line for
+    each of its PRs `presence(pr_id)` says still needs it, since
     only the user can attest it; the last line counts the items not shown. An item naming a PR `read_pr` says has merge
     conflicts is skipped, and the next item takes its place, since a conflicted PR isn't ready and its author resolves
     the conflicts (`dev pr push --conflict-fix`) without the user. So is an item naming more PRs than a batch holds.
@@ -281,6 +315,7 @@ def todo(section, link, top=3, read_pr=None, hold=None, presence=None, marks=Non
     for _, number, text in found:
         if len(shown) == top:
             break
+        text, step = split_blocks(text)
         named = list(dict.fromkeys(PR_ID.findall(text)))
         reasons = [f'PR {pr_id} has merge conflicts' for pr_id in named
                    if read_pr and _conflicted(read_pr(int(pr_id)))]
@@ -295,16 +330,16 @@ def todo(section, link, top=3, read_pr=None, hold=None, presence=None, marks=Non
         if len(batch | set(named)) > BATCH:
             break
         batch.update(named)
-        shown.append((number, text))
-    for number, text in shown:
+        shown.append((number, text, step))
+    for number, text, step in shown:
         spot = place(text)
         if spot is None:
             problems.append(f'item {number} has no place; run ai blocked where {number} pc|browser|decide')
-        groups.setdefault(spot, []).append((number, TAG.sub('', text, count=1)))
+        groups.setdefault(spot, []).append((number, TAG.sub('', text, count=1), step))
     lines, noted = [], set()
     for heading, (spot, rows) in enumerate(groups.items(), 1):
         lines.append(f"{heading}. {PLACES[spot][1] if spot else 'Unplaced'}")
-        for number, text in rows:
+        for number, text, step in rows:
             links = {}
             for pr_id in dict.fromkeys(PR_ID.findall(text)):
                 links[pr_id] = link(int(pr_id))
@@ -314,9 +349,14 @@ def todo(section, link, top=3, read_pr=None, hold=None, presence=None, marks=Non
                     lines.append(f'   - {links[pr_id]}')
                 if read_pr and PUSH not in text and (problem := _merge_problem(read_pr(int(pr_id)))):
                     problems.append(f'item {number}: PR {pr_id} {problem}')
-            why = PR_ID.sub(lambda match, links=links: f'[{match[0]}]({URL.search(links[match[0]])[1]})'
-                            if links.get(match[0]) else match[0], text)
-            lines.append(f'   - {owner_marker(text, marks)}Item {number}: {why}')
+            lines.append(f'   - {owner_marker(text, marks)}Item {number}: {_link_ids(text, links)}')
+            if step:
+                # A PR the step names is linked too, but isn't one the item asks about: no link line, batch or hold.
+                stepped = {pr_id: links[pr_id] if pr_id in links else link(int(pr_id))
+                           for pr_id in dict.fromkeys(PR_ID.findall(step))}
+                problems += [f'item {number}: PR {pr_id} could not be resolved'
+                             for pr_id, found_link in stepped.items() if found_link is None]
+                lines.append(f'   - Blocks: {_link_ids(step, stepped)}')
             for pr_id, found_link in links.items():
                 if presence and pr_id not in noted and (missing := presence(int(pr_id))):
                     noted.add(pr_id)
@@ -367,13 +407,16 @@ def _standing(header):
 
 
 def check(section, work_path, read_pr):
-    """Lines for each active WIP waiting on the user that the section never mentions, each item naming a PR whose
-    active WIP doesn't wait on the user, and each item naming a PR that `read_pr(pr_id)` says can't be merged as it
-    stands, is completed or abandoned (or couldn't read)."""
+    """Lines for each untagged item, each item that names no step it blocks, each active WIP waiting on the user that
+    the section never mentions, each item naming a PR whose active WIP doesn't wait on the user, and each item naming a
+    PR that `read_pr(pr_id)` says can't be merged as it stands, is completed or abandoned (or couldn't read)."""
     text = '\n'.join(line for line in section if not line.startswith(WITHDRAWN))
     mentioned = set(PR_ID.findall(text))
     found = [f'order: item {number} has no place; run ai blocked where {number} pc|browser|decide'
              for _, number, item in items(section) if place(item) is None]
+    found += [f"order: item {number} names no step it blocks; run ai blocked blocks {number} \"<the step that can't "
+              f'move without {core_user.name()}>\" or drop it'
+              for _, number, item in items(section) if split_blocks(item)[1] is None]
     owners = {}
     for entry, header, body in stats_downtime.active_wips(work_path) if work_path else ():
         if not header:
@@ -393,7 +436,7 @@ def check(section, work_path, read_pr):
                          "doesn't name it")
     statuses = {}
     for _, number, item in items(section):
-        for pr_id in dict.fromkeys(PR_ID.findall(item)):
+        for pr_id in dict.fromkeys(PR_ID.findall(split_blocks(item)[0])):
             # A nested WIP inherits its parent's State but not its Waiting on, so it can't say who it waits on.
             owning = [(entry, header) for entry, header in owners.get(pr_id, [])
                       if header['State'] != 'waiting' or 'Waiting on' in header]
@@ -452,7 +495,7 @@ def lines_for_tick(state, lists, dev):
 
 
 def main(options, work_lists, expand, arguments, dev, roster=None):  # pylint: disable=too-many-arguments
-    """Run `ai blocked list|add|where|move|done|drop|todo|check` on the `ai.teamTick` state file. Items print
+    """Run `ai blocked list|add|where|blocks|move|done|drop|todo|check` on the `ai.teamTick` state file. Items print
     after their owner's marker from the `ai.team` roster."""
     parser = argparse.ArgumentParser(prog='ai blocked', description="The user's ranked Review order in the state file.")
     actions = parser.add_subparsers(dest='action')
@@ -466,9 +509,13 @@ def main(options, work_lists, expand, arguments, dev, roster=None):  # pylint: d
     adding.add_argument('--why', help=f'For --gate {decision}: why only {user} can decide it')
     adding.add_argument('--authority', help=f"For --gate {decision}: {user}'s request, quoted, or the rule that "
                                             'makes it their call')
+    adding.add_argument('--blocks', metavar='STEP', help=f"Required: the current step that can't move without {user}")
     placing = actions.add_parser('where', help='Tag an item with where the user acts on it')
     placing.add_argument('number', type=int)
     placing.add_argument('spot', choices=PLACES, metavar='pc|browser|decide')
+    stepping = actions.add_parser('blocks', help=f"Record the step an item blocks: what can't move without {user}")
+    stepping.add_argument('number', type=int)
+    stepping.add_argument('step')
     moving = actions.add_parser('move', help='Move an item to another rank and renumber')
     moving.add_argument('number', type=int)
     moving.add_argument('--to', type=int, required=True, help='Its new number')
@@ -481,7 +528,8 @@ def main(options, work_lists, expand, arguments, dev, roster=None):  # pylint: d
                                                'the time and reason')
     dropping.add_argument('number', type=int)
     dropping.add_argument('--reason', required=True)
-    actions.add_parser('check', help='Flag WIPs waiting on the user that the order misses, and items whose PR closed')
+    actions.add_parser('check', help='Flag WIPs waiting on the user that the order misses, items with no place or '
+                                     'no step they block, and items whose PR closed')
     args = parser.parse_args(list(arguments))
     if not isinstance(options, dict) or not isinstance(options.get('state'), str):
         raise ValueError('ai blocked needs ai.teamTick.state, the team state file.')
@@ -492,7 +540,7 @@ def main(options, work_lists, expand, arguments, dev, roster=None):  # pylint: d
     action, marks = args.action or 'list', markers(roster)
     if action == 'list':
         for _, number, item in items(section):
-            print(f'{number}. {owner_marker(item, marks)}{item}')
+            print(f'{number}. {owner_marker(split_blocks(item)[0], marks)}{item}')
         return 0
     if action == 'todo':
         hold = publish_hold(_work_path(work_lists, expand), dev)
@@ -511,13 +559,19 @@ def main(options, work_lists, expand, arguments, dev, roster=None):  # pylint: d
         return 1 if found else 0
     if action == 'add':
         try:
-            text = gated(args.text, args.gate, args.why, args.authority)
+            text = blocking(gated(args.text, args.gate, args.why, args.authority), args.blocks)
         except ValueError as error:
             print(f'ai blocked add: {error}', file=sys.stderr)
             return 2
         section = add(section, f'[{PLACES[args.where][0]}] {text}' if args.where else text, args.at)
     elif action == 'where':
         section = where(section, args.number, args.spot)
+    elif action == 'blocks':
+        try:
+            section = set_blocks(section, args.number, args.step)
+        except ValueError as error:
+            print(f'ai blocked blocks: {error}', file=sys.stderr)
+            return 2
     elif action == 'move':
         section = move(section, args.number, args.to)
     elif action == 'drop':
@@ -527,5 +581,5 @@ def main(options, work_lists, expand, arguments, dev, roster=None):  # pylint: d
     with open(path, 'w', encoding='utf-8', newline='') as stream:
         stream.write('\n'.join([*head, *section, *tail]))
     for _, number, item in items(section):
-        print(f'{number}. {owner_marker(item, marks)}{item[:100]}')
+        print(f'{number}. {owner_marker(split_blocks(item)[0], marks)}{item[:100]}')
     return 0

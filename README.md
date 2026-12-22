@@ -901,8 +901,8 @@ file.
 
 `ai blocked` keeps the `## Review order` section of the `ai.teamTick` state
 file, the list of everything waiting on the user. `list` prints its
-numbered items; `add "<text>" --gate GATE [--why "<line>"] [--at N] [--where
-PLACE]` inserts one. An item comes to the user only through a gate, which
+numbered items; `add "<text>" --gate GATE --blocks "<step>" [--why "<line>"]
+[--at N] [--where PLACE]` inserts one. An item comes to the user only through a gate, which
 `add` records at its end as `(gate: GATE)`: `publish`, `complete`,
 `push-to-published`, `prod-or-security`, `new-deliverable`,
 `pipeline-outside-grant`, `importance`, or `<user>-decision`, which also needs
@@ -910,7 +910,11 @@ PLACE]` inserts one. An item comes to the user only through a gate, which
 the user's request, quoted, or the rule that makes it their decision (a named
 rule, `AGENTS.md`, the preferences, a skill, or a `PA-` decision). The lead
 judges the authority; the command only checks that one is named. Without a known
-gate, `add` changes nothing, prints the list, and exits 2.
+gate, `add` changes nothing, prints the list, and exits 2. It also needs
+`--blocks`, the current step that can't move without the user, recorded after
+the gate as `(blocks: <step>)`: an item that blocks nothing waits until something
+does, so without one `add` changes nothing and exits 2. `blocks N "<step>"`
+records or replaces the step of an item already in the order.
 
 `move N --to M` gives item N rank M, shifting the items between across the
 same item lines; `done N` moves one to the `Done by <user>:` line with the
@@ -926,7 +930,8 @@ time: an item that would add a fourth waits for the next batch, and one naming
 more than three is held with a request to split it. It shows
 one numbered heading per place, in the order of each place's first item;
 under it each item's PRs, one `dev pr link` line each, then the item's text with
-its PR IDs linked; and a last line counting the items not shown. An item naming
+its PR IDs linked, then a `Blocks: <step>` line, its why; and a last line
+counting the items not shown. An item naming
 a PR with merge conflicts is held back, and the next item takes its slot, since
 a conflicted PR isn't ready and its author resolves the conflicts
 (`dev pr push --conflict-fix`) without the user. An item asking
@@ -943,7 +948,8 @@ only the user can attest it; it reads it as `dev pr policy` does. It exits 1,
 naming the item on stderr, when an item is held, a shown item has no tag, or a
 PR can't be resolved.
 
-`check` flags each untagged item; each active WIP waiting on the user that
+`check` flags each untagged item; each item that names no step it blocks; each
+active WIP waiting on the user that
 the section never names (by WIP ID or a listed PR) or a PR its `<user> waits:`
 line names; each item naming a PR whose active WIP neither waits on the user
 nor names it in `<user> waits:` (so the work monitor won't nudge an owner
