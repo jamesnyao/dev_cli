@@ -4,11 +4,15 @@ Release tags identify tested snapshots of dev_cli. The default installer continu
 
 ## Unreleased
 
+## 2.0.0 - 2026-12-21
+
 ### Added
 
 - CI runs the test suite on Windows and Linux and a macOS launcher smoke check.
 - Linux CI runs strict type checks for environment resolution and AI command definitions.
 - The README Quick start shows how to verify the install, configure a workspace, and run the first read-only commands.
+- Optional `publishIdentities` in `dev_config.json` sets a publish identity per repository. `dev repo publish`
+  refuses to push a commit whose author or committer doesn't match the configured identity. See [Publish](README.md#publish).
 
 ### Changed
 
@@ -35,6 +39,8 @@ Release tags identify tested snapshots of dev_cli. The default installer continu
 ### Fixed
 
 - Unreadable configuration and missing workspace roots now report actionable errors.
+- When `--project` is omitted, `dev ado`, `dev build`, `dev pipeline`, and `dev pr list` decode the project name
+  inferred from the repository remote, so names with spaces no longer cause an erroneous 404.
 - Group-call monitoring matches rendered messages without counting quoted replies as new posts.
 
 ## Identify or reproduce a revision
@@ -50,7 +56,7 @@ git -C "$(dev config context --field primaryRoot)" status --short
 Use `toolRoot` instead of `primaryRoot` to check the worktree actually serving a command. The version alone
 does not identify a moving `main` checkout, and the SHA does not capture uncommitted changes.
 
-After a tag is published, clone it into a separate directory. For example, for the first proposed tag:
+After a tag is published, clone it into a separate directory. For example, to reproduce `v2.0.0`:
 
 ```bash
 git clone --branch v2.0.0 https://github.com/jamesnyao/dev_cli.git dev-cli-repro
@@ -62,7 +68,7 @@ replacing `REVISION` with the reported SHA. Run the launcher from that checkout,
 ## Cut a release
 
 1. Match the planned `vMAJOR.MINOR.PATCH` tag to `dev --version`. Move the relevant Unreleased notes to a dated
-   version section and land them on `main`. The first proposed tag is `v2.0.0`, matching the current version.
+   version section and land them on `main`.
 2. Verify that CI passed on the exact `main` commit to be tagged: Windows tests and lint, Linux tests and type
    checking, and the macOS launcher smoke check. A green run on a different commit does not qualify.
 3. Create and push an annotated tag at that tested commit. Publish the GitHub release from the existing tag
