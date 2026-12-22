@@ -1,0 +1,130 @@
+"""Tests for `dev pr ready`, the read-only final look at one PR."""
+
+from pathlib import Path
+import tempfile
+import unittest
+
+from dev_cli.dev import work
+from dev_cli.dev.pr import ready
+
+HEAD, MERGE, OLD_MERGE = 'a1' * 20, 'c8' * 20, 'b2' * 20
+
+
+def _pr(**fields):
+    return {'pullRequestId': 17933248, 'title': 'Fix tests', 'status': 'active', 'isDraft': True,
+            'mergeStatus': 'succeeded', 'targetRefName': 'refs/heads/main',
+            'lastMergeSourceCommit': {'commitId': HEAD}, 'lastMergeCommit': {'commitId': MERGE}, **fields}
+
+
+def _build(build_id, name, job=None, source=MERGE, result='succeeded', definition=7):
+    return {'id': build_id, 'reason': 'pullRequest', 'status': 'completed', 'result': result, 'sourceVersion': source,
+            'definition': {'id': definition, 'name': name}, 'templateParameters': {'BuildJobName': job} if job else {}}
+
+
+def _evaluation(name, status='approved', definition=None, expired=False, not_current=False):
+    settings = {'displayName': name, **({'buildDefinitionId': definition} if definition else {})}
+    return {'status': status, 'context': {'isExpired': expired, 'buildIsNotCurrent': not_current},
+            'configuration': {'isBlocking': True, 'type': {'displayName': 'Build'}, 'settings': settings}}
+
+
+STATUS = {'id': 9, 'state': 'succeeded', 'iterationId': 2, 'description': 'Required Policies: 2 passed.',
+          'context': {'name': 'Policy Service'}}
+PASSING = [('pr-ssl', True, 'succeeded, run 3')]
+COVERAGE = """## Review coverage
+
+| Review | Reviewer | Head | Verdict |
+| --- | --- | --- | --- |
+| Business | Ada | `{head}` | Pass |
+| Safety | Bea | `{head}` (re-pinned) | Pass |
+| Safety, routing | S | Routing PR 17990951 at `480a882bd5` | Pass |
+| Infra | N/A | `{head}` | N/A |
+"""
+
+
+class TestReady(unittest.TestCase):
+
+    def test_a_service_check_counts_only_when_its_newest_run_succeeded_on_the_current_merge(self):
+        builds = [_build(3, 'pr-ssl'), _build(2, 'pr-build-test', 'Win x64'),
+                  _build(1, 'pr-build-test', 'Win x64', source=OLD_MERGE, result='failed'),
+                  _build(4, 'pr-build-test', 'Mac ARM64', source=OLD_MERGE),
+                  _build(5, 'EoL normalization', definition=99)]
+        evaluations = [_evaluation('EoL normalization', definition=99, not_current=True)]
+        found = ready.checks(_pr(), evaluations, builds, [STATUS], [{'id': 1}, {'id': 2}])
+        self.assertEqual(found, [
+            ('EoL normalization', True, 'approved on an older target merge, still accepted'),
+            ('pr-ssl', True, 'succeeded, run 3'), ('pr-build-test (Win x64)', True, 'succeeded, run 2'),
+            ('pr-build-test (Mac ARM64)', False, f'succeeded on an older merge {OLD_MERGE[:10]}, not current, run 4'),
+            ('Policy Service', True, 'succeeded: Required Policies: 2 passed.')])
+        self.assertEqual(ready.verdict(_pr(), found, [], None),
+                         f'pr-build-test (Mac ARM64) is succeeded on an older merge {OLD_MERGE[:10]}, not current, '
+                         'run 4')
+        expired = ready.checks(_pr(), [_evaluation('Validation', definition=8, expired=True)], [], [{**STATUS,
+                               'iterationId': 1}], [{'id': 1}, {'id': 2}])
+        self.assertEqual([passed for _, passed, _ in expired], [False, False])
+        self.assertEqual(expired[1][2], 'succeeded: Required Policies: 2 passed. (iteration 1, not 2)')
+
+    def test_coverage_comes_from_the_section_for_this_pr_and_flags_a_row_not_at_the_head(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / 'wip').mkdir()
+        link = '# Effort\n\n### Work items and PRs\n\n- https://dev.azure.com/o/p/_git/r/pullrequest/17933248\n\n'
+        other = '## Review coverage\n\n| Box | Logic |\n| --- | --- |\n| A | Pass (Bea @ `d4d4d4d4d4`) |\n'
+        (root / 'wip' / 'wip-other.md').write_text(link + other, encoding='utf-8')
+        lists = {str(root / 'work.txt'): 'work'}
+
+        def coverage(head):
+            (root / 'wip' / 'wip-mine.md').write_text(link + COVERAGE.format(head=head), encoding='utf-8')
+            return work.pr_coverage(17933248, {HEAD, 'e5' * 20}, lists)
+        found = coverage(HEAD[:13])
+        self.assertEqual(found[0], 'mine')
+        self.assertIsNone(ready.verdict(_pr(), PASSING, [], found))
+        lines, is_ready = ready.report(_pr(), PASSING, [], found)
+        self.assertTrue(is_ready)
+        self.assertIn('  [--] Safety, routing (S) at 480a882bd5: Pass (PR 17990951\'s row)', lines)
+        self.assertEqual(lines[-1], 'verdict: ready for User')
+        self.assertEqual(ready.verdict(_pr(), PASSING, [], coverage('e5' * 5)),
+                         f'coverage Business (Ada) is at {"e5" * 5}, not head {HEAD[:10]}')
+        self.assertEqual(work.coverage_rows(other), [('Bea', 'd4d4d4d4d4', 'Pass', frozenset(), None)])
+        (root / 'wip' / 'wip-mine.md').unlink()
+        self.assertIsNone(work.pr_coverage(17933248, {HEAD}, lists))
+
+    def test_coverage_is_ready_only_with_a_passing_row_for_this_pr_for_each_required_review(self):
+        # S-RD-1 and S-RD-2: each of these read "ready" before.
+        def rows(*lines):
+            return ('wip', work.coverage_rows('## Review coverage\n\n| Review | Reviewer | Head | Verdict | Findings |\n'
+                                              '| --- | --- | --- | --- | --- |\n' + ''.join(f'{line}\n' for line in lines)))
+        business = f'| Business | Ada | `{HEAD[:10]}` | Pass | none |'
+        cited = f'| Safety | Bea | `{HEAD[:10]}` | Requested | waits on PR 17888917 merging first |'
+        self.assertEqual(ready.verdict(_pr(), PASSING, [], rows(cited, business)), 'coverage Safety (Bea) is Requested')
+        self.assertEqual(ready.verdict(_pr(), PASSING, [], rows('| Safety, logging | Bea | PR 200 at `9999999` | Pass | |')),
+                         'no Review coverage row for this PR')
+        reviews = ('Business', 'Safety', 'Hygiene')
+        self.assertEqual(ready.verdict(_pr(), PASSING, [], rows(business), reviews), 'coverage has no Safety row')
+        self.assertEqual(ready.verdict(_pr(), PASSING, [], ('wip', work.coverage_rows(COVERAGE.format(head=HEAD[:13]))),
+                                       reviews), 'coverage has no Hygiene row')
+        self.assertIsNone(ready.verdict(_pr(), PASSING, [], rows(
+            business, business.replace('Business', 'Safety'), f'| Hygiene | Cy | `{HEAD[:10]}` | N/A | docs only |'),
+            reviews))
+        self.assertEqual(ready.verdict(_pr(), [], [], rows(business)), 'no required checks read')
+        # S-RD-3: pr-ready's own header names the column "Head SHA", and one row may cover two reviews.
+        standard = work.coverage_rows('## Review coverage\n\n| Review | Reviewer | Head SHA | Verdict | Finding IDs |\n'
+                                      f'| --- | --- | --- | --- | --- |\n| Business | Ada | `{HEAD}` | Pass | - |\n'
+                                      f'| Safety and hygiene | Bea | `{HEAD[:12]}` | Pass | - |\n')
+        self.assertEqual([row[1] for row in standard], [HEAD, HEAD[:12]])
+        self.assertIsNone(ready.verdict(_pr(), PASSING, [], ('wip', standard), reviews))
+
+    def test_the_verdict_names_the_first_thing_that_isnt_ready(self):
+        coverage = ('wip', work.coverage_rows(COVERAGE.format(head=HEAD[:13])))
+        failing = [('pr-ssl', False, 'failed, run 3')]
+        self.assertEqual(ready.verdict(_pr(mergeStatus='conflicts'), failing, [{}], coverage),
+                         'its merge status is conflicts')
+        self.assertEqual(ready.verdict(_pr(), failing, [{}], coverage), 'pr-ssl is failed, run 3')
+        threads = ready.active_threads([{'status': 'active', 'comments': [{'commentType': 'text'}]},
+                                        {'status': 'active', 'comments': [{'commentType': 'system'}]},
+                                        {'status': 'fixed', 'comments': [{'commentType': 'text'}]}])
+        self.assertEqual(ready.verdict(_pr(), PASSING, threads, coverage), '1 active thread')
+        self.assertEqual(ready.verdict(_pr(), PASSING, [], None),
+                         'no Review coverage section for this PR in an active WIP')
+
+
+if __name__ == '__main__':
+    unittest.main()

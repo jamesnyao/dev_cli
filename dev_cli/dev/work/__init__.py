@@ -239,6 +239,75 @@ def unreviewed_coverage(section):
                for cells in body)
 
 
+QUOTED_SHA = re.compile(r'`([0-9a-f]{7,40})`')
+BARE_SHA = re.compile(r'\b((?=[0-9]*[a-f])[0-9a-f]{7,40})\b')  # with a letter, so a number like a PR ID isn't one
+CELL_PIN = re.compile(r'@ `?([0-9a-f]{7,40})')  # a per-box cell's "Pass (Name @ `sha`)"
+CELL_REVIEWER = re.compile(r'\(([^@()]+?) @')
+CELL_VERDICT = re.compile(r'[\W_]*([A-Za-z][A-Za-z/]*)')
+NAMED_PR = re.compile(r'\bPR !?(\d+)\b')
+
+
+def coverage_rows(section):
+    """[(reviewer, head or None, verdict, the PR IDs its Review or Head cell names, its review or None)] from a Review
+    coverage section's first table: one per row when it has a Verdict column (with its Reviewer and Head columns when
+    present; a head is the first quoted commit, else the first bare one; the review is its first cell), else one per
+    distinct reviewer, pin, and verdict among the per-box cells ("Pass (Name @ `sha`)"), with no review."""
+    lines = section.splitlines()
+    first = next((index for index, line in enumerate(lines) if line.startswith('|')), len(lines))
+    table = [[cell.strip() for cell in line.strip().strip('|').split('|')]
+             for line in takewhile(lambda line: line.startswith('|'), lines[first:])]
+    if not table:
+        return []
+    names = [cell.strip('*_ ').casefold() for cell in table[0]]
+    body = [row for row in table[1:] if not all(set(cell) <= set('-: ') for cell in row)]
+
+    def said(cell):
+        return (CELL_VERDICT.match(cell) or [None, cell])[1]
+    if 'verdict' not in names:
+        cells = (cell for row in body for cell in row[1:])
+        return list(dict.fromkeys(((who[1].strip() if (who := CELL_REVIEWER.search(cell)) else '?'),
+                                   (pin[1] if (pin := CELL_PIN.search(cell)) else None), said(cell), frozenset(),
+                                   None) for cell in cells))
+    at = {key: names.index(key) for key in ('verdict', 'reviewer') if key in names}
+    if (head_at := next((index for index, name in enumerate(names) if name.startswith('head')), None)) is not None:
+        at['head'] = head_at  # "Head" or "Head SHA"
+    rows = []
+    for row in (row for row in body if len(row) == len(names)):
+        who = f"{row[0]} ({row[at['reviewer']]})" if at.get('reviewer', 0) else row[0]
+        head = row[at['head']] if 'head' in at else ''
+        pin = (QUOTED_SHA.search(head) or BARE_SHA.search(head)) if head else CELL_PIN.search(' '.join(row))
+        # Only the Review and Head cells say whose row it is; findings may cite other PRs.
+        named = frozenset(int(number) for number in NAMED_PR.findall(f'{row[0]} {head}'))
+        rows.append((who, pin[1] if pin else None, said(row[at['verdict']]), named, row[0]))
+    return rows
+
+
+def pr_coverage(pr_id, commits, lists=None):
+    """(WIP entry, `coverage_rows`) of the Review coverage section for PR `pr_id` among the WIPs that aren't closed and
+    link it, in the work lists `lists` ({path: format}; default the configured `workLists`): one whose heading names
+    the PR first, then one whose table pins one of its commits (`commits`), innermost first; None when none does."""
+    if lists is None:
+        lists = configured(dev_config.load_config().get('workLists') or {}, expand_config_path)
+    best, found = (0, 0), None
+    for path, kind in lists.items():
+        for entry, wip, _ in wip_paths(path) if kind == 'work' else ():
+            text = wip.read_text(encoding='utf-8-sig')
+            try:
+                header = tracking_header(text)
+                linked = {link[3] for link in linked_prs(text)}
+            except ValueError:
+                continue
+            if pr_id not in linked or (header or {}).get('State') == 'closed':
+                continue
+            for start, end in coverage_sections(text):
+                rows = coverage_rows(text[start:end])
+                pinned = any(commit.startswith(row[1].lower()) for row in rows if row[1] for commit in commits)
+                score = (2 * (str(pr_id) in text[start:end].splitlines()[0]) + pinned, start - end)
+                if score[0] and score > best:
+                    best, found = score, (entry, rows)
+    return found
+
+
 def _check_coverage(report, path, text):
     """At final-look handoff, the coverage table in the handoff's own section, the innermost when they nest (or the
     WIP's only one), must pass."""

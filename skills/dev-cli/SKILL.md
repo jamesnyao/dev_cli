@@ -289,6 +289,12 @@ an expired pass can still read `approved`, so check `expired` or
 refs and revisions, merge status, tags, work items, reviewer votes, and its history: when it was
 published, auto-complete set or cancelled, its status or reviewers changed, as ADO records them. ADO
 names the account, so a change made through a shared account reads as that account's.
+`dev pr ready --id <PR>` is the final look in one read-only command: the PR's state, merge and
+active threads; every required check on its current merge (its blocking policies as `--json` judges
+them, its latest statuses on the newest iteration, and each external service's check by its newest
+run on `refs/pull/<id>/merge`, current only at the merge commit; none read is not ready); the Review
+coverage rows from the WIP covering it, flagging any not at the head, with each review that
+`pr.readyReviews` names required; and one verdict, exit 0 only when it is ready.
 `pr.policyExclude` in the private configuration supplies case-insensitive
 name patterns; the public default excludes nothing.
 

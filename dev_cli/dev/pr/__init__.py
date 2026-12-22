@@ -315,6 +315,35 @@ def cmd_pr_policy(args):
 PR_HISTORY_KINDS = {'IsDraftUpdate', 'AutoCompleteUpdate', 'StatusUpdate', 'ReviewersUpdate'}
 
 
+def cmd_pr_ready(args, coverage=None):
+    """Print the PR's final look (`ready.report`); exit 0 only when it's ready for the user. `coverage(pr_id,
+    commits)` finds the PR's Review coverage rows (`work.pr_coverage`), which the dev command passes in."""
+    from dev_cli.dev.pr import ready  # pylint: disable=import-outside-toplevel
+    if coverage is None:
+        terminal.emit_error('dev pr ready needs the work lists to find Review coverage')
+        return 1
+    target = _require_pr(args)
+    if not target:
+        return 1
+    org, project, repo, pr_id = target
+    pr = getattr(args, 'resolved_pr', None) or fetch_pr(org, project, repo, pr_id)
+    if not isinstance(pr, dict):
+        terminal.emit_error(f"Failed to fetch PR !{pr_id}")
+        return 1
+    try:
+        threads, iterations, statuses, evaluations, builds = ready.read(org, project, repo, pr_id, pr)
+        found = ready.checks(pr, evaluations, builds, statuses, iterations, pr_policies.pr_policy_exclusions())
+        commits = {((iteration.get('sourceRefCommit') or {}).get('commitId') or '').lower() for iteration in iterations}
+        rows = coverage(pr_id, commits - {''})
+        reviews = ready.ready_reviews()
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        terminal.emit_error(f"Cannot read PR !{pr_id}'s final look: {error}")
+        return 1
+    lines, is_ready = ready.report(pr, found, ready.active_threads(threads), rows, reviews)
+    print('\n'.join(lines))
+    return 0 if is_ready else 1
+
+
 def _pr_history(threads):
     """The PR's state changes from its system threads, oldest first: publishing or drafting, auto-complete, status,
     and reviewer changes, each with its time and ADO's own text ("<display name> set auto-complete"). ADO names the
@@ -2013,6 +2042,9 @@ def register(subparsers):
     pr_link_p = pr_sub.add_parser('link', help='Print "[PR <id> <title>](<url>)" for each PR, resolved from ADO')
     pr_link_p.add_argument('--id', type=int, help='PR ID')
     pr_link_p.add_argument('--ids', type=int, nargs='+', metavar='ID', help='Several PR IDs')
+    pr_ready_p = pr_sub.add_parser(
+        'ready', help="The final look at a PR, read-only: its state, every required check on its current merge, its "
+                      "WIP's Review coverage rows, and whether it's ready for the user")
     pr_policy_p = pr_sub.add_parser(
         'policy', help='Print links to pending or failed PR policy runs, or queue build policies with --queue')
     pr_policy_p.add_argument('--json', action='store_true',
@@ -2027,7 +2059,7 @@ def register(subparsers):
                              help='With --wait, stop waiting after this many minutes (default: 120)')
     pr_tag_p = pr_sub.add_parser('tag', help='List, add, or remove PR tags')
     pr_roll_p = pr_sub.add_parser('roll', help='Print the fenced list of PRs a roll PR brings in (pr.rolls)')
-    for command_parser in (pr_show_p, pr_stack_p, pr_policy_p, pr_tag_p, pr_roll_p):
+    for command_parser in (pr_show_p, pr_stack_p, pr_policy_p, pr_tag_p, pr_roll_p, pr_ready_p):
         command_parser.add_argument('--repo', '-r', help='Path to git repository (default: current directory)')
         command_parser.add_argument('--branch', '-b', help='Source branch (default: current branch)')
         command_parser.add_argument('--id', type=int, help='PR ID (alternative to --repo/--branch)')
@@ -2039,8 +2071,9 @@ def register(subparsers):
     _PARSERS.update(pr=pr_parser)
 
 
-def run(args):
-    """Run one `dev pr` subcommand, or print `dev pr`'s help when none was given."""
+def run(args, coverage=None):
+    """Run one `dev pr` subcommand, or print `dev pr`'s help when none was given. `coverage` is `dev pr ready`'s
+    Review coverage lookup (`work.pr_coverage`), passed in because the work lists read PRs through this module."""
     cmd_map = {
         'create': cmd_pr_create,
         'list': cmd_pr_list,
@@ -2049,6 +2082,7 @@ def run(args):
         'diff': cmd_pr_diff,
         'comments': cmd_pr_comments,
         'policy': cmd_pr_policy,
+        'ready': partial(cmd_pr_ready, coverage=coverage),
         'show': cmd_pr_show,
         'roll': cmd_pr_roll,
         'link': cmd_pr_link,
