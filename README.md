@@ -1569,26 +1569,31 @@ resulting build to verify the correct PR merge
 revision was validated; an unrelated branch build is not policy evidence.
 Listing policies never queues, retries, activates a PR, or changes policy settings.
 
-`ready` is the final look at one PR, read-only. It prints the PR's head, whether
+`ready` is the final look at one PR, read-only on ADO. It prints the PR's head, whether
 it is a draft, its target, its merge status and merge commit, and its active
 discussion threads; then every required check on its current merge; then the
 rows of its Review coverage table, from the work list's WIPs that link it
 (the section whose heading names the PR, or whose table pins one of its
 commits); and last one verdict, `ready for <user>` (exit 0) or the first thing
-that isn't (exit 1). Required checks are its blocking build and status-check
-policies, judged as `dev pr policy` judges them; its latest status for each
-context on the newest iteration, such as an external policy service's summary;
-and each check such a service runs as builds on `refs/pull/<id>/merge`, by its
-newest run, which counts only when it succeeded on the PR's current merge
-commit; none read at all is not ready. A coverage row counts when its verdict is
-Pass or N/A at the PR's head. A row whose Review or Head cell names only another
-PR is listed as that PR's and doesn't count, and a section with no row for this
-PR is not ready; in a table shared by several PRs, name each row's PR in its
-Head cell (`PR 12345 at <sha>`). `pr.readyReviews` in the private configuration
-lists the reviews a table with one row per review (a Verdict column, and a
-`Head` or `Head SHA` column) must have a row for, each named as a word in the
-row's review, so `Safety and hygiene` counts for both; for example
-`["Business", "Safety", "Hygiene"]`; the default is none.
+that isn't (exit 1), a blocking policy that stops completion (a reviewer vote
+included) first. Required checks are its blocking policies, judged as
+`dev pr policy` judges them; its latest status for each context on the newest
+iteration, such as an external policy service's summary; and each check such a
+service runs as builds on `refs/pull/<id>/merge`, by its newest run, which
+counts when it succeeded on the PR's current merge commit, or on an older one
+while every status passes on the newest iteration, since the service reports its
+own verdict there; none read at all is not ready. A coverage row counts when its
+verdict is Pass or N/A at the PR's head, or at an older head that the PR's head
+only merged the target into since, leaving the PR's own change byte for byte
+what it was (as `dev pr push --conflict-fix` checks, in the repository's local
+clone after fetching its source and target branches). A row whose Review or
+Head cell names only another PR is listed as that PR's and doesn't count, and a
+section with no row for this PR is not ready; in a table shared by several PRs,
+name each row's PR in its Head cell (`PR 12345 at <sha>`). `pr.readyReviews` in
+the private configuration lists the reviews a table with one row per review (a
+Verdict column, and a `Head` or `Head SHA` column) must have a row for, each
+named as a word in the row's review, so `Safety and hygiene` counts for both;
+for example `["Business", "Safety", "Hygiene"]`; the default is none.
 
 `tag` lists names, adds one named tag, removes one named tag, or does both.
 Unrelated tags are preserved, repeated adds/removals are idempotent, and changes

@@ -2227,6 +2227,40 @@ class TestPushReview(unittest.TestCase):
         self.git(self.work, 'merge', '--quiet', '--no-ff', '-m', 'Merge side', 'side')
         self.assertIn('is not a merge of main', problem())
 
+    def test_a_review_at_the_prs_commit_holds_after_a_conflict_fix_and_not_after_a_change(self):
+        # 17871204: rows at 2f30e5876f carry to 0f126cb445, which only merged master into it.
+        def write(text, message):
+            (self.work / 'f.txt').write_text(text, encoding='utf-8')
+            self.git(self.work, 'add', 'f.txt')
+            self.git(self.work, 'commit', '--quiet', '-m', message)
+
+        def same(head, pin):
+            pr = {'sourceRefName': 'refs/heads/pr', 'targetRefName': 'refs/heads/main',
+                  'lastMergeSourceCommit': {'commitId': head}}
+            with patch.object(dev_pr, '_find_local_repo_path', return_value=str(self.work)):
+                return dev_pr._unchanged_since('o', 'p', 'r', pr)(pin)
+        self.git(self.work, 'checkout', '--quiet', '-b', 'main')
+        write('a\nb\nc\nd\n', 'Target')
+        self.git(self.work, 'push', '--quiet', 'origin', 'main')
+        self.git(self.work, 'checkout', '--quiet', '-b', 'pr')
+        write('a\nb\nC\nd\n', 'The PR')
+        reviewed = self.git(self.work, 'rev-parse', 'HEAD')
+        other = self.clone('other')
+        self.git(other, 'checkout', '--quiet', 'main')
+        (other / 'f.txt').write_text('a\nB\nc\nd\n', encoding='utf-8')
+        self.git(other, 'commit', '--quiet', '-am', 'Beside the PR')
+        self.git(other, 'push', '--quiet', 'origin', 'main')
+        self.git(self.work, 'fetch', '--quiet', 'origin')
+        subprocess.run(['git', '-C', str(self.work), 'merge', '--quiet', 'origin/main'], capture_output=True, check=False)
+        write('a\nB\nC\nd\n', 'Merge main')
+        fixed = self.git(self.work, 'rev-parse', 'HEAD')
+        self.git(self.work, 'push', '--quiet', 'origin', 'pr')
+        self.assertTrue(same(fixed, reviewed[:10]))
+        write('a\nB\nCC\nd\n', 'Move a comment')
+        self.git(self.work, 'push', '--quiet', 'origin', 'pr')
+        self.assertFalse(same(self.git(self.work, 'rev-parse', 'HEAD'), reviewed[:10]))
+        self.assertFalse(same(fixed, '0123456789'))
+
     def test_a_rewrite_document_says_so_in_plain_words(self):
         (self.work / 'a.txt').write_text('rewritten\n', encoding='utf-8')
         self.git(self.work, 'commit', '--quiet', '--amend', '-am', 'Base, rewritten')

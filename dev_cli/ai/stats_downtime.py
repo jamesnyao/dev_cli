@@ -18,6 +18,7 @@ import time
 import urllib.parse
 
 from dev_cli.dev.pr import policies as pr_policies
+from dev_cli.dev.pr import ready as pr_ready
 from dev_cli.core import user as core_user
 from dev_cli.dev import work
 from dev_cli.dev.work.join import NESTED_UNDER
@@ -277,11 +278,7 @@ def policies_done(evaluations, statuses, iterations):
                and ((item.get('configuration') or {}).get('type') or {}).get('displayName') in MACHINE]
     if any(item.get('status') != 'approved' or pr_policies.expired(item) for item in machine):
         return None
-    latest = {}
-    for status in sorted(statuses, key=lambda status: status.get('id') or 0):
-        context = status.get('context') or {}
-        latest[(context.get('genre'), context.get('name'))] = status
-    newest = max((iteration.get('id') or 0 for iteration in iterations), default=0)
+    latest, newest = pr_ready.latest_statuses(statuses, iterations)
     if any(status.get('state') not in ('succeeded', 'notApplicable')
            or (status.get('iterationId') and status['iterationId'] != newest) for status in latest.values()):
         return None

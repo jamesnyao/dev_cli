@@ -339,7 +339,8 @@ def cmd_pr_ready(args, coverage=None):
     except (OSError, ValueError, KeyError, TypeError) as error:
         terminal.emit_error(f"Cannot read PR !{pr_id}'s final look: {error}")
         return 1
-    lines, is_ready = ready.report(pr, found, ready.active_threads(threads), rows, reviews)
+    lines, is_ready = ready.report(pr, found, ready.active_threads(threads), rows, reviews,
+                                   _unchanged_since(org, project, repo, pr))
     print('\n'.join(lines))
     return 0 if is_ready else 1
 
@@ -911,10 +912,28 @@ def _change_id(repo, target, tip):
     return ids[0] if ids else b''
 
 
+def _merges_problem(repo, base, tip, onto, target):
+    """Why `tip` isn't `base` plus merges only, each of a commit of `target` (whose tip is `onto`), leaving the PR's own
+    change against the target (`_change_id`) what it was at `base`, or None: what a conflict fix pushes."""
+    chain = [line.split() for line in _git_out(repo, 'rev-list', '--first-parent', '--parents',
+                                               f'{base}..{tip}').splitlines()]
+    if not chain:
+        return f'nothing to push: HEAD is the published tip {base[:10]}'
+    if chain[-1][1:2] != [base]:
+        return f'HEAD does not build on the published tip {base[:10]}'
+    for commit, *parents in chain:
+        if len(parents) != 2 or subprocess.run(['git', '-C', str(repo), 'merge-base', '--is-ancestor', parents[1],
+                                                onto], capture_output=True, check=False).returncode:
+            return f'{commit[:10]} is not a merge of {target}; push it through a review'
+    if _change_id(repo, onto, tip) != _change_id(repo, onto, base):
+        return f"the merge changes the PR's own change against {target}; push it through a review"
+    return None
+
+
 def _conflict_fix_problem(repo, branch, target_ref):
     """Why HEAD isn't a conflict fix, which needs no review, or None. A conflict fix fast-forwards the published tip
     with merges only, each merging a commit of the PR's target, and leaves the PR's own change against the target
-    (`_change_id`) what it was at the published tip."""
+    (`_change_id`) what it was at the published tip (`_merges_problem`)."""
     target = target_ref.removeprefix('refs/heads/')
     try:
         if _git_out(repo, 'status', '--porcelain'):
@@ -923,21 +942,34 @@ def _conflict_fix_problem(repo, branch, target_ref):
                  f'+refs/heads/{target}:refs/remotes/origin/{target}')
         base = _git_out(repo, 'rev-parse', f'refs/remotes/origin/{branch}^{{commit}}')
         onto = _git_out(repo, 'rev-parse', f'refs/remotes/origin/{target}^{{commit}}')
-        chain = [line.split() for line in _git_out(repo, 'rev-list', '--first-parent', '--parents',
-                                                   f'{base}..HEAD').splitlines()]
-        if not chain:
-            return f'nothing to push: HEAD is the published tip {base[:10]}'
-        if chain[-1][1:2] != [base]:
-            return f'HEAD does not build on the published tip {base[:10]}'
-        for commit, *parents in chain:
-            if len(parents) != 2 or subprocess.run(['git', '-C', str(repo), 'merge-base', '--is-ancestor', parents[1],
-                                                    onto], capture_output=True, check=False).returncode:
-                return f'{commit[:10]} is not a merge of {target}; push it through a review'
-        if _change_id(repo, onto, 'HEAD') != _change_id(repo, onto, base):
-            return f"the merge changes the PR's own change against {target}; push it through a review"
+        return _merges_problem(repo, base, 'HEAD', onto, target)
     except (ValueError, subprocess.CalledProcessError) as error:
         return str(error)
-    return None
+
+
+def _unchanged_since(org, project, repo_name, pr):
+    """same(pin): whether the PR's head is the commit `pin` names plus merges of its target only, leaving its own
+    change what it was there (`_merges_problem`), from the PR's local clone (`_find_local_repo_path`) after fetching
+    its source and target branches once; False when it can't tell. For `dev pr ready`'s coverage rows."""
+    repo = _find_local_repo_path(org, project, repo_name)
+    branch, target = (pr.get(key, '').removeprefix('refs/heads/') for key in ('sourceRefName', 'targetRefName'))
+    head = (pr.get('lastMergeSourceCommit') or {}).get('commitId', '')
+    answers, fetched = {}, []
+
+    def same(pin):
+        if pin not in answers:
+            try:
+                if not fetched:
+                    fetched.append(_git_out(repo, 'fetch', '--quiet', 'origin',
+                                            f'+refs/heads/{branch}:refs/remotes/origin/{branch}',
+                                            f'+refs/heads/{target}:refs/remotes/origin/{target}'))
+                base = _git_out(repo, 'rev-parse', '--verify', '--quiet', f'{pin}^{{commit}}')
+                onto = _git_out(repo, 'rev-parse', f'refs/remotes/origin/{target}^{{commit}}')
+                answers[pin] = _merges_problem(repo, base, head, onto, target) is None
+            except (ValueError, TypeError, subprocess.CalledProcessError):
+                answers[pin] = False
+        return answers[pin]
+    return same if repo and branch and target and head else (lambda pin: False)
 
 
 def _push_target(args):
@@ -2043,8 +2075,8 @@ def register(subparsers):
     pr_link_p.add_argument('--id', type=int, help='PR ID')
     pr_link_p.add_argument('--ids', type=int, nargs='+', metavar='ID', help='Several PR IDs')
     pr_ready_p = pr_sub.add_parser(
-        'ready', help="The final look at a PR, read-only: its state, every required check on its current merge, its "
-                      "WIP's Review coverage rows, and whether it's ready for the user")
+        'ready', help="The final look at a PR, read-only on ADO: its state, every required check on its current "
+                      "merge, its WIP's Review coverage rows, and whether it's ready for the user")
     pr_policy_p = pr_sub.add_parser(
         'policy', help='Print links to pending or failed PR policy runs, or queue build policies with --queue')
     pr_policy_p.add_argument('--json', action='store_true',

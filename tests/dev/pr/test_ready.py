@@ -21,15 +21,15 @@ def _build(build_id, name, job=None, source=MERGE, result='succeeded', definitio
             'definition': {'id': definition, 'name': name}, 'templateParameters': {'BuildJobName': job} if job else {}}
 
 
-def _evaluation(name, status='approved', definition=None, expired=False, not_current=False):
+def _evaluation(name, status='approved', definition=None, expired=False, not_current=False, kind='Build'):
     settings = {'displayName': name, **({'buildDefinitionId': definition} if definition else {})}
     return {'status': status, 'context': {'isExpired': expired, 'buildIsNotCurrent': not_current},
-            'configuration': {'isBlocking': True, 'type': {'displayName': 'Build'}, 'settings': settings}}
+            'configuration': {'isBlocking': True, 'type': {'displayName': kind}, 'settings': settings}}
 
 
 STATUS = {'id': 9, 'state': 'succeeded', 'iterationId': 2, 'description': 'Required Policies: 2 passed.',
           'context': {'name': 'Policy Service'}}
-PASSING = [('pr-ssl', True, 'succeeded, run 3')]
+PASSING = [('pr-ssl', True, 'succeeded, run 3', 'run')]
 COVERAGE = """## Review coverage
 
 | Review | Reviewer | Head | Verdict |
@@ -43,25 +43,50 @@ COVERAGE = """## Review coverage
 
 class TestReady(unittest.TestCase):
 
-    def test_a_service_check_counts_only_when_its_newest_run_succeeded_on_the_current_merge(self):
+    def test_a_service_check_counts_on_the_current_merge_or_when_every_status_accepts_it(self):
         builds = [_build(3, 'pr-ssl'), _build(2, 'pr-build-test', 'Win x64'),
                   _build(1, 'pr-build-test', 'Win x64', source=OLD_MERGE, result='failed'),
                   _build(4, 'pr-build-test', 'Mac ARM64', source=OLD_MERGE),
                   _build(5, 'EoL normalization', definition=99)]
         evaluations = [_evaluation('EoL normalization', definition=99, not_current=True)]
-        found = ready.checks(_pr(), evaluations, builds, [STATUS], [{'id': 1}, {'id': 2}])
+        stale = {**STATUS, 'id': 10, 'state': 'pending', 'description': 'Required Policies: 1 expired.'}
+        found = ready.checks(_pr(), evaluations, builds, [STATUS, stale], [{'id': 1}, {'id': 2}])
         self.assertEqual(found, [
-            ('EoL normalization', True, 'approved on an older target merge, still accepted'),
-            ('pr-ssl', True, 'succeeded, run 3'), ('pr-build-test (Win x64)', True, 'succeeded, run 2'),
-            ('pr-build-test (Mac ARM64)', False, f'succeeded on an older merge {OLD_MERGE[:10]}, not current, run 4'),
-            ('Policy Service', True, 'succeeded: Required Policies: 2 passed.')])
+            ('EoL normalization', True, 'approved on an older target merge, still accepted', 'policy'),
+            ('pr-ssl', True, 'succeeded, run 3', 'run'), ('pr-build-test (Win x64)', True, 'succeeded, run 2', 'run'),
+            ('pr-build-test (Mac ARM64)', False, f'succeeded on an older merge {OLD_MERGE[:10]}, not current, run 4',
+             'run'),
+            ('Policy Service', False, 'pending: Required Policies: 1 expired.', 'status')])
         self.assertEqual(ready.verdict(_pr(), found, [], None),
                          f'pr-build-test (Mac ARM64) is succeeded on an older merge {OLD_MERGE[:10]}, not current, '
                          'run 4')
+        # 17871204: an older-merge prism run the service's own status, on the newest iteration, accepts.
+        accepted = ready.checks(_pr(), evaluations, builds, [STATUS], [{'id': 1}, {'id': 2}])
+        self.assertEqual(accepted[3], ('pr-build-test (Mac ARM64)', True, f'succeeded on an older merge '
+                                       f'{OLD_MERGE[:10]}, accepted: every status passes on the newest iteration, '
+                                       'run 4', 'run'))
         expired = ready.checks(_pr(), [_evaluation('Validation', definition=8, expired=True)], [], [{**STATUS,
                                'iterationId': 1}], [{'id': 1}, {'id': 2}])
-        self.assertEqual([passed for _, passed, _ in expired], [False, False])
+        self.assertEqual([passed for _, passed, _, _ in expired], [False, False])
         self.assertEqual(expired[1][2], 'succeeded: Required Policies: 2 passed. (iteration 1, not 2)')
+
+    def test_a_blocking_policy_that_stops_completion_is_named_first(self):
+        # 17871204: the missing vote, not a Prism run, is what stops it.
+        evaluations = [_evaluation('RE Build and Test', definition=8),
+                       _evaluation('', status='queued', kind='Minimum number of reviewers')]
+        found = ready.checks(_pr(isDraft=False), evaluations, [_build(4, 'prism', source=OLD_MERGE)],
+                             [{**STATUS, 'state': 'pending'}], [{'id': 2}])
+        self.assertEqual(found[1], ('Minimum number of reviewers', False, 'queued', 'policy'))
+        self.assertEqual(ready.verdict(_pr(isDraft=False, mergeStatus='conflicts'), found, [], None),
+                         'Minimum number of reviewers is queued')
+
+    def test_a_coverage_row_at_an_older_head_holds_when_the_head_only_merged_the_target_since(self):
+        rows = ('wip', work.coverage_rows(COVERAGE.format(head='e5' * 5)))
+        self.assertEqual(ready.verdict(_pr(), PASSING, [], rows),
+                         f'coverage Business (Ada) is at {"e5" * 5}, not head {HEAD[:10]}')
+        self.assertIsNone(ready.verdict(_pr(), PASSING, [], rows, same=lambda pin: pin == 'e5' * 5))
+        lines, _ = ready.report(_pr(), PASSING, [], rows, same=lambda pin: pin == 'e5' * 5)
+        self.assertIn(f'  [OK] Business (Ada) at {"e5" * 5}: Pass (the head only merged the target since)', lines)
 
     def test_coverage_comes_from_the_section_for_this_pr_and_flags_a_row_not_at_the_head(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -114,7 +139,7 @@ class TestReady(unittest.TestCase):
 
     def test_the_verdict_names_the_first_thing_that_isnt_ready(self):
         coverage = ('wip', work.coverage_rows(COVERAGE.format(head=HEAD[:13])))
-        failing = [('pr-ssl', False, 'failed, run 3')]
+        failing = [('pr-ssl', False, 'failed, run 3', 'run')]
         self.assertEqual(ready.verdict(_pr(mergeStatus='conflicts'), failing, [{}], coverage),
                          'its merge status is conflicts')
         self.assertEqual(ready.verdict(_pr(), failing, [{}], coverage), 'pr-ssl is failed, run 3')

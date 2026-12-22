@@ -1,11 +1,11 @@
-"""`dev pr ready`: the final look at one PR, read-only. It reads the PR's state, every required check on its current
-merge, its owning WIP's Review coverage rows (`work.pr_coverage`), and ends with one verdict: ready for the user, or
-the first thing that isn't, by name.
+"""`dev pr ready`: the final look at one PR, read-only on ADO. It reads the PR's state, every required check on its
+current merge, its owning WIP's Review coverage rows (`work.pr_coverage`), and ends with one verdict: ready for the
+user, or the first thing that isn't, by name, a blocking policy that stops completion first.
 
-Required checks are the PR's blocking build and status-check policies, judged as `dev pr policy` judges them; its
-latest status per context on the newest iteration, such as an external policy service's summary; and, for checks such
-a service runs as builds on `refs/pull/<id>/merge`, each check's newest run, which counts only when it succeeded on the
-PR's current merge commit.
+Required checks are the PR's blocking policies of any type, a reviewer vote included, judged as `dev pr policy` judges
+them; its latest status per context on the newest iteration, such as an external policy service's summary; and, for
+checks such a service runs as builds on `refs/pull/<id>/merge`, each check's newest run, which counts when it
+succeeded on the PR's current merge commit, or on an older one while every status passes on the newest iteration.
 """
 
 import re
@@ -15,8 +15,6 @@ from dev_cli.core import ado_client
 from dev_cli.core import dev_config
 from dev_cli.core import user
 from dev_cli.dev.pr import policies as pr_policies
-
-MACHINE = ('Build', 'Status')
 
 
 def ready_reviews():
@@ -49,13 +47,39 @@ def read(org, project, repo, pr_id, pr):
     return threads, iterations, statuses, evaluations, builds
 
 
+def latest_statuses(statuses, iterations):
+    """({(genre, name): that context's latest status}, the newest iteration's ID) of a PR's statuses."""
+    latest = {}
+    for status in sorted(statuses, key=lambda status: status.get('id') or 0):
+        context = status.get('context') or {}
+        latest[(context.get('genre'), context.get('name'))] = status
+    return latest, max((iteration.get('id') or 0 for iteration in iterations), default=0)
+
+
+def _statuses(statuses, iterations):
+    """[(name, passed, state, 'status')] for the PR's latest status per context, such as an external policy service's
+    summary: it passes when succeeded or not applicable on the newest iteration."""
+    latest, newest = latest_statuses(statuses, iterations)
+    found = []
+    for (genre, name), status in latest.items():
+        state, iteration = status.get('state'), status.get('iterationId')
+        stale = bool(iteration) and iteration != newest
+        text = f"{state}: {status.get('description') or ''}".rstrip(': ')
+        found.append(('/'.join(filter(None, (genre, name))), state in ('succeeded', 'notApplicable') and not stale,
+                      f'{text} (iteration {iteration}, not {newest})' if stale else text, 'status'))
+    return found
+
+
 def checks(pr, evaluations, builds, statuses, iterations, exclude=()):  # pylint: disable=too-many-arguments,too-many-locals
-    """[(name, passed, state)] for each required check, as the module describes; `exclude` is `pr.policyExclude`."""
+    """[(name, passed, state, kind)] for each required check, as the module describes; `exclude` is
+    `pr.policyExclude`. Kind is `policy` for a blocking ADO policy of any type, a reviewer vote included; `run` for a
+    check an external service runs; `status` for a status. A service's run that succeeded on an older merge counts
+    when every status passes on the newest iteration, since the service reports its own verdict there."""
     found, merge = [], (pr.get('lastMergeCommit') or {}).get('commitId', '')
     for record in evaluations:
         config = record.get('configuration') or {}
         kind = (config.get('type') or {}).get('displayName')
-        if not config.get('isBlocking') or kind not in MACHINE or not pr_policies.pr_policy_included(record, exclude):
+        if not config.get('isBlocking') or not pr_policies.pr_policy_included(record, exclude):
             continue
         status, context = record.get('status'), record.get('context') or {}
         expired = kind == 'Build' and pr_policies.expired(record)
@@ -64,7 +88,10 @@ def checks(pr, evaluations, builds, statuses, iterations, exclude=()):  # pylint
         if passed and context.get('buildIsNotCurrent'):
             state += ' on an older target merge, still accepted'
         run = f", run {context['buildId']}" if context.get('buildId') else ''
-        found.append((next((name for name in pr_policies.pr_policy_names(record) if name), kind), passed, state + run))
+        found.append((next((name for name in pr_policies.pr_policy_names(record) if name), kind), passed, state + run,
+                      'policy'))
+    reported = _statuses(statuses, iterations)
+    accepted = bool(reported) and all(passed for _, passed, _, _ in reported)
     owned = {((record.get('configuration') or {}).get('settings') or {}).get('buildDefinitionId')
              for record in evaluations}
     newest = {}
@@ -79,22 +106,14 @@ def checks(pr, evaluations, builds, statuses, iterations, exclude=()):  # pylint
             passed, state = False, build.get('status') or 'unknown'
         elif build.get('result') != 'succeeded':
             passed, state = False, build.get('result') or 'unknown'
+        elif source == merge:
+            passed, state = True, 'succeeded'
         else:
-            passed = source == merge
-            state = 'succeeded' if passed else f'succeeded on an older merge {source[:10]}, not current'
-        found.append((f'{name} ({job})' if job else name, passed, f"{state}, run {build['id']}"))
-    latest = {}
-    for status in sorted(statuses, key=lambda status: status.get('id') or 0):
-        context = status.get('context') or {}
-        latest[(context.get('genre'), context.get('name'))] = status
-    newest_iteration = max((iteration.get('id') or 0 for iteration in iterations), default=0)
-    for (genre, name), status in latest.items():
-        state, iteration = status.get('state'), status.get('iterationId')
-        stale = bool(iteration) and iteration != newest_iteration
-        text = f"{state}: {status.get('description') or ''}".rstrip(': ')
-        found.append(('/'.join(filter(None, (genre, name))), state in ('succeeded', 'notApplicable') and not stale,
-                      f'{text} (iteration {iteration}, not {newest_iteration})' if stale else text))
-    return found
+            passed = accepted
+            state = (f'succeeded on an older merge {source[:10]}, '
+                     + ('accepted: every status passes on the newest iteration' if accepted else 'not current'))
+        found.append((f'{name} ({job})' if job else name, passed, f"{state}, run {build['id']}", 'run'))
+    return found + reported
 
 
 def active_threads(threads):
@@ -104,56 +123,62 @@ def active_threads(threads):
             and (thread.get('comments') or [{}])[0].get('commentType') != 'system']
 
 
-def coverage_problem(row, head, pr_id):
-    """Why one `work.coverage_rows` row doesn't pass at `head`, else None; a row naming only other PRs is theirs."""
+def coverage_problem(row, head, pr_id, same=None):
+    """Why one `work.coverage_rows` row doesn't pass at `head`, else None; a row naming only other PRs is theirs. A row
+    at an older head still passes when `same(pin)` says the head only merged the target into it since, leaving the
+    PR's own change what it was there (`dev pr push --conflict-fix`'s test)."""
     who, pin, said, named, _ = row
     if named and pr_id not in named:
         return None
     if not said.casefold().startswith(('pass', 'n/a')):
         return f'coverage {who} is {said}'
-    if pin and not head.lower().startswith(pin.lower()):
+    if pin and not head.lower().startswith(pin.lower()) and not (same and same(pin)):
         return f'coverage {who} is at {pin}, not head {head[:10]}'
     if not pin and said.casefold().startswith('pass'):
         return f'coverage {who} names no head'
     return None
 
 
-def _coverage_verdict(rows, head, pr_id, reviews):
+def _coverage_verdict(rows, head, pr_id, reviews, same):
     """Why the PR's coverage rows don't pass: none of them are this PR's, a row doesn't pass at the head, or a table
     with one row per review lacks one of `reviews` (named as a word in a row's review, so "Safety and hygiene" counts
     for both)."""
     own = [row for row in rows if not row[3] or pr_id in row[3]]
     if not own:
         return 'no Review coverage row for this PR'
-    problem = next((problem for row in own if (problem := coverage_problem(row, head, pr_id))), None)
+    problem = next((problem for row in own if (problem := coverage_problem(row, head, pr_id, same))), None)
     if problem or all(row[4] is None for row in own):
         return problem
     return next((f'coverage has no {review} row' for review in reviews
                  if not any(re.search(rf'\b{re.escape(review)}\b', row[4] or '', re.IGNORECASE) for row in own)), None)
 
 
-def verdict(pr, found, threads, coverage, reviews=()):
-    """The first thing that keeps the PR from being ready for the user, or None: its state, its merge, a check (or none
-    read), an open thread, then its coverage (`work.pr_coverage`: missing, no row for this PR, a row that doesn't
-    pass at the head, or a missing review of `reviews`)."""
+def verdict(pr, found, threads, coverage, reviews=(), same=None):  # pylint: disable=too-many-arguments
+    """The first thing that keeps the PR from being ready for the user, or None: its state, a blocking ADO policy
+    that stops completion (a reviewer vote included), its merge, any other check (or none read), an open thread,
+    then its coverage (`work.pr_coverage`: missing, no row for this PR, a row that doesn't pass at the head, or a
+    missing review of `reviews`)."""
     head = (pr.get('lastMergeSourceCommit') or {}).get('commitId', '')
     if pr.get('status') != 'active':
         return f"the PR is {pr.get('status')}"
+    blocking = next(((name, state) for name, passed, state, kind in found if kind == 'policy' and not passed), None)
+    if blocking:
+        return f'{blocking[0]} is {blocking[1]}'
     if pr.get('mergeStatus') != 'succeeded':
         return f"its merge status is {pr.get('mergeStatus') or 'unknown'}"
     if not found:
         return 'no required checks read'
-    failing = next(((name, state) for name, passed, state in found if not passed), None)
+    failing = next(((name, state) for name, passed, state, _ in found if not passed), None)
     if failing:
         return f'{failing[0]} is {failing[1]}'
     if threads:
         return f"{len(threads)} active thread{'s' if len(threads) != 1 else ''}"
     if coverage is None:
         return 'no Review coverage section for this PR in an active WIP'
-    return _coverage_verdict(coverage[1], head, pr.get('pullRequestId'), reviews)
+    return _coverage_verdict(coverage[1], head, pr.get('pullRequestId'), reviews, same)
 
 
-def report(pr, found, threads, coverage, reviews=()):
+def report(pr, found, threads, coverage, reviews=(), same=None):  # pylint: disable=too-many-arguments,too-many-locals
     """(the lines `dev pr ready` prints, whether the PR is ready)."""
     head = (pr.get('lastMergeSourceCommit') or {}).get('commitId', '')
     merge = (pr.get('lastMergeCommit') or {}).get('commitId', '')
@@ -162,7 +187,7 @@ def report(pr, found, threads, coverage, reviews=()):
              f"{(pr.get('targetRefName') or '').removeprefix('refs/heads/')}, merge {pr.get('mergeStatus')} at "
              f"{merge[:10] or 'none'}, active threads {len(threads)}",
              f'checks on merge {merge[:10] or "none"}:']
-    lines += [f"  [{'OK' if passed else 'X'}] {name}: {state}" for name, passed, state in found] or ['  none']
+    lines += [f"  [{'OK' if passed else 'X'}] {name}: {state}" for name, passed, state, _ in found] or ['  none']
     if coverage is None:
         lines.append('coverage: no Review coverage section for this PR in an active WIP')
     else:
@@ -170,9 +195,11 @@ def report(pr, found, threads, coverage, reviews=()):
         for row in coverage[1]:
             who, pin, said, named, _ = row
             theirs = named and pr.get('pullRequestId') not in named
-            mark = '--' if theirs else ('X' if coverage_problem(row, head, pr.get('pullRequestId')) else 'OK')
-            other = f" (PR {', '.join(map(str, sorted(named)))}'s row)" if theirs else ''
-            lines.append(f"  [{mark}] {who} at {pin or 'no head'}: {said}{other}")
-    why = verdict(pr, found, threads, coverage, reviews)
+            mark = '--' if theirs else ('X' if coverage_problem(row, head, pr.get('pullRequestId'), same) else 'OK')
+            note = f" (PR {', '.join(map(str, sorted(named)))}'s row)" if theirs else ''
+            if mark == 'OK' and pin and not head.lower().startswith(pin.lower()):
+                note = ' (the head only merged the target since)'
+            lines.append(f"  [{mark}] {who} at {pin or 'no head'}: {said}{note}")
+    why = verdict(pr, found, threads, coverage, reviews, same)
     lines.append(f'verdict: not ready: {why}' if why else f'verdict: ready for {user.name()}')
     return lines, why is None
