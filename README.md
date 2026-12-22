@@ -1057,14 +1057,17 @@ Then `metrics` lines report the team's improvement measures, each from its
 source, and the work monitor adds them as one `hourly: metrics:` line after
 the downtime line. Optional `ai.teamLogs` maps `corrections`, `handbacks`, and
 `manualAsks` to dated Markdown logs: a `## yyyy-mm-dd` heading per day with
-one `- ` line per event.
+one `- ` line per event; a line dated itself (`- mm-dd HH:MM ...` or
+`- yyyy-mm-dd HH:MM ...`) counts on its own day.
 
 - Corrections: today's and yesterday's counts, leaving out lines marked
   `(self-caught)`, and `not halved` once today's passes half of yesterday's.
-- Handbacks (`- <Name> HH:MM: ...`): today's count per member, naming those at
-  3 or more.
-- Manual asks (`- HH:MM <change>: ...`): changes asked about more than once in
-  the whole log.
+- Handbacks (`- <Name> HH:MM: ...`, or a dated `- HH:MM <Name>: ... (handback)`):
+  today's count per member, naming those at 3 or more.
+- Manual asks (`- HH:MM <change>: ...`): today's and yesterday's count of
+  changes asked again that day, naming each with its asks so far; at most one
+  ask per change is the rule, so an ask repeats any earlier one, on an earlier
+  day or earlier that day. A repeat with no ask today or yesterday doesn't show.
 - Goals: among active P0 to P2 WIPs, those with a `Goal (<who>): <text>` line,
   those whose text starts with `unconfirmed`, and those missing one, by ID.
 - Shipped: today's and yesterday's Done lines by the Impact's evidence kind:

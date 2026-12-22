@@ -49,7 +49,8 @@ class TestTeamMetrics(unittest.TestCase):
         self.write('handbacks.md', f'## {TODAY}\n\n- Ada 09:00: a\n- Ada 09:05: b\n- Ada 09:10: c\n- Bea 09:20: d\n'
                                    f'\n## {yesterday}\n\n- Bea 09:00: e\n')
         self.write('asks.md', f'## {yesterday}\n\n- 13:19 17892846: first step\n\n## {TODAY}\n\n'
-                              '- 09:00 17892846: second step\n- 09:05 other-change: only one\n')
+                              '- 09:00 17892846: second step\n- 09:05 other-change: only one\n'
+                              '- 09:10 17892846: third step\n')
         local = NOW.astimezone().replace(tzinfo=None)
         hours = int((local - datetime.combine(TODAY.fromordinal(TODAY.toordinal() - 2), datetime.min.time().replace(hour=9))).total_seconds() // 3600)
         self.waited = f'{hours // 24}d{hours % 24:02}h'
@@ -67,7 +68,7 @@ class TestTeamMetrics(unittest.TestCase):
         self.assertEqual(self.collect(reader=lambda path: ({1, 2, 3, 4}, {5})), [
             f'corrections {day} 3, {before} 5  not halved',
             'handbacks today Ada 3, Bea 1  at 3+: Ada',
-            'repeat manual asks 17892846 x2 (3 asks)',
+            f'repeat manual asks {day} 1 (17892846 x3), {before} 0',
             'goals P0-P2 3: 1 confirmed, 1 unconfirmed, 1 missing (goal-missing)',
             f'waiting on User 1, oldest on-user {self.waited}',
             f'shipped {day} 3 (observed 1, unproven 1, none 1), {before} 0',
@@ -85,6 +86,26 @@ class TestTeamMetrics(unittest.TestCase):
         self.assertEqual(stats.corrections(path, date(2026, 12, 22)), 'corrections 12-22 2, 12-21 5')
         self.assertEqual(stats.corrections(path, date(2027, 1, 2)), 'corrections 01-02 1, 01-01 0')
         self.assertEqual(stats.handbacks(path, date(2026, 12, 21)), 'handbacks today Ada 1')
+
+    def test_a_repeat_manual_ask_shows_on_a_day_it_was_asked_again(self):
+        # Every 12-22 hourly read "batch-trusted-pool x4" from four 12-16 asks, resolved that day. The rule is at
+        # most one ask per change, ever (James, 12-16 13:20), so an ask today repeats any earlier one.
+        old, yesterday = TODAY - timedelta(days=6), TODAY - timedelta(days=1)
+        path = self.root / 'asks.md'
+
+        def asks(*days):
+            self.write('asks.md', ''.join(f'## {day}\n\n' + ''.join(f'- 09:0{index} {change}: ask\n'
+                                                                    for index, change in enumerate(changes)) + '\n'
+                                          for day, changes in days))
+            return stats.manual_asks(path, TODAY)
+        self.assertEqual(asks((old, ['pool', 'pool']), (TODAY, ['other'])),
+                         f'repeat manual asks {TODAY:%m-%d} 0, {yesterday:%m-%d} 0')
+        self.assertEqual(asks((yesterday, ['cipd']), (TODAY, ['cipd'])),
+                         f'repeat manual asks {TODAY:%m-%d} 1 (cipd x2), {yesterday:%m-%d} 0')
+        self.assertEqual(asks((old, ['pool', 'pool']), (TODAY, ['pool'])),
+                         f'repeat manual asks {TODAY:%m-%d} 1 (pool x3), {yesterday:%m-%d} 0')
+        self.assertEqual(asks((old, ['pool']), (yesterday, ['pool', 'pool'])),
+                         f'repeat manual asks {TODAY:%m-%d} 0, {yesterday:%m-%d} 1 (pool x3)')
 
     def test_an_unreadable_source_is_unknown_and_an_unconfigured_one_is_left_out(self):
         def failing(path):

@@ -1,6 +1,7 @@
 """The team's improvement metrics, for `ai stats team` and the work monitor's hourly line.
 
-From dated logs (`ai.teamLogs`): corrections per day, handbacks per member per day, and manual asks per change.
+From dated logs (`ai.teamLogs`): corrections per day, handbacks per member per day, and repeat manual asks per change
+per day.
 From the work list and its WIPs: goal coverage of active P0 to P2 efforts and items shipped per day by their Impact
 evidence. Given a live reader, the open fix-squad PRs. A source that can't be read is reported as unknown, never as
 zero; a source that isn't configured is left out.
@@ -93,11 +94,18 @@ def handbacks(path, today):
             + (f"  at {HANDBACK_LIMIT}+: {', '.join(over)}" if over else ''))
 
 
-def manual_asks(path):
-    """Changes with more than one manual ask in the whole log; at most one is the rule."""
-    found = Counter(match[1] for lines in _days(path).values() for line in lines if (match := ASK.match(line)))
-    repeats = [f'{change} x{count}' for change, count in found.most_common() if count > 1]
-    return f"repeat manual asks {', '.join(repeats) or 'none'} ({sum(found.values())} asks)"
+def manual_asks(path, today):
+    """Changes asked again today or yesterday, each day as how many such changes and which, with each change's asks so
+    far. At most one ask per change is the rule, ever, so a change asked that day counts when it was asked before, on an
+    earlier day or earlier that day; a repeat with no ask today or yesterday doesn't show."""
+    asks = [(day, match[1]) for day, lines in _days(path).items() for line in lines if (match := ASK.match(line))]
+    labels = []
+    for day in _two_days(today):
+        so_far = Counter(change for asked, change in asks if asked <= day.isoformat())
+        that_day = {change for asked, change in asks if asked == day.isoformat()}
+        repeats = [f'{change} x{count}' for change, count in so_far.most_common() if change in that_day and count > 1]
+        labels.append(f'{day:%m-%d} {len(repeats)}' + (f" ({', '.join(repeats)})" if repeats else ''))
+    return f"repeat manual asks {', '.join(labels)}"
 
 
 def goals(work_path):
@@ -183,7 +191,7 @@ def collect(work_lists, logs, expand, fix_squad_reader=None, now=None):
         if work_lists else []
     metrics = [('corrections', lambda: corrections(logs['corrections'], today)),
                ('handbacks', lambda: handbacks(logs['handbacks'], today)),
-               ('manualAsks', lambda: manual_asks(logs['manualAsks']))]
+               ('manualAsks', lambda: manual_asks(logs['manualAsks'], today))]
     lines = [_safe(name, read) for name, read in metrics if name in logs]
     if work:
         lines += [_safe('goals', lambda: goals(work[0])), _safe('waiting', lambda: waiting_on_user(work[0], now)),
