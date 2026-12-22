@@ -149,6 +149,8 @@ class TestHeartbeat(unittest.TestCase):
         self.user = self.enterContext(patch.object(session_heartbeat, 'user_activity', return_value=None))
         self.typed = self.enterContext(patch.object(session_heartbeat, 'typed_at_pc', return_value=None))
         self.tick = self.enterContext(patch.object(session_heartbeat.work_monitor, 'run', return_value=([], None)))
+        self.states = self.enterContext(patch.object(session_heartbeat.work_monitor, 'states', return_value=[
+            'idle with no job: delta', 'stalled: alfa idle 0m with a, b']))
         self.flight = self.enterContext(patch.object(off_hours, 'in_flight', return_value=([], [])))
         self.poll = self.enterContext(patch.object(off_hours, 'poll', return_value=None))
         self.taken = self.enterContext(patch.object(session_heartbeat, '_taken', return_value=False))
@@ -201,6 +203,28 @@ class TestHeartbeat(unittest.TestCase):
             '- order: item 3: PR 12 has merge conflicts (3 times)', '- order: item 0: PR 12 has merge conflicts',
             '- order: item 5: PR 12 has merge conflicts', '- order: item 10: PR 12 has merge conflicts',
             '- heartbeat gap: no run from 5:10 PM to 8:00 AM'])
+
+    def test_a_held_state_line_no_longer_true_at_release_is_dropped(self):
+        # The 12-22 morning message released idle and stalled lines, 15 times, for teammates already working.
+        self.tick.return_value = (['idle with no job: delta', 'stalled: alfa idle 61m with a',
+                                   'order: item 3: PR 12 has merge conflicts'], None)
+        self.run_at(*FRIDAY, 17, 0)
+        self.run_at(*FRIDAY, 17, 5)
+        self.tick.return_value = ([], None)
+        self.states.return_value = ['stalled: alfa idle 15h10m with a']  # delta is busy now; alfa is still idle
+        self.run_at(*MONDAY, 8, 0)
+        self.assertEqual(self.sent[0][1].splitlines(), [
+            'held off hours:', '- stalled: alfa idle 61m with a (2 times)',
+            '- order: item 3: PR 12 has merge conflicts (2 times)', '- heartbeat gap: no run from 5:05 PM to 8:00 AM'])
+        self.assertIs(self.states.call_args.args[5], teammate.live_survey.return_value)
+
+    def test_held_lines_all_go_out_when_the_recheck_cant_run(self):
+        self.tick.return_value = (['idle with no job: delta'], None)
+        self.run_at(*FRIDAY, 17, 0)
+        self.tick.return_value = ([], None)
+        self.states.side_effect = OSError('state file unreadable')
+        self.run_at(*MONDAY, 8, 0)
+        self.assertIn('- idle with no job: delta', self.sent[0][1].splitlines())
 
     def test_a_lead_who_took_the_wake_is_not_escalated_and_user_back_wakes_her(self):
         self.run_at(*FRIDAY, 17, 0)

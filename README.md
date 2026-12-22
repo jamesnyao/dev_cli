@@ -817,7 +817,11 @@ for the user. The hourly update pauses. The first on-hours run, at 8:00 AM or
 on the user's return, sends the lead everything held, including any gap over 15
 minutes between runs, and wakes the lead if the user returned. A held line that
 repeats an earlier one but for its durations, such as a member idle 61m and
-then 66m, replaces it, so the newest shows once with how many times it came.
+then 66m, replaces it, so the newest shows once with how many times it came. A
+held line about how the team stands (a `check:`, `work:`, `idle with no job:`,
+`stalled:` or `ask:` line) goes only if the work monitor's tick still writes it
+then, but for its durations, so an idle line for a member already working is
+dropped; when the tick can't run, everything held goes.
 
 Off hours, `offHoursScope` `p1-in-flight` (the default) keeps each member's
 repair wakes to her P0 and P1 entries and runs in flight; a member with

@@ -191,6 +191,19 @@ def tick(members, options, agents, lists, github, now, found=None, acted=None): 
     return [line for line in lines if line]
 
 
+# The lines `tick` writes about how the team stands now, which a later `tick` can re-check (`states`).
+STATES = ('check:', 'work:', 'idle with no job:', 'stalled:', 'ask:')
+
+
+def states(roster, options, agents, work_lists, expand, found, now):  # pylint: disable=too-many-arguments
+    """`tick`'s lines now, from the live survey `found`: a held `STATES` line still holds only while one of these
+    matches it but for its durations."""
+    members = teammate.members(roster, agents, list(teammate.roster(roster)))
+    lists = work.configured(work_lists or {}, expand)
+    return tick(members, {**options, 'state': expand(options['state'])}, agents, lists, app.github_command(), now,
+                found)
+
+
 def _work_wips(lists):
     """The active WIPs of the configured work list, as `stats_downtime.active_wips` yields them; none without one."""
     paths = [path for path, kind in lists.items() if kind == 'work']

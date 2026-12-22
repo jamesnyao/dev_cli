@@ -337,6 +337,18 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
     def _wips(self):
         return [wip for path, kind in self.lists.items() if kind == 'work' for wip in stats_downtime.active_wips(path)]
 
+    def _recheck(self, held, found, now):
+        """`held` without the state lines (`work_monitor.STATES`) the work monitor's tick no longer writes, such as an
+        idle line for a teammate who is working again; all of it when the tick can't run."""
+        try:
+            lines = work_monitor.states(self.roster, self.options, self.agents, self.work_lists, expand_config_path,
+                                        found, now)
+        except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
+            return held
+        holding = {DURATION.sub('#', line) for line in lines}
+        return [entry for entry in _hold(held, [])
+                if not entry[0].startswith(work_monitor.STATES) or DURATION.sub('#', entry[0]) in holding]
+
     def run(self, now=None, dry=False):  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
         """One heartbeat run: the work monitor, then this run's messages. `dry` prints each message instead of sending
         it, treats now as the start of off hours, and changes no state. Returns 1 when a send failed."""
@@ -380,7 +392,7 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
 
         calls = [] if dry else self.calls(github, now)
         if on:
-            held = state.get('held', [])
+            held = self._recheck(state['held'], found, now) if state.get('held') else []
             shown = '\n'.join(f'- {line}' for line in _shown(held))
             if held and not deliver(self.lead, f'held off hours:\n{shown}'):
                 state['held'] = held  # kept until it reaches her
