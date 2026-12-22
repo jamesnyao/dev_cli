@@ -8,7 +8,7 @@ zero; a source that isn't configured is left out.
 
 import argparse
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -22,9 +22,13 @@ from dev_cli.dev.work import join
 
 LOGS = ('corrections', 'handbacks', 'manualAsks')
 DAY = re.compile(r'^## (\d{4}-\d{2}-\d{2})\b')
+# A log line dated by itself, `- yyyy-mm-dd HH:MM ...` or `- mm-dd HH:MM ...`.
+DATED = re.compile(r'^- (?:(\d{4})-)?(\d{2})-(\d{2}) (?=\d{1,2}:)')
 # A WIP's goal, in the words of whoever set it: `Goal (<who>): <text>`, or `Goal (<who>): unconfirmed - <draft>`.
 GOAL = re.compile(r'^Goal \([^)\n]+\):[ \t]*(\S.*)$', re.MULTILINE)
 HANDBACK = re.compile(r'^- (\S+) \d{1,2}:\d{2}\b')
+# A dated log line (`DATED`), as `_days` keeps it, that names its member and says it was a handback.
+HANDBACK_NOTED = re.compile(r'^- \d{1,2}:\d{2} ([^:\s(]+)[^:]*:.*\(handback')
 ASK = re.compile(r'^- \d{1,2}:\d{2} (\S+?):')
 DONE_LINE = re.compile(r'^(\d{4}-\d{2}-\d{2}) .*?\bImpact: (.*?)(?: - id: \S+)?$', re.MULTILINE)
 PREFIXED = ('unproven', 'none', 'modeled')
@@ -33,15 +37,40 @@ HANDBACK_LIMIT = 3
 
 
 def _days(path):
-    """{yyyy-mm-dd: [top-level `- ` lines]} under each `## yyyy-mm-dd` heading of a dated log."""
-    days, current = {}, None
+    """{yyyy-mm-dd: [top-level `- ` lines]} under each `## yyyy-mm-dd` heading of a dated log. A line dated by itself
+    (`DATED`) goes under its own day instead, as `- HH:MM ...` like the lines under a heading; `mm-dd` takes the year
+    that puts it nearest the last date above it, since a log runs in order."""
+    days, current, last = {}, None, None
     for line in Path(path).read_text(encoding='utf-8-sig').splitlines():
         heading = DAY.match(line)
         if heading:
             current = days.setdefault(heading[1], [])
-        elif current is not None and line.startswith('- '):
-            current.append(line)
+            last = _date(*map(int, heading[1].split('-'))) or last
+        elif line.startswith('- '):
+            dated = DATED.match(line)
+            day = dated and _line_date(dated, last)
+            if day:
+                last = day
+                days.setdefault(day.isoformat(), []).append(f'- {line[dated.end():]}')
+            elif current is not None:
+                current.append(line)
     return days
+
+
+def _line_date(dated, last):
+    """The day a `DATED` match names, or None when it names no real day or, without a year, has no date above it."""
+    year, month, day = dated.groups()
+    if year:
+        return _date(int(year), int(month), int(day))
+    candidates = [_date(last.year + near, int(month), int(day)) for near in (-1, 0, 1)] if last else []
+    return min((found for found in candidates if found), key=lambda found: abs(found - last), default=None)
+
+
+def _date(year, month, day):
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
 
 
 def corrections(path, today):
@@ -55,7 +84,8 @@ def corrections(path, today):
 
 def handbacks(path, today):
     """Each member's handbacks today, most first, naming those at the limit."""
-    found = Counter(match[1] for line in _days(path).get(today.isoformat(), ()) if (match := HANDBACK.match(line)))
+    found = Counter(match[1] for line in _days(path).get(today.isoformat(), ())
+                    if (match := HANDBACK.match(line) or HANDBACK_NOTED.match(line)))
     if not found:
         return 'handbacks today none'
     over = [name for name, count in found.most_common() if count >= HANDBACK_LIMIT]

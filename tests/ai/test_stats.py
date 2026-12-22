@@ -1,7 +1,7 @@
 """Tests for the team's improvement metrics."""
 
 from contextlib import redirect_stdout
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import io
 import json
 import os
@@ -73,6 +73,18 @@ class TestTeamMetrics(unittest.TestCase):
             f'shipped {day} 3 (observed 1, unproven 1, none 1), {before} 0',
             'fix-squad open 4, unknown origin 1, cap 5  HOLD',
         ])
+
+    def test_a_line_dated_in_either_shape_counts_on_its_own_day(self):
+        # The steering log's shapes after its last heading, 12-21 on: `- mm-dd HH:MM` and `- yyyy-mm-dd HH:MM`.
+        self.write('dated.md', '# Log\n\n## 2026-12-18\n\n- 12-18 19:01 one\n- 12-21 08:10 a\n- 12-21 19:1x b\n'
+                               '- 2026-12-21 10:59 (self, caught by Z) c\n- 2026-12-21 11:07 d\n'
+                               '- 12-21 12:00 Ada: asked L a routine call (handback)\n'
+                               '- 2026-12-22 11:16 e\n- 12-22 11:19 f\n\n## 2026-12-30\n\n'
+                               '- 01-02 09:00 next year\n')
+        path = self.root / 'dated.md'
+        self.assertEqual(stats.corrections(path, date(2026, 12, 22)), 'corrections 12-22 2, 12-21 5')
+        self.assertEqual(stats.corrections(path, date(2027, 1, 2)), 'corrections 01-02 1, 01-01 0')
+        self.assertEqual(stats.handbacks(path, date(2026, 12, 21)), 'handbacks today Ada 1')
 
     def test_an_unreadable_source_is_unknown_and_an_unconfigured_one_is_left_out(self):
         def failing(path):
