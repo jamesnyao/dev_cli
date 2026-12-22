@@ -228,9 +228,8 @@ def cmd_ado_file(args):
         if kind:
             params.update({'versionDescriptor.version': version, 'versionDescriptor.versionType': kind})
         org, project = pipeline.project(args)
-        root = '/'.join(urllib.parse.quote(part, safe='') for part in (org, project))
-        repo = urllib.parse.quote(args.repository, safe='')
-        item = ado_client.ado_request('GET', f'https://dev.azure.com/{root}/_apis/git/repositories/{repo}/items?'
+        item = ado_client.ado_request('GET', f'{ado_client.project_url(org, project)}/_apis/git/repositories/'
+                                             f'{ado_client.quoted(args.repository)}/items?'
                                              f'{urllib.parse.urlencode(params)}')
         if (not isinstance(item, dict) or item.get('path') != path
                 or not isinstance(item.get('commitId'), str) or not item['commitId']):
@@ -278,7 +277,7 @@ def cmd_ado_wi(args):
         if args.wi_command == 'query':
             if not 1 <= args.top <= 1000:
                 raise ValueError('--top must be between 1 and 1000')
-            base = f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_apis/wit'
+            base = f'{ado_client.project_url(org, project)}/_apis/wit'
             result = ado_client.ado_request('POST',
                                             f'{base}/wiql?$top={args.top}&api-version={ado_client.ADO_API_VERSION}',
                                             {'query': args.wiql})
@@ -380,7 +379,7 @@ def cmd_ado_wi_update(args):
         texts = {flag: _wi_text_file(path, f'--{flag}-file') for flag, path in texts.items()}
         if public_names.refuse_teammate_names(*texts.values(), args.comment):
             return 1
-        base = f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_apis/wit/workitems/'
+        base = f'{ado_client.project_url(org, project)}/_apis/wit/workitems/'
         url = f'{base}{args.id}?api-version={WI_FIELDS_API}'
         item = ado_client.ado_request('GET', url)
         if not isinstance(item, dict) or item.get('id') != args.id or 'rev' not in item:
@@ -413,7 +412,7 @@ def cmd_ado_wi_update(args):
           f"{fields.get('System.Title')} (rev {readback.get('rev')})")
     if comment:
         print(f"  Comment {comment['id']} added")
-    print(f"  https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_workitems/edit/{args.id}")
+    print(f"  {ado_client.project_url(org, project)}/_workitems/edit/{args.id}")
     return 0
 
 
@@ -542,7 +541,7 @@ def _work_item_row(org, project, item):
         'parent': fields.get('System.Parent'),
         'prs': sorted(prs),
         'text': _work_item_text(fields),
-        'url': f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_workitems/edit/'
+        'url': f'{ado_client.project_url(org, project)}/_workitems/edit/'
                f'{item["id"]}',
     }
 
@@ -550,7 +549,7 @@ def _work_item_row(org, project, item):
 def read_work_items(org, project, ids):
     """Read work items with their relations; raise naming any ID that is missing or not readable."""
     rows = {}
-    base = f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_apis/wit/workitems'
+    base = f'{ado_client.project_url(org, project)}/_apis/wit/workitems'
     for start in range(0, len(ids), 200):
         chunk = ids[start:start + 200]
         query = urllib.parse.urlencode({'ids': ','.join(map(str, chunk)), '$expand': 'relations',

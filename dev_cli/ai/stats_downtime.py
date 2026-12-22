@@ -219,9 +219,10 @@ def _get(dev, url, what):
 
 
 def _pr_url(org, project, repo, pr_id, tail=''):
-    parts = [urllib.parse.quote(urllib.parse.unquote(part), safe='') for part in (org, project, repo)]
-    return (f'https://dev.azure.com/{parts[0]}/{parts[1]}/_apis/git/repositories/{parts[2]}/pullrequests/{pr_id}'
-            f'{tail}?api-version={ado_client.ADO_API_VERSION}')
+    """A PR's REST URL from the parts of a PR link, which are percent-encoded as written."""
+    org, project, repo = (urllib.parse.unquote(part) for part in (org, project, repo))
+    return (f'{ado_client.project_url(org, project)}/_apis/git/repositories/{ado_client.quoted(repo)}'
+            f'/pullrequests/{pr_id}{tail}?api-version={ado_client.ADO_API_VERSION}')
 
 
 def read_threads(dev, org, project, repo, pr_id, closed_since=None):
@@ -250,7 +251,7 @@ def read_pr(dev, org, project, repo, pr_id):
     if not isinstance(iterations, dict) or not isinstance(iterations.get('value'), list):
         raise ValueError(f'could not read PR {pr_id} iterations')
     project_id = pr['repository']['project']['id']
-    organization = urllib.parse.quote(urllib.parse.unquote(org), safe='')
+    organization = urllib.parse.unquote(org)
     try:
         evaluations = dev.fetch_pr_policy_evaluations(organization, project_id, pr_id)
     except (OSError, ValueError) as error:

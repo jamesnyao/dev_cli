@@ -115,8 +115,8 @@ def merged_prs(dev, since):
     repos = dev_config.load_config().get('repos', [])
     for org, project in sorted({parsed[:2] for parsed in (ado_client.parse_ado_remote(entry.get('remoteUrl', ''))
                                                           for entry in repos) if parsed}):
-        org_url = f'https://dev.azure.com/{org}'
-        records = dev.ado_list_pages(f'{org_url}/{project}/_apis/git/pullrequests', {
+        org_url = ado_client.project_url(org)
+        records = dev.ado_list_pages(f'{ado_client.project_url(org, project)}/_apis/git/pullrequests', {
             'searchCriteria.creatorId': dev.authenticated_ado_user(org_url),
             'searchCriteria.status': 'completed', 'searchCriteria.queryTimeRangeType': 'closed',
             'searchCriteria.minTime': since.isoformat(), 'api-version': ado_client.ADO_API_VERSION}, 'pullRequestId')

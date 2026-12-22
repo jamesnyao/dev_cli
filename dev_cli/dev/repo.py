@@ -1333,7 +1333,7 @@ def _fetch_ado_prs_for_branches(ado_info, branch_names, creator_prefix=None):
     result = {}
     for branch_name in branch_names:
         ref = f'refs/heads/{branch_name}'
-        url = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}'
+        url = (f'{ado_client.project_url(org, project)}/_apis/git/repositories/{ado_client.quoted(repo)}'
                f'/pullrequests?searchCriteria.sourceRefName={ref}'
                f'&searchCriteria.status=all&api-version={ado_client.ADO_API_VERSION}')
         data = ado_client.ado_get_json(url, timeout=10)
@@ -1369,7 +1369,7 @@ def _delete_ado_branch(ado_info, branch_name, repo_path):
         return False, 'could not resolve branch ref'
     old_object_id = result.stdout.strip()
 
-    url = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}'
+    url = (f'{ado_client.project_url(org, project)}/_apis/git/repositories/{ado_client.quoted(repo)}'
            f'/refs?api-version={ado_client.ADO_API_VERSION}')
     body = [{
         'name': f'refs/heads/{branch_name}',
@@ -1393,7 +1393,7 @@ def _abandon_ado_pr(ado_info, pr_id):
     """Abandon an active ADO pull request. Returns True on success."""
 
     org, project, repo = ado_info
-    url = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}'
+    url = (f'{ado_client.project_url(org, project)}/_apis/git/repositories/{ado_client.quoted(repo)}'
            f'/pullrequests/{pr_id}?api-version={ado_client.ADO_API_VERSION}')
     try:
         ado_client.ado_request('PATCH', url, {'status': 'abandoned'}, timeout=10)
@@ -1419,14 +1419,14 @@ def _scan_old_branches_ado(ado_info, creator, cutoff):
     org, project, repo = ado_info
 
     # stats/branches returns commit dates inline — single API call
-    url = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}'
+    url = (f'{ado_client.project_url(org, project)}/_apis/git/repositories/{ado_client.quoted(repo)}'
            f'/stats/branches?api-version={ado_client.ADO_API_VERSION}')
     data = ado_client.ado_get_json(url, timeout=30)
     if data is None:
         return []
 
     # Also get refs to check creator (stats API doesn't include pusher)
-    refs_url = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}'
+    refs_url = (f'{ado_client.project_url(org, project)}/_apis/git/repositories/{ado_client.quoted(repo)}'
                 f'/refs?filter=heads/&api-version={ado_client.ADO_API_VERSION}')
     refs_data = ado_client.ado_get_json(refs_url, timeout=30)
     if refs_data is None:
@@ -1537,7 +1537,8 @@ def _print_old_branches(repo_path, old_branches, creator_prefix=None):
                 status_color = terminal.Colors.GREEN if pr['status'] == 'completed' else (
                     terminal.Colors.YELLOW if pr['status'] == 'active' else (
                     terminal.Colors.GREY if pr['status'] == 'abandoned' else terminal.Colors.NC))
-                pr_url = f'https://dev.azure.com/{org}/{project}/_git/{ado_info[2]}/pullrequest/{pr["id"]}'
+                pr_url = (f'{ado_client.project_url(org, project)}/_git/{ado_client.quoted(ado_info[2])}'
+                          f'/pullrequest/{pr["id"]}')
                 print(f"    PR !{pr['id']} [{status_color}{pr['status']}{terminal.Colors.NC}] {pr['title']}")
                 print(f"       {pr_url}")
 

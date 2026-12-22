@@ -71,23 +71,17 @@ def project(args):
     origin = subprocess.run(['git', 'remote', 'get-url', 'origin'], capture_output=True, text=True, check=False)
     parsed = ado_client.parse_ado_remote(origin.stdout.strip()) if origin.returncode == 0 else None
     if parsed:
-        return _names(parsed)
-    known = sorted({_names(parsed) for parsed in (ado_client.parse_ado_remote(entry.get('remoteUrl', ''))
-                                                  for entry in dev_config.load_config().get('repos', [])) if parsed})
+        return parsed[:2]
+    known = sorted({parsed[:2] for parsed in (ado_client.parse_ado_remote(entry.get('remoteUrl', ''))
+                                              for entry in dev_config.load_config().get('repos', [])) if parsed})
     if len(known) == 1:
         return known[0]
     listed = ', '.join('/'.join(pair) for pair in known) or 'none configured'
     raise ValueError(f'Choose a project with --project ORGANIZATION/PROJECT ({listed}).')
 
 
-def _names(remote):
-    """A parsed remote's organization and project, decoded from the URL ("Team%20Project" is "Team Project"), since
-    every URL built from them quotes them again."""
-    return tuple(urllib.parse.unquote(part) for part in remote[:2])
-
-
 def _base(org, name):
-    return f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(name)}/_apis'
+    return f'{ado_client.project_url(org, name)}/_apis'
 
 
 def _definition(base, pipeline, dev):
@@ -400,7 +394,7 @@ def preview_context(org, final_yaml, pipeline, dev, now=None):
     tag-only template at another ref."""
     since = (now or datetime.now(timezone.utc)) - timedelta(days=RECENT_DAYS)
     lines, cutoff = [], since.strftime('%Y-%m-%dT%H:%M:%S')
-    root = f'https://dev.azure.com/{urllib.parse.quote(org)}/_apis/distributedtask/pools'
+    root = f'{ado_client.project_url(org)}/_apis/distributedtask/pools'
     for name in yaml_pools(final_yaml):
         found = dev.ado_get_json(f'{root}?poolName={urllib.parse.quote(name)}&api-version={API}', timeout=30)
         pools = [pool for pool in (found or {}).get('value', []) if pool.get('name') == name] \

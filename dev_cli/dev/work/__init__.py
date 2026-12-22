@@ -489,8 +489,7 @@ def _check_closeout_age(report, path, text, fetch_pr):
         links = linked_prs(text)
         merged_dates = []
         for org, project, repo, pr_id in links:
-            parts = (urllib.parse.quote(urllib.parse.unquote(part), safe='') for part in (org, project, repo))
-            pr = fetch_pr(*parts, pr_id)
+            pr = fetch_pr(*(urllib.parse.unquote(part) for part in (org, project, repo)), pr_id)
             if (not isinstance(pr, dict) or pr.get('pullRequestId') != pr_id
                     or pr.get('status') not in ('active', 'abandoned', 'completed')):
                 raise ValueError(f'could not verify PR {pr_id}')
@@ -1283,7 +1282,7 @@ class WorkReads:
 
     def __init__(self, org, project, area):
         self.org, self.project, self.area = org, project, area
-        self.base = f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_apis'
+        self.base = f'{ado_client.project_url(org, project)}/_apis'
 
     def items(self, ids):
         rows, _ = ado.read_work_items(self.org, self.project, list(ids)) if ids else ([], [])
@@ -1324,8 +1323,7 @@ class WorkReads:
         """The user's active PRs (drafts included) with their linked work item IDs."""
         prs = []
         for _, entry in dev_pr.discover_authored_prs(self.org, self.project):
-            repository = urllib.parse.quote(entry['repository'], safe='')
-            pr = dev_pr.fetch_pr(self.org, self.project, repository, entry['id'], include_work_items=True)
+            pr = dev_pr.fetch_pr(self.org, self.project, entry['repository'], entry['id'], include_work_items=True)
             if not isinstance(pr, dict) or pr.get('pullRequestId') != entry['id']:
                 raise OSError(f"could not read PR {entry['id']}")
             prs.append({'id': entry['id'], 'repository': entry['repository'], 'draft': entry['draft'],

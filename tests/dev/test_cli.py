@@ -30,6 +30,8 @@ import dev
 from dev_cli.dev import init
 from dev_cli.dev import pr as dev_pr
 from dev_cli.dev import repo as dev_repo
+from dev_cli.dev import wt
+from dev_cli.ai import status_update
 from tests.core.test_checkouts import CheckoutTestCase
 from tests import ROOT
 from dev_cli.core import ado_client
@@ -1020,6 +1022,48 @@ class TestParseAdoRemote(unittest.TestCase):
     def test_with_dot_git_suffix(self):
         result = ado_client.parse_ado_remote('https://dev.azure.com/org/proj/_git/repo.git')
         self.assertEqual(result, ('org', 'proj', 'repo'))
+
+    def test_names_are_decoded_from_the_url(self):
+        self.assertEqual(ado_client.parse_ado_remote('https://dev.azure.com/contoso/Team%20Project/_git/My%20Repo'),
+                         ('contoso', 'Team Project', 'My Repo'))
+
+
+class TestAdoNamesAreQuotedOnce(unittest.TestCase):
+    """Every family builds its ADO URLs from the names a remote parses to and quotes each once, so a project or
+    repository with a space is neither left raw nor quoted twice."""
+    REMOTE = 'https://dev.azure.com/contoso/Team%20Project/_git/My%20Repo'
+
+    def setUp(self):
+        self.urls = []
+
+        def record(result):
+            def read(*args, **_):
+                self.urls.append(next(arg for arg in args if str(arg).startswith('https://')))
+                return result
+            return read
+        self.enterContext(patch.object(ado_client, 'ado_get_json', side_effect=record(None)))
+        self.enterContext(patch.object(ado_client, 'ado_request', side_effect=record({'value': []})))
+        self.enterContext(patch.object(ado_client, 'ado_list_pages', side_effect=record([])))
+        self.enterContext(patch.object(ado_client, 'get_ado_token', return_value='token'))
+        self.enterContext(patch.object(ado_client, 'authenticated_ado_user', return_value='me'))
+        self.enterContext(patch.object(dev_config, 'load_config', return_value={'repos': [{'remoteUrl': self.REMOTE}]}))
+
+    def test_pr_repo_wt_and_status_update_quote_each_name_once(self):
+        org, project, repo = ado_client.parse_ado_remote(self.REMOTE)
+        dev_pr.fetch_pr(org, project, repo, 7)
+        dev_pr._fetch_pr_threads(org, project, repo, 7)  # pylint: disable=protected-access
+        dev_pr.discover_authored_prs(org, project)
+        dev_repo._fetch_ado_prs_for_branches((org, project, repo), ['feat'])  # pylint: disable=protected-access
+        wt._worktree_pr(self.REMOTE, 'feat')  # pylint: disable=protected-access
+        reader = Mock(ado_list_pages=ado_client.ado_list_pages, authenticated_ado_user=Mock(return_value='me'))
+        status_update.merged_prs(reader, datetime(2026, 12, 21, tzinfo=timezone.utc))
+        self.assertEqual(len(self.urls), 6)
+        for url in self.urls:
+            with self.subTest(url=url):
+                self.assertIn('/contoso/Team%20Project/', url)
+                self.assertNotIn(' ', url)
+                self.assertNotIn('%25', url)
+        self.assertEqual(sum('/My%20Repo/' in url for url in self.urls), 4)
 
 
 @unittest.skipUnless(shutil.which('zsh'), 'zsh is not installed')

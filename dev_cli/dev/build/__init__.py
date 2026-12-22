@@ -160,13 +160,12 @@ def main(arguments, dev):
         except (OSError, ValueError) as error:
             terminal.emit_error(f'Build progress incomplete: {error}')
             return 1
-        return _progress(args, dev, f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}/'
-                                    f'{urllib.parse.quote(name, safe="")}')
+        return _progress(args, dev, ado_client.project_url(org, name))
     try:
         if args.build < 1:
             raise ValueError('BUILD_ID must be a positive integer')
         org, name = project(args)
-        project_url = f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}/{urllib.parse.quote(name, safe="")}'
+        project_url = ado_client.project_url(org, name)
         endpoint = f'{project_url}/_apis/build/builds/{args.build}'
         if args.action == 'show':
             _show(args, dev, endpoint, f'{project_url}/_build/results?buildId={args.build}')

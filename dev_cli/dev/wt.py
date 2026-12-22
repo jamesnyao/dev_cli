@@ -397,8 +397,8 @@ def _worktree_pr(url, branch):
                                     'searchCriteria.status': 'all', '$top': 20,
                                     'api-version': ado_client.ADO_API_VERSION})
     try:
-        data = ado_client.ado_request('GET', f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/'
-                                             f'{urllib.parse.quote(repo, safe="")}/pullrequests?{query}')
+        data = ado_client.ado_request('GET', f'{ado_client.project_url(org, project)}/_apis/git/repositories/'
+                                             f'{ado_client.quoted(repo)}/pullrequests?{query}')
     except ado_client.AdoError as error:
         raise ValueError(str(error)) from error
     if not isinstance(data, dict) or not isinstance(data.get('value'), list):
@@ -420,8 +420,8 @@ def _worktree_commit(url, sha):
         return None
     org, project, repo = remote
     try:
-        ado_client.ado_request('GET', f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/'
-                                      f'{urllib.parse.quote(repo, safe="")}/commits/{sha}'
+        ado_client.ado_request('GET', f'{ado_client.project_url(org, project)}/_apis/git/repositories/'
+                                      f'{ado_client.quoted(repo)}/commits/{sha}'
                                       f'?api-version={ado_client.ADO_API_VERSION}')
     except ado_client.AdoError as error:
         if error.code == 404:

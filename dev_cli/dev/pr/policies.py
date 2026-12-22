@@ -1,6 +1,5 @@
 """Azure DevOps PR policy evaluation rules shared by `dev pr policy` and `ai stats downtime`."""
 import fnmatch
-import urllib.request
 
 from dev_cli.core import ado_client
 from dev_cli.core import dev_config
@@ -52,8 +51,7 @@ def needs_run(record):
 def fetch_pr_policy_evaluations(org, project_id, pr_id):
     """Read all applicable policy evaluations, following pagination."""
     # Fetching beyond a short evaluation page can return the last evaluation again.
-    return ado_client.ado_list_pages(f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}/'
-                                     f'{urllib.parse.quote(project_id, safe="")}/_apis/policy/evaluations', {
+    return ado_client.ado_list_pages(f'{ado_client.project_url(org, project_id)}/_apis/policy/evaluations', {
                                'artifactId': f'vstfs:///CodeReview/CodeReviewId/{project_id}/{pr_id}',
                                'api-version': f'{ado_client.ADO_API_VERSION}-preview.1',
                            }, 'evaluationId', short_page_is_last=True)

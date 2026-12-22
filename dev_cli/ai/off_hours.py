@@ -10,10 +10,10 @@ from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 import re
 import types
-import urllib.parse
 
 from dev_cli.ai import status_update
 from dev_cli.ai import stats_downtime
+from dev_cli.core import ado_client
 from dev_cli.core import user as core_user
 from dev_cli.dev import work
 
@@ -97,7 +97,7 @@ def _wip_text(work_path, entry):
 
 def _project_url(item, dev):
     org, name = item['project'] or _default_project(dev)
-    return f"https://dev.azure.com/{urllib.parse.quote(org, safe='')}/{urllib.parse.quote(name, safe='')}"
+    return f"{ado_client.project_url(org, name)}"
 
 
 def _default_project(dev):

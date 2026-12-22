@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import subprocess
+import urllib.parse
 import urllib.request
 
 from dev_cli.core import dev_config
@@ -104,6 +105,16 @@ def get_ado_token():
     return token
 
 
+def quoted(name):
+    """An organization, project, repository, or other ADO name as one URL path segment, quoted once."""
+    return urllib.parse.quote(name, safe='')
+
+
+def project_url(org, project=None):
+    """The ADO organization's URL, or its project's, from their names (`Team Project`, not `Team%20Project`)."""
+    return f'https://dev.azure.com/{quoted(org)}' + (f'/{quoted(project)}' if project else '')
+
+
 def parse_ado_remote(url):
     """Parse org, project, repo from an ADO git remote URL.
 
@@ -113,18 +124,15 @@ def parse_ado_remote(url):
       https://{org}.visualstudio.com/DefaultCollection/{project}/_git/{repo}
       https://{org}.visualstudio.com/{project}/_git/{repo}
       git@ssh.dev.azure.com:v3/{org}/{project}/{repo}
-    Returns (org, project, repo) or None.
+    Returns their names, decoded from the URL (`Team%20Project` is `Team Project`), or None.
     """
     url = re.sub(r'\.git$', '', url)
-    m = re.match(r'https://(?:[^@]+@)?dev\.azure\.com/([^/]+)/([^/]+)/_git/(.+)', url)
-    if m:
-        return m.group(1), m.group(2), m.group(3)
-    m = re.match(r'https://([^.]+)\.visualstudio\.com/(?:DefaultCollection/)?([^/]+)/_git/(.+)', url)
-    if m:
-        return m.group(1), m.group(2), m.group(3)
-    m = re.match(r'git@ssh\.dev\.azure\.com:v3/([^/]+)/([^/]+)/(.+)', url)
-    if m:
-        return m.group(1), m.group(2), m.group(3)
+    for pattern in (r'https://(?:[^@]+@)?dev\.azure\.com/([^/]+)/([^/]+)/_git/(.+)',
+                    r'https://([^.]+)\.visualstudio\.com/(?:DefaultCollection/)?([^/]+)/_git/(.+)',
+                    r'git@ssh\.dev\.azure\.com:v3/([^/]+)/([^/]+)/(.+)'):
+        m = re.match(pattern, url)
+        if m:
+            return tuple(urllib.parse.unquote(part) for part in m.groups())
     return None
 
 

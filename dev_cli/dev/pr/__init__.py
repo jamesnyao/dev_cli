@@ -31,9 +31,9 @@ from dev_cli.core import public_names
 
 def _fetch_pr_threads(org, project, repo, pr_id):
     """Fetch PR comment threads from ADO REST API. Returns list of threads or None."""
-    base = f'https://dev.azure.com/{org}/{project}/_apis/git/repositories'
+    base = f'{ado_client.project_url(org, project)}/_apis/git/repositories'
     data = ado_client.ado_get_json(
-        f'{base}/{repo}/pullrequests/{pr_id}/threads?api-version={ado_client.ADO_API_VERSION}')
+        f'{base}/{ado_client.quoted(repo)}/pullrequests/{pr_id}/threads?api-version={ado_client.ADO_API_VERSION}')
     if (not isinstance(data, dict) or not isinstance(data.get('value'), list)
             or not all(isinstance(thread, dict) for thread in data['value'])):
         return None
@@ -55,7 +55,7 @@ def _pr_policy_entry(org, project, record):
     expired = pr_policies.expired(record) if definition_id else None
     return {'name': next((name for name in pr_policies.pr_policy_names(record) if name), None), 'status': status,
             'blocking': blocking,
-            'url': f'https://dev.azure.com/{org}/{project}/_build/results?buildId={build_id}' if build_id else None,
+            'url': f'{ado_client.project_url(org, project)}/_build/results?buildId={build_id}' if build_id else None,
             'definitionId': definition_id, 'buildId': build_id,
             'expired': expired, 'notCurrent': context.get('buildIsNotCurrent') is True if definition_id else None,
             'needsRun': pr_policies.needs_run(record) if definition_id else None,
@@ -69,7 +69,7 @@ def _pr_policy_run_url(org, project, record, exclude):
     build_id = (record.get('context') or {}).get('buildId')
     if not build_id or not pr_policies.pr_policy_included(record, exclude):
         return None
-    return f'https://dev.azure.com/{org}/{project}/_build/results?buildId={build_id}'
+    return f'{ado_client.project_url(org, project)}/_build/results?buildId={build_id}'
 
 
 def _pr_policy_summary(org, project_id, pr_id, exclude):
@@ -141,7 +141,7 @@ def _pr_policy_queue_limits():
 
 def _active_runs(org, project_id, definition):
     """IDs of the queued and running builds of one definition, across all PRs and branches."""
-    base = f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}/{urllib.parse.quote(project_id, safe="")}'
+    base = f'{ado_client.project_url(org, project_id)}'
     result = ado_client.ado_request('GET', f'{base}/_apis/build/builds?definitions={definition}'
                                            '&statusFilter=inProgress,notStarted&$top=1000'
                                            f'&api-version={ado_client.ADO_API_VERSION}')
@@ -198,9 +198,8 @@ def _queue_pr_policies(org, project, project_id, records, exclude, selectors):
                 held += 1
                 continue
         try:
-            url = (f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}/'
-                   f'{urllib.parse.quote(project_id, safe="")}/_apis/policy/evaluations/'
-                   f'{urllib.parse.quote(record["evaluationId"], safe="")}'
+            url = (f'{ado_client.project_url(org, project_id)}/_apis/policy/evaluations/'
+                   f'{ado_client.quoted(record["evaluationId"])}'
                    f'?api-version={ado_client.ADO_API_VERSION}-preview.1')
             result = ado_client.ado_request('PATCH', url)
         except ado_client.AdoError as error:
@@ -215,7 +214,7 @@ def _queue_pr_policies(org, project, project_id, records, exclude, selectors):
         queued += 1
         if definition in active:
             active[definition].append(build_id or 'new')
-        print(f"Queued {label}: " + (f'https://dev.azure.com/{org}/{project}/_build/results?buildId={build_id}'
+        print(f"Queued {label}: " + (f'{ado_client.project_url(org, project)}/_build/results?buildId={build_id}'
                                      if build_id else (result or {}).get('status', 'requested')))
     if not queued and not status and not held:
         print("No selected build policy needs a run.")
@@ -259,8 +258,8 @@ def _wait_pr_policies(org, project, project_id, pr_id, records, exclude, timeout
 
 
 def _pr_page(org, project, repo, pr_id):
-    return (f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_git/'
-            f'{urllib.parse.quote(repo, safe="")}/pullrequest/{pr_id}')
+    return (f'{ado_client.project_url(org, project)}/_git/'
+            f'{ado_client.quoted(repo)}/pullrequest/{pr_id}')
 
 
 def cmd_pr_policy(args):
@@ -356,7 +355,7 @@ def _pr_show_entry(org, project, pr, labels):
                     'vote': PR_VOTES.get(reviewer.get('vote'), str(reviewer.get('vote')))}
                    for reviewer in pr.get('reviewers') or []],
         workItems=[int(ref['id']) for ref in pr.get('workItemRefs') or []],
-        url=f'https://dev.azure.com/{org}/{project}/_git/{urllib.parse.quote(repo, safe="")}/pullrequest/{pr_id}')
+        url=f'{ado_client.project_url(org, project)}/_git/{ado_client.quoted(repo)}/pullrequest/{pr_id}')
     return entry
 
 
@@ -521,8 +520,8 @@ def cmd_pr_review_doc(args):
         terminal.emit_error(f'Review not written: cannot read PR {args.id}')
         return 1
     org, project, repo = ctx[:3]
-    url = (f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_git/'
-           f'{urllib.parse.quote(repo, safe="")}/pullrequest/{args.id}')
+    url = (f'{ado_client.project_url(org, project)}/_git/'
+           f'{ado_client.quoted(repo)}/pullrequest/{args.id}')
     label = re.sub(r'([][])', r'\\\1', f"PR {args.id} {pr.get('title', '')}".rstrip())
     text = _review_markdown(args.id, f'[{label}]({url})', pr, repo, review)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -556,8 +555,8 @@ def _pr_roll(org, repo, pr):
              'source': (pr.get('lastMergeSourceCommit') or {}).get('commitId')}
     if not project or not all(sides.values()):
         raise ValueError('the PR has no merge commits to compare yet')
-    base = (f'https://dev.azure.com/{org}/{urllib.parse.quote(project)}/_apis/git/repositories/'
-            f'{urllib.parse.quote(repo, safe="")}')
+    base = (f'{ado_client.project_url(org, project)}/_apis/git/repositories/'
+            f'{ado_client.quoted(repo)}')
 
     def read_file(path, side):
         query = urllib.parse.urlencode({'path': '/' + path.lstrip('/'), 'versionDescriptor.version': sides[side],
@@ -575,13 +574,13 @@ def _pr_roll(org, repo, pr):
     if not found:
         return None
     entry, old, new = found
-    pin_project, pin_repo = (urllib.parse.quote(part, safe='') for part in entry['pins'].split('/', 1))
-    pinned = f'https://dev.azure.com/{org}/{pin_project}/_apis/git'
+    pin_project, pin_repo = entry['pins'].split('/', 1)
+    pinned = f'{ado_client.project_url(org, pin_project)}/_apis/git'
     query = urllib.parse.urlencode({'searchCriteria.itemVersion.version': old, 'searchCriteria.itemVersion.versionType':
                                     'commit', 'searchCriteria.compareVersion.version': new,
                                     'searchCriteria.compareVersion.versionType': 'commit', '$top': 2000,
                                     'api-version': ado_client.ADO_API_VERSION})
-    data = ado_client.ado_request('GET', f'{pinned}/repositories/{pin_repo}/commits?{query}')
+    data = ado_client.ado_request('GET', f'{pinned}/repositories/{ado_client.quoted(pin_repo)}/commits?{query}')
     if not isinstance(data, dict) or not isinstance(data.get('value'), list):
         raise ValueError('unexpected commits response')
 
@@ -601,7 +600,7 @@ def _roll_warned(target, description, pr=None):
     try:
         if not rolls.configured((dev_config.load_config().get('pr') or {}).get('rolls'), repo):
             return
-        pr = pr or fetch_pr(org, project, urllib.parse.quote(repo, safe=''), pr_id)
+        pr = pr or fetch_pr(org, project, repo, pr_id)
         if not isinstance(pr, dict):
             raise ValueError(f'cannot read PR {pr_id}')
         roll = _pr_roll(org, repo, pr)
@@ -623,7 +622,7 @@ def cmd_pr_roll(args):
     if not target:
         return 1
     org, project, repo, pr_id = target
-    pr = fetch_pr(org, project, urllib.parse.quote(repo, safe=''), pr_id)
+    pr = fetch_pr(org, project, repo, pr_id)
     if not isinstance(pr, dict):
         terminal.emit_error(f"Failed to fetch PR !{pr_id}")
         return 1
@@ -646,7 +645,7 @@ def cmd_pr_show(args):
     if not target:
         return 1
     org, project, repo, pr_id = target
-    base = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{urllib.parse.quote(repo, safe="")}'
+    base = (f'{ado_client.project_url(org, project)}/_apis/git/repositories/{ado_client.quoted(repo)}'
             f'/pullrequests/{pr_id}')
     try:
         pr = ado_client.ado_request('GET', f'{base}?includeWorkItemRefs=true&api-version={ado_client.ADO_API_VERSION}')
@@ -658,7 +657,7 @@ def cmd_pr_show(args):
         terminal.emit_error(f"Cannot read PR !{pr_id}: {error}")
         return 1
     try:
-        threads = _fetch_pr_threads(org, project, urllib.parse.quote(repo, safe=''), pr_id)
+        threads = _fetch_pr_threads(org, project, repo, pr_id)
     except (OSError, ValueError):
         threads = None
     entry['history'] = None if threads is None else _pr_history(threads)
@@ -696,7 +695,7 @@ def cmd_pr_tag(args):
     if not target:
         return 1
     org, project, repo, pr_id = target
-    base = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}'
+    base = (f'{ado_client.project_url(org, project)}/_apis/git/repositories/{ado_client.quoted(repo)}'
             f'/pullrequests/{pr_id}/labels')
     url = f'{base}?api-version={ado_client.ADO_API_VERSION}'
     try:
@@ -711,7 +710,7 @@ def cmd_pr_tag(args):
             # Recheck after adding: a user may have stopped the workflow meanwhile.
             if args.expect and _pr_tag_names(url) != expected_names:
                 raise ValueError("PR tags changed; stopping")
-            label = urllib.parse.quote(args.remove, safe='')
+            label = ado_client.quoted(args.remove)
             _delete_pr_tag(f'{base}/{label}?api-version={ado_client.ADO_API_VERSION}')
         expected_names.discard(args.remove)
         if args.add or args.remove:
@@ -740,8 +739,9 @@ def _apply_bot_prefix(content):
 
 def _post_pr_thread_reply(org, project, repo, pr_id, thread_id, parent_id, content):
     """Reply to an existing PR thread. Returns the created comment or None."""
-    base = f'https://dev.azure.com/{org}/{project}/_apis/git/repositories'
-    url = f'{base}/{repo}/pullrequests/{pr_id}/threads/{thread_id}/comments?api-version={ado_client.ADO_API_VERSION}'
+    base = f'{ado_client.project_url(org, project)}/_apis/git/repositories'
+    url = (f'{base}/{ado_client.quoted(repo)}/pullrequests/{pr_id}/threads/{thread_id}/comments'
+           f'?api-version={ado_client.ADO_API_VERSION}')
     return ado_client.ado_post_json(url, {
         'parentCommentId': parent_id,
         'content': content,
@@ -752,8 +752,8 @@ def _post_pr_thread_reply(org, project, repo, pr_id, thread_id, parent_id, conte
 def _post_pr_thread_new(org, project, repo, pr_id, content, file_path=None, line=None):
     """Create a new PR thread. Anchors to file_path/line when given, else PR-level.
     Returns the created thread or None."""
-    base = f'https://dev.azure.com/{org}/{project}/_apis/git/repositories'
-    url = f'{base}/{repo}/pullrequests/{pr_id}/threads?api-version={ado_client.ADO_API_VERSION}'
+    base = f'{ado_client.project_url(org, project)}/_apis/git/repositories'
+    url = f'{base}/{ado_client.quoted(repo)}/pullrequests/{pr_id}/threads?api-version={ado_client.ADO_API_VERSION}'
     body = {
         'comments': [{'parentCommentId': 0, 'content': content, 'commentType': 1}],
         'status': 1,
@@ -771,8 +771,9 @@ def _post_pr_thread_new(org, project, repo, pr_id, content, file_path=None, line
 
 def _set_pr_thread_status(org, project, repo, pr_id, thread_id, status='fixed'):
     """Set a PR thread's status (e.g. 'fixed', 'closed'). Returns updated thread or None."""
-    base = f'https://dev.azure.com/{org}/{project}/_apis/git/repositories'
-    url = f'{base}/{repo}/pullrequests/{pr_id}/threads/{thread_id}?api-version={ado_client.ADO_API_VERSION}'
+    base = f'{ado_client.project_url(org, project)}/_apis/git/repositories'
+    url = (f'{base}/{ado_client.quoted(repo)}/pullrequests/{pr_id}/threads/{thread_id}'
+           f'?api-version={ado_client.ADO_API_VERSION}')
     return ado_client.ado_patch_json(url, {'status': status})
 
 
@@ -979,8 +980,8 @@ def cmd_pr_push_review(args):
     if out is None:
         terminal.emit_error('Push review not written: give --out, or set pr.reviewDir in dev_config.json')
         return 1
-    url = (f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_git/'
-           f'{urllib.parse.quote(name, safe="")}/pullrequest/{args.id}')
+    url = (f'{ado_client.project_url(org, project)}/_git/'
+           f'{ado_client.quoted(name)}/pullrequest/{args.id}')
     label = re.sub(r'([][])', r'\\\1', f"PR {args.id} {pr.get('title', '')}".rstrip())
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(_push_review_markdown(args.id, f'[{label}]({url})', pr, name, state), encoding='utf-8',
@@ -1011,7 +1012,7 @@ def cmd_pr_push(args):
         return 1
     seen = None
     for _ in range(12):
-        pr = fetch_pr(org, project, urllib.parse.quote(name, safe=''), args.id)
+        pr = fetch_pr(org, project, name, args.id)
         seen = ((pr or {}).get('lastMergeSourceCommit') or {}).get('commitId')
         if seen == head:
             terminal.emit_ok(f'Pushed {head[:10]} to {branch}; PR {args.id} reads it back as its head')
@@ -1088,7 +1089,8 @@ def _create_stacked_pr(args, ctx, description):
             terminal.emit_error(f"PR !{pr_id} already exists without the requested native base !{base_id}; "
                                 "existing PRs are not relinked or replaced automatically")
             return 1
-        print(f"PR already exists: https://dev.azure.com/{org}/{project}/_git/{repo}/pullrequest/{pr_id}")
+        print(f"PR already exists: {ado_client.project_url(org, project)}/_git/{ado_client.quoted(repo)}"
+              f"/pullrequest/{pr_id}")
         return 0
 
     title = args.title
@@ -1102,14 +1104,14 @@ def _create_stacked_pr(args, ctx, description):
         'description': description,
         'isDraft': is_draft,
     }
-    url = f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}/pullrequests'
+    url = f'{ado_client.project_url(org, project)}/_apis/git/repositories/{ado_client.quoted(repo)}/pullrequests'
     created = ado_client.ado_post_json(
         f'{url}?supportsIterations=true&api-version={ADO_STACK_PR_API_VERSION}', body)
     if not isinstance(created, dict) or not created.get('pullRequestId'):
         terminal.emit_error("Failed to create native stacked PR; inspect existing PRs before retrying")
         return 1
     created_id = created['pullRequestId']
-    pr_url = f'https://dev.azure.com/{org}/{project}/_git/{repo}/pullrequest/{created_id}'
+    pr_url = f'{ado_client.project_url(org, project)}/_git/{ado_client.quoted(repo)}/pullrequest/{created_id}'
     verified = fetch_pr(org, project, repo, created_id, api_version=ADO_STACK_PR_API_VERSION)
     expected = {
         'basePullRequestId': base_id, 'sourceRefName': source,
@@ -1132,7 +1134,7 @@ def cmd_pr_stack(args):
     if not pr_id:
         terminal.emit_error("No active PR found; use --id to select a PR")
         return 1
-    url = (f'https://dev.azure.com/{org}/{project}/_apis/git/repositories/{repo}'
+    url = (f'{ado_client.project_url(org, project)}/_apis/git/repositories/{ado_client.quoted(repo)}'
            f'/pullrequests/{pr_id}/stack?api-version={ADO_STACK_API_VERSION}')
     stack = ado_client.ado_get_json(url)
     if (not isinstance(stack, dict) or not isinstance(stack.get('entries'), list)
@@ -1151,7 +1153,7 @@ def cmd_pr_stack(args):
         entry_id = entry['pullRequestId']
         state = 'draft' if entry.get('isDraft') else entry.get('status', 'unknown')
         print(f"{index}. {entry.get('title', '')} ({state}) - "
-              f"https://dev.azure.com/{org}/{project}/_git/{repo}/pullrequest/{entry_id}")
+              f"{ado_client.project_url(org, project)}/_git/{ado_client.quoted(repo)}/pullrequest/{entry_id}")
     return 0
 
 
@@ -1181,7 +1183,7 @@ def cmd_pr_create(args):
         return _create_stacked_pr(args, ctx, description)
 
     if pr_id:
-        pr_url = f'https://dev.azure.com/{org}/{project}/_git/pullrequest/{pr_id}'
+        pr_url = f'{ado_client.project_url(org, project)}/_git/pullrequest/{pr_id}'
         print(f"{terminal.Colors.YELLOW}[!]{terminal.Colors.NC} PR already exists: !{pr_id} {pr_url}")
         return 0
 
@@ -1195,7 +1197,7 @@ def cmd_pr_create(args):
     is_draft = getattr(args, 'draft', True)
     cmd = [
         az_cmd, 'repos', 'pr', 'create',
-        '--org', f'https://dev.azure.com/{org}',
+        '--org', ado_client.project_url(org),
         '--project', project,
         '--repository', repo,
         '--source-branch', branch,
@@ -1247,8 +1249,8 @@ def _own_policy_run(org, project, repo, pr_id, pr=None):
                           for item in pr_policies.fetch_pr_policy_evaluations(org, project_id, pr_id)}
             if build_id in builds:
                 return True
-            build = ado_client.ado_request('GET', f'https://dev.azure.com/{org}/{project}/_apis/build/builds/{build_id}'
-                                                  f'?api-version={ado_client.ADO_API_VERSION}')
+            build = ado_client.ado_request('GET', f'{ado_client.project_url(org, project)}/_apis/build/builds/'
+                                                  f'{build_id}?api-version={ado_client.ADO_API_VERSION}')
         except (OSError, ValueError, KeyError, TypeError):
             return None
         return (isinstance(build, dict) and build.get('reason') == 'pullRequest'
@@ -1376,7 +1378,7 @@ def cmd_pr_desc(args):
     with _description_as_file_arg(description) as desc_arg:
         result = subprocess.run([
             az_cmd, 'repos', 'pr', 'update',
-            '--org', f'https://dev.azure.com/{org}',
+            '--org', ado_client.project_url(org),
             '--id', str(pr_id),
             *(desc_arg if description else []),
             *(['--title', title] if title else []),
@@ -2070,9 +2072,10 @@ ADO_STACK_PR_API_VERSION = '7.2-preview.2'
 
 def fetch_pr(org, project, repo, pr_id, api_version=ado_client.ADO_API_VERSION, include_work_items=False):
     """Fetch PR details from ADO REST API. Returns the PR dict or None."""
-    base = f'https://dev.azure.com/{org}/{project}/_apis/git/repositories'
+    base = f'{ado_client.project_url(org, project)}/_apis/git/repositories'
     refs = '&includeWorkItemRefs=true' if include_work_items else ''
-    return ado_client.ado_get_json(f'{base}/{repo}/pullrequests/{pr_id}?api-version={api_version}{refs}')
+    return ado_client.ado_get_json(f'{base}/{ado_client.quoted(repo)}/pullrequests/{pr_id}'
+                                   f'?api-version={api_version}{refs}')
 
 
 def _pr_list_entry(project_url, record, creator):
@@ -2094,13 +2097,13 @@ def _pr_list_entry(project_url, record, creator):
     return project_id, {
         'id': pr_id, 'repository': repo, 'title': title, 'draft': draft,
         'source': source, 'target': target,
-        'url': f'{project_url}/_git/{urllib.parse.quote(repo, safe="")}/pullrequest/{pr_id}',
+        'url': f'{project_url}/_git/{ado_client.quoted(repo)}/pullrequest/{pr_id}',
     }
 
 
 def discover_authored_prs(org, project):
-    org_url = f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}'
-    project_url = f'{org_url}/{urllib.parse.quote(project, safe="")}'
+    org_url = ado_client.project_url(org)
+    project_url = ado_client.project_url(org, project)
     creator = ado_client.authenticated_ado_user(org_url)
     records = ado_client.ado_list_pages(f'{project_url}/_apis/git/pullrequests', {
         'searchCriteria.creatorId': creator, 'searchCriteria.status': 'active',
@@ -2130,8 +2133,8 @@ def pr_link(pr_id):
     if not ctx:
         return None
     org, project, repo = ctx[:3]
-    url = (f'https://dev.azure.com/{urllib.parse.quote(org)}/{urllib.parse.quote(project)}/_git/'
-           f'{urllib.parse.quote(repo, safe="")}/pullrequest/{pr_id}')
+    url = (f'{ado_client.project_url(org, project)}/_git/'
+           f'{ado_client.quoted(repo)}/pullrequest/{pr_id}')
     label = re.sub(r'([][])', r'\\\1', f"PR {pr_id} {(lookup.resolved_pr or {}).get('title', '')}".rstrip())
     return f'[{label}]({url})'
 
@@ -2175,7 +2178,7 @@ def resolve_pr_context(args):
             pass
 
         for org, project in projects_to_try:
-            pr = ado_client.ado_get_json(f'https://dev.azure.com/{org}/{project}/_apis/git/pullrequests/'
+            pr = ado_client.ado_get_json(f'{ado_client.project_url(org, project)}/_apis/git/pullrequests/'
                                          f'{pr_id}?api-version={ado_client.ADO_API_VERSION}')
             if pr:
                 repo = pr['repository']['name']
@@ -2211,15 +2214,16 @@ def resolve_pr_context(args):
 
     az_cmd = shutil.which('az') or 'az'
 
+    # az writes the console's code page, not always UTF-8, and only the PR's ID is read from its JSON.
     list_result = subprocess.run(
         [az_cmd, 'repos', 'pr', 'list',
-         '--org', f'https://dev.azure.com/{org}',
+         '--org', ado_client.project_url(org),
          '--project', project,
          '--repository', repo,
          '--source-branch', branch,
          '--status', 'active',
          '--output', 'json'],
-        capture_output=True, text=True)
+        capture_output=True, text=True, encoding='utf-8', errors='replace')
 
     pr_id = None
     if list_result.returncode == 0 and list_result.stdout.strip():

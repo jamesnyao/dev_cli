@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import urllib.parse
 
+from dev_cli.core import ado_client
 from dev_cli.dev import work
 from dev_cli.dev.work import ENTRY_ID, KEBAB, PRIORITY, WORK_HEADINGS
 
@@ -128,7 +129,7 @@ def check(path, text, board, login):
     if os.environ.get('AZURE_DEVOPS_EXT_PAT') or _az(
             'account', 'show', '--query', 'user.name', output='tsv').casefold() != login.casefold():
         raise ValueError('Cannot verify Azure CLI uses the configured work-board identity')
-    org_url = f'https://dev.azure.com/{urllib.parse.quote(org, safe="")}'
+    org_url = ado_client.project_url(org)
     try:
         tree = _az('boards', 'iteration', 'project', 'list', '--org', org_url, '--project', project, '--depth', '5')
         cycle = _current_cycle(tree, project, date.today())
