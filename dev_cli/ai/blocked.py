@@ -406,10 +406,23 @@ def _standing(header):
     return {'review': 'in review'}.get(header['State'], header['State'])
 
 
+def _waits_on_user(entry, pr_id, headers, parents):
+    """Whether the WIP `entry`, or a WIP it nests under (`parents`), waits on the user for PR `pr_id`: its Waiting on
+    names them, or its `<user> waits` line names the PR. A parent's line covers its milestones' PRs."""
+    seen = set()
+    while entry in headers and entry not in seen:
+        seen.add(entry)
+        if _with_user(headers[entry]) or pr_id in dev_work.user_waits(headers[entry]):
+            return True
+        entry = parents.get(entry)
+    return False
+
+
 def check(section, work_path, read_pr):
     """Lines for each untagged item, each item that names no step it blocks, each active WIP waiting on the user that
-    the section never mentions, each item naming a PR whose active WIP doesn't wait on the user, and each item naming a
-    PR that `read_pr(pr_id)` says can't be merged as it stands, is completed or abandoned (or couldn't read)."""
+    the section never mentions, each item naming a PR whose active WIP (or a WIP it nests under) doesn't wait on the
+    user, and each item naming a PR that `read_pr(pr_id)` says can't be merged as it stands, is completed or abandoned
+    (or couldn't read)."""
     text = '\n'.join(line for line in section if not line.startswith(WITHDRAWN))
     mentioned = set(PR_ID.findall(text))
     found = [f'order: item {number} has no place; run ai blocked where {number} pc|browser|decide'
@@ -417,10 +430,12 @@ def check(section, work_path, read_pr):
     found += [f"order: item {number} names no step it blocks; run ai blocked blocks {number} \"<the step that can't "
               f'move without {core_user.name()}>\" or drop it'
               for _, number, item in items(section) if split_blocks(item)[1] is None]
-    owners = {}
+    owners, headers = {}, {}
+    parents = stats_downtime.nesting(work_path) if work_path else {}
     for entry, header, body in stats_downtime.active_wips(work_path) if work_path else ():
         if not header:
             continue
+        headers[entry] = header
         try:
             prs = [str(link[3]) for link in dev_work.linked_prs(body)]
         except ValueError:
@@ -440,8 +455,7 @@ def check(section, work_path, read_pr):
             # A nested WIP inherits its parent's State but not its Waiting on, so it can't say who it waits on.
             owning = [(entry, header) for entry, header in owners.get(pr_id, [])
                       if header['State'] != 'waiting' or 'Waiting on' in header]
-            if owning and not any(_with_user(header) or pr_id in dev_work.user_waits(header)
-                                  for _, header in owning):
+            if owning and not any(_waits_on_user(entry, pr_id, headers, parents) for entry, _ in owning):
                 entry, header = owning[0]
                 found.append(f'order: item {number} names PR {pr_id}, but {entry} is {_standing(header)}, not '
                              f'waiting on {core_user.name()}; set its Waiting on: {core_user.name()} (or, while '

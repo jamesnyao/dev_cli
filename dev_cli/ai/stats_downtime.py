@@ -369,13 +369,9 @@ def review_stage(text, pr_id, pr):
     return 'review', 'draft with green checks, review cells open'
 
 
-def active_wips(work_path):
-    """(entry, header, text) per WIP beside `work_path` in State active, waiting, or review; for a WIP it cannot read
-    or whose tracking header is invalid, header is None and text says why. A WIP without a header but with a
-    `Nested under <id>` line, or kept in its parent's folder (`work.wip_paths`), takes its nearest headed ancestor's
-    Owner and State, so its waits come from its own PRs
-    rather than the ancestor's Waiting on, unless it has its own `- Waiting on:` line, which makes it waiting on that;
-    a missing or cyclic parent chain, or a malformed own wait, is a header-None row."""
+def _read_wips(work_path):
+    """({entry: (header, text, error)}, {entry: the WIP it nests under}) for each WIP beside `work_path`: one without a
+    header nests under the WIP its `Nested under <id>` line names, or the parent whose folder keeps it."""
     wips, nested = {}, {}
     for entry, path, folder in work.wip_paths(work_path):
         try:
@@ -388,6 +384,22 @@ def active_wips(work_path):
         parent = NESTED_UNDER.search(text)
         if not header and (parent or folder):
             nested[entry] = parent[1] if parent else folder
+    return wips, nested
+
+
+def nesting(work_path):
+    """{entry: the WIP it nests under} beside `work_path`, as `active_wips` resolves them."""
+    return _read_wips(work_path)[1]
+
+
+def active_wips(work_path):
+    """(entry, header, text) per WIP beside `work_path` in State active, waiting, or review; for a WIP it cannot read
+    or whose tracking header is invalid, header is None and text says why. A WIP without a header but with a
+    `Nested under <id>` line, or kept in its parent's folder (`work.wip_paths`), takes its nearest headed ancestor's
+    Owner and State, so its waits come from its own PRs
+    rather than the ancestor's Waiting on, unless it has its own `- Waiting on:` line, which makes it waiting on that;
+    a missing or cyclic parent chain, or a malformed own wait, is a header-None row."""
+    wips, nested = _read_wips(work_path)
     for entry, (header, text, error) in wips.items():
         if error:
             yield entry, None, error

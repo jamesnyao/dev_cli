@@ -307,6 +307,30 @@ class TestTeamOrder(unittest.TestCase):
             self.assertNotIn('item 3', self.run_order('check')[1])
 
 
+    def test_a_parents_user_waits_covers_the_pr_of_a_milestone_kept_in_its_folder(self):
+        # 12-22 14:51: mac-prefetch (no header, in mac-local-fallback's folder) read "active, not waiting on James"
+        # though its parent said "James waits: 17961217, 17982647".
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / 'wip' / 'fallback').mkdir(parents=True)
+
+        def links(*prs):
+            return '### Work items and PRs\n\n' + ''.join(f'- https://dev.azure.com/o/p/_git/r/pullrequest/{pr}\n'
+                                                          for pr in prs)
+
+        def parent(waits):
+            (root / 'wip' / 'wip-fallback.md').write_text(
+                '# Fallback\n\n## Work tracking\n\n- Priority: P0\n- Owner: Cy\n- State: active\n- Impact: unproven\n'
+                f'- User waits: {waits} since 2026-12-22 12:30\n\n## Tracking\n\n{links(17961217)}', encoding='utf-8')
+        (root / 'wip' / 'fallback' / 'wip-prefetch.md').write_text(f'# Prefetch\n\n{links(17982647)}',
+                                                                   encoding='utf-8')
+        self.run_order('add', 'Publish 17982647.', '--where', 'browser', '--gate', 'publish', '--blocks', 'the arm')
+        with patch.object(blocked.dev_work, 'configured', return_value={root / 'work.txt': 'work'}):
+            parent('17961217, 17982647')
+            self.assertNotIn('17982647, but', self.run_order('check')[1])
+            parent('17961217')
+            self.assertIn('order: item 4 names PR 17982647, but prefetch is active, not waiting on User',
+                          self.run_order('check')[1])
+
     def test_user_waits_on_an_active_wip_covers_its_named_prs_in_both_directions(self):
         waits = {'State': 'active', 'User waits': '17886617, 17930125 since 2026-12-16 09:00'}
         wips = [('big', waits, 'big-text')]
