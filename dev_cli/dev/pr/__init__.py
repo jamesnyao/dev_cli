@@ -873,10 +873,10 @@ def _push_command(branch, pin):
 
 
 def _change_id(repo, target, tip):
-    """The patch-id of `tip`'s own change against `target`, from their merge base. Without context lines, so a target
-    edit beside the change, the usual cause of a conflict, doesn't count as changing it."""
+    """The patch-id of `tip`'s own change against `target`, from their merge base, byte for byte. Without context
+    lines, so a target edit beside the change, the usual cause of a conflict, doesn't count as changing it."""
     diff = _git_out(repo, 'diff', '-U0', '--binary', '--no-ext-diff', f'{target}...{tip}', binary=True)
-    ids = subprocess.run(['git', '-C', str(repo), 'patch-id', '--stable'], input=diff, capture_output=True,
+    ids = subprocess.run(['git', '-C', str(repo), 'patch-id', '--verbatim'], input=diff, capture_output=True,
                          check=True).stdout.split()
     return ids[0] if ids else b''
 

@@ -2210,6 +2210,8 @@ class TestPushReview(unittest.TestCase):
         self.assertIsNone(problem())
         write(self.work, 'a\nB\nCC\nd\n', 'Merge main', '--amend')
         self.assertIn("changes the PR's own change", problem())
+        write(self.work, 'a\nB\n  C\nd\n', 'Merge main', '--amend')  # whitespace is part of the change too
+        self.assertIn("changes the PR's own change", problem())
         self.git(self.work, 'reset', '--quiet', '--hard', fixed)
         (self.work / 'f.txt').write_text('dirty\n', encoding='utf-8')
         self.assertIn('uncommitted', problem())

@@ -1437,9 +1437,10 @@ returns nonzero without pushing.
 merge conflicts: HEAD must fast-forward the published tip through merges only,
 each merging a commit of the PR's target branch, and the PR's own change
 against the target must be what it was at the published tip, by `git patch-id
---stable` of zero-context diffs (so a target edit beside the change, the usual
-cause of a conflict, doesn't count, while any change to the PR's own added or
-removed lines does). The worktree must be clean. It reads the head back like a
+--verbatim` of zero-context diffs: a target edit beside the change, the usual
+cause of a conflict, doesn't count, while any byte of the PR's own added or
+removed lines does, whitespace included. Where the resolution places those
+lines isn't checked. The worktree must be clean. It reads the head back like a
 reviewed push; anything else returns nonzero without pushing, and the change
 goes through `push-review`.
 
