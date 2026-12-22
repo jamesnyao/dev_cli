@@ -116,6 +116,20 @@ class TestTeamOrder(unittest.TestCase):
         self.assertIn('order: item 5 has no place; run ai blocked where 5 pc|browser|decide',
                       self.run_order('check')[1].splitlines())
 
+    def test_the_to_do_hands_over_three_prs_at_a_time_and_holds_an_item_naming_more(self):
+        self.run_order('add', 'Publish 17900001 and 17900002.', '--at', '0', '--where', 'browser', '--gate',
+                       'publish')
+        self.run_order('add', 'Publish 17900003, 17900004, 17900005 and 17900006.', '--at', '1', '--where',
+                       'browser', '--gate', 'publish')
+        section = blocked.split_section(self.state.read_text(encoding='utf-8'))[1]
+        lines, problems = blocked.todo(section, lambda pr_id: f'[PR {pr_id} T](https://x/{pr_id})', top=5)
+        shown = '\n'.join(lines)
+        for pr_id in ('17900001', '17900002', '17886617'):
+            self.assertIn(f'[PR {pr_id} T]', shown)
+        self.assertNotIn('17889772', shown)
+        self.assertEqual(len(problems), 1)
+        self.assertRegex(problems[0], r'^item 1 held: it names 4 PRs, more than the 3 .* takes at a time; split it$')
+
     def test_an_item_naming_one_teammate_starts_with_her_marker_and_others_with_none(self):
         roster = {'alfa': {'color': '\U0001F7E5'}, 'bravo': {'name': 'Bee', 'color': '\U0001F7E6'}, 'charlie': {}}
         marks = blocked.markers(roster)
@@ -129,7 +143,8 @@ class TestTeamOrder(unittest.TestCase):
         self.assertIn('4. \U0001F7E6 [browser] Publish 17913646 (P2, Bee). (gate: publish)',
                       out.getvalue().splitlines())
         section = blocked.split_section(self.state.read_text(encoding='utf-8'))[1]  # pylint: disable=protected-access
-        lines, _ = blocked.todo(section, lambda pr_id: None, top=5, marks=marks)
+        with patch.object(blocked, 'BATCH', 4):  # the marked item is the fourth PR
+            lines, _ = blocked.todo(section, lambda pr_id: None, top=5, marks=marks)
         self.assertIn('   - \U0001F7E6 Item 4: Publish 17913646 (P2, Bee). (gate: publish)', lines)
 
     def test_add_refuses_an_item_without_a_gate_and_lists_them(self):
@@ -385,7 +400,8 @@ class TestPublishGate(unittest.TestCase):
         policies = {17809434: [_build('pr_checks'), _presence('rejected')],
                     17886617: OSError('connection reset'), 17907725: [_presence('approved')],
                     17941879: [_presence('approved', '53f604a5afd1eff0044dc681577bb968102a5228')]}
-        status, out, err = self.todo(order, 5, policies=policies)
+        with patch.object(blocked, 'BATCH', 4):  # four PRs' presence cases in one to-do
+            status, out, err = self.todo(order, 5, policies=policies)
         self.assertEqual((status, err), (0, []))
         self.assertEqual(out, [
             '1. Act in the browser', '   - [PR 17809434 T](https://x/17809434)',

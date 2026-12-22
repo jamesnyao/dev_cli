@@ -921,7 +921,10 @@ as written. An item starts with the tag of where the user acts on it, `[PC]`,
 `[browser]` or `[decide]` (`where N pc|browser|decide` sets it).
 
 `todo [--top N]` prints the user's to-do from the top N items (default 3) by
-rank: one numbered heading per place, in the order of each place's first item;
+rank, naming at most three PRs between them, since the user takes PRs three at a
+time: an item that would add a fourth waits for the next batch, and one naming
+more than three is held with a request to split it. It shows
+one numbered heading per place, in the order of each place's first item;
 under it each item's PRs, one `dev pr link` line each, then the item's text with
 its PR IDs linked; and a last line counting the items not shown. An item naming
 a PR with merge conflicts is held back, and the next item takes its slot, since
