@@ -77,8 +77,10 @@ class TestReady(unittest.TestCase):
         found = ready.checks(_pr(isDraft=False), evaluations, [_build(4, 'prism', source=OLD_MERGE)],
                              [{**STATUS, 'state': 'pending'}], [{'id': 2}])
         self.assertEqual(found[1], ('Minimum number of reviewers', False, 'queued', 'policy'))
+        self.assertEqual(ready.verdict(_pr(isDraft=False), found, [], None), 'Minimum number of reviewers is queued')
+        # S-RD-5: a conflicted PR isn't ready whatever else waits (James: "merge conflicts = pR not ready").
         self.assertEqual(ready.verdict(_pr(isDraft=False, mergeStatus='conflicts'), found, [], None),
-                         'Minimum number of reviewers is queued')
+                         'its merge status is conflicts')
 
     def test_a_coverage_row_at_an_older_head_holds_when_the_head_only_merged_the_target_since(self):
         rows = ('wip', work.coverage_rows(COVERAGE.format(head='e5' * 5)))

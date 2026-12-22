@@ -292,7 +292,8 @@ names the account, so a change made through a shared account reads as that accou
 `dev pr ready --id <PR>` is the final look in one command, read-only on ADO (it fetches the PR's source and target
 branches into the local clone when a coverage row is at an older head): the PR's state, merge and
 active threads; every required check on its current merge (its blocking policies as `--json` judges
-them, a reviewer vote included and named first; its latest statuses on the newest iteration; and each
+them, a reviewer vote included and named right after a merge that hasn't succeeded; its latest statuses
+on the newest iteration; and each
 external service's check by its newest run on `refs/pull/<id>/merge`, current at the merge commit or
 accepted while every status passes; none read is not ready); the Review coverage rows from the WIP
 covering it, flagging any not at the head unless the head only merged the target since (the

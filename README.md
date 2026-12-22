@@ -1575,8 +1575,9 @@ discussion threads; then every required check on its current merge; then the
 rows of its Review coverage table, from the work list's WIPs that link it
 (the section whose heading names the PR, or whose table pins one of its
 commits); and last one verdict, `ready for <user>` (exit 0) or the first thing
-that isn't (exit 1), a blocking policy that stops completion (a reviewer vote
-included) first. Required checks are its blocking policies, judged as
+that isn't (exit 1): a merge that hasn't succeeded first, since a conflicted PR
+isn't ready whatever else waits, then a blocking policy that stops completion (a
+reviewer vote included). Required checks are its blocking policies, judged as
 `dev pr policy` judges them; its latest status for each context on the newest
 iteration, such as an external policy service's summary; and each check such a
 service runs as builds on `refs/pull/<id>/merge`, by its newest run, which

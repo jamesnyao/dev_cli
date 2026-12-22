@@ -1,6 +1,6 @@
 """`dev pr ready`: the final look at one PR, read-only on ADO. It reads the PR's state, every required check on its
 current merge, its owning WIP's Review coverage rows (`work.pr_coverage`), and ends with one verdict: ready for the
-user, or the first thing that isn't, by name, a blocking policy that stops completion first.
+user, or the first thing that isn't, by name: its merge, then a blocking policy that stops completion, first.
 
 Required checks are the PR's blocking policies of any type, a reviewer vote included, judged as `dev pr policy` judges
 them; its latest status per context on the newest iteration, such as an external policy service's summary; and, for
@@ -154,18 +154,18 @@ def _coverage_verdict(rows, head, pr_id, reviews, same):
 
 
 def verdict(pr, found, threads, coverage, reviews=(), same=None):  # pylint: disable=too-many-arguments
-    """The first thing that keeps the PR from being ready for the user, or None: its state, a blocking ADO policy
-    that stops completion (a reviewer vote included), its merge, any other check (or none read), an open thread,
-    then its coverage (`work.pr_coverage`: missing, no row for this PR, a row that doesn't pass at the head, or a
-    missing review of `reviews`)."""
+    """The first thing that keeps the PR from being ready for the user, or None: its state, its merge (a conflicted
+    PR isn't ready, whatever else waits), a blocking ADO policy that stops completion (a reviewer vote included), any
+    other check (or none read), an open thread, then its coverage (`work.pr_coverage`: missing, no row for this PR, a
+    row that doesn't pass at the head, or a missing review of `reviews`)."""
     head = (pr.get('lastMergeSourceCommit') or {}).get('commitId', '')
     if pr.get('status') != 'active':
         return f"the PR is {pr.get('status')}"
+    if pr.get('mergeStatus') != 'succeeded':
+        return f"its merge status is {pr.get('mergeStatus') or 'unknown'}"
     blocking = next(((name, state) for name, passed, state, kind in found if kind == 'policy' and not passed), None)
     if blocking:
         return f'{blocking[0]} is {blocking[1]}'
-    if pr.get('mergeStatus') != 'succeeded':
-        return f"its merge status is {pr.get('mergeStatus') or 'unknown'}"
     if not found:
         return 'no required checks read'
     failing = next(((name, state) for name, passed, state, _ in found if not passed), None)
