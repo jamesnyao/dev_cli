@@ -105,6 +105,15 @@ class TestStaleWorktrees(unittest.TestCase):
             (work.parent / 'wip' / f'wip-{name}.md').write_text(header.format(state), encoding='utf-8')
         (work.parent / 'wip' / 'wip-live-review-1.md').write_text('# Review\n', encoding='utf-8')
         self.assertEqual([source for source, _ in wt._open_wips(work)], ['wip-later', 'wip-live'])
+        # A milestone kept in its parent's folder is tracked work too, and alone keeps the worktree it names.
+        (work.parent / 'wip' / 'live').mkdir()
+        (work.parent / 'wip' / 'live' / 'wip-milestone.md').write_text('# M\n\nContinue in deferral.\n',
+                                                                       encoding='utf-8')
+        self.assertEqual([source for source, _ in wt._open_wips(work)],
+                         ['live/wip-milestone', 'wip-later', 'wip-live'])
+        self.add('deferral')
+        self.assertEqual(self.survey(tracking=wt._open_wips(work))[0]['deferral'],
+                         ('keep', 'tracked work names it (live/wip-milestone)'))
 
     def test_a_rebased_publish_counts_as_published_by_content(self):
         path = self.add('rebased', push=False)

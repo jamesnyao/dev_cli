@@ -335,16 +335,16 @@ def awaits_rollout(header):
 
 
 def rollout_waits(work_path):
-    """{entry: header} for each WIP beside `work_path` whose header waits on its rollout. A WIP it can't read is left
-    out; `dev work check` reports it."""
+    """{entry: header} for each WIP beside `work_path` (`wip_paths`) whose header waits on its rollout. A WIP it can't
+    read is left out; `dev work check` reports it."""
     waits = {}
-    for wip in sorted((Path(work_path).parent / 'wip').glob('wip-*.md')):
+    for entry_id, wip, _ in wip_paths(work_path):
         try:
             header = tracking_header(wip.read_text(encoding='utf-8-sig'))
         except (OSError, UnicodeDecodeError, ValueError):
             continue
         if awaits_rollout(header):
-            waits[wip.stem[len('wip-'):]] = header
+            waits[entry_id] = header
     return waits
 
 
@@ -403,6 +403,16 @@ def nested_waiting(text):
     if found:
         waiting_since(found[0].strip())
     return found[0].strip() if found else None
+
+
+def wip_paths(work_path):
+    """Each WIP beside `work_path` as (entry ID, path, folder): `wip/wip-<id>.md`, with folder None, or a milestone
+    kept in its parent's folder, `wip/<parent>/wip-<id>.md`, with folder the parent's ID, which nests it under that
+    parent as a `Nested under <parent>` line would. Review documents are left out."""
+    root = Path(work_path).parent / 'wip'
+    for path in sorted([*root.glob('wip-*.md'), *root.glob('*/wip-*.md')]):
+        if '-review-' not in path.name:
+            yield path.stem[len('wip-'):], path, None if path.parent == root else path.parent.name
 
 
 def user_waits(header):

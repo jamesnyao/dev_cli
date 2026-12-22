@@ -431,18 +431,16 @@ def _worktree_commit(url, sha):
 
 
 def _open_wips(work_path):
-    """(source, text) for each WIP beside the work list that isn't closed, backlog included; one whose header can't
-    be read counts as open."""
-    for path in sorted((Path(work_path).parent / 'wip').glob('wip-*.md')):
-        if '-review-' in path.name:
-            continue
+    """(source, text) for each WIP beside the work list that isn't closed, backlog included, a milestone in its
+    parent's folder too (`work.wip_paths`); one whose header can't be read counts as open."""
+    for _, path, folder in work.wip_paths(work_path):
         text = path.read_text(encoding='utf-8-sig')
         try:
             header = work.tracking_header(text)
         except ValueError:
             header = None
         if not header or header.get('State') != 'closed':
-            yield path.stem, text
+            yield f'{folder}/{path.stem}' if folder else path.stem, text
 
 
 def _tracking_text(config):

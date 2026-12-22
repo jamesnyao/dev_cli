@@ -143,6 +143,16 @@ class TestWorkJoin(unittest.TestCase):
         self.write('cycle-b', wip(owner=None, nested='cycle-a'))
         self.assertEqual(len(self.rules(self.run_join(Reads(self.items)), 'NESTED')), 3)
 
+    def test_a_milestone_kept_in_its_parents_folder_joins_that_parent(self):
+        for folder, name, pr_id in (('live-effort', 'milestone', 23), ('no-such-effort', 'orphan', 24)):
+            (self.root / 'wip' / folder).mkdir()
+            (self.root / 'wip' / folder / f'wip-{name}.md').write_text(wip(prs=[('repo', pr_id)], owner=None),
+                                                                       encoding='utf-8')
+        lines = self.run_join(Reads(self.items, [pr(23, 302), pr(24, 302)]))
+        self.assertFalse([line for line in lines if 'PR 23 ' in line])
+        self.assertIn('UNLISTED active PR 24 (repo) is not listed under Work items and PRs in any WIP', lines)
+        self.assertIn('NESTED parent no-such-effort does not lead to a work.txt row (missing or cyclic)', lines)
+
     def test_drafts_need_a_confirmed_owner_in_their_owning_wip(self):
         self.write('parked', wip(220, owner=None, prs=[('repo', 31)]))
         lines = self.run_join(Reads(self.items, [pr(31, 401, draft=True), pr(11, 302, draft=True)]))

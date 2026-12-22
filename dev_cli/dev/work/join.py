@@ -67,14 +67,13 @@ def load(report, work_path, org, project):
         document = wip if wip.exists() else work_path.parent / f'{entry_id}.md'
         efforts[entry_id] = Effort(line, entry_id, section, document)
     nested = {}
-    for path in sorted(wip_dir.glob('wip-*.md')):
-        entry_id = path.stem[len('wip-'):]
-        if '-review-' in path.name or entry_id in efforts:
+    for entry_id, path, folder in work.wip_paths(work_path):
+        if entry_id in efforts and not folder:
             continue
         text = _read(report, path) or ''
         parent = NESTED_UNDER.search(text)
-        if parent:
-            nested[entry_id] = (path, parent[1])
+        if parent or folder:
+            nested[entry_id] = (path, parent[1] if parent else folder)
         elif not TRACKED.search(text):
             report.add(path, 0, 'UNCLASSIFIED', 'headerless WIP with no work.txt row and no "Nested under <id>" line')
     for entry_id, (path, parent) in nested.items():

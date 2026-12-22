@@ -231,6 +231,17 @@ class TestTasks(unittest.TestCase):
                          {'leaf': 'Ann', 'loop': None, 'lost': None, 'mid': 'Ann', 'top': 'Ann'})
         self.assertIn('leads to no WIP', found['lost'][1])
 
+    def test_a_milestone_in_its_parents_folder_takes_the_parents_header(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
+        (root / 'wip' / 'top').mkdir(parents=True)
+        (root / 'wip' / 'wip-top.md').write_text(
+            '# Top\n\n## Work tracking\n\n- Priority: P1\n- Owner: Ann\n- State: active\n- Impact: unproven\n',
+            encoding='utf-8')
+        (root / 'wip' / 'top' / 'wip-leaf.md').write_text('# Leaf\n', encoding='utf-8')
+        self.assertEqual({entry: header and header['Owner']
+                          for entry, header, _ in stats_downtime.active_wips(root / 'work.txt')},
+                         {'top': 'Ann', 'leaf': 'Ann'})
+
     def test_a_nested_wip_under_a_waiting_parent_waits_on_its_own_prs(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
         (root / 'wip').mkdir()

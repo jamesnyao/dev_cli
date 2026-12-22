@@ -31,9 +31,10 @@ class TestTimers(unittest.TestCase):
         self.dev = self.enterContext(patch('dev_cli.ai._work_checks._dev',
                                            side_effect=lambda *arguments: self.outputs[arguments[0]]))
 
-    def wip(self, entry, owner='Delta', state='active', extra=''):
-        (self.root / 'wip' / f'wip-{entry}.md').write_text(
-            HEADER.format(entry=entry, owner=owner, state=state, extra=extra), encoding='utf-8')
+    def wip(self, entry, owner='Delta', state='active', extra='', folder=None):
+        path = self.root / 'wip' / (folder or '') / f'wip-{entry}.md'
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(HEADER.format(entry=entry, owner=owner, state=state, extra=extra), encoding='utf-8')
 
     def checks(self, now, options=None):
         return work_checks.checks(options or {**OPTIONS, 'replay': None}, self.lists, None, now)
@@ -106,6 +107,13 @@ class TestTimers(unittest.TestCase):
         self.assertEqual(self.checks(local(2026, 12, 19, 10, 0)), [
             ('alfa', 'waiting rollouts:\n- rollout wait started: new-wait (Echo): shipped; closeout pending\n'
                        '- rollout wait ended: old-wait')])
+
+    def test_a_milestone_in_its_parents_folder_has_its_rollout_wait_watched(self):
+        self.checks(local(2026, 12, 18, 10, 0))
+        self.wip('folder-wait', owner='Echo', state='shipped', folder='parent')
+        rollouts = [text for _, text in self.checks(local(2026, 12, 19, 10, 0)) if text.startswith('waiting rollouts')]
+        self.assertEqual(rollouts, ['waiting rollouts:\n- rollout wait started: folder-wait (Echo): shipped; '
+                                    'closeout pending'])
 
     def test_a_check_that_raises_is_itself_a_finding(self):
         self.dev.side_effect = lambda *arguments: (_ for _ in ()).throw(subprocess.TimeoutExpired(arguments, 900))

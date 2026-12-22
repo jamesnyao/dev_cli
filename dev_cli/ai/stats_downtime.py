@@ -13,7 +13,6 @@ WIP or PR it cannot read, or a WIP with no PR section, is unknown (`?`), never i
 """
 
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 import re
 import time
 import urllib.parse
@@ -376,14 +375,12 @@ def review_stage(text, pr_id, pr):
 def active_wips(work_path):
     """(entry, header, text) per WIP beside `work_path` in State active, waiting, or review; for a WIP it cannot read
     or whose tracking header is invalid, header is None and text says why. A WIP without a header but with a
-    `Nested under <id>` line takes its nearest headed ancestor's Owner and State, so its waits come from its own PRs
+    `Nested under <id>` line, or kept in its parent's folder (`work.wip_paths`), takes its nearest headed ancestor's
+    Owner and State, so its waits come from its own PRs
     rather than the ancestor's Waiting on, unless it has its own `- Waiting on:` line, which makes it waiting on that;
     a missing or cyclic parent chain, or a malformed own wait, is a header-None row."""
     wips, nested = {}, {}
-    for path in sorted((Path(work_path).parent / 'wip').glob('wip-*.md')):
-        if '-review-' in path.name:
-            continue
-        entry = path.stem[len('wip-'):]
+    for entry, path, folder in work.wip_paths(work_path):
         try:
             text = path.read_text(encoding='utf-8-sig')
             header = work.tracking_header(text)
@@ -392,8 +389,8 @@ def active_wips(work_path):
             continue
         wips[entry] = (header, text, None)
         parent = NESTED_UNDER.search(text)
-        if not header and parent:
-            nested[entry] = parent[1]
+        if not header and (parent or folder):
+            nested[entry] = parent[1] if parent else folder
     for entry, (header, text, error) in wips.items():
         if error:
             yield entry, None, error
