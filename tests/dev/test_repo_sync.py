@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import dev
+import dev
 from dev_cli.dev import repo
 from tests import ROOT
 from dev_cli.core import git_tools
