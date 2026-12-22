@@ -923,7 +923,10 @@ as written. An item starts with the tag of where the user acts on it, `[PC]`,
 `todo [--top N]` prints the user's to-do from the top N items (default 3) by
 rank: one numbered heading per place, in the order of each place's first item;
 under it each item's PRs, one `dev pr link` line each, then the item's text with
-its PR IDs linked; and a last line counting the items not shown. An item asking
+its PR IDs linked; and a last line counting the items not shown. An item naming
+a PR with merge conflicts is held back, and the next item takes its slot, since
+a conflicted PR isn't ready and its author resolves the conflicts
+(`dev pr push --conflict-fix`) without the user. An item asking
 the user to publish a PR (gate `publish`, or text starting "Publish") is held
 back, and the next item takes its slot, until the PR's live head is one a
 `Ready for <user>: ..., head <sha>` line in its active WIP names, it is still a
@@ -942,9 +945,9 @@ the section never names (by WIP ID or a listed PR) or a PR its `<user> waits:`
 line names; each item naming a PR whose active WIP neither waits on the user
 nor names it in `<user> waits:` (so the work monitor won't nudge an owner
 whose item sits with the user); each item naming an active PR whose merge status
-isn't `succeeded` (such as merge conflicts; `todo` reports it too, except on
-a push item, which is how a conflict gets fixed, so a PR the user can't merge
-never reaches the user's to-do); and each item naming a PR that is completed,
+isn't `succeeded` (such as merge conflicts, which `todo` holds back; it reports
+any other status too, except on a push item, so a PR the user can't merge never
+reaches the user's to-do); and each item naming a PR that is completed,
 abandoned, or unreadable. The work monitor adds these `order:` lines on its
 hourly pass.
 
@@ -1363,6 +1366,7 @@ dev pr link --ids 12345 12346
 dev pr review-doc --id 12345 --input review.json
 dev pr push-review --id 12345
 dev pr push --id 12345 --pin <base>..<tree>
+dev pr push --id 12345 --conflict-fix
 dev pr create --base-pr 12345 --title "Next layer"
 dev pr stack --id 12345
 dev pr stack --id 12345 --json
@@ -1425,6 +1429,16 @@ at the pinned tip, HEAD's tree is the pinned tree, and for a rewrite HEAD is the
 pinned commit; a rewrite pushes with a lease on the pinned tip, so git itself
 refuses if the branch moved. It reads the PR's head back from ADO; anything else
 returns nonzero without pushing.
+
+`push --id <PR_ID> --conflict-fix` pushes, with no review, a fix for the PR's
+merge conflicts: HEAD must fast-forward the published tip through merges only,
+each merging a commit of the PR's target branch, and the PR's own change
+against the target must be what it was at the published tip, by `git patch-id
+--stable` of zero-context diffs (so a target edit beside the change, the usual
+cause of a conflict, doesn't count, while any change to the PR's own added or
+removed lines does). The worktree must be clean. It reads the head back like a
+reviewed push; anything else returns nonzero without pushing, and the change
+goes through `push-review`.
 
 `show` prints one PR's live state: status and draft flag, source and target refs
 at their last merge revisions, merge status and merge commit, auto-complete,

@@ -174,7 +174,7 @@ class TestTeamOrder(unittest.TestCase):
         self.run_order('add', 'READY: step 1 of the package.', '--at', '0', '--where', 'pc', '--gate', 'publish')
         self.assertEqual(self.run_order()[1], before.replace('package.', 'package. (gate: publish)', 1))
 
-    def test_an_item_whose_pr_cant_be_merged_is_flagged_by_check_and_todo_unless_it_is_a_push(self):
+    def test_a_conflicted_pr_holds_its_item_even_a_push_and_check_flags_any_pr_that_cant_be_merged(self):
         merges = {17886617: 'conflicts', 17889772: 'rejectedByPolicy'}
         out = self.run_order('check', merges=merges)[1].splitlines()
         self.assertIn('order: item 1: PR 17886617 has merge conflicts', out)
@@ -185,16 +185,20 @@ class TestTeamOrder(unittest.TestCase):
         def resolve(lookup):
             lookup.resolved_pr = {'status': 'active', 'mergeStatus': merges.get(lookup.id, 'succeeded')}
         dev.resolve_pr_context = resolve  # pylint: disable=protected-access
-        with redirect_stdout(io.StringIO()), patch('sys.stderr', new_callable=io.StringIO) as err:
+        with redirect_stdout(io.StringIO()) as out, patch('sys.stderr', new_callable=io.StringIO) as err:
             status = blocked.main({'state': str(self.state)}, {}, str, ['todo'], dev)
         self.assertEqual(status, 1)
+        self.assertIn('item 1 held: PR 17886617 has merge conflicts', err.getvalue())
+        self.assertNotIn('17886617', out.getvalue())
         self.assertIn('item 2: PR 17889772 has merge status rejectedByPolicy', err.getvalue())
-        self.run_order('add', 'Push the conflict fix to 17889772.', '--at', '0', '--where', 'pc', '--gate',
+        self.run_order('add', 'Push the conflict fix to 17886617.', '--at', '0', '--where', 'pc', '--gate',
+                       'push-to-published')
+        self.run_order('add', 'Push the policy fix to 17889772.', '--at', '1', '--where', 'pc', '--gate',
                        'push-to-published')
         with redirect_stdout(io.StringIO()) as out, patch('sys.stderr', new_callable=io.StringIO) as err:
             blocked.main({'state': str(self.state)}, {}, str, ['todo', '--top', '1'], dev)
-        self.assertIn('Item 0: Push the conflict fix to [17889772]', out.getvalue())
-        self.assertEqual(err.getvalue(), '')
+        self.assertIn('Item 1: Push the policy fix to [17889772]', out.getvalue())
+        self.assertEqual(err.getvalue().splitlines(), ['ai blocked todo: item 0 held: PR 17886617 has merge conflicts'])
 
     def test_check_flags_a_missed_user_wait_and_an_item_whose_pr_closed(self):
         wips = [('missed', {'State': 'waiting', 'Waiting on': 'User since 2026-12-16 09:00'}, 'missed-text'),

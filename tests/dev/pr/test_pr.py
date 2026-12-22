@@ -2071,7 +2071,7 @@ class TestPushPresence(unittest.TestCase):
     """After a push reads back, dev pr push says when the new head still needs the author's Proof of Presence."""
 
     def push(self, head, presence):
-        args = argparse.Namespace(id=17809434, pin='a..b')
+        args = argparse.Namespace(id=17809434, pin='a..b', conflict_fix=False)
         pr = {'lastMergeSourceCommit': {'commitId': head}, 'repository': {'project': {'id': 'pid'}}}
         with patch('dev_cli.dev.pr._push_target', return_value=('contoso', 'Platform', 'tools.service', {}, Path('.'), 'feat')), \
                 patch('dev_cli.dev.pr._push_problem', return_value=None), patch('dev_cli.dev.pr._git_out', return_value=head), \
@@ -2184,6 +2184,46 @@ class TestPushReview(unittest.TestCase):
         self.git(other, 'push', '--quiet', '--force', 'origin', f'{published}:refs/heads/feat')
         self.git(self.work, *command)
         self.assertEqual(self.git(self.work, 'ls-remote', 'origin', 'refs/heads/feat').split()[0], state['head'])
+
+    def test_a_conflict_fix_only_merges_the_target_and_keeps_the_prs_own_change(self):
+        def write(repo, text, message, *flags):
+            (repo / 'f.txt').write_text(text, encoding='utf-8')
+            self.git(repo, 'add', 'f.txt')
+            self.git(repo, 'commit', '--quiet', *flags, '-m', message)
+        problem = lambda: dev_pr._conflict_fix_problem(self.work, 'pr', 'refs/heads/main')  # noqa: E731
+        self.git(self.work, 'checkout', '--quiet', '-b', 'main')
+        write(self.work, 'a\nb\nc\nd\n', 'Target')
+        self.git(self.work, 'push', '--quiet', 'origin', 'main')
+        self.git(self.work, 'checkout', '--quiet', '-b', 'pr')
+        write(self.work, 'a\nb\nC\nd\n', 'The PR')
+        self.git(self.work, 'push', '--quiet', 'origin', 'pr')
+        other = self.clone('other')
+        self.git(other, 'checkout', '--quiet', 'main')
+        write(other, 'a\nB\nc\nd\n', 'Beside the PR')  # the line next to the PR's, so the merge conflicts
+        self.git(other, 'push', '--quiet', 'origin', 'main')
+        self.assertIn('nothing to push', problem())
+        self.git(self.work, 'fetch', '--quiet', 'origin')
+        self.assertNotEqual(subprocess.run(['git', '-C', str(self.work), 'merge', '--quiet', 'origin/main'],
+                                           capture_output=True, check=False).returncode, 0)
+        write(self.work, 'a\nB\nC\nd\n', 'Merge main')
+        fixed = self.git(self.work, 'rev-parse', 'HEAD')
+        self.assertIsNone(problem())
+        write(self.work, 'a\nB\nCC\nd\n', 'Merge main', '--amend')
+        self.assertIn("changes the PR's own change", problem())
+        self.git(self.work, 'reset', '--quiet', '--hard', fixed)
+        (self.work / 'f.txt').write_text('dirty\n', encoding='utf-8')
+        self.assertIn('uncommitted', problem())
+        self.git(self.work, 'checkout', '--', 'f.txt')
+        (self.work / 'g.txt').write_text('g\n', encoding='utf-8')
+        self.git(self.work, 'add', 'g.txt')
+        self.git(self.work, 'commit', '--quiet', '-m', 'More')
+        self.assertIn('is not a merge of main', problem())
+        self.git(self.work, 'checkout', '--quiet', '-b', 'side', 'origin/main')
+        self.git(self.work, 'commit', '--quiet', '--allow-empty', '-m', 'Not on main')
+        self.git(self.work, 'checkout', '--quiet', 'pr')
+        self.git(self.work, 'reset', '--quiet', '--hard', fixed)
+        self.git(self.work, 'merge', '--quiet', '--no-ff', '-m', 'Merge side', 'side')
+        self.assertIn('is not a merge of main', problem())
 
     def test_a_rewrite_document_says_so_in_plain_words(self):
         (self.work / 'a.txt').write_text('rewritten\n', encoding='utf-8')

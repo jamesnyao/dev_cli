@@ -872,6 +872,44 @@ def _push_command(branch, pin):
     return ['push', *lease, 'origin', f'HEAD:refs/heads/{branch}']
 
 
+def _change_id(repo, target, tip):
+    """The patch-id of `tip`'s own change against `target`, from their merge base. Without context lines, so a target
+    edit beside the change, the usual cause of a conflict, doesn't count as changing it."""
+    diff = _git_out(repo, 'diff', '-U0', '--binary', '--no-ext-diff', f'{target}...{tip}', binary=True)
+    ids = subprocess.run(['git', '-C', str(repo), 'patch-id', '--stable'], input=diff, capture_output=True,
+                         check=True).stdout.split()
+    return ids[0] if ids else b''
+
+
+def _conflict_fix_problem(repo, branch, target_ref):
+    """Why HEAD isn't a conflict fix, which needs no review, or None. A conflict fix fast-forwards the published tip
+    with merges only, each merging a commit of the PR's target, and leaves the PR's own change against the target
+    (`_change_id`) what it was at the published tip."""
+    target = target_ref.removeprefix('refs/heads/')
+    try:
+        if _git_out(repo, 'status', '--porcelain'):
+            return 'the worktree has uncommitted changes'
+        _git_out(repo, 'fetch', '--quiet', 'origin', f'+refs/heads/{branch}:refs/remotes/origin/{branch}',
+                 f'+refs/heads/{target}:refs/remotes/origin/{target}')
+        base = _git_out(repo, 'rev-parse', f'refs/remotes/origin/{branch}^{{commit}}')
+        onto = _git_out(repo, 'rev-parse', f'refs/remotes/origin/{target}^{{commit}}')
+        chain = [line.split() for line in _git_out(repo, 'rev-list', '--first-parent', '--parents',
+                                                   f'{base}..HEAD').splitlines()]
+        if not chain:
+            return f'nothing to push: HEAD is the published tip {base[:10]}'
+        if chain[-1][1:2] != [base]:
+            return f'HEAD does not build on the published tip {base[:10]}'
+        for commit, *parents in chain:
+            if len(parents) != 2 or subprocess.run(['git', '-C', str(repo), 'merge-base', '--is-ancestor', parents[1],
+                                                    onto], capture_output=True, check=False).returncode:
+                return f'{commit[:10]} is not a merge of {target}; push it through a review'
+        if _change_id(repo, onto, 'HEAD') != _change_id(repo, onto, base):
+            return f"the merge changes the PR's own change against {target}; push it through a review"
+    except (ValueError, subprocess.CalledProcessError) as error:
+        return str(error)
+    return None
+
+
 def _push_target(args):
     """(org, project, repo name, PR, worktree, source branch), after checking the worktree is on the PR's source
     branch and pushes to the PR's repository. Raises ValueError otherwise."""
@@ -953,19 +991,21 @@ def cmd_pr_push_review(args):
 
 
 def cmd_pr_push(args):
-    """Push HEAD to the PR's source branch only when it is exactly the approved review, then read the head back."""
+    """Push HEAD to the PR's source branch only when it is exactly the approved review, or a conflict fix, then read
+    the head back."""
     try:
-        org, project, name, _, repo, branch = _push_target(args)
+        org, project, name, pr, repo, branch = _push_target(args)
     except ValueError as error:
         terminal.emit_error(f'Not pushed: {error}')
         return 1
-    problem = _push_problem(repo, branch, args.pin)
+    problem = (_conflict_fix_problem(repo, branch, pr.get('targetRefName') or '') if args.conflict_fix
+               else _push_problem(repo, branch, args.pin))
     if problem:
         terminal.emit_error(f'Not pushed: {problem}')
         return 1
     head = _git_out(repo, 'rev-parse', 'HEAD')
-    result = subprocess.run(['git', '-C', str(repo), *_push_command(branch, args.pin)],
-                            capture_output=True, text=True, check=False)
+    command = ['push', 'origin', f'HEAD:refs/heads/{branch}'] if args.conflict_fix else _push_command(branch, args.pin)
+    result = subprocess.run(['git', '-C', str(repo), *command], capture_output=True, text=True, check=False)
     if result.returncode:
         terminal.emit_error(f'Push failed: {result.stderr.strip()}')
         return 1
@@ -1959,9 +1999,14 @@ def register(subparsers):
     push_review_p.add_argument('--id', type=int, required=True, help='PR ID')
     push_review_p.add_argument('--repo', help="The PR's worktree (default: current directory)")
     push_review_p.add_argument('--out', metavar='FILE', help='Output file (default: pr.reviewDir/<id>-push.md)')
-    push_p = pr_sub.add_parser('push', help='Push HEAD to the PR only when it is exactly the approved push review')
+    push_p = pr_sub.add_parser('push', help='Push HEAD to the PR only when it is exactly the approved push review, '
+                                            'or a conflict fix')
     push_p.add_argument('--id', type=int, required=True, help='PR ID')
-    push_p.add_argument('--pin', required=True, metavar='BASE..TREE', help='The pin dev pr push-review printed')
+    approval = push_p.add_mutually_exclusive_group(required=True)
+    approval.add_argument('--pin', metavar='BASE..TREE', help='The pin dev pr push-review printed')
+    approval.add_argument('--conflict-fix', action='store_true',
+                          help="Push merges of the target that leave the PR's own change as published; "
+                               'these need no review')
     push_p.add_argument('--repo', help="The PR's worktree (default: current directory)")
     pr_link_p = pr_sub.add_parser('link', help='Print "[PR <id> <title>](<url>)" for each PR, resolved from ADO')
     pr_link_p.add_argument('--id', type=int, help='PR ID')

@@ -258,26 +258,36 @@ def owner_marker(text, marks):
     return f'{marks[named.pop()]} ' if len(named) == 1 else ''
 
 
+def _conflicted(pr):
+    """Whether an active PR has merge conflicts with its target."""
+    return (pr or {}).get('status') == 'active' and pr.get('mergeStatus') == 'conflicts'
+
+
 def todo(section, link, top=3, read_pr=None, hold=None, presence=None, marks=None):  # pylint: disable=too-many-arguments
     """The user's to-do: the top `top` items by rank under one numbered heading per place, in the order of each place's
     first item. Each item's PRs come first, one `link(pr_id)` line each, then the item's text with its PR IDs linked,
     then a `Proof of presence needed` line for each of its PRs `presence(pr_id)` says still needs it, since only the
-    user can attest it; the last line counts the items not shown. With `hold`, an item asking the user to publish is
-    skipped, and the next item takes its place, unless `hold(pr_id)` is None for every PR it names. Returns (lines,
-    problems): a skipped item with why, an untagged item among the top, a PR `link` couldn't resolve, or one `read_pr`
-    says can't be merged as it stands (except for a push, which is how a conflict gets fixed), is a problem. With
-    `marks`, each item starts with its owner's marker (`owner_marker`)."""
+    user can attest it; the last line counts the items not shown. An item naming a PR `read_pr` says has merge
+    conflicts is skipped, and the next item takes its place, since a conflicted PR isn't ready and its author resolves
+    the conflicts (`dev pr push --conflict-fix`) without the user. With `hold`, so is an item asking the user to
+    publish, unless `hold(pr_id)` is None for every PR it names. Returns (lines, problems): a skipped item with why,
+    an untagged item among the top, a PR `link` couldn't resolve, or one `read_pr` says can't be merged as it stands
+    for another reason (except for a push), is a problem. With `marks`, each item starts with its owner's marker
+    (`owner_marker`)."""
     found = items(section)
     shown, problems, groups = [], [], {}
     for _, number, text in found:
         if len(shown) == top:
             break
-        if hold and publishes(text):
-            named = list(dict.fromkeys(PR_ID.findall(text)))
-            reasons = [f'PR {pr_id} {why}' for pr_id in named if (why := hold(int(pr_id)))]
-            if reasons or not named:
-                problems.append(f"item {number} held: {'; '.join(reasons) or 'it names no PR to check'}")
-                continue
+        named = list(dict.fromkeys(PR_ID.findall(text)))
+        reasons = [f'PR {pr_id} has merge conflicts' for pr_id in named
+                   if read_pr and _conflicted(read_pr(int(pr_id)))]
+        if not reasons and hold and publishes(text):
+            reasons = [f'PR {pr_id} {why}' for pr_id in named if (why := hold(int(pr_id)))] or (
+                [] if named else ['it names no PR to check'])
+        if reasons:
+            problems.append(f"item {number} held: {'; '.join(reasons)}")
+            continue
         shown.append((number, text))
     for number, text in shown:
         spot = place(text)
