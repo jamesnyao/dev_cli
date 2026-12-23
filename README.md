@@ -1883,7 +1883,7 @@ checks a run against a register of standing grants, and cancels builds, using
 ```shell
 dev pipeline show <id> [--branch B] [--json]
 dev pipeline run <id> --branch B [--commit SHA] [--param NAME=VALUE ...] [--preview] [--yaml] [--pa DECISION [--use N|TEXT]]
-dev pipeline allowed <id> --branch B [--param NAME=VALUE ...]
+dev pipeline allowed <id> --branch B [--commit SHA] [--param NAME=VALUE ...]
 dev pipeline cancel <build-id>
 ```
 
@@ -1924,11 +1924,15 @@ decision, one row per grant:
 A grant covers a run in its project whose pipeline it lists, whose branch
 matches one of its patterns (`any`, or `fnmatch` globs without `refs/heads/`),
 and that passes an allowed value (`A, B`) for every parameter it names; other
-parameters are free. A grant restricted to branches covers only the branch's
-tip, never a run with `--commit`, since that commit need not be on the branch.
-A `pr-policy` row marks PR-policy evaluations, which queue through the PR's
+parameters are free. A grant restricted to branches covers a run with
+`--commit` only when Azure DevOps shows the branch contains that commit: the
+commit diff from it to the branch, in the pipeline's Azure Repos repository,
+has it as the common commit. The commit must be a full SHA, and an unreadable
+answer is not covered. Grants on `any` branch and runs of the branch tip don't
+read it. A `pr-policy` row marks PR-policy evaluations, which queue through the PR's
 policy and never match a standalone run. `allowed` prints the covering grant
-and its condition, or "not authorized", exiting 1. With a register configured,
+and its condition, or "not authorized", exiting 1; with `--commit` it checks
+that commit as `run` would. With a register configured,
 `run` refuses an uncovered run before previewing it, unless `--pa` names a
 one-off decision or a standing delegation. An explicit `--pa` always decides:
 the run is checked against, credited to, and recorded in that decision even

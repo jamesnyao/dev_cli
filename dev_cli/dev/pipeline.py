@@ -235,16 +235,58 @@ def grants(text):
     return found
 
 
-def _covers(grant, org, name, pipeline, ref, parameters, commit=None):
+def _covers(grant, org, name, pipeline, ref, parameters, off_branch=None):
     """Whether a standing grant covers this run: its project and pipeline, a branch matching one of its patterns,
-    and an explicit allowed value for every parameter it constrains. A branch-restricted grant covers only the
-    branch's tip, since a run's commit need not be on the branch it names."""
+    and an explicit allowed value for every parameter it constrains. A run with --commit passes `off_branch`, which
+    says why its commit isn't confirmed on the branch ('' when it is); a branch-restricted grant covers it only when
+    confirmed, since a commit need not be on the branch it names."""
     branch = ref.removeprefix('refs/heads/')
     return (grant['Project'].casefold() == f'{org}/{name}'.casefold() and str(pipeline) in grant['pipelines']
             and (grant['branches'] is None
-                 or (not commit and any(fnmatch.fnmatchcase(branch, pattern) for pattern in grant['branches'])))
+                 or any(fnmatch.fnmatchcase(branch, pattern) for pattern in grant['branches']))
             and all(key in parameters and any(_same(parameters[key], value) for value in values)
-                    for key, values in grant['constraints'].items()))
+                    for key, values in grant['constraints'].items())
+            and (grant['branches'] is None or off_branch is None or not off_branch()))
+
+
+def _off_branch(base, pipeline, ref, commit, dev):
+    """Why `commit` isn't confirmed on the branch `ref` names, or '' when Azure DevOps' diff from it to that branch,
+    in the pipeline's Azure Repos repository, has it as the common commit, so the branch contains it."""
+    branch = ref.removeprefix('refs/heads/')
+    if branch == ref:
+        return f'{ref} is not a branch'
+    try:
+        repository = _definition(base, pipeline, dev).get('repository') or {}
+    except ValueError as error:
+        return str(error).rstrip('.')
+    if repository.get('type') != 'TfsGit' or not repository.get('id'):
+        return f'pipeline {pipeline} does not build from an Azure Repos repository'
+    query = urllib.parse.urlencode({'baseVersion': commit, 'baseVersionType': 'commit', 'targetVersion': branch,
+                                    'targetVersionType': 'branch', '$top': 1, 'api-version': API})
+    diff = dev.ado_get_json(f"{base}/git/repositories/{repository['id']}/diffs/commits?{query}", timeout=30)
+    if not isinstance(diff, dict) or not diff.get('baseCommit') or not diff.get('commonCommit'):
+        return f'could not confirm {branch} contains {commit}: the read failed, or ADO has no commit with that full SHA'
+    if str(diff['baseCommit']).lower() != commit.lower() or diff['commonCommit'] != diff['baseCommit']:
+        return f'{branch} does not contain {commit}'
+    return ''
+
+
+def _granted(text, org, name, args, ref, parameters, dev):
+    """The standing grant covering this run, with why a branch-restricted grant couldn't cover its --commit ('' when
+    a grant covers it or no commit was checked). The commit is checked at most once, and only for a grant it decides."""
+    checked = []
+
+    def off_branch():
+        if not checked:
+            checked.append(_off_branch(_base(org, name), args.pipeline, ref, args.commit, dev))
+        return checked[0]
+    grant = next((grant for grant in grants(text) if _covers(grant, org, name, args.pipeline, ref, parameters,
+                                                            off_branch if args.commit else None)), None)
+    return grant, '' if grant or not checked else checked[0]
+
+
+def _unconfirmed(note):
+    return f' ({note}; a branch-restricted grant covers --commit only on its branch)' if note else ''
 
 
 def _register():
@@ -254,11 +296,6 @@ def _register():
         return None, None
     path = Path(expand_config_path(configured))
     return path, path.read_text(encoding='utf-8-sig')
-
-
-def _covering(text, org, name, pipeline, ref, parameters, commit=None):
-    return next((grant for grant in grants(text) if _covers(grant, org, name, pipeline, ref, parameters, commit)),
-                None)
 
 
 def _approved(text, decision, pipeline, use=None):
@@ -361,12 +398,12 @@ def cmd_allowed(args, dev):
         if PR_POLICY in grant['pipelines'] and grant['Project'].casefold() == f'{org}/{name}'.casefold():
             print(f"PR-policy evaluations: {_grant_line(grant)} (queue them through the PR's policy, "
                   f"not dev pipeline run)")
-    grant = _covering(text, org, name, args.pipeline, ref, parameters)
+    grant, note = _granted(text, org, name, args, ref, parameters, dev)
     if grant:
         print(f'Covered by {_grant_line(grant)}')
         return 0
     print(f'not authorized: no standing grant in {path.name} covers pipeline {args.pipeline} on {ref} with these '
-          f'parameters; ask for a decision and record it')
+          f'parameters{_unconfirmed(note)}; ask for a decision and record it')
     return 1
 
 
@@ -464,7 +501,7 @@ def cmd_run(args, dev):
     org, name = project(args)
     base, ref, parameters = _base(org, name), _ref(args.branch), _requested(args)
     path, text = _register()
-    grant = _covering(text, org, name, args.pipeline, ref, parameters, args.commit) if path and not args.pa else None
+    grant, note = _granted(text, org, name, args, ref, parameters, dev) if path and not args.pa else (None, '')
     use = ' '.join((args.use or '').split()).rstrip('.')
     if use and (not args.pa or not path):
         raise ValueError('--use records a use of the standing delegation --pa names, in the configured register.')
@@ -479,7 +516,8 @@ def cmd_run(args, dev):
     if path and not authorized and not args.preview:
         terminal.emit_error(f'Not authorized: no standing grant in {path.name} covers pipeline {args.pipeline} on '
                             f'{ref} '
-                            f'with these parameters; record a decision and pass --pa <id>. No run was created.')
+                            f'with these parameters{_unconfirmed(note)}; record a decision and pass --pa <id>. No run '
+                            f'was created.')
         return 1
     url = f'{base}/pipelines/{args.pipeline}/runs?api-version={API}'
     self_repository = {'refName': ref, **({'version': args.commit} if args.commit else {})}
@@ -495,7 +533,7 @@ def cmd_run(args, dev):
         for line in preview_context(org, preview['finalYaml'], args.pipeline, dev):
             print(line)
         coverage = '' if not path else f' Authorized by {authorized}.' if authorized else (
-            ' No standing grant covers it.')
+            f' No standing grant covers it{_unconfirmed(note)}.')
         terminal.emit_ok(f'Pipeline {args.pipeline} accepts this request on {where}; preview only, no run was created.'
                          f'{coverage}')
         return 0
@@ -593,6 +631,7 @@ def main(arguments, dev):
     allowed = actions.add_parser('allowed', help="Print the register's standing grant that covers a run")
     allowed.add_argument('pipeline', type=int, help='Pipeline (definition) ID')
     allowed.add_argument('--branch', '-b', required=True, help='Source branch (refs/heads/ is added if missing)')
+    allowed.add_argument('--commit', help='Source commit (default: the branch tip)')
     allowed.add_argument('--param', action='append', metavar='NAME=VALUE', help='Template parameter (repeatable)')
     cancel = actions.add_parser('cancel', help='Cancel a build')
     cancel.add_argument('build', type=int, help='Build (run) ID')

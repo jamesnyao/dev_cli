@@ -9,6 +9,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+import urllib.parse
 
 import dev
 from dev_cli.dev import pipeline as dev_pipeline
@@ -317,15 +318,50 @@ class TestAuthorization(QueueTestCase):
                 self.assertEqual(status, expected, out)
                 self.assertIn('Covered by PA-048' if expected == 0 else 'not authorized: no standing grant', out)
 
-    def test_a_branch_restricted_grant_covers_only_the_branch_tip(self):
-        self.build['definition'] = {'id': 45}
-        arguments = ['run', '45', '-b', 'main', '--param', 'Delete=false', '--param', 'Days=30']
-        self.assertEqual(self.run_command(*arguments, '--commit', 'abc123')[0], 1)
-        self.assertIn('Not authorized', self.dev.emit_error.call_args.args[0])
+    def test_a_branch_restricted_grant_covers_a_commit_only_when_the_branch_contains_it(self):
+        row = ('| PA-064 | org/Proj | 133759 | user/*, master | DeploymentTarget=Staging, Preprod; ClusterGroup=staging, '
+               'preprod, ALL; DeploymentMethod=Sequential; DeployToMacs=false | reviewed source |\n')
+        self.register.write_text(REGISTER.replace('| PA-032 |', row + '| PA-032 |'), encoding='utf-8')
+        tip, other = '82e960ee1ac7c36aee98fba8433f769992b2989f', 'c31d5677a96ed08f048c1fda340d09bd21ecf831'
+        diffs = {tip: {'baseCommit': tip, 'targetCommit': tip, 'commonCommit': tip},
+                 other: {'baseCommit': other, 'targetCommit': tip, 'commonCommit': '043b8306255145e86b1506418a90a5e2'}}
+        reads = []
+
+        def get(url, timeout=None):
+            reads.append(url)
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+            if '/build/definitions/133759' in url:
+                return {**DEFINITION, 'id': 133759}
+            if '/git/repositories/repo-id/diffs/commits' in url and query['targetVersion'] == ['master']:
+                return diffs.get(query['baseVersion'][0])
+            return self.build if '/build/builds/7' in url else self.get(url)
+        self.dev.ado_get_json.side_effect = get  # pylint: disable=protected-access
+        parameters = {'DeploymentTarget': 'Preprod', 'ClusterGroup': 'preprod', 'DeploymentMethod': 'Sequential',
+                      'DeployToMacs': 'false'}
+        self.build.update(definition={'id': 133759}, sourceBranch='refs/heads/master', sourceVersion=tip,
+                          templateParameters=parameters)
+        arguments = ['133759', '-b', 'master', *(f'--param={key}={value}' for key, value in parameters.items())]
+        self.assertEqual(self.run_command('run', *arguments, '--commit', tip)[0], 0, self.dev.emit_error.call_args)
+        self.assertIn(f'at {tip}: https://example.invalid/7 (authorized by PA-064: reviewed source)',
+                      self.dev.emit_ok.call_args.args[0])
+        self.assertIn('Covered by PA-064: reviewed source\n', self.run_command('allowed', *arguments, '--commit', tip)[1])
+        self.dev.ado_request.reset_mock()  # pylint: disable=protected-access
+        for commit, reason in ((other, f'master does not contain {other}'),
+                               ('82e960ee1a', 'could not confirm master contains 82e960ee1a: the read failed, or ADO '
+                                              'has no commit with that full SHA')):
+            with self.subTest(commit=commit):
+                self.assertEqual(self.run_command('run', *arguments, '--commit', commit)[0], 1)
+                self.assertIn(f'with these parameters ({reason}; a branch-restricted grant covers --commit only on its '
+                              f'branch); record a decision', self.dev.emit_error.call_args.args[0])
+                status, out = self.run_command('allowed', *arguments, '--commit', commit)
+                self.assertEqual(status, 1)
+                self.assertIn(f'({reason};', out)
         self.dev.ado_request.assert_not_called()  # pylint: disable=protected-access
-        self.build.update(templateParameters={'Delete': 'false', 'Days': '30'})
-        self.assertEqual(self.run_command(*arguments)[0], 0, self.dev.emit_error.call_args)
-        self.assertIn('(authorized by PA-048)', self.dev.emit_ok.call_args.args[0])
+        reads.clear()
+        for command in (['allowed', *arguments], ['allowed', '43', '-b', 'main', '--commit', other]):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_command(*command)[0], 0)
+        self.assertEqual(reads, [], 'a tip run or an any-branch grant reads no commit diff')
 
     def test_run_refuses_an_uncovered_run_before_previewing_it(self):
         self.assertEqual(self.queue(), 1)
