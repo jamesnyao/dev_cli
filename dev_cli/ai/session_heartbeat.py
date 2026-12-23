@@ -278,11 +278,30 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         return True
 
     def calls(self, github, now):
-        """The group-call check's mismatch lines (`proxy_monitor`), or why it couldn't run."""
+        """The group-call check's mismatch lines (`proxy_monitor`), or why it couldn't run. A check that can't run
+        reads proxy's chat, and resumes it in this run when it's offline or its host connection isn't available, so
+        a drop is repaired within 5 minutes rather than at the next run's repair."""
         try:
             return proxy_monitor.mismatches(github, self.proxies[0], now) if self.proxies else []
         except (ValueError, OSError, subprocess.SubprocessError) as error:
-            return [f'call check failed: {error}']
+            return [f'call check failed: {error}', *self._resume_proxy(github, now)]
+
+    def _resume_proxy(self, github, now):
+        """`session_runtime.repair` on proxy's chat when it's offline or its host connection isn't available: the same
+        resume, repair log, and state as the run's repair, so she's never resumed twice within its GAP. Its lines."""
+        session = self.proxies[0]
+        member = next(name for name, spec in self.members.items() if spec.get('session') == session)
+        try:
+            status = app.session_status(github, session)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            return [f"call check: can't read {member}'s chat: {error}"]
+        activity = status.get('activity') or {}
+        if activity.get('status') != 'offline' and activity.get('connection') in (None, 'available'):
+            return []
+        before = len(session_runtime.repairs())
+        session_runtime.repair(github, {member: {'id': session, 'status': status}}, None, now, held={member})
+        return [f"call check: {member}'s chat was {activity.get('status')} ({activity.get('connection')}); {action} "
+                f'{result}' for _, (_, _, action, _, result) in session_runtime.repairs()[before:]]
 
     def lead_session(self):
         """The lead's live session ID, or None."""

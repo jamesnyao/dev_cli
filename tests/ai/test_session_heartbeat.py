@@ -410,6 +410,29 @@ class TestHeartbeat(unittest.TestCase):
         # resumed: the lead is woken once.
         self.assertEqual(sessions, [['L1', 'P1'], ['L1'], ['L1'], []])
 
+    def test_a_failed_call_check_resumes_a_dropped_proxy_chat_in_the_same_run_once(self):
+        error = "github session log P1 failed: remote host `h1` recovery failed: client shut down"
+        self.calls.side_effect = ValueError(error)
+        resume = self.enterContext(patch.object(session_runtime.app, 'resume',
+                                                return_value=subprocess.CompletedProcess([], 0, 'Resumed P1.', '')))
+        status = self.enterContext(patch.object(session_heartbeat.app, 'session_status'))
+        dropped = {'activity': {'status': 'offline', 'connection': 'host_failed'}}
+        for minute, read, added in (
+                (20, dropped, ["call check: cloud's chat was offline (host_failed); resume ok"]),
+                # up, though interrupted: left to the run's repair, never woken or escalated from here
+                (25, {'activity': {'status': 'idle', 'connection': 'available'}, 'was_interrupted': True}, []),
+                (30, dropped, []),  # resumed 10 minutes ago: the repair's GAP holds, as in the run's repair
+                (35, ValueError('github session status P1 failed: timed out'),
+                 ["call check: can't read cloud's chat: github session status P1 failed: timed out"])):
+            with self.subTest(minute=minute):
+                status.side_effect = [read]
+                with redirect_stdout(io.StringIO()):
+                    self.run_at(*MONDAY, 9, minute)
+                self.assertEqual(self.sent, [('L1', '\n'.join([f'at 9:{minute} AM:', f'call check failed: {error}',
+                                                               *added]))])
+        resume.assert_called_once_with('github', 'P1')
+        self.assertEqual([fields[1:] for _, fields in session_runtime.repairs()], [['cloud', 'resume', 'P1', 'ok']])
+
     def test_held_lines_stay_until_the_morning_send_reaches_the_runner(self):
         self.tick.return_value = (['idle with no job: delta'], None)
         self.run_at(*FRIDAY, 17, 0)
