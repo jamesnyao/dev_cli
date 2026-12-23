@@ -221,6 +221,15 @@ def coverage_sections(text):
     return sections
 
 
+def table_cells(line):
+    """A markdown table row's cells, stripped. As on GitHub, a pipe escaped as `\\|`, inside code too, stays in its
+    cell, as a pipe."""
+    text = line.strip()
+    text = text[1:] if text.startswith('|') else text
+    text = text[:-1] if text.endswith('|') and not text.endswith('\\|') else text
+    return [cell.strip().replace('\\|', '|') for cell in UNESCAPED_PIPE.split(text)]
+
+
 def unreviewed_coverage(section):
     """Whether a Review coverage section's first table is missing, has no rows, has a row narrower or wider than its
     header, or has a verdict that does not start with Pass or N/A: the Verdict column's cell when the header has one
@@ -228,8 +237,7 @@ def unreviewed_coverage(section):
     lines = section.splitlines()
     first = next((index for index, line in enumerate(lines) if line.startswith('|')), len(lines))
     table = takewhile(lambda line: line.startswith('|'), lines[first:])
-    rows = [[cell.strip().lstrip('*_` ').casefold() for cell in line.strip().strip('|').split('|')]
-            for line in table]
+    rows = [[cell.lstrip('*_` ').casefold() for cell in table_cells(line)] for line in table]
     body = [cells for cells in rows[1:] if not all(set(cell) <= set('-: ') for cell in cells)]
     if not body:
         return True
@@ -246,14 +254,26 @@ CELL_REVIEWER = re.compile(r'\(([^@()]+?) @')
 CELL_VERDICT = re.compile(r'[\W_]*([A-Za-z][A-Za-z/]*)')
 NAMED_PR = re.compile(r'\bPR !?(\d+)\b')
 OTHER_PR = 0  # `pr_coverage`'s mark for a row that names no PR and pins none of the PR's commits: another PR's
+UNESCAPED_PIPE = re.compile(r'(?<!\\)\|')
 
 
-def _table_rows(table, heading):
-    """`coverage_rows` for one parsed table under `heading`; a row naming no PR takes the PRs the heading names."""
+def _malformed(row, names, place, titled):
+    """A row whose cell count isn't its header's, as a row that never passes, named by its first cell; it is for the
+    PRs that cell names, else those its heading names, else it is left to `pr_coverage`, where it stays this PR's."""
+    named = frozenset(int(number) for number in NAMED_PR.findall(row[0])) or titled
+    return row[0] or '?', None, f'Malformed: {len(row)} cells for {len(names)} columns at {place}', named, None
+
+
+def _table_rows(table, heading, places):
+    """`coverage_rows` for one parsed table under `heading`, its lines at `places`; a row naming no PR takes the PRs
+    the heading names, and a row whose cell count isn't its header's is reported (`_malformed`), never dropped."""
     names = [cell.strip('*_ ').casefold() for cell in table[0]]
-    body = [row for row in table[1:] if not all(set(cell) <= set('-: ') for cell in row)]
+    body = [(row, place) for row, place in zip(table[1:], places[1:])
+            if not all(set(cell) <= set('-: ') for cell in row)]
     titled = frozenset(int(number) for number in NAMED_PR.findall(heading))
     titled = titled if len(titled) == 1 else frozenset()  # a heading naming several PRs says no row is any one's
+    malformed = [_malformed(row, names, place, titled) for row, place in body if len(row) != len(names)]
+    body = [row for row, _ in body if len(row) == len(names)]
 
     def said(cell):
         return (CELL_VERDICT.match(cell) or [None, cell])[1]
@@ -261,28 +281,30 @@ def _table_rows(table, heading):
         cells = (cell for row in body for cell in row[1:])
         return list(dict.fromkeys(((who[1].strip() if (who := CELL_REVIEWER.search(cell)) else '?'),
                                    (pin[1] if (pin := CELL_PIN.search(cell)) else None), said(cell), titled,
-                                   None) for cell in cells))
+                                   None) for cell in cells)) + malformed
     at = {key: names.index(key) for key in ('verdict', 'reviewer') if key in names}
     if (head_at := next((index for index, name in enumerate(names) if name.startswith('head')), None)) is not None:
         at['head'] = head_at  # "Head" or "Head SHA"
     rows = []
-    for row in (row for row in body if len(row) == len(names)):
+    for row in body:
         who = f"{row[0]} ({row[at['reviewer']]})" if at.get('reviewer', 0) else row[0]
         head = row[at['head']] if 'head' in at else ''
         pin = (QUOTED_SHA.search(head) or BARE_SHA.search(head)) if head else CELL_PIN.search(' '.join(row))
         # Only the Review and Head cells say whose row it is; findings may cite other PRs.
         named = frozenset(int(number) for number in NAMED_PR.findall(f'{row[0]} {head}')) or titled
         rows.append((who, pin[1] if pin else None, said(row[at['verdict']]), named, row[0]))
-    return rows
+    return rows + malformed
 
 
-def coverage_rows(section):
+def coverage_rows(section, where=None):
     """[(reviewer, head or None, verdict, the PR IDs the row is for, its review or None)] from a Review coverage
     section's tables: its first, and each later one, in a subsection too, with a Verdict column. A table with a Verdict
     column gives one per row (with its Reviewer and Head columns when present; a head is the first quoted commit, else
     the first bare one; the review is its first cell), else one per distinct reviewer, pin, and verdict among the
     per-box cells ("Pass (Name @ `sha`)"), with no review. A row is for the PRs its Review or Head cell names, else
-    those its table's nearest heading names; one naming none is left to `pr_coverage`."""
+    those its table's nearest heading names; one naming none is left to `pr_coverage`. Cells split as `table_cells`
+    does; a row whose cell count isn't its header's reads as a Malformed verdict at its place: `where`, (the file's
+    name, the section's first line number in it), else its line in the section."""
     lines, rows, heading, index = section.splitlines(), [], '', 0
     first = next((number for number, line in enumerate(lines) if line.startswith('|')), None)
     while index < len(lines):
@@ -292,9 +314,11 @@ def coverage_rows(section):
             index += 1
             continue
         block = list(takewhile(lambda line: line.startswith('|'), lines[index:]))
-        table = [[cell.strip() for cell in line.strip().strip('|').split('|')] for line in block]
+        table = [table_cells(line) for line in block]
         if index == first or 'verdict' in [cell.strip('*_ ').casefold() for cell in table[0]]:
-            rows += _table_rows(table, heading)
+            places = [f'{where[0]}:{where[1] + index + offset}' if where else f'section line {index + offset + 1}'
+                      for offset in range(len(block))]
+            rows += _table_rows(table, heading, places)
         index += len(block)
     return rows
 
@@ -304,32 +328,43 @@ def pr_coverage(pr_id, commits, lists=None):
     link it, in the work lists `lists` ({path: format}; default the configured `workLists`): one whose heading names
     the PR first, then one whose table pins one of its commits (`commits`), innermost first; None when none does. A
     row that names no PR and passes (Pass or N/A) but pins none of the PR's commits is another PR's (`OTHER_PR`), as in
-    a WIP that owns several PRs; one that doesn't pass stays this PR's, so it still blocks."""
+    a WIP that owns several PRs; one that doesn't pass stays this PR's, so it still blocks. A WIP that links the PR but
+    whose tracking header can't be read comes first as an Unreadable row naming its file and the error, which never
+    passes, so the PR isn't ready and the WIP is never silently left out."""
     if lists is None:
         lists = configured(dev_config.load_config().get('workLists') or {}, expand_config_path)
-    best, found = (0, 0), None
+    best, found, unreadable = (0, 0), None, []
     for path, kind in lists.items():
         for entry, wip, _ in wip_paths(path) if kind == 'work' else ():
             text = wip.read_text(encoding='utf-8-sig')
             try:
-                header = tracking_header(text)
                 linked = {link[3] for link in linked_prs(text)}
             except ValueError:
                 continue
-            if pr_id not in linked or (header or {}).get('State') == 'closed':
+            if pr_id not in linked:
+                continue
+            try:
+                header = tracking_header(text)
+            except ValueError as error:
+                unreadable.append((entry, (wip.name, None, f"Unreadable: its tracking header can't be read ({error})",
+                                           frozenset(), None)))
+                continue
+            if (header or {}).get('State') == 'closed':
                 continue
             for start, end in coverage_sections(text):
-                rows = coverage_rows(text[start:end])
+                rows = coverage_rows(text[start:end], (wip.name, text.count('\n', 0, start) + 1))
                 pinned = any(commit.startswith(row[1].lower()) for row in rows if row[1] for commit in commits)
                 score = (2 * (str(pr_id) in text[start:end].splitlines()[0]) + pinned, start - end)
                 if score[0] and score > best:
                     best, found = score, (entry, rows)
-    if found is None:
+    if found is None and not unreadable:
         return None
-    return found[0], [(*row[:3], frozenset({OTHER_PR}), row[4])
-                      if not row[3] and row[1] and row[2].casefold().startswith(('pass', 'n/a'))
-                      and not any(commit.startswith(row[1].lower()) for commit in commits) else row
-                      for row in found[1]]
+    entry, rows = found or (unreadable[0][0], [])
+    marked = [(*row[:3], frozenset({OTHER_PR}), row[4])
+              if not row[3] and row[1] and row[2].casefold().startswith(('pass', 'n/a'))
+              and not any(commit.startswith(row[1].lower()) for commit in commits) else row
+              for row in rows]
+    return entry, [row for _, row in unreadable] + marked
 
 
 def _check_coverage(report, path, text):

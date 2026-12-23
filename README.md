@@ -1596,9 +1596,15 @@ clone after fetching its source and target branches). It reads every table in
 the coverage section and its subsections: the first in either shape, and each
 later one with a Verdict column. A row is for the PR its Review or Head cell
 names, else the PR its table's nearest heading names; one naming no PR is this
-PR's when it pins none or one of the PR's commits, else another PR's, so a WIP
-that owns several PRs gives each its own rows. Another PR's row is listed as
-such and doesn't count, and a section with no row for this PR is not ready.
+PR's when it pins none or one of the PR's commits, or doesn't pass, else another
+PR's, so a WIP that owns several PRs gives each its own rows. Another PR's row is
+listed as such and doesn't count, and a section with no row for this PR is not
+ready. Cells split as GitHub splits them, so a pipe escaped as `\|` stays in its
+cell. A row with more or fewer cells than its header is never dropped: it reads
+`Malformed` with its WIP file and line, and blocks when it is this PR's. A WIP
+that links the PR but whose tracking header can't be read is never left out
+either: it is listed first, as `Unreadable` with its file and the error, and the
+PR isn't ready.
 `pr.readyReviews` in
 the private configuration lists the reviews a table with one row per review (a
 Verdict column, and a `Head` or `Head SHA` column) must have a row for, each

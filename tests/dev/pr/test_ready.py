@@ -177,6 +177,66 @@ class TestReady(unittest.TestCase):
         self.assertEqual(ready.verdict(_pr(pullRequestId=200, lastMergeSourceCommit={'commitId': route}), PASSING, [],
                                        failing), 'coverage Safety (Bea) is Requested')
 
+    def test_an_escaped_pipe_stays_in_its_cell_and_a_malformed_row_blocks_at_its_wip_line(self):
+        # 12-23: on 18002139 a valid `\|` in a findings cell dropped the reviewer's rows without a word, so a Revise row
+        # there read green; `&#124;` kept them.
+        head = '| Review | Reviewer | Head | Verdict | Findings |\n| --- | --- | --- | --- | --- |\n'
+
+        def row(review, findings, verdict='Pass'):
+            return f'| {review} | Cy | `{HEAD[:10]}` | {verdict} | {findings} |\n'
+
+        def section(*lines):
+            return '## Review coverage\n\n' + head + ''.join(lines)
+        for bar in ('/', '&#124;', '\\|'):
+            with self.subTest(bar=bar):
+                self.assertEqual(work.coverage_rows(section(row('Hygiene', f'`git (fetch{bar}checkout)`'))),
+                                 [('Hygiene (Cy)', HEAD[:10], 'Pass', frozenset(), 'Hygiene')])
+                self.assertFalse(work.unreviewed_coverage(section(row('Hygiene', f'`a{bar}b`'))))
+        reviews, escaped = ('Business', 'Hygiene'), row('Hygiene', '`git (fetch\\|checkout) (?!-q )`')
+        self.assertIsNone(ready.verdict(_pr(), PASSING, [], ('wip', work.coverage_rows(
+            section(row('Business', 'none'), escaped))), reviews))
+        self.assertEqual(ready.verdict(_pr(), PASSING, [], ('wip', work.coverage_rows(
+            section(row('Business', 'none'), escaped.replace('Pass', 'Revise')))), reviews),
+            'coverage Hygiene (Cy) is Revise')
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / 'wip').mkdir()
+        lists, broken = {str(root / 'work.txt'): 'work'}, row('Hygiene', '`git (fetch|checkout)`')
+        text = ('# Effort\n\n### Work items and PRs\n\n- https://dev.azure.com/o/p/_git/r/pullrequest/17933248\n\n'
+                + section(row('Business', 'none'), broken, row('Safety, PR 200', '`a|b`')))
+        (root / 'wip' / 'wip-mine.md').write_text(text, encoding='utf-8')
+        line = text.splitlines().index(broken.rstrip('\n')) + 1
+        coverage = work.pr_coverage(17933248, {HEAD}, lists)
+        self.assertEqual(ready.verdict(_pr(), PASSING, [], coverage, reviews),
+                         f'coverage Hygiene is Malformed: 6 cells for 5 columns at wip-mine.md:{line}')
+        lines, _ = ready.report(_pr(), PASSING, [], coverage, reviews)
+        self.assertIn(f'  [X] Hygiene at no head: Malformed: 6 cells for 5 columns at wip-mine.md:{line}', lines)
+        self.assertIn(f"  [--] Safety, PR 200 at no head: Malformed: 6 cells for 5 columns at wip-mine.md:{line + 1} "
+                      "(PR 200's row)", lines)
+
+    def test_a_wip_linking_the_pr_whose_header_cant_be_read_is_named_and_blocks(self):
+        # 12-23 13:39: a waits line with two groups made the WIP's header unreadable, and `dev pr ready` read "no Review
+        # coverage section" for its four PRs.
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / 'wip').mkdir()
+        lists, link = {str(root / 'work.txt'): 'work'}, '- https://dev.azure.com/o/p/_git/r/pullrequest/17933248\n\n'
+        waits = '- User waits: 18000295 since 2026-12-23 10:38; 17933248 since 2026-12-23 13:39\n'
+        (root / 'wip' / 'wip-scope.md').write_text(
+            '# Scope\n\n## Work tracking\n\n- Priority: P1\n- Owner: Ada\n- State: active\n- Impact: unproven\n'
+            f'{waits}\n## Plan\n\n### Work items and PRs\n\n{link}{COVERAGE.format(head=HEAD)}', encoding='utf-8')
+        coverage = work.pr_coverage(17933248, {HEAD}, lists)
+        why = ready.verdict(_pr(), PASSING, [], coverage)
+        self.assertRegex(why, r"^coverage wip-scope\.md is Unreadable: its tracking header can't be read \(Work "
+                              r'tracking User waits must be ')
+        lines, is_ready = ready.report(_pr(), PASSING, [], coverage)
+        self.assertFalse(is_ready)
+        self.assertEqual(lines[lines.index('coverage (scope):') + 1],
+                         f"  [X] wip-scope.md at no head: {why.removeprefix('coverage wip-scope.md is ')}")
+        (root / 'wip' / 'wip-mine.md').write_text(f'# Effort\n\n### Work items and PRs\n\n{link}'
+                                                  + COVERAGE.format(head=HEAD), encoding='utf-8')
+        coverage = work.pr_coverage(17933248, {HEAD}, lists)
+        self.assertEqual((coverage[0], len(coverage[1])), ('mine', 5))
+        self.assertEqual(ready.verdict(_pr(), PASSING, [], coverage), why)
+
     def test_the_verdict_names_the_first_thing_that_isnt_ready(self):
         coverage = ('wip', work.coverage_rows(COVERAGE.format(head=HEAD[:13])))
         failing = [('pr-ssl', False, 'failed, run 3', 'run')]
