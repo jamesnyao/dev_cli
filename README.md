@@ -1882,7 +1882,7 @@ checks a run against a register of standing grants, and cancels builds, using
 
 ```shell
 dev pipeline show <id> [--branch B] [--json]
-dev pipeline run <id> --branch B [--commit SHA] [--param NAME=VALUE ...] [--preview] [--yaml] [--pa DECISION [--use TEXT]]
+dev pipeline run <id> --branch B [--commit SHA] [--param NAME=VALUE ...] [--preview] [--yaml] [--pa DECISION [--use N|TEXT]]
 dev pipeline allowed <id> --branch B [--param NAME=VALUE ...]
 dev pipeline cancel <build-id>
 ```
@@ -1934,10 +1934,16 @@ one-off decision or a standing delegation: its one row in a register table with
 Decision, Pipeline, and State columns must name the run's pipeline ID and have a
 State that starts with `Approved`. A standing one counts only as a delegation,
 whose limits cell (the one after Pipeline) opens `Standing delegation`; its
-Pipeline cell may say `Any ...` instead, and the run needs `--use "<what this
-use is, who approved it, when>"`. Before submitting, `run` appends `Use N
-(<time>, recorded by dev pipeline run): <text>; pipeline <id> on <ref>.` to
-that cell, then `Use N: queued as run <ID>.` or why it wasn't, refusing if the
+Pipeline cell may say `Any ...` instead, and the run needs `--use`. Each
+`Use N` in that cell starts an entry that runs to the next one. `--use N` runs
+use N approved there: it needs an entry `Use N (approved ...` and no other
+`Use N` entry or `Used` in its approval, which would record it as run; before
+submitting, `run` appends `Use N run (<time>, recorded by dev pipeline run):
+pipeline <id> on <ref>.`, checking again as it writes. For a use approved
+elsewhere, `--use "<what this use is, who approved it, when>"` appends `Use N
+(<time>, recorded by dev pipeline run): <text>; pipeline <id> on <ref>.` with
+the next number; that text cannot itself name a `Use N`. Either way `run` then
+appends `Use N: queued as run <ID>.` or why it wasn't, refusing if the
 register changed meanwhile. Other standing approvals belong in the grants table.
 The tool cannot tell whether a one-off approval was already
 used, so mark it consumed right after its run. `--preview` still validates

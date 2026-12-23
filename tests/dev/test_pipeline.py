@@ -371,6 +371,45 @@ class TestAuthorization(QueueTestCase):
                               r'Use 2: queued as run 7\. Use 3 \(.+\): Retry with a fixed parameter; .+ Use 3: not '
                               r'queued \(ADO POST failed \(400\): bad parameter\)\. \| Approved standing \| "go" \|$')
 
+    def test_a_numbered_use_binds_to_its_approval_once_and_text_naming_a_use_is_refused(self):
+        cell = ('Standing delegation: the lead approves read-only runs. Use 10 (approved December 17, 09:42 PST, '
+                'Lead): R0d. Used: run 168073168. Use 19 (approved 12-22 15:1x, Lead; owner Ada): baseline at '
+                '`61844a4374`. Use 19 spent: run 168876988 failed at parse. Use 20 (approved 12-22 15:2x, Lead): one '
+                'rerun at `7ac6bf0c73`. Use 21 (approved 12-22 15:3x, Lead): probe, after use 19\'s run. Use 22 '
+                '(approved 12-22 15:4x, Lead): caller read. Use 22 run (Ada, 12-22 15:44): queued as run 168880976.')
+        self.register.write_text(REGISTER.replace('Standing delegation: the lead approves read-only runs. Use 1 (old): '
+                                                  'x.', cell), encoding='utf-8')
+
+        def row():
+            return next(line for line in self.register.read_text(encoding='utf-8').splitlines()
+                        if line.startswith('| PA-096 |'))
+        self.assertEqual(self.queue('--pa', 'PA-096', '--use', '20'), 0, self.dev.emit_error.call_args)
+        self.assertRegex(row(), r'Use 22 run \(Ada, 12-22 15:44\): queued as run 168880976\. Use 20 run \(\w+ \d+, '
+                                r'\d\d:\d\d, recorded by dev pipeline run\): pipeline 42 on refs/heads/main at abc123\. '
+                                r'Use 20: queued as run 7\. \|')
+        self.assertNotIn('Use 23', row())
+        self.dev.ado_request.reset_mock()  # pylint: disable=protected-access
+        for use, reason in (('20', 'already records use 20 as run'), ('22', 'already records use 22 as run'),
+                            ('19', 'already records use 19 as run'), ('10', 'already records use 10 as run'),
+                            ('23', 'has no "Use 23 (approved ..." entry'),
+                            ('Use 21 run (Ada): probe, approved 15:3x', 'pass its number: --use 21')):
+            with self.subTest(use=use):
+                self.assertEqual(self.queue('--pa', 'PA-096', '--use', use), 1)
+                self.assertIn(reason, self.dev.emit_error.call_args.args[0])
+        self.dev.ado_request.assert_not_called()  # pylint: disable=protected-access
+        recorded = row()
+
+        def spent_meanwhile(url, body):
+            self.register.write_text(self.register.read_text(encoding='utf-8').replace(
+                'Use 20: queued as run 7.', 'Use 20: queued as run 7. Use 21 spent: run 8, by hand.'), encoding='utf-8')
+            return {'finalYaml': 'steps: []'}
+        self.dev.ado_post_json.side_effect = spent_meanwhile  # pylint: disable=protected-access
+        self.assertEqual(self.queue('--pa', 'PA-096', '--use', '21'), 1)
+        self.assertIn('already records use 21 as run', self.dev.emit_error.call_args.args[0])
+        self.dev.ado_request.assert_not_called()  # pylint: disable=protected-access
+        self.assertEqual(row(), recorded.replace('Use 20: queued as run 7.',
+                                                 'Use 20: queued as run 7. Use 21 spent: run 8, by hand.'))
+
     def test_run_queues_a_covered_run_and_names_its_grant(self):
         self.build['definition'] = {'id': 43}
         self.assertEqual(self.run_command('run', '43', '-b', 'main', '--commit', 'abc123', '--param',

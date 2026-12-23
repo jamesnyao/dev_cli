@@ -29,6 +29,7 @@ GRANT_COLUMNS = ['Decision', 'Project', 'Pipelines', 'Branches', 'Parameters', '
 PR_POLICY = 'pr-policy'
 DELEGATION = 'Standing delegation'
 USE = re.compile(r'\bUse (\d+)\b')
+NUMBER = re.compile(r'[0-9]+')
 POOL = re.compile(r'^(\s*)pool:\s*(.*?)\s*$')
 # Template repositories that run only from one tag; the 1ES templates refuse any other ref when the job starts.
 TAG_ONLY = {'1espipelinetemplates/1espipelinetemplates': 'refs/tags/release'}
@@ -264,7 +265,7 @@ def _approved(text, decision, pipeline, use=None):
     approved and its Pipeline cell names this pipeline ID; otherwise a ValueError saying why. A standing approval
     covers runs through the grants table, except a standing delegation (its limits cell, after Pipeline, opens
     `Standing delegation`), which a run may use with `use`, the one line saying what this use is; its Pipeline cell may
-    instead start with "Any"."""
+    instead start with "Any". A numeric `use` names a use already approved in that cell (see `_unbound`)."""
     rows = [dict(zip(header, cells)) for _, header, cells_list in _tables(text)
             if {'Decision', 'Pipeline', 'State'} <= set(header) for cells in cells_list
             if len(cells) == len(header) and cells[header.index('Decision')] == decision]
@@ -278,19 +279,41 @@ def _approved(text, decision, pipeline, use=None):
         raise ValueError(f'--pa {decision} is {state}; --pa takes an approved one-off decision or a standing '
                          f'delegation, and other standing approvals cover runs through the Standing grants table.')
     if delegation and not use:
-        raise ValueError(f'--pa {decision} is a standing delegation; add --use "<this use: what it runs, who approved '
-                         'it, when>", which the register records with the run ID.')
+        raise ValueError(f'--pa {decision} is a standing delegation; add --use N for use N approved in its row, or '
+                         '--use "<this use: what it runs, who approved it, when>" for one approved elsewhere; the '
+                         'register records it with the run ID.')
     if use and not delegation:
         raise ValueError(f'--use records a use of a standing delegation; {decision} is a one-off decision.')
     if not (re.search(rf'\b{pipeline}\b', rows[0]['Pipeline'])
             or delegation and rows[0]['Pipeline'].casefold().startswith('any')):
         raise ValueError(f'--pa {decision} does not name pipeline {pipeline} in its Pipeline cell.')
+    if NUMBER.fullmatch(use or '') and (problem := _unbound(decision, rows[0][keys[keys.index('Pipeline') + 1]],
+                                                            int(use))):
+        raise ValueError(problem)
     return state
 
 
+def _unbound(decision, cell, number):
+    """Why a run can't bind to use `number` of the delegation's limits cell, or None. Each `Use N` in the cell starts
+    an entry that runs to the next one: use N binds when an entry `Use N (approved ...` records its approval and
+    nothing records it run, that is no other `Use N` entry (`run`, `spent`, `superseded`, `:`) and no `Used` in its
+    approval."""
+    marks = list(USE.finditer(cell))
+    entries = [cell[mark.end():after.start() if after else len(cell)]
+               for mark, after in zip(marks, marks[1:] + [None]) if int(mark[1]) == number]
+    approvals = [entry for entry in entries if re.match(r' \(approved\b', entry, re.IGNORECASE)]
+    if not approvals:
+        return (f'--use {number}: {decision} has no "Use {number} (approved ..." entry; pass the number of a use '
+                'approved in its row, or --use "<text>" for one approved elsewhere.')
+    if len(approvals) < len(entries) or any(re.search(r'\bUsed\b', entry) for entry in approvals):
+        return f'--use {number}: {decision} already records use {number} as run; a new run needs a new approved use.'
+    return None
+
+
 def _note(path, decision, addition):
-    """Append `addition` to the decision row's limits cell, the one after Pipeline, in the register at `path`; return
-    the row's next use number when `addition` is a callable taking it. Refuses when the register changed meanwhile."""
+    """Append `addition` to the decision row's limits cell, the one after Pipeline, in the register at `path`. A
+    callable `addition` takes the cell's current text and returns (number, addition), or raises ValueError to write
+    nothing; `_note` then returns that number. Refuses when the register changed meanwhile."""
     original = path.read_bytes()
     text = original.decode('utf-8-sig')
     lines, header, found = text.split('\n'), None, []
@@ -305,8 +328,7 @@ def _note(path, decision, addition):
     if len(found) != 1:
         raise ValueError(f'the register has {len(found)} rows for {decision}, not one')
     index, column = found[0]
-    number = max(map(int, USE.findall(_cells(lines[index])[column])), default=0) + 1
-    addition = addition(number) if callable(addition) else addition
+    number, addition = addition(_cells(lines[index])[column]) if callable(addition) else (None, addition)
     bars = [at for at, char in enumerate(lines[index]) if char == '|']
     end = bars[column + 1]
     lines[index] = f'{lines[index][:end].rstrip()} {addition} {lines[index][end:]}'
@@ -447,6 +469,9 @@ def cmd_run(args, dev):
         raise ValueError('--use records a use of the standing delegation --pa names, in the configured register.')
     if '|' in use:
         raise ValueError('--use cannot contain "|", which would split the register row.')
+    if (named := USE.search(use)) and not NUMBER.fullmatch(use):
+        raise ValueError(f'--use text cannot name "{named[0]}", which starts a use entry in the register; to run a use '
+                         f'approved in the row, pass its number: --use {named[1]}.')
     authorized = (_grant_line(grant) if grant else f'{args.pa} ({_approved(text, args.pa, args.pipeline, use)})'
                   if path and args.pa
                   else None)
@@ -509,10 +534,19 @@ def cmd_run(args, dev):
 
 def _receipt(path, args, use, where):
     """Record a standing delegation's use in its register row before submission, and return the function that records
-    its outcome there after."""
+    its outcome there after. A numeric `use` records the run of that approved use; text records a new use, numbered
+    after the row's highest."""
     now = datetime.now()
-    number = _note(path, args.pa, lambda number: f'Use {number} ({now:%B} {now.day}, {now:%H:%M}, recorded by dev '
-                                                 f'pipeline run): {use}; pipeline {args.pipeline} on {where}.')
+    stamp = f'{now:%B} {now.day}, {now:%H:%M}, recorded by dev pipeline run'
+
+    def entry(cell):
+        if not NUMBER.fullmatch(use):
+            number = max(map(int, USE.findall(cell)), default=0) + 1
+            return number, f'Use {number} ({stamp}): {use}; pipeline {args.pipeline} on {where}.'
+        if problem := _unbound(args.pa, cell, int(use)):
+            raise ValueError(problem)
+        return int(use), f'Use {int(use)} run ({stamp}): pipeline {args.pipeline} on {where}.'
+    number = _note(path, args.pa, entry)
     terminal.emit_ok(f'Recorded {args.pa} use {number} in {path.name}.')
 
     def outcome(text):
@@ -551,9 +585,10 @@ def main(arguments, dev):
     queue.add_argument('--pa', metavar='DECISION', help='Approved register decision that authorizes this run when no '
                                                        'standing grant covers it: a one-off, or a standing delegation '
                                                        'with --use')
-    queue.add_argument('--use', metavar='TEXT',
-                       help="With a standing delegation's --pa: what this use is, who approved "
-                            "it and when; recorded in its register row with the run ID")
+    queue.add_argument('--use', metavar='N|TEXT',
+                       help="With a standing delegation's --pa: the number of a use approved in its register row, or, "
+                            "for one approved elsewhere, what this use is, who approved it and when; recorded in the "
+                            "row with the run ID")
     allowed = actions.add_parser('allowed', help="Print the register's standing grant that covers a run")
     allowed.add_argument('pipeline', type=int, help='Pipeline (definition) ID')
     allowed.add_argument('--branch', '-b', required=True, help='Source branch (refs/heads/ is added if missing)')
