@@ -371,6 +371,23 @@ class TestAuthorization(QueueTestCase):
                               r'Use 2: queued as run 7\. Use 3 \(.+\): Retry with a fixed parameter; .+ Use 3: not '
                               r'queued \(ADO POST failed \(400\): bad parameter\)\. \| Approved standing \| "go" \|$')
 
+    def test_an_explicit_pa_decides_even_when_a_standing_grant_also_covers_the_run(self):
+        grant = '| PA-047 | org/Proj | 42 | any | any | always |\n'
+        text = REGISTER.replace('Use 1 (old): x.', 'Use 1 (old): x. Use 2 (approved 12-22, Lead): rerun.')
+        self.register.write_text(text.replace('| PA-032 |', grant + '| PA-032 |'), encoding='utf-8')
+        self.assertEqual(self.queue(), 0, self.dev.emit_error.call_args)
+        self.assertIn('(authorized by PA-047: always)', self.dev.emit_ok.call_args.args[0])
+        self.assertEqual(self.queue('--pa', 'PA-096', '--use', '2'), 0, self.dev.emit_error.call_args)
+        self.assertIn('(authorized by PA-096 (Approved standing))', self.dev.emit_ok.call_args.args[0])
+        self.assertIn('Use 2: queued as run 7.', self.register.read_text(encoding='utf-8'))
+        self.dev.ado_request.reset_mock()  # pylint: disable=protected-access
+        for arguments, reason in ((('--pa', 'PA-096', '--use', '2'), 'already records use 2 as run'),
+                                  (('--pa', 'PA-098'), '--pa PA-098 is Consumed')):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.queue(*arguments), 1)
+                self.assertIn(reason, self.dev.emit_error.call_args.args[0])
+        self.dev.ado_request.assert_not_called()  # pylint: disable=protected-access
+
     def test_a_numbered_use_binds_to_its_approval_once_and_text_naming_a_use_is_refused(self):
         cell = ('Standing delegation: the lead approves read-only runs. Use 10 (approved December 17, 09:42 PST, '
                 'Lead): R0d. Used: run 168073168. Use 19 (approved 12-22 15:1x, Lead; owner Ada): baseline at '

@@ -1930,7 +1930,9 @@ A `pr-policy` row marks PR-policy evaluations, which queue through the PR's
 policy and never match a standalone run. `allowed` prints the covering grant
 and its condition, or "not authorized", exiting 1. With a register configured,
 `run` refuses an uncovered run before previewing it, unless `--pa` names a
-one-off decision or a standing delegation: its one row in a register table with
+one-off decision or a standing delegation. An explicit `--pa` always decides:
+the run is checked against, credited to, and recorded in that decision even
+when a grant also covers it. Its one row in a register table with
 Decision, Pipeline, and State columns must name the run's pipeline ID and have a
 State that starts with `Approved`. A standing one counts only as a delegation,
 whose limits cell (the one after Pipeline) opens `Standing delegation`; its

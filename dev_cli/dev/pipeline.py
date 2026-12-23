@@ -4,7 +4,8 @@ authorization, or cancel one.
 `run` always validates the request first with the Runs API's `previewRun`, so Azure DevOps expands the YAML and
 checks the branch and parameters without creating a run; `--preview` stops there. Otherwise it queues the run,
 re-reads the build, and cancels it at once if it differs from the request. With a `pipelineRegister` configured, a
-run queues only when a row of the register's Standing grants table covers it, or `--pa` names an approved decision.
+run queues only when a row of the register's Standing grants table covers it, or `--pa` names an approved decision,
+which then authorizes it even if a grant also covers it.
 """
 
 import argparse
@@ -463,7 +464,7 @@ def cmd_run(args, dev):
     org, name = project(args)
     base, ref, parameters = _base(org, name), _ref(args.branch), _requested(args)
     path, text = _register()
-    grant = _covering(text, org, name, args.pipeline, ref, parameters, args.commit) if path else None
+    grant = _covering(text, org, name, args.pipeline, ref, parameters, args.commit) if path and not args.pa else None
     use = ' '.join((args.use or '').split()).rstrip('.')
     if use and (not args.pa or not path):
         raise ValueError('--use records a use of the standing delegation --pa names, in the configured register.')
@@ -498,7 +499,7 @@ def cmd_run(args, dev):
         terminal.emit_ok(f'Pipeline {args.pipeline} accepts this request on {where}; preview only, no run was created.'
                          f'{coverage}')
         return 0
-    receipt = _receipt(path, args, use, where) if use and not grant else None
+    receipt = _receipt(path, args, use, where) if use else None
 
     def done(status, outcome):
         if receipt:
