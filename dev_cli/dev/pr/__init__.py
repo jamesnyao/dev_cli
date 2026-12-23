@@ -334,6 +334,7 @@ def cmd_pr_ready(args, coverage=None):
         threads, iterations, statuses, evaluations, builds = ready.read(org, project, repo, pr_id, pr)
         found = ready.checks(pr, evaluations, builds, statuses, iterations, pr_policies.pr_policy_exclusions())
         commits = {((iteration.get('sourceRefCommit') or {}).get('commitId') or '').lower() for iteration in iterations}
+        commits.add(((pr.get('lastMergeCommit') or {}).get('commitId') or '').lower())
         rows = coverage(pr_id, commits - {''})
         reviews = ready.ready_reviews()
     except (OSError, ValueError, KeyError, TypeError) as error:

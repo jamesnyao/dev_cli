@@ -196,7 +196,8 @@ def report(pr, found, threads, coverage, reviews=(), same=None):  # pylint: disa
             who, pin, said, named, _ = row
             theirs = named and pr.get('pullRequestId') not in named
             mark = '--' if theirs else ('X' if coverage_problem(row, head, pr.get('pullRequestId'), same) else 'OK')
-            note = f" (PR {', '.join(map(str, sorted(named)))}'s row)" if theirs else ''
+            others = ', '.join(str(number) for number in sorted(named) if number)  # 0: `work.OTHER_PR`
+            note = (f" (PR {others}'s row)" if others else " (pins another PR's commit)") if theirs else ''
             if mark == 'OK' and pin and not head.lower().startswith(pin.lower()):
                 note = ' (the head only merged the target since)'
             lines.append(f"  [{mark}] {who} at {pin or 'no head'}: {said}{note}")

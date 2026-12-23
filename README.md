@@ -1590,10 +1590,14 @@ own verdict there; none read at all is not ready. A coverage row counts when its
 verdict is Pass or N/A at the PR's head, or at an older head that the PR's head
 only merged the target into since, leaving the PR's own change byte for byte
 what it was (as `dev pr push --conflict-fix` checks, in the repository's local
-clone after fetching its source and target branches). A row whose Review or
-Head cell names only another PR is listed as that PR's and doesn't count, and a
-section with no row for this PR is not ready; in a table shared by several PRs,
-name each row's PR in its Head cell (`PR 12345 at <sha>`). `pr.readyReviews` in
+clone after fetching its source and target branches). It reads every table in
+the coverage section and its subsections: the first in either shape, and each
+later one with a Verdict column. A row is for the PR its Review or Head cell
+names, else the PR its table's nearest heading names; one naming no PR is this
+PR's when it pins none or one of the PR's commits, else another PR's, so a WIP
+that owns several PRs gives each its own rows. Another PR's row is listed as
+such and doesn't count, and a section with no row for this PR is not ready.
+`pr.readyReviews` in
 the private configuration lists the reviews a table with one row per review (a
 Verdict column, and a `Head` or `Head SHA` column) must have a row for, each
 named as a word in the row's review, so `Safety and hygiene` counts for both;

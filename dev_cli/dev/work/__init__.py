@@ -245,28 +245,22 @@ CELL_PIN = re.compile(r'@ `?([0-9a-f]{7,40})')  # a per-box cell's "Pass (Name @
 CELL_REVIEWER = re.compile(r'\(([^@()]+?) @')
 CELL_VERDICT = re.compile(r'[\W_]*([A-Za-z][A-Za-z/]*)')
 NAMED_PR = re.compile(r'\bPR !?(\d+)\b')
+OTHER_PR = 0  # `pr_coverage`'s mark for a row that names no PR and pins none of the PR's commits: another PR's
 
 
-def coverage_rows(section):
-    """[(reviewer, head or None, verdict, the PR IDs its Review or Head cell names, its review or None)] from a Review
-    coverage section's first table: one per row when it has a Verdict column (with its Reviewer and Head columns when
-    present; a head is the first quoted commit, else the first bare one; the review is its first cell), else one per
-    distinct reviewer, pin, and verdict among the per-box cells ("Pass (Name @ `sha`)"), with no review."""
-    lines = section.splitlines()
-    first = next((index for index, line in enumerate(lines) if line.startswith('|')), len(lines))
-    table = [[cell.strip() for cell in line.strip().strip('|').split('|')]
-             for line in takewhile(lambda line: line.startswith('|'), lines[first:])]
-    if not table:
-        return []
+def _table_rows(table, heading):
+    """`coverage_rows` for one parsed table under `heading`; a row naming no PR takes the PRs the heading names."""
     names = [cell.strip('*_ ').casefold() for cell in table[0]]
     body = [row for row in table[1:] if not all(set(cell) <= set('-: ') for cell in row)]
+    titled = frozenset(int(number) for number in NAMED_PR.findall(heading))
+    titled = titled if len(titled) == 1 else frozenset()  # a heading naming several PRs says no row is any one's
 
     def said(cell):
         return (CELL_VERDICT.match(cell) or [None, cell])[1]
     if 'verdict' not in names:
         cells = (cell for row in body for cell in row[1:])
         return list(dict.fromkeys(((who[1].strip() if (who := CELL_REVIEWER.search(cell)) else '?'),
-                                   (pin[1] if (pin := CELL_PIN.search(cell)) else None), said(cell), frozenset(),
+                                   (pin[1] if (pin := CELL_PIN.search(cell)) else None), said(cell), titled,
                                    None) for cell in cells))
     at = {key: names.index(key) for key in ('verdict', 'reviewer') if key in names}
     if (head_at := next((index for index, name in enumerate(names) if name.startswith('head')), None)) is not None:
@@ -277,15 +271,40 @@ def coverage_rows(section):
         head = row[at['head']] if 'head' in at else ''
         pin = (QUOTED_SHA.search(head) or BARE_SHA.search(head)) if head else CELL_PIN.search(' '.join(row))
         # Only the Review and Head cells say whose row it is; findings may cite other PRs.
-        named = frozenset(int(number) for number in NAMED_PR.findall(f'{row[0]} {head}'))
+        named = frozenset(int(number) for number in NAMED_PR.findall(f'{row[0]} {head}')) or titled
         rows.append((who, pin[1] if pin else None, said(row[at['verdict']]), named, row[0]))
+    return rows
+
+
+def coverage_rows(section):
+    """[(reviewer, head or None, verdict, the PR IDs the row is for, its review or None)] from a Review coverage
+    section's tables: its first, and each later one, in a subsection too, with a Verdict column. A table with a Verdict
+    column gives one per row (with its Reviewer and Head columns when present; a head is the first quoted commit, else
+    the first bare one; the review is its first cell), else one per distinct reviewer, pin, and verdict among the
+    per-box cells ("Pass (Name @ `sha`)"), with no review. A row is for the PRs its Review or Head cell names, else
+    those its table's nearest heading names; one naming none is left to `pr_coverage`."""
+    lines, rows, heading, index = section.splitlines(), [], '', 0
+    first = next((number for number, line in enumerate(lines) if line.startswith('|')), None)
+    while index < len(lines):
+        if lines[index].startswith('#'):
+            heading = lines[index]
+        if not lines[index].startswith('|'):
+            index += 1
+            continue
+        block = list(takewhile(lambda line: line.startswith('|'), lines[index:]))
+        table = [[cell.strip() for cell in line.strip().strip('|').split('|')] for line in block]
+        if index == first or 'verdict' in [cell.strip('*_ ').casefold() for cell in table[0]]:
+            rows += _table_rows(table, heading)
+        index += len(block)
     return rows
 
 
 def pr_coverage(pr_id, commits, lists=None):
     """(WIP entry, `coverage_rows`) of the Review coverage section for PR `pr_id` among the WIPs that aren't closed and
     link it, in the work lists `lists` ({path: format}; default the configured `workLists`): one whose heading names
-    the PR first, then one whose table pins one of its commits (`commits`), innermost first; None when none does."""
+    the PR first, then one whose table pins one of its commits (`commits`), innermost first; None when none does. A
+    row that names no PR and passes (Pass or N/A) but pins none of the PR's commits is another PR's (`OTHER_PR`), as in
+    a WIP that owns several PRs; one that doesn't pass stays this PR's, so it still blocks."""
     if lists is None:
         lists = configured(dev_config.load_config().get('workLists') or {}, expand_config_path)
     best, found = (0, 0), None
@@ -305,7 +324,12 @@ def pr_coverage(pr_id, commits, lists=None):
                 score = (2 * (str(pr_id) in text[start:end].splitlines()[0]) + pinned, start - end)
                 if score[0] and score > best:
                     best, found = score, (entry, rows)
-    return found
+    if found is None:
+        return None
+    return found[0], [(*row[:3], frozenset({OTHER_PR}), row[4])
+                      if not row[3] and row[1] and row[2].casefold().startswith(('pass', 'n/a'))
+                      and not any(commit.startswith(row[1].lower()) for commit in commits) else row
+                      for row in found[1]]
 
 
 def _check_coverage(report, path, text):

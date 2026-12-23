@@ -3,6 +3,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from dev_cli.dev import work
 from dev_cli.dev.pr import ready
@@ -138,6 +139,43 @@ class TestReady(unittest.TestCase):
                                       f'| Safety and hygiene | Bea | `{HEAD[:12]}` | Pass | - |\n')
         self.assertEqual([row[1] for row in standard], [HEAD, HEAD[:12]])
         self.assertIsNone(ready.verdict(_pr(), PASSING, [], ('wip', standard), reviews))
+
+    def test_a_wip_owning_several_prs_gives_each_its_own_coverage_rows(self):
+        # 12-22: wip-mac-local-fallback holds 17961217's host-logging table, whose rows name no PR, with one routing row
+        # for 17990951, whose other rows sit in a subsection naming it; dev pr ready read only the first table.
+        host, route = 'ab' * 20, 'cd' * 20
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / 'wip').mkdir()
+        head = '| Review | Reviewer | Head | Verdict | Findings |\n| --- | --- | --- | --- | --- |\n'
+        (root / 'wip' / 'wip-mac.md').write_text(
+            '# Mac\n\n### Work items and PRs\n\n- https://dev.azure.com/o/p/_git/r/pullrequest/100\n'
+            '- https://dev.azure.com/o/p/_git/r/pullrequest/200\n\n## Review coverage\n\n' + head
+            + ''.join(f'| {review}, host logging | {who} | `{host}` | Pass | none |\n'
+                      for review, who in (('Business', 'Ada'), ('Safety', 'Bea'), ('Hygiene', 'Cy')))
+            + f'| Safety, routing | Bea | PR 200 at `{route[:10]}` | Pass | none |\n\n### Routing review (PR 200)\n\n'
+            + head + f'| Business, routing | Ada | `{route}` | Pass | none |\n| Hygiene, routing | Cy | `{route}` | Pass | |\n'
+            + '\n| Measure | Value |\n| --- | --- |\n| wait | 3m |\n\n## Earlier reviews\n\n' + head
+            + f'| Safety, old | Bea | `{"ef" * 20}` | Findings | S-1 |\n', encoding='utf-8')
+        lists, reviews = {str(root / 'work.txt'): 'work'}, ('Business', 'Safety', 'Hygiene')
+        for pr_id, pin in ((200, route), (100, host)):
+            pr = _pr(pullRequestId=pr_id, lastMergeSourceCommit={'commitId': pin})
+            coverage = work.pr_coverage(pr_id, {pin}, lists)
+            self.assertIsNone(ready.verdict(pr, PASSING, [], coverage, reviews))
+            self.assertEqual(len(coverage[1]), 6)  # neither the measure table nor the earlier reviews
+        lines, _ = ready.report(pr, PASSING, [], work.pr_coverage(100, {host}, lists))
+        self.assertIn(f"  [--] Business, routing (Ada) at {route}: Pass (PR 200's row)", lines)
+        lines, _ = ready.report(_pr(pullRequestId=200, lastMergeSourceCommit={'commitId': route}), PASSING, [],
+                                work.pr_coverage(200, {route}, lists))
+        self.assertIn(f"  [--] Business, host logging (Ada) at {host}: Pass (pins another PR's commit)", lines)
+        # S-RD-6: a failing unnamed row at a commit that isn't the PR's still blocks, and a heading naming two PRs
+        # credits neither.
+        rows = work.coverage_rows(head + f'| Safety | Bea | `{"0f" * 20}` | Requested | |\n\n### Review of PR 300 '
+                                         f'(stacked on PR 400)\n\n{head}| Business | Ada | `{route}` | Pass | |\n')
+        self.assertEqual([row[3] for row in rows], [frozenset(), frozenset()])
+        with patch.object(work, 'coverage_rows', return_value=rows):
+            failing = work.pr_coverage(200, {route}, lists)
+        self.assertEqual(ready.verdict(_pr(pullRequestId=200, lastMergeSourceCommit={'commitId': route}), PASSING, [],
+                                       failing), 'coverage Safety (Bea) is Requested')
 
     def test_the_verdict_names_the_first_thing_that_isnt_ready(self):
         coverage = ('wip', work.coverage_rows(COVERAGE.format(head=HEAD[:13])))
