@@ -2,8 +2,9 @@
 while the team runs, and its scheduled task: `ai session-heartbeat install`, `status` and `uninstall` keep the
 `ai session-heartbeat run` pass in Windows Task Scheduler as the "session-heartbeat" task, which runs through
 `_session_runtime.scheduled`. `Heartbeat` is that run's monitor pass: every minute it sends the user's status update
-while they are active (`Heartbeat.send_status_update_if_due`), and every full run it runs the work monitor, waking
-the lead or holding the lines for the morning by `off_hours.hours`.
+while they are active (`Heartbeat.send_status_update_if_due`) and makes a due retry of proxy's resume
+(`Heartbeat.retry_proxy`), and every full run it runs the work monitor, waking the lead or holding the lines for the
+morning by `off_hours.hours`.
 """
 
 import argparse
@@ -112,7 +113,8 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None,  #
     if refused:
         raise ValueError(refused)
     if heartbeat and not heartbeat.full_due():
-        return 0 if heartbeat.guarded(heartbeat.send_status_update_if_due) else 1
+        retried = heartbeat.guarded(heartbeat.retry_proxy)
+        return 0 if heartbeat.guarded(heartbeat.send_status_update_if_due) and retried else 1
     state = session_runtime.ledger_state(work_lists, expand)
     repair = state == 'running' or bool(heartbeat) and state == 'EOD'
     if not repair:
@@ -154,6 +156,11 @@ ACTIVE = timedelta(minutes=10)  # actively chatting with the team
 
 
 EVERY = timedelta(minutes=5)  # 18:17: "So when I'm active every five minutes, when I'm not every forty five minutes"
+
+
+# 12-23 and 12-24: a same-run resume that failed on the host's recovery took 113 and about 140 seconds later.
+RETRY = timedelta(seconds=120)
+RETRY_STATE = 'proxy-retry.json'
 
 
 def user_activity(rows, channels, root, acted=None):
@@ -287,21 +294,49 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
             return [f'call check failed: {error}', *self._resume_proxy(github, now)]
 
     def _resume_proxy(self, github, now):
-        """`session_runtime.repair` on proxy's chat when it's offline or its host connection isn't available: the same
-        resume, repair log, and state as the run's repair, so she's never resumed twice within its GAP. Its lines."""
+        """`_repair_proxy` in the run whose call check failed; when its resume fails, the one retry is due `RETRY`
+        later, in a minute pass (`retry_proxy`), so this run doesn't wait for it. Its lines."""
+        lines, failed = self._repair_proxy(github, now)
+        if failed:
+            session_runtime.save_state(RETRY_STATE, {'at': (now + RETRY).isoformat()})
+            lines.append(f'call check: one retry at {status_update.clock(now + RETRY)}')
+        return lines
+
+    def retry_proxy(self, now=None):
+        """Every minute: once a retry `_resume_proxy` set is due, that one retry: `_repair_proxy` with her status read
+        again, so she isn't resumed if she's back, logged either way; the lead hears it on hours. A retry that fails is
+        left to the next run's repair."""
+        now = now or datetime.now(timezone.utc)
+        due = session_runtime.load_state(RETRY_STATE).get('at')
+        if not due or now < datetime.fromisoformat(due) or not self.proxies:
+            return
+        session_runtime.save_state(RETRY_STATE, {})
+        github = app.github_command()
+        lines, _ = self._repair_proxy(github, now, ' on the retry')
+        lead = self.lead_session()
+        if lines and lead and self.saved().get('on', True):
+            self.send(github, lead, f'at {status_update.clock(now)}:\n' + '\n'.join(lines),
+                      session_runtime.PROXY_MONITOR)
+
+    def _repair_proxy(self, github, now, note=''):
+        """`session_runtime.repair` on proxy's chat when her status, read now, is offline or her host connection isn't
+        available: the same resume, repair log, and state as the run's repair, so she's never resumed twice within its
+        GAP. (its lines, each ending `note`; whether its resume failed)."""
         session = self.proxies[0]
         member = next(name for name, spec in self.members.items() if spec.get('session') == session)
         try:
             status = app.session_status(github, session)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
-            return [f"call check: can't read {member}'s chat: {error}"]
+            return [f"call check: can't read {member}'s chat{note}: {error}"], False
         activity = status.get('activity') or {}
+        state = f"{member}'s chat was {activity.get('status')} ({activity.get('connection')})"
         if activity.get('status') != 'offline' and activity.get('connection') in (None, 'available'):
-            return []
+            return [f'call check: {state}{note}; no resume needed'] if note else [], False
         before = len(session_runtime.repairs())
         session_runtime.repair(github, {member: {'id': session, 'status': status}}, None, now, held={member})
-        return [f"call check: {member}'s chat was {activity.get('status')} ({activity.get('connection')}); {action} "
-                f'{result}' for _, (_, _, action, _, result) in session_runtime.repairs()[before:]]
+        added = [fields for _, fields in session_runtime.repairs()[before:]]
+        return ([f'call check: {state}; {action} {result}{note}' for _, _, action, _, result in added],
+                any(action == 'resume' and result.startswith('failed') for _, _, action, _, result in added))
 
     def lead_session(self):
         """The lead's live session ID, or None."""

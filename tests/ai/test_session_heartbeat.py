@@ -111,12 +111,17 @@ class TestScheduledTask(unittest.TestCase):
             session_heartbeat.main({}, ['run'], '/work', [], [], str)
         mark.assert_not_called()
 
-    def test_a_run_between_full_runs_sends_only_the_status_update(self):
+    def test_a_run_between_full_runs_sends_only_the_status_update_and_a_due_proxy_retry(self):
         heartbeat = create_autospec(session_heartbeat.Heartbeat, instance=True)
         heartbeat.full_due.return_value, heartbeat.guarded.return_value = False, True
         with patch.dict(session_runtime.os.environ, {commands.SESSION_ENV: ''}):
             self.assertEqual(session_heartbeat.main({}, ['run'], '/work', [], [], str, heartbeat=heartbeat), 0)
-        heartbeat.guarded.assert_called_once_with(heartbeat.send_status_update_if_due)
+        self.assertEqual([call.args for call in heartbeat.guarded.call_args_list],
+                         [(heartbeat.retry_proxy,), (heartbeat.send_status_update_if_due,)])
+        heartbeat.guarded.side_effect = [False, True]  # a failed retry still lets the status update go, and says so
+        with patch.dict(session_runtime.os.environ, {commands.SESSION_ENV: ''}):
+            self.assertEqual(session_heartbeat.main({}, ['run'], '/work', [], [], str, heartbeat=heartbeat), 1)
+        self.assertEqual(heartbeat.guarded.call_count, 4)
 
     def test_only_windows_has_a_scheduled_task(self):
         with patch.object(session_runtime, 'WINDOWS', False), self.assertRaisesRegex(ValueError, 'cron'):
@@ -432,6 +437,40 @@ class TestHeartbeat(unittest.TestCase):
                                                                *added]))])
         resume.assert_called_once_with('github', 'P1')
         self.assertEqual([fields[1:] for _, fields in session_runtime.repairs()], [['cloud', 'resume', 'P1', 'ok']])
+
+    def test_a_failed_same_run_resume_gets_one_retry_in_a_minute_pass_two_minutes_later_unless_she_is_back(self):
+        # 12-23 11:20 and 12-24 12:51: the host's recovery failed the same-run resume, and one 113 and about 140 seconds
+        # later took. The retry waits in a minute pass, not in the full run, which the task stops at 5 minutes (S-PR-2),
+        # and reads her status again first (S-PR-1).
+        error = 'github session log P1 failed: remote host `h1` recovery failed: client shut down'
+        self.calls.side_effect = ValueError(error)
+        self.enterContext(patch.object(teammate, 'newest_sessions', return_value=ROWS))
+        status = self.enterContext(patch.object(session_heartbeat.app, 'session_status'))
+        failed, ok = (subprocess.CompletedProcess([], 1, '', 'Could not resume the session: client shut down'),
+                      subprocess.CompletedProcess([], 0))
+        resume = self.enterContext(patch.object(session_runtime.app, 'resume'))
+        dropped, back = ({'activity': {'status': 'offline', 'connection': 'host_failed'}},
+                         {'activity': {'status': 'unknown', 'connection': 'available'}})
+        was, down = "call check: cloud's chat was ", 'failed: Could not resume the session: client shut down'
+        for hour, retried, result, line in (
+                (9, dropped, ok, 'offline (host_failed); resume ok on the retry'),
+                (10, back, None, 'unknown (available) on the retry; no resume needed'),
+                (11, dropped, failed, f'offline (host_failed); resume {down} on the retry')):
+            with self.subTest(hour=hour):
+                status.side_effect, resume.side_effect = [dropped], [failed]
+                with redirect_stdout(io.StringIO()):
+                    self.run_at(*MONDAY, hour, 0)
+                self.assertEqual(self.sent, [('L1', '\n'.join([f'at {hour}:00 AM:', f'call check failed: {error}',
+                                                               f'{was}offline (host_failed); resume {down}',
+                                                               f'call check: one retry at {hour}:02 AM']))])
+                self.sent.clear()
+                status.side_effect, resume.side_effect = [retried], [result]
+                for minute in (1, 2, 3):  # not yet due, its one retry, then nothing left
+                    with redirect_stdout(io.StringIO()):
+                        self.heartbeat.retry_proxy(local(*MONDAY, hour, minute))
+                self.assertEqual(self.sent, [('L1', f'at {hour}:02 AM:\n{was}{line}')])
+        self.assertEqual(resume.call_count, 5)  # three failed same-run resumes and two retries; she was back at 10
+        self.assertEqual([fields[4] for _, fields in session_runtime.repairs()], [down, 'ok', down, down, down])
 
     def test_held_lines_stay_until_the_morning_send_reaches_the_runner(self):
         self.tick.return_value = (['idle with no job: delta'], None)

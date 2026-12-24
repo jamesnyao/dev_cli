@@ -643,7 +643,11 @@ undone.
   a cloud member whose host connection isn't `available`, such as a remote
   host stopped while idle; she gets no message. When the relay's group-call
   check can't read her chat, the heartbeat reads her status in that run and
-  resumes her the same way, rather than waiting for the next run's repair.
+  resumes her the same way, rather than waiting for the next run's repair. If
+  that resume fails, the first per-minute pass at least 2 minutes later reads
+  her status again and, unless she's back, resumes her once more the same way,
+  logged either way; the full run doesn't wait for it. After that, the next
+  run's repair tries again.
 - A member whose last turn was interrupted for a recorded reason other than a
   user's Stop, and who sits idle, gets a wake message naming her active
   entries from the work lists' owner fields, such as after an app restart (a
