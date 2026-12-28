@@ -160,6 +160,12 @@ class HourlyTests(unittest.TestCase):
                    'echo': {'text': 'unreadable', 'at': 'noon'}}
         self.assertEqual(status_update.working(work, ledger, roster, NOW, link, 'alfa', current),
                          ['\U0001F7E5 A: re-checking the publish list', *expected[1:]])
+        # S-SW-2: a hand-edited entry of the wrong shape falls through rather than stop the update.
+        for entry in ({'text': 'naive', 'at': '2026-12-17T17:00:00'}, 'a bare string', {'at': NOW.isoformat()},
+                      {'text': 5, 'at': NOW.isoformat()}):
+            with self.subTest(entry=entry):
+                self.assertEqual(status_update.working(work, ledger, roster, NOW, link, 'alfa', {'alfa': entry}),
+                                 expected)
 
     def test_now_sets_and_clears_a_teammates_line(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with

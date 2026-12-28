@@ -277,9 +277,10 @@ def working(work_text, ledger_text, roster, now, link, lead=None, current=None):
         mine = owned.get(name.split()[0].casefold(), {})
         active = sorted(mine.get('active', []), key=lambda item: item[0])
         waiting = sorted(mine.get('waiting', []), key=lambda item: item[0])
-        set_at = _when((current or {}).get(member, {}).get('at'))
-        if set_at and timedelta(0) <= now - set_at < FRESH:
-            text = current[member]['text']
+        entry = (current if isinstance(current, dict) else {}).get(member)
+        set_at = _when(entry.get('at')) if isinstance(entry, dict) and isinstance(entry.get('text'), str) else None
+        if set_at and set_at.tzinfo and timedelta(0) <= now - set_at < FRESH:
+            text = entry['text']
         elif active:
             more = len(active) - 1
             text = f"{active[0][1]}{f', and {more} more active' if more else ''}"
