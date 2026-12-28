@@ -29,14 +29,15 @@ RELOAD = ('That is the full text of your updated profile, which replaces the one
 
 
 def _valid(spec):
-    allowed = {*MEMBER_FIELDS, *MEMBER_FLAGS, 'area', 'name', 'mode', 'location', 'session', 'color'}
+    allowed = {*MEMBER_FIELDS, *MEMBER_FLAGS, 'area', 'name', 'mode', 'location', 'session', 'color', 'standby'}
     return (isinstance(spec, dict) and set(MEMBER_FIELDS) <= set(spec) <= allowed
             and spec.get('mode', MODES[0]) in MODES and spec.get('location', LOCATIONS[0]) in LOCATIONS
             and (spec.get('location') == 'cloud') == (isinstance(spec.get('session'), str)
                                                       and bool(spec.get('session')))
             and all(isinstance(spec[field], str) and spec[field] for field in MEMBER_FIELDS)
             and all(field not in spec or (isinstance(spec[field], str) and bool(spec[field].strip())
-                                          and len(spec[field].splitlines()) == 1) for field in ('area', 'name'))
+                                          and len(spec[field].splitlines()) == 1)
+                    for field in ('area', 'name', 'standby'))
             and all(isinstance(spec.get(flag, False), bool) for flag in MEMBER_FLAGS)
             and ('color' not in spec or (isinstance(spec['color'], str) and 1 <= len(spec['color']) <= 2
                                          and not spec['color'].isspace())))
@@ -51,11 +52,12 @@ def roster(options):
     true` turns it on. `mode` is the session mode her app session must keep. `location: cloud` means
     her app chat runs on a cloud host, reachable while this computer is off, so it needs no remote control; a cloud
     host can't load our agent files, so her chat runs no custom agent and `session` names it by ID. `color` is her
-    identity marker, one emoji such as a color square, shown before her ID in terminal output.
+    identity marker, one emoji such as a color square, shown before her ID in terminal output. `standby` is what she
+    stands by for when no work list entry is hers, as the hourly update says it ("the next safety review").
     """
     if not isinstance(options, dict) or not all(_valid(spec) for spec in options.values()):
         raise ValueError(f"ai.team must map agent IDs to objects with the text fields {', '.join(MEMBER_FIELDS)} "
-                         f"and optional area and name (text), mode ({', '.join(MODES)}), "
+                         f"and optional area, name and standby (text), mode ({', '.join(MODES)}), "
                          f"location ({', '.join(LOCATIONS)}; cloud needs its session ID), color (one emoji), "
                          f"and {' and '.join(MEMBER_FLAGS)} "
                          f"(true or false).")
@@ -425,6 +427,25 @@ def set_session(path, member, session, github, canonical=None, reply=None):  # p
     return 0
 
 
+NOW_FILE = 'now.json'
+
+
+def set_now(member, text, clear=False, now=None):
+    """`ai teammate now`: record `member`'s one plain line on what she is working on right now, stamped, in the
+    state folder's now.json, where the hourly update reads it; `clear` removes it."""
+    text = ' '.join((text or '').split())
+    if clear == bool(text):
+        raise ValueError('ai teammate now takes one line of text, or --clear.')
+    state = session_runtime.load_state(NOW_FILE)
+    if clear:
+        state.pop(member, None)
+    else:
+        state[member] = {'text': text, 'at': (now or datetime.now(timezone.utc)).isoformat(timespec='seconds')}
+    session_runtime.save_state(NOW_FILE, state)
+    print(f"now: {member} {'cleared' if clear else text}")
+    return 0
+
+
 def ack(member, agents):
     """Record that the member read and confirmed her current agent file."""
     path = agent_file(member, agents)
@@ -676,6 +697,11 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None,  #
                                                             'session (not your own)')
     acking = actions.add_parser('ack', help='Record that a teammate read and confirmed her current agent file')
     acking.add_argument('member', help="The teammate's roster ID")
+    doing = actions.add_parser('now', help="Set what a teammate is working on right now, in plain words, for the "
+                                           'hourly update (used for 3 hours)')
+    doing.add_argument('member', help="The teammate's roster ID")
+    doing.add_argument('text', nargs='?', help='One line, such as "re-checking the publish list"')
+    doing.add_argument('--clear', action='store_true', help='Clear it, when she finishes')
     present = actions.add_parser('presence', help='Report whether the user is present from their newest message '
                                                   "to a teammate; optionally keep her session's mode with it")
     present.add_argument('member', help='The teammate whose session mode follows his presence')
@@ -729,6 +755,10 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None,  #
         if args.member not in team:
             raise ValueError(f"Unknown team member {args.member}; choose from {', '.join(team)}.")
         return ack(args.member, agents)
+    if args.action == 'now':
+        if args.member not in team:
+            raise ValueError(f"Unknown team member {args.member}; choose from {', '.join(team)}.")
+        return set_now(args.member, args.text, args.clear)
     if args.action == 'check':
         return check(team, args.archive_stale, workspace, agents,
                      tables(team_tables, expand) if team_tables is not None else None)

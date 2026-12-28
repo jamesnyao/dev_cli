@@ -393,10 +393,16 @@ Optional fields:
   `ai teammate check`, `ai stats team`, `ai stats cost`, and `ai teammate
   presence` show it before her ID, and a team table with a Color column must
   match it.
+- `standby`, one line: what she stands by for when no active work list entry
+  is hers, as the 45-minute update says it ("the next safety review").
 - `"location": "cloud"` (default `local`): her app chat runs on a cloud host,
   reachable while this computer is off, so it needs no remote control. A cloud
   host can't load this computer's agent files, so a cloud member's chat runs
   no custom agent, and `"session"` names it by ID (see `ai teammate set`).
+
+`ai teammate now <id> "<text>"` records one plain line on what she is working
+on right now, stamped, and `--clear` removes it; the 45-minute update uses it
+for 3 hours.
 
 The other settings under `ai`, and the commands that read them:
 
@@ -863,19 +869,24 @@ goes to the relay's chat. The full update goes out every 45 minutes on hours,
 through the relay.
 
 `ai status-update list` prints today's lines, each marked `sent` or `queued`,
-then the 45-minute draft: what landed since the last recorded update (or the
-last hour), as each team ledger `Done MM-DD HH:MM (owner)` entry stamped since
-then and each of the signed-in user's PRs completed since then that no Done
-entry names, reported as merged, never as rolled out; a pointer to any newer
-entries in today's team log (by place in the log, so a stamp that ran ahead
-never counts as new); the user's to-do from `ai blocked todo`; and each P0-P2
-item in the work list's In Progress section with its owner and latest status,
-PR IDs linked.
+then the 45-minute draft. It leads with what each teammate is working on: one
+line per roster member who isn't a cloud relay, the lead first, her marker and
+initial, then her `ai teammate now` line while it's under 3 hours old; else
+her highest-priority active entry in the work list or the team
+ledger (with how many more are active); else a ledger entry of hers closed
+today; else what her entries wait on; else her `standby`. Then what landed
+since the last recorded update (or the last hour), as each team ledger `Done
+MM-DD HH:MM (owner)` entry stamped since then and each of the signed-in user's
+PRs completed since then that no Done entry names, reported as merged, never
+as rolled out; a pointer to any newer entries in today's team log (by place in
+the log, so a stamp that ran ahead never counts as new); each P0-P2 item in
+the work list's In Progress section with its owner and latest status, PR IDs
+linked; and last the user's to-do from `ai blocked todo`.
 
 `ai status-update send` lints the draft with `ai.briefLint`, sends it to the
 chat `ai.team.cloud.session` names, tries once more after 30 seconds if that
-fails, and records the send; a draft the lint flags goes out as a one-line
-summary of the counts instead. `--file` sends that text, refused if the lint
+fails, and records the send; a draft the lint flags goes out as a short
+summary instead: the teammate lines, when they pass the lint, and the counts. `--file` sends that text, refused if the lint
 flags it or it doesn't open like the draft (`Here's where the team stands at`
 and the 12-hour time, such as `5:53 PM`): a message sent through the app's
 command line carries no sender, so the relaying chat tells the update apart

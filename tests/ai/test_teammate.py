@@ -48,12 +48,13 @@ class TestTeam(unittest.TestCase):
         for spec in ({'contextTier': 'default'}, {**ALFA, 'model': 'x'}, {**ALFA, 'kickoff': ''},
                      {**ALFA, 'kickoff': 5}, {**ALFA, 'scheduled': 'yes'}, {**ALFA, 'onCall': 1},
                      {**ALFA, 'mode': 'fleet'}, {**ALFA, 'color': ''}, {**ALFA, 'color': 'red square'},
-                     {**ALFA, 'color': 5}):
+                     {**ALFA, 'color': 5}, {**ALFA, 'standby': ''}, {**ALFA, 'standby': 'a\nb'}):
             with self.subTest(spec=spec), self.assertRaisesRegex(ValueError, 'ai.team must map'):
                 cli.provider_name({'ai': {'team': {'alfa': spec}}})
         self.assertEqual(cli.provider_name({'ai': {'team': {'alfa': {**ALFA, 'onCall': True}, 'beta': {**BETA, 'scheduled': True}}}}),
                          'ghcopilot')
-        colored = teammate.roster({'alfa': {**ALFA, 'color': '\U0001F7E5'}, 'beta': {**BETA, 'color': '\u2601\ufe0f'}})
+        colored = teammate.roster({'alfa': {**ALFA, 'color': '\U0001F7E5', 'standby': 'the next safety review'},
+                                   'beta': {**BETA, 'color': '\u2601\ufe0f'}})
         self.assertEqual(colored['beta']['color'], '\u2601\ufe0f')
 
     def test_a_roster_color_marks_her_in_terminal_output_and_lines_up_its_columns(self):

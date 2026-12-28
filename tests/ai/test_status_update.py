@@ -97,16 +97,28 @@ class HourlyTests(unittest.TestCase):
         hourly = status_update.Hourly.__new__(status_update.Hourly)
         hourly.dev = type('Dev', (), {'pr_link': staticmethod(link)})()
         hourly.logs, hourly.state, hourly.marks = folder, folder / 'state.md', {}
+        hourly.roster, hourly.lead, hourly.check = {'alfa': {'color': '\U0001F7E5'}}, None, lambda text: ''
         hourly.state.write_text('## Review order\n', encoding='utf-8')
         hourly.work, hourly.ledger = folder / 'work.txt', folder / 'ledger.txt'
         self.enterContext(patch.object(status_update, 'merged_prs', return_value=[]))
+        self.enterContext(patch.object(status_update.session_runtime, 'state_dir', return_value=folder))
         self.enterContext(patch.multiple(status_update.blocked, todo=lambda *args: ([], None),
                                          pr_reader=lambda dev: None, publish_hold=lambda *args: None,
                                          presence_reader=lambda *args: None))
-        self.assertTrue(status_update.Hourly.draft(hourly, NOW).endswith(
+        # 12-28: every status leads with what each teammate is working on, and the to-do still ends it.
+        opening = f'{status_update.OPENING} {status_update.clock(NOW)}.\n\n'
+        draft = status_update.Hourly.draft(hourly, NOW)
+        self.assertTrue(draft.startswith(f'{opening}\U0001F7E5 A: One name per service\n\nMerged and done since'))
+        self.assertIn(
             'P0 and P1 work:\n- P1 Lock Batch (Bravo): Draft passed review.\nTeam:\n'
-            f'- P1 One name per service (Alfa): 9:20 PM User to A: approved with PR [17809434]({URL}).\n'))
-        self.assertIn('2 P0 and P1 items in progress', status_update.Hourly.summary(hourly, NOW))
+            f'- P1 One name per service (Alfa): 9:20 PM User to A: approved with PR [17809434]({URL}).\n\n', draft)
+        self.assertTrue(draft.endswith('\n\nYour to-do:\n'))
+        summary = status_update.Hourly.summary(hourly, NOW)
+        self.assertTrue(summary.startswith(f'{opening}\U0001F7E5 A: One name per service\n\n0 merged or done since'))
+        self.assertIn('2 P0 and P1 items in progress', summary)
+        hourly.check = lambda text: 'flagged'  # the summary drops the block rather than fail the lint
+        self.assertTrue(status_update.Hourly.summary(hourly, NOW).startswith(
+            f'{status_update.OPENING} {status_update.clock(NOW)}: 0 merged or done since'))
         self.assertEqual(status_update.ledger_items('# In Progress\n- (P0) Fix - id: f - owner: Alfa\n'
                                                   '  - Waiting on User since 2026-12-18 24:00\n', link),
                          ['- P0 Fix (Alfa): Waiting on User since 2026-12-18 24:00'])
@@ -114,11 +126,60 @@ class HourlyTests(unittest.TestCase):
         self.assertIn('P0 and P1 work:\n- none\nTeam:\n- P1 One name',
                       status_update.Hourly.draft(hourly, NOW))
 
+    def test_each_teammate_gets_one_line_on_what_she_is_working_on_the_lead_first(self):
+        # James 12-28 15:17: "status means what are you working on?"
+        work = ('# Work In Progress\n\n(2) Shared hosting - id: host - owner: Bravo\n  - active\n\n'
+                '(0) Fix Mac for PR 17809434 - id: mac - owner: Bravo\n  - Found it.\n  - active\n\n'
+                '(1) Lock Batch - id: batch - owner: Bravo\n  - waiting on User since 2026-12-17 15:03\n\n'
+                '(3) Probe - id: probe - owner: Charlie\n  - waiting on Delta since 2026-12-17 10:00\n\n'
+                '(1) Timeouts - id: time - owner: Charlie\n'
+                '  - waiting on User (reviewer asks) since 2026-12-17 09:08\n\n'
+                '# Backlog\n\n(1) Not yet - id: no - owner: Echo\n')
+        ledger = ("# In Progress\n\n- (P1) Off hours (User 12-18, 'go') - id: off - owner: Alfa (design), "
+                  'Bravo builds\n  - Waiting on: User since 2026-12-17 08:26\n'
+                  '- (P2) Upskill (User, 12-14) - id: up - owner: Alfa\n  - Next round.\n\n'
+                  '# Done\n\n- (P2) Retry - id: retry - owner: Delta\n  - Done 12-17 09:4x (Alfa): live.\n'
+                  '- (P2) Older - id: older - owner: Echo\n  - Done 12-16 10:00 (Alfa): live.\n'
+                  # S-SW-1: a mistyped time is no Done line, rather than an error that stops the update.
+                  '- (P2) Typo - id: typo - owner: Foxtrot\n  - Done 12-17 9:7x (Alfa): live.\n')
+        roster = {'bravo': {'color': '\U0001F7E6'}, 'alfa': {'color': '\U0001F7E5'},
+                  'charlie': {'color': '\U0001F7E9'}, 'delta': {'color': '\u2b1c'},
+                  'echo': {'color': '\u2b1b', 'standby': 'the next safety review'}, 'foxtrot': {},
+                  'cloud': {'name': 'proxy', 'color': '\u2601\ufe0f', 'location': 'cloud', 'session': 'p'}}
+        finished = status_update.clock(datetime(2000, 1, 1, 9, 40))
+        expected = ['\U0001F7E5 A: Upskill',
+                    f'\U0001F7E6 B: Fix Mac for PR [17809434]({URL}), and 1 more active',
+                    '\U0001F7E9 C: waiting on you for Timeouts, and 1 more',
+                    f'\u2b1c D: finished Retry at {finished}',
+                    '\u2b1b E: standing by for the next safety review',
+                    'F: on standby, with nothing assigned']
+        self.assertEqual(status_update.working(work, ledger, roster, NOW, link, 'alfa'), expected)
+        # L 12-28: her `ai teammate now` line says what she's doing while it's under 3 hours old.
+        current = {'alfa': {'text': 're-checking the publish list', 'at': (NOW - timedelta(hours=2)).isoformat()},
+                   'bravo': {'text': 'yesterday', 'at': (NOW - timedelta(hours=3)).isoformat()},
+                   'echo': {'text': 'unreadable', 'at': 'noon'}}
+        self.assertEqual(status_update.working(work, ledger, roster, NOW, link, 'alfa', current),
+                         ['\U0001F7E5 A: re-checking the publish list', *expected[1:]])
+
+    def test_now_sets_and_clears_a_teammates_line(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
+        self.enterContext(patch.object(status_update.session_runtime, 'state_dir', return_value=folder))
+        with patch('builtins.print'):
+            status_update.teammate.set_now('alfa', '  prepping the  Prod deploy ', now=NOW)
+            self.assertEqual(status_update.session_runtime.load_state('now.json'),
+                             {'alfa': {'text': 'prepping the Prod deploy', 'at': NOW.isoformat()}})
+            for text, clear in (('', False), (None, False), ('x', True)):
+                with self.subTest(text=text, clear=clear), self.assertRaisesRegex(ValueError, 'one line'):
+                    status_update.teammate.set_now('alfa', text, clear)
+            status_update.teammate.set_now('alfa', None, True)
+        self.assertEqual(status_update.session_runtime.load_state('now.json'), {})
+
     def test_times_written_for_user_are_12_hour(self):
         self.assertEqual([status_update.clock(datetime(2026, 12, 18, hour, minute).astimezone())
                           for hour, minute in ((17, 53), (0, 5), (12, 0), (9, 7))],
                          ['5:53 PM', '12:05 AM', '12:00 PM', '9:07 AM'])
         self.hourly.parts = lambda now: ([], [], [], now - timedelta(hours=1))
+        self.hourly.team_lines = lambda now: []
         since = status_update.clock(NOW - timedelta(hours=1))
         self.assertTrue(status_update.Hourly.draft(self.hourly, NOW).startswith(
             f'{status_update.OPENING} {status_update.clock(NOW)}.\n\nMerged and done since {since}:'))

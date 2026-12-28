@@ -1,9 +1,10 @@
 """The user's hourly update, delivered every hour without depending on one session being up.
 
-`Hourly.draft` builds it from what landed since the last update (the team's PRs merged since then, and the team
-ledger's `Done` entries; a merge is reported as merged, never as rolled out), a pointer to any newer entries in today's
-team log, the user's to-do (`ai blocked todo`), the P0-P2 items in the work list, and then the team ledger's P0 and P1
-items. `Hourly.send` lints it with the brief lint (`ai.briefLint`), sends it to proxy's chat through the app, tries
+`Hourly.draft` leads with what each teammate is working on (`working`: one line per teammate, her marker first), then
+what landed since the last update (the team's PRs merged since then, and the team ledger's `Done` entries; a merge is
+reported as merged, never as rolled out), a pointer to any newer entries in today's team log, the P0-P2 items in the
+work list and then the team ledger's P0 and P1 items, and last the user's to-do (`ai blocked todo`). `Hourly.send`
+lints it with the brief lint (`ai.briefLint`), sends it to proxy's chat through the app, tries
 once more after 30 seconds, and records the send. When the full draft fails the lint it sends a short summary instead,
 so an update always goes out. The work monitor calls `Hourly.send` itself on any run where `due` finds no update
 recorded in the last 45 minutes, unless the state file says the team is at EOD.
@@ -28,6 +29,7 @@ import time
 from dev_cli.ai import _commands as commands
 from dev_cli.ai import app
 from dev_cli.ai import blocked
+from dev_cli.ai import teammate
 from dev_cli.core import user
 from dev_cli.ai import _session_runtime as session_runtime
 from dev_cli.dev import work as dev_work
@@ -44,7 +46,7 @@ ENTRY = re.compile(r'^- (\d{1,2}):(\d{2}) (.*)$')
 LEDGER_ITEM = re.compile(r'^- .* - id: ([\w-]+)')
 LEDGER_IN_PROGRESS = re.compile(r'^- \(P([01])\) (.+?) - id: \S+(?: - owner: (\S+))?')
 LEDGER_DETAIL = re.compile(r'^\s+- (.*)$')
-LEDGER_DONE = re.compile(r'^\s+- Done (\d{2}-\d{2}) (\d{1,2}:\d[\dx]) \(([^)]+)\): (.*)$')
+LEDGER_DONE = re.compile(r'^\s+- Done (\d{2}-\d{2}) ((?:[01]?\d|2[0-3]):[0-5][\dx]) \(([^)]+)\): (.*)$')
 CLOSED = re.compile(r'^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})')
 AT_EOD = re.compile(r'^State: EOD\b', re.MULTILINE)
 # An item line's owner marker, after its dash, which counting and trimming skip.
@@ -206,6 +208,93 @@ def _without_quote(title):
 STAMP = re.compile(r'\b(\d{4}-\d\d-\d\d \d\d:\d\d)\b')
 # A bare 24-hour clock time, such as the ledger's "21:20", not one already written with AM or PM.
 CLOCK_TIME = re.compile(r'(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?![\d:]|\s?[AP]M)')
+WORK_ENTRY = re.compile(r'^\((\d)\) (.+?) - id: [\w-]+ - owner: (\S+)')
+LEDGER_ENTRY = re.compile(r'^- \(P(\d)\) (.+?) - id: \S+(?: - owner: (\S+))?')
+WAITS = re.compile(r'^waiting on:? (.+?)(?: \([^)]*\))? since\b', re.IGNORECASE)
+FRESH = timedelta(hours=3)  # how long an `ai teammate now` line stands for what she's doing
+
+
+def _when(text):
+    """An `ai teammate now` stamp as a datetime, or None when it's missing or unreadable."""
+    try:
+        return datetime.fromisoformat(text) if isinstance(text, str) else None
+    except ValueError:
+        return None
+
+
+def _owned(work_text, ledger_text, today):
+    """Each owner's first name, casefolded, to her work: `active` and `waiting` as [(priority, title, waits on)] from
+    the work list's Work In Progress and the ledger's In Progress, and `finished`, [(time, title)] for her ledger
+    entries closed `today` (their newest `Done` line). An entry waits when its latest status says "waiting on ..."
+    (the work list) or a `Waiting on:` line says so (the ledger)."""
+    found, section, entry = {}, '', []
+    for line in work_text.splitlines():
+        if line.startswith('# '):
+            section, entry = line, []
+        elif (match := WORK_ENTRY.match(line)) and 'Progress' in section:
+            entry = [int(match[1]), match[2], match[3], []]
+            found.setdefault(match[3].casefold(), []).append(entry)
+        elif entry and line.startswith('  - '):
+            entry[3].append(line[4:].strip())
+        elif line.strip() and not line.startswith('  '):
+            entry = []
+    for entries in found.values():
+        for item in entries:
+            item[3] = [WAITS.match(item[3][-1])[1]] if item[3] and WAITS.match(item[3][-1]) else []
+    finished, section, entry = {}, '', []
+    for line in ledger_text.splitlines():
+        if line.startswith('# '):
+            section, entry = line[2:], []
+        elif line.startswith('- '):
+            match = LEDGER_ENTRY.match(line)
+            entry = [int(match[1]), _without_quote(match[2]), match[3] or '?', [], section] if match else []
+            if entry and section.startswith('In Progress'):
+                found.setdefault(entry[2].casefold(), []).append(entry)
+        elif entry and (detail := LEDGER_DETAIL.match(line)):
+            text = detail[1].strip()
+            if entry[4].startswith('In Progress') and (waits := WAITS.match(text)):
+                entry[3] = [waits[1]]
+            done = LEDGER_DONE.match(line)
+            if entry[4].startswith('Done') and done and done[1] == f'{today:%m-%d}':
+                finished.setdefault(entry[2].casefold(), {})[entry[1]] = done[2].replace('x', '0')
+    return {owner: {'active': [(item[0], item[1], None) for item in items if not item[3]],
+                    'waiting': [(item[0], item[1], item[3][0]) for item in items if item[3]],
+                    'finished': sorted((at, title) for title, at in finished.get(owner, {}).items())}
+            for owner in {*found, *finished} for items in [found.get(owner, [])]}
+
+
+def working(work_text, ledger_text, roster, now, link, lead=None, current=None):  # pylint: disable=too-many-arguments,too-many-locals
+    """What each teammate is working on, one line per roster member who isn't a cloud relay, the lead first: her
+    marker and initial, then her `ai teammate now` line (`current`: member to {text, at}) while it's under 3 hours
+    old; else her highest-priority active item, with how many more are active; else an entry of hers closed today;
+    else what her items wait on, the most urgent first; else what she stands by for (her roster `standby`)."""
+    owned = _owned(work_text, ledger_text, now.astimezone())
+    members = sorted(((member, spec) for member, spec in (roster or {}).items()
+                      if isinstance(spec, dict) and spec.get('location') != 'cloud'), key=lambda pair: pair[0] != lead)
+    lines = []
+    for member, spec in members:
+        name = str(spec.get('name') or member.capitalize())
+        mine = owned.get(name.split()[0].casefold(), {})
+        active = sorted(mine.get('active', []), key=lambda item: item[0])
+        waiting = sorted(mine.get('waiting', []), key=lambda item: item[0])
+        set_at = _when((current or {}).get(member, {}).get('at'))
+        if set_at and timedelta(0) <= now - set_at < FRESH:
+            text = current[member]['text']
+        elif active:
+            more = len(active) - 1
+            text = f"{active[0][1]}{f', and {more} more active' if more else ''}"
+        elif mine.get('finished'):
+            at, title = mine['finished'][-1]
+            text = f"finished {title} at {clock(datetime.strptime(at, '%H:%M').replace(year=2000))}"
+        elif waiting:
+            _, title, who = waiting[0]
+            more = len(waiting) - 1
+            text = (f"waiting on {'you' if who.casefold() == user.name().casefold() else who} for {title}"
+                    f"{f', and {more} more' if more else ''}")
+        else:
+            text = f"standing by for {spec['standby']}" if spec.get('standby') else 'on standby, with nothing assigned'
+        lines.append(f"{(spec.get('color', '') + ' ').lstrip()}{name[0]}: {_link_prs(text, link)}")
+    return lines
 
 
 def _twelve_hour(text):
@@ -243,6 +332,7 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
         self.work = next((path for path, kind in lists.items() if kind == 'work'), None)
         self.ledger = next((path for path, kind in lists.items() if kind == 'ledger'), None)
         self.marks = blocked.markers(ai.get('team'))
+        self.roster, self.lead = ai.get('team') or {}, (ai.get('teamTick') or {}).get('presence')
 
     def at_eod(self):
         try:
@@ -282,19 +372,30 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
             work = [*(work or ['- none']), 'Team:', *team]
         return done, todo, work, since
 
+    def team_lines(self, now):
+        """`working` from the work list, the ledger, the roster and each teammate's `ai teammate now` line."""
+        return working(self._read(self.work), self._read(self.ledger), self.roster, now, self.dev.pr_link, self.lead,
+                       session_runtime.load_state(teammate.NOW_FILE))
+
     def draft(self, now):
         done, todo, work, since = self.parts(now)
-        return '\n'.join([f'{OPENING} {clock(now)}.', '', f'Merged and done since {clock(since)}:',
-                          *(done or ['- nothing new']), '', 'Your to-do:', *todo, '', 'P0 and P1 work:',
-                          *(work or ['- none'])]) + '\n'
+        team = self.team_lines(now)
+        return '\n'.join([f'{OPENING} {clock(now)}.', '', *([*team, ''] if team else []),
+                          f'Merged and done since {clock(since)}:', *(done or ['- nothing new']), '',
+                          'P0 and P1 work:', *(work or ['- none']), '', 'Your to-do:', *todo]) + '\n'
 
     def summary(self, now):
+        """The short update: what each teammate is working on, when that passes the brief lint, then the counts, so
+        a summary always goes out."""
         done, todo, work, since = self.parts(now)
         waiting = sum(1 for line in todo if _unmarked(line).lstrip().startswith('- Item'))
         landed = sum(1 for line in done if _unmarked(line).startswith(('- Done', '- Merged:')))
         goals = sum(1 for line in work if _unmarked(line).startswith(('- P0', '- P1')))
-        return (f'{OPENING} {clock(now)}: {landed} merged or done since {clock(since)}, {waiting} items '
-                f'on your to-do, {goals} P0 and P1 items in progress. The lead has the details.\n')
+        counts = (f'{landed} merged or done since {clock(since)}, {waiting} items on your to-do, {goals} P0 and P1 '
+                  'items in progress. The lead has the details.')
+        team = self.team_lines(now)
+        full = '\n'.join([f'{OPENING} {clock(now)}.', '', *team, '', counts]) + '\n'
+        return full if team and not self.check(full) else f'{OPENING} {clock(now)}: {counts}\n'
 
     def check(self, text, run=subprocess.run):
         """The brief lint's findings for `text`, empty when it passes; raises ValueError when it can't run."""

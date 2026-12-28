@@ -1,6 +1,7 @@
 """Network-free tests for AI provider setup and the bundled skills link."""
 
 from contextlib import redirect_stderr
+from datetime import date
 import http.client
 import io
 import json
@@ -911,7 +912,9 @@ class TestChatCommand(unittest.TestCase):
         self.assertEqual(tick_main.call_args.args[1], {'state': 's.md'})
 
     def test_an_old_team_command_runs_its_new_name_with_a_notice_on_stderr(self):
-        with patch.object(cli.teammate, 'main', return_value=0) as team_main, redirect_stderr(io.StringIO()) as err:
+        # Inside the rename window; after it the old name is refused (tests.ai.test_commands).
+        with patch.object(cli.teammate, 'main', return_value=0) as team_main, redirect_stderr(io.StringIO()) as err, \
+                patch('dev_cli.ai._commands.RENAMED_UNTIL', date.max):
             self.assertEqual(cli.run_chat({'ai': {}}, ['team', 'set-session', 'alice-agent', 's1'], str(Path.cwd())),
                              0)
         self.assertEqual(team_main.call_args.args[:2], ({}, ['set', 'alice-agent', 's1']))
