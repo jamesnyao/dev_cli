@@ -551,6 +551,10 @@ def schtasks(*arguments):
                           check=False)
 
 
+RUNS = 'runs.json'  # when each full run finished, kept for RUNS_KEPT
+RUNS_KEPT = timedelta(days=3)
+
+
 def last_checked():
     """When a `check --repair` run last finished, or None."""
     try:
@@ -559,11 +563,47 @@ def last_checked():
         return None
 
 
+def finished_runs():
+    """When each recorded run finished, oldest first; an unreadable record reads as none."""
+    try:
+        values = json.loads((state_dir() / RUNS).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    found = []
+    for value in values if isinstance(values, list) else []:
+        try:
+            moment = datetime.fromisoformat(value)
+        except (TypeError, ValueError):
+            continue
+        if moment.tzinfo:
+            found.append(moment)
+    return sorted(found)
+
+
 def mark_checked(now):
-    """Record that a `check --repair` run finished, drift or not; a crashed run never gets here."""
+    """Record that a `check --repair` run finished, drift or not; a crashed run never gets here. Its time also joins
+    the last RUNS_KEPT of finished runs (`finished_runs`), so the gaps between them can be shown (`gaps`)."""
     folder = state_dir()
     folder.mkdir(parents=True, exist_ok=True)
     (folder / 'last-check.txt').write_text(now.isoformat(), encoding='utf-8')
+    kept = [moment for moment in finished_runs() if timedelta(0) <= now - moment < RUNS_KEPT]
+    spare = folder / f'{RUNS}.tmp'
+    spare.write_text(json.dumps([moment.isoformat() for moment in [*kept, now]]), encoding='utf-8')
+    os.replace(spare, folder / RUNS)
+
+
+def gaps(now, window=timedelta(hours=24), over=timedelta(minutes=15)):
+    """(since, stretches): each (start, end) over `over` without a finished run in the `window` before `now`, the one
+    still open at `now` included, and when that record starts: the window's start, or the first recorded run when it
+    began later. (None, []) with no recorded run."""
+    runs = finished_runs()
+    if not runs:
+        return None, []
+    start = now - window
+    before = [moment for moment in runs if moment < start]
+    points = [*before[-1:], *(moment for moment in runs if start <= moment <= now), now]
+    stretches = [(first, second) for first, second in zip(points, points[1:]) if second - first > over]
+    return max(start, runs[0]), stretches
 
 
 def remove_legacy(names=LEGACY_TASKS):

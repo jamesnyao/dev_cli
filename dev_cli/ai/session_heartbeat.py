@@ -33,9 +33,10 @@ from dev_cli.core.config import expand_config_path
 
 
 def _status(result, now):
-    """One line: not installed, or installed with its state and when a scheduled check last finished; exit 0 only
-    when the task is enabled and a check finished within the last 25 minutes (it runs every 5). A run that crashes
-    leaves no completion stamp, whatever exit code Task Scheduler records."""
+    """Two lines: not installed, or installed with its state and when a scheduled check last finished; then the gaps
+    over 15 minutes between finished runs in the last 24 hours, or that there was none. Exit 0 only when the task is
+    enabled and a check finished within the last 25 minutes (it runs every 5). A run that crashes leaves no completion
+    stamp, whatever exit code Task Scheduler records."""
     if result.returncode:
         print(f'{session_runtime.TASK}: not installed ({(result.stderr or result.stdout).strip()})')
         return 1
@@ -44,7 +45,22 @@ def _status(result, now):
     finished = session_runtime.last_checked()
     age = f"{int((now - finished).total_seconds() // 60)}m ago" if finished else 'never'
     print(f'{session_runtime.TASK}: installed, {state}; last completed check {age}')
+    since, stretches = session_runtime.gaps(now)
+    if since is None:
+        print('gaps: no finished run recorded yet')
+    elif not stretches:
+        print(f'no gap over 15 minutes since {_moment(since)}')
+    else:
+        print('gaps over 15 minutes in the last 24 hours: ' + '; '.join(
+            f"{_moment(start)} to {'now (still open)' if end == now else _moment(end)} "
+            f'({int((end - start).total_seconds() // 60)} min)' for start, end in stretches))
     return 0 if state == 'Enabled' and finished and now - finished <= timedelta(minutes=25) else 1
+
+
+def _moment(moment):
+    """A time as the user reads it, with its day: Dec 29, 2:10 AM."""
+    local = moment.astimezone()
+    return f'{local:%b} {local.day}, {status_update.clock(local)}'
 
 
 def task_action(action, workspace, escalate=None, every=5):
@@ -96,7 +112,8 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None,  #
     actions = parser.add_subparsers(dest='action', required=True)
     actions.add_parser('run', help='The scheduled pass: start the app if it is down, resume offline sessions, '
                                    'wake interrupted idle teammates, and run the monitors')
-    for verb, text in (('status', 'Show the scheduled task and when a run last finished'),
+    for verb, text in (('status', 'Show the scheduled task, when a run last finished, and any gap over 15 minutes '
+                                  'between runs in the last 24 hours'),
                        ('install', 'Install the scheduled task'), ('uninstall', 'Remove the scheduled task')):
         actions.add_parser(verb, help=text)
     for name in ('run', 'install'):
@@ -162,6 +179,21 @@ EVERY = timedelta(minutes=5)  # 18:17: "So when I'm active every five minutes, w
 # 12-23 and 12-24: a same-run resume that failed on the host's recovery took 113 and about 140 seconds later.
 RETRY = timedelta(seconds=120)
 RETRY_STATE = 'proxy-retry.json'
+CALLS_FAILING = 'calls-failing.json'  # when the call check started failing, and which of its lines reached the lead
+CALLS_FAILED, CALLS_STILL, CALLS_BACK = 'call check failed:', 'call check still failing', 'call check working again'
+REMIND = timedelta(hours=1)  # how often a failing call check is told again
+
+
+def _parsed(text):
+    try:
+        moment = datetime.fromisoformat(text) if isinstance(text, str) else None
+    except ValueError:
+        return None
+    return moment if moment and moment.tzinfo else None
+
+
+def _minutes(span):
+    return int(span.total_seconds() // 60)
 
 
 def user_activity(rows, channels, root, acted=None):
@@ -288,11 +320,47 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
     def calls(self, github, now):
         """The group-call check's mismatch lines (`proxy_monitor`), or why it couldn't run. A check that can't run
         reads proxy's chat, and resumes it in this run when it's offline or its host connection isn't available, so
-        a drop is repaired within 5 minutes rather than at the next run's repair."""
+        a drop is repaired within 5 minutes rather than at the next run's repair. A failing stretch is told once
+        (`_failing`), and its end once, with how long it lasted, each again until it reaches the lead (`_reached`);
+        the resume's own lines always go."""
         try:
-            return proxy_monitor.mismatches(github, self.proxies[0], now) if self.proxies else []
+            found = proxy_monitor.mismatches(github, self.proxies[0], now) if self.proxies else []
         except (ValueError, OSError, subprocess.SubprocessError) as error:
-            return [f'call check failed: {error}', *self._resume_proxy(github, now)]
+            return [*self._failing(error, now), *self._resume_proxy(github, now)]
+        since = _parsed(session_runtime.load_state(CALLS_FAILING).get('since'))
+        return [f'{CALLS_BACK} after {_minutes(now - since)} min', *found] if since else found
+
+    def _failing(self, error, now):
+        """The line for a call check that couldn't run: the first of a failing stretch, then a reminder each REMIND
+        while it lasts, since proxy is the user's only remote channel; the runs between add nothing once each has
+        reached the lead."""
+        member = next((name for name, spec in self.members.items() if spec.get('session') == self.proxies[0]),
+                      'proxy')
+        reason = (f"reading {member}'s chat timed out after {error.timeout:g} seconds"
+                  if isinstance(error, subprocess.TimeoutExpired) else str(error))
+        state = session_runtime.load_state(CALLS_FAILING)
+        since = _parsed(state.get('since'))
+        if not since:
+            since, state = now, {'since': now.isoformat()}
+            session_runtime.save_state(CALLS_FAILING, state)
+        if not state.get('told'):
+            return [f'{CALLS_FAILED} {reason}']
+        if now - (_parsed(state.get('reminded')) or since) >= REMIND:
+            return [f'{CALLS_STILL} after {_minutes(now - since)} min: {reason}']
+        return []
+
+    @staticmethod
+    def _reached(calls, now):
+        """Record that this run's call-check lines reached the lead, or were held for her morning: a stretch's first
+        line, its reminder and its end count only once they do, so one that didn't is made again next run."""
+        state = session_runtime.load_state(CALLS_FAILING)
+        if any(line.startswith(CALLS_BACK) for line in calls):
+            session_runtime.save_state(CALLS_FAILING, {})
+            return
+        marks = {key: now.isoformat() for key, opening in (('told', CALLS_FAILED), ('reminded', CALLS_STILL))
+                 if any(line.startswith(opening) for line in calls)}
+        if marks and state.get('since'):
+            session_runtime.save_state(CALLS_FAILING, {**state, **marks})
 
     def _resume_proxy(self, github, now):
         """`_repair_proxy` in the run whose call check failed; when its resume fails, the one retry is due `RETRY`
@@ -472,9 +540,8 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
             state = {'on': True, 'reason': reason, **({'held': state['held']} if 'held' in state else {})}
             if lines:
                 deliver(self.lead, f'at {status_update.clock(now)}:\n' + '\n'.join(lines))
-            if calls:
-                deliver(self.lead, f'at {status_update.clock(now)}:\n' + '\n'.join(calls),
-                        opening=session_runtime.PROXY_MONITOR)
+            reached = bool(calls) and deliver(self.lead, f'at {status_update.clock(now)}:\n' + '\n'.join(calls),
+                                              opening=session_runtime.PROXY_MONITOR)
             for member, text in work_checks.checks(self.timers, self.lists, self.dev, now) if self.timers else ():
                 deliver(member, text)
         else:
@@ -513,7 +580,14 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
                     for session in self.proxies] if urgent else []
             if any(sent):
                 told.update({_key(line): now.isoformat() for line in urgent})
-            held = _hold(state.get('held', []), [line for line in lines + calls if not line.startswith(CURRENT)])
+            fresh = [line for line in lines + calls if not line.startswith(CURRENT)]
+            kept = state.get('held', [])
+            if any(line.startswith(CALLS_STILL) for line in fresh):
+                # The morning hears a failing call check's newest reminder only, not one per hour of the night.
+                kept = [entry for entry in kept
+                        if not str(entry[0] if isinstance(entry, list) else entry).startswith(CALLS_STILL)]
+            held = _hold(kept, fresh)
+            reached = bool(calls)  # held until the morning send reaches the lead
             state.update(on=False, reason=reason, woken=woken, held=held, told=told)
             if dry:
                 shown = ''.join(f'\n  {line}' for line in _shown(held))
@@ -521,4 +595,6 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         state['lastRun'] = now.isoformat()
         if not dry:
             self._save(state)
+            if reached:
+                self._reached(calls, now)
         return 1 if failed else 0

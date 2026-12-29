@@ -101,6 +101,36 @@ class TestScheduledTask(unittest.TestCase):
                 self.assertEqual(session_heartbeat._status(result, now), status)  # pylint: disable=protected-access
                 self.assertIn(text, out.getvalue())
 
+    def test_status_shows_each_gap_over_15_minutes_between_runs_in_the_last_day(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(session_runtime, 'state_dir', return_value=folder))
+        now = datetime(2026, 12, 29, 16, 0, tzinfo=timezone.utc)
+        installed = subprocess.CompletedProcess([], 0, 'Scheduled Task State: Enabled\r\n', '')
+
+        def gaps(at):
+            with redirect_stdout(io.StringIO()) as out:
+                session_heartbeat._status(installed, at)  # pylint: disable=protected-access
+            return out.getvalue().splitlines()[1]
+        moment = session_heartbeat._moment  # pylint: disable=protected-access
+        self.assertEqual(gaps(now), 'gaps: no finished run recorded yet')
+        start = now - timedelta(hours=26)
+        session_runtime.mark_checked(now - timedelta(days=4))
+        for step in range(312):  # every 5 minutes up to 5 minutes ago, but none for 40 minutes from 8 hours ago
+            at = start + timedelta(minutes=5 * step)
+            if not now - timedelta(hours=8) < at < now - timedelta(hours=7, minutes=20):
+                session_runtime.mark_checked(at)
+        self.assertEqual(session_runtime.finished_runs()[0], start)  # older than 3 days: dropped
+        self.assertEqual(gaps(now), 'gaps over 15 minutes in the last 24 hours: '
+                                    f'{moment(now - timedelta(hours=8))} to '
+                                    f'{moment(now - timedelta(hours=7, minutes=20))} (40 min)')
+        self.assertEqual(gaps(now + timedelta(hours=17)), 'gaps over 15 minutes in the last 24 hours: '
+                                                         f'{moment(now - timedelta(minutes=5))} to now (still open) '
+                                                         '(1025 min)')
+        (folder / session_runtime.RUNS).unlink()
+        for step in range(24):
+            session_runtime.mark_checked(now - timedelta(hours=2) + timedelta(minutes=5 * step))
+        self.assertEqual(gaps(now), f'no gap over 15 minutes since {moment(now - timedelta(hours=2))}')
+
     def test_a_scheduled_check_stamps_its_completion_even_with_drift(self):
         with patch.object(teammate, 'check', return_value=1), \
                 patch.object(session_runtime, 'running', return_value=True), \
@@ -472,10 +502,71 @@ class TestHeartbeat(unittest.TestCase):
                 status.side_effect = [read]
                 with redirect_stdout(io.StringIO()):
                     self.run_at(*MONDAY, 9, minute)
-                self.assertEqual(self.sent, [('L1', '\n'.join([f'at 9:{minute} AM:', f'call check failed: {error}',
-                                                               *added]))])
+                told = [f'call check failed: {error}'] if minute == 20 else []  # a failing stretch is told once
+                self.assertEqual(self.sent, [('L1', '\n'.join([f'at 9:{minute} AM:', *told, *added]))]
+                                 if told or added else [])
         resume.assert_called_once_with('github', 'P1')
         self.assertEqual([fields[1:] for _, fields in session_runtime.repairs()], [['cloud', 'resume', 'P1', 'ok']])
+
+    def test_a_call_check_failing_for_a_stretch_is_told_once_reminded_each_hour_and_its_end_once(self):
+        # 12-29 11:54Z: proxy's host was slow to answer, so the read of her chat timed out (7 times that week).
+        self.calls.side_effect = subprocess.TimeoutExpired(['github', 'session', 'log'], 60)
+        self.enterContext(patch.object(session_heartbeat.app, 'session_status',
+                                       return_value={'activity': {'status': 'idle', 'connection': 'available'}}))
+        reason = "reading cloud's chat timed out after 60 seconds"
+        told = []
+
+        def run(hour, minute):
+            with redirect_stdout(io.StringIO()):
+                self.run_at(*MONDAY, hour, minute)
+            told.extend(text for _, text in self.sent)
+        for hour, minute in ((9, 0), (9, 5), (9, 55), (10, 0), (10, 5), (10, 30), (10, 55), (11, 0), (11, 5)):
+            run(hour, minute)
+        self.calls.side_effect = None
+        run(11, 10)
+        self.calls.side_effect = subprocess.TimeoutExpired(['github', 'session', 'log'], 60)
+        run(11, 15)
+        self.assertEqual(told, [f'at 9:00 AM:\ncall check failed: {reason}',
+                                f'at 10:00 AM:\ncall check still failing after 60 min: {reason}',
+                                f'at 11:00 AM:\ncall check still failing after 120 min: {reason}',
+                                'at 11:10 AM:\ncall check working again after 130 min',
+                                f'at 11:15 AM:\ncall check failed: {reason}'])
+
+    def test_a_call_check_line_counts_as_told_only_once_it_reaches_the_lead_or_is_held_for_her(self):
+        # S-HB-1: a line made while the send to the lead fails is made again next run; one made off hours is held
+        # for the morning, so it isn't made twice.
+        self.calls.side_effect = subprocess.TimeoutExpired(['github', 'session', 'log'], 60)
+        self.enterContext(patch.object(session_heartbeat.app, 'session_status',
+                                       return_value={'activity': {'status': 'idle', 'connection': 'available'}}))
+        failed = "call check failed: reading cloud's chat timed out after 60 seconds"
+        works = self.heartbeat.send
+        self.heartbeat.send = lambda github, session, text, opening=None: (self.sent.append((session, text))
+                                                                          or subprocess.CompletedProcess([], 1))
+        with redirect_stdout(io.StringIO()):
+            self.run_at(*MONDAY, 9, 0)
+        self.heartbeat.send = works
+        with redirect_stdout(io.StringIO()):
+            self.run_at(*MONDAY, 9, 5)
+        self.assertEqual(self.sent, [('L1', f'at 9:05 AM:\n{failed}')])
+        (self.folder / session_heartbeat.CALLS_FAILING).unlink()
+        with redirect_stdout(io.StringIO()):
+            self.run_at(*FRIDAY, 17, 0)
+            self.run_at(*FRIDAY, 17, 5)
+            self.run_at(*MONDAY, 8, 0)
+        self.assertEqual(sum(text.count(failed) for _, text in self.sent), 1)  # held once, released in the morning
+        self.assertTrue(any(text.startswith('held off hours:') and failed in text for _, text in self.sent))
+
+    def test_off_hours_a_failing_call_checks_newest_reminder_replaces_the_one_held(self):
+        self.calls.side_effect = subprocess.TimeoutExpired(['github', 'session', 'log'], 60)
+        self.enterContext(patch.object(session_heartbeat.app, 'session_status',
+                                       return_value={'activity': {'status': 'idle', 'connection': 'available'}}))
+        with redirect_stdout(io.StringIO()):
+            for hour in (17, 18, 19, 20):
+                self.run_at(*FRIDAY, hour, 0)
+            self.run_at(*MONDAY, 8, 0)
+        [held] = [text for _, text in self.sent if text.startswith('held off hours:')]
+        self.assertEqual([line for line in held.splitlines() if 'call check still failing' in line],
+                         ["- call check still failing after 180 min: reading cloud's chat timed out after 60 seconds"])
 
     def test_a_failed_same_run_resume_gets_one_retry_in_a_minute_pass_two_minutes_later_unless_she_is_back(self):
         # 12-23 11:20 and 12-24 12:51: the host's recovery failed the same-run resume, and one 113 and about 140 seconds
@@ -496,6 +587,7 @@ class TestHeartbeat(unittest.TestCase):
                 (10, back, None, 'unknown (available) on the retry; no resume needed'),
                 (11, dropped, failed, f'offline (host_failed); resume {down} on the retry')):
             with self.subTest(hour=hour):
+                (self.folder / session_heartbeat.CALLS_FAILING).unlink(missing_ok=True)  # each hour a fresh drop
                 status.side_effect, resume.side_effect = [dropped], [failed]
                 with redirect_stdout(io.StringIO()):
                     self.run_at(*MONDAY, hour, 0)

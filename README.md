@@ -620,7 +620,7 @@ or `missed` per member (exit 1 when any was missed). `ai teammate presence
 
 ```shell
 ai session-heartbeat install [--escalate <member>]  # the scheduled task
-ai session-heartbeat status        # the task, and when a run last finished
+ai session-heartbeat status        # the task, its last run, and gaps between runs
 ai session-heartbeat uninstall
 ai session-heartbeat run [--escalate <member>]  # the task's scheduled pass
 ```
@@ -636,7 +636,10 @@ plans disable on battery. A scheduled run gets none of a dev shell's
 environment, so install records the shell's `DEV` and `DEVCONFIG` (and
 refuses without them) and the task replays them; its output goes to
 `scheduled.log` beside the repair log. `status` is healthy only while the
-task is enabled and a run finished recently.
+task is enabled and a run finished recently. Each finished run's time is kept
+for 3 days, and `status` also lists every gap over 15 minutes between finished
+runs in the last 24 hours, one still open included, or says there was none
+since the record starts.
 
 Each run restarts what it can see is down. It repairs only while the team
 ledger's `State:` line says `running` (or `EOD`, with `ai.teamTick`
@@ -653,7 +656,11 @@ undone.
   that resume fails, the first per-minute pass at least 2 minutes later reads
   her status again and, unless she's back, resumes her once more the same way,
   logged either way; the full run doesn't wait for it. After that, the next
-  run's repair tries again.
+  run's repair tries again. A check that keeps failing, such as a read that
+  times out while her host is slow to answer, is reported once when it starts,
+  again each hour while it's still failing (off hours, the morning gets only the
+  newest of those reminders), and once when it works again, with how long it
+  was down; the resume results are always reported.
 - A member whose last turn was interrupted for a recorded reason other than a
   user's Stop, and who sits idle, gets a wake message naming her active
   entries from the work lists' owner fields, such as after an app restart (a
