@@ -385,6 +385,10 @@ Optional fields:
   a recurring check.
 - `"onCall": true`: she waits for someone between messages, such as a remote
   relay.
+- `"occasional": true`: her session runs on a machine that is only sometimes
+  on, such as a laptop. Her missing or offline session is normal: `ai teammate
+  check` shows her `offline (occasional)` and counts no problem, and nothing
+  resumes, wakes, greets, flags, or waits on her.
 - `"remoteControl": true`: a local member's session keeps remote control on
   (it is off otherwise).
 - `mode` (`interactive`, `plan`, or `autopilot`): the session mode her app
@@ -738,10 +742,11 @@ beside the repair log.
 prints one line per item that needs action and nothing otherwise, exiting 1
 when it printed any. Lines are:
 
-- `check:` a member's drift, missing session, or stale session.
+- `check:` a member's drift, missing session (not an `occasional` member's), or
+  stale session.
 - `work:` a `dev work check` finding.
-- `idle with no job:` an idle member, not `scheduled` or `onCall`, who owns no
-  active entry.
+- `idle with no job:` an idle member, not `scheduled`, `onCall`, or
+  `occasional`, who owns no active entry.
 - `stalled:` an idle member who owns active entries and has had no turn for an
   hour.
 - `ask:` an open ask whose owner is idle.
@@ -1118,8 +1123,8 @@ shows whether the member owns an active entry (`job yes` or `job no`, from
 the `- owner:` fields `dev work check` enforces, or `job ?` when a list could
 not be read, which a `job ?` line names), and a last line names the members
 idle in turn history with no job, to confirm live with `ai teammate check`.
-It leaves out `scheduled` and `onCall` members, who wait for their automation
-or for someone.
+It leaves out `scheduled`, `onCall`, and `occasional` members, who wait for
+their automation, for someone, or for their machine.
 
 Then `metrics` lines report the team's improvement measures, each from its
 source, and the work monitor adds them as one `hourly: metrics:` line after

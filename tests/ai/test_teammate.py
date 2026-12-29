@@ -445,6 +445,23 @@ class TestTeamCheck(unittest.TestCase):
             'stale  alfa-run  waiting  Infra Engineer - Alfa']))
         self.archive.assert_not_called()
 
+    def test_an_occasional_members_missing_session_is_normal_and_never_repaired(self):
+        roster = {'beta': {**BETA, 'occasional': True}}
+        with patch.object(teammate.app, 'list_sessions', return_value=[]):
+            self.assertEqual(self.check(roster=roster), (0, ['beta  offline (occasional)']))
+        # Her session from a machine now off is never resumed, unlike any other member's offline session.
+        rows = [{'id': 'beta-1', 'name': 'Beta', 'created_at': '1'}]
+        settings = {'beta-1': {**self.ALFA, 'agent': 'beta', 'context_tier': 'default'}}
+        team = teammate.members(roster, [self.agents], ['beta'])
+        with patch.object(teammate.app, 'list_sessions', return_value=rows), \
+                patch.object(teammate.app, 'settings', return_value=settings), \
+                patch.dict(self.STATUS, {'beta-1': 'offline'}), \
+                patch.object(teammate.session_runtime, 'repair', return_value=0) as repair, \
+                patch.object(teammate.session_runtime, 'credentials', return_value=0), \
+                patch.object(teammate.session_runtime, 'app_up'), redirect_stdout(io.StringIO()):
+            teammate.check(team, False, '/work', [self.agents], repair=True)
+        self.assertEqual(repair.call_args.args[1], {})
+
     def test_her_roster_color_leads_her_check_line(self):
         status, lines = self.check(roster={**ROSTER, 'alfa': {**ALFA, 'color': '\U0001F7E5'}})
         self.assertEqual((status, lines[0][:13]), (1, '\U0001F7E5 alfa  drift'))

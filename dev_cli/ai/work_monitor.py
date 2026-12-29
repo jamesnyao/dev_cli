@@ -50,7 +50,7 @@ def _check_lines(found):
     """`ai teammate check`'s problems and each member's live activity, from `team.survey`."""
     problems = [f"check: {found['note']}"] if found['note'] else []
     for member, entry in found['members'].items():
-        if not entry['row']:
+        if not entry['row'] and entry['activity'] != 'offline':
             problems.append(f'check: {member} has no session')
         problems += [f'check: {member}: {item}' for item in entry['drift']]
     problems += [f"check: stale {row['id']} ({row['stale']})" for row in found['extras'] if row.get('stale')]

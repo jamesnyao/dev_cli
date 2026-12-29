@@ -17,7 +17,7 @@ from dev_cli.core import user
 
 MEMBER_FIELDS = ('contextTier', 'kickoff')
 HOST = 'app'  # ai.teamHost: the GitHub Copilot app, or 'vscode', the VS Code agent host
-MEMBER_FLAGS = ('scheduled', 'onCall', 'remoteControl')
+MEMBER_FLAGS = ('scheduled', 'onCall', 'remoteControl', 'occasional')
 MODES = ('interactive', 'plan', 'autopilot')
 LOCATIONS = ('local', 'cloud')
 IDLE_GAP = timedelta(minutes=10)
@@ -48,12 +48,15 @@ def roster(options):
 
     `scheduled: true` marks a member whose app session must keep an active automation, such as a recurring check.
     `onCall: true` marks a member who waits for someone between messages, such as a remote relay. Stats never flags
-    either kind idle without a job. A local member's app session keeps remote control off unless `remoteControl:
-    true` turns it on. `mode` is the session mode her app session must keep. `location: cloud` means
-    her app chat runs on a cloud host, reachable while this computer is off, so it needs no remote control; a cloud
-    host can't load our agent files, so her chat runs no custom agent and `session` names it by ID. `color` is her
-    identity marker, one emoji such as a color square, shown before her ID in terminal output. `standby` is what she
-    stands by for when no work list entry is hers, as the hourly update says it ("the next safety review").
+    either kind idle without a job. `occasional: true` marks a member whose session runs on a machine that is only
+    sometimes on, such as a laptop: her missing or offline session is normal, so nothing counts it as a problem,
+    resumes or wakes it, flags her idle, or waits on her. A local member's app session keeps remote control off
+    unless `remoteControl: true` turns it on. `mode` is the session mode her app session must keep. `location:
+    cloud` means her app chat runs on a cloud host, reachable while this computer is off, so it needs no remote
+    control; a cloud host can't load our agent files, so her chat runs no custom agent and `session` names it by ID.
+    `color` is her identity marker, one emoji such as a color square, shown before her ID in terminal output.
+    `standby` is what she stands by for when no work list entry is hers, as the hourly update says it ("the next
+    safety review").
     """
     if not isinstance(options, dict) or not all(_valid(spec) for spec in options.values()):
         raise ValueError(f"ai.team must map agent IDs to objects with the text fields {', '.join(MEMBER_FIELDS)} "
@@ -261,6 +264,9 @@ def greet(team, greeting, github):
              and team[member].get('location') != 'cloud']
     missed = 0
     for member, row in newest_sessions(github, names, team).items():
+        if row is None and team[member].get('occasional'):
+            print(f'offline  {member}')
+            continue
         activity = _activity({'status': app.session_status(github, row['id'])}) if row else None
         if activity and activity != 'idle':
             print(f"skipped  {member}  {row['id']}  {activity}")
@@ -476,6 +482,11 @@ def _archivable(row, workspace):
                 'creator_session_id', 'coordinating_creator_session_id', 'parent_session_id')))
 
 
+def _absent(spec):
+    """The activity of a member with no session: an occasional member's machine is off, which is normal."""
+    return 'offline' if spec.get('occasional') else None
+
+
 def survey_vscode(team, host, agents=(), rows_by_file=None):
     """`survey` for the VS Code agent host: each local member's session is the one unarchived session titled with her
     session name, with its state, mode, and tool approval read from the host. A cloud member runs elsewhere, so
@@ -490,7 +501,7 @@ def survey_vscode(team, host, agents=(), rows_by_file=None):
                        if item['title'] == spec['sessionName'] and not item['status'] & host.ARCHIVED),
                       key=lambda sid: listing[sid]['status'] & (host.IN_PROGRESS | host.INPUT_NEEDED))
         if not mine:
-            found[member] = {'row': None, 'activity': None, 'drift': []}
+            found[member] = {'row': None, 'activity': _absent(spec), 'drift': []}
             continue
         session = mine[-1]
         word = host.state(listing[session]['status'])
@@ -548,7 +559,7 @@ def survey(team, rows, github, agents=(), rows_by_file=None):
         mine = sorted(owned[member], key=lambda row: (_activity(row) in ('busy', 'waiting'), _scheduled(row),
                                                       row.get('created_at', '')))
         if not mine:
-            found[member] = {'row': None, 'activity': None, 'drift': []}
+            found[member] = {'row': None, 'activity': _absent(spec), 'drift': []}
             continue
         row = mine[-1]
         drift = (_drift(member, spec, row) + _name_drift(member, spec, row['id'])
@@ -592,8 +603,8 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
     for member, entry in found['members'].items():
         row, drift = entry['row'], entry['drift']
         if not row:
-            print(f'{tagged(team, member)}  missing')
-            problems += 1
+            print(f"{tagged(team, member)}  {'offline (occasional)' if entry['activity'] == 'offline' else 'missing'}")
+            problems += entry['activity'] != 'offline'
             continue
         print('  '.join([tagged(team, member), 'drift' if drift else 'ok', row['id'], _activity(row),
                          row.get('model') or '?', row.get('reasoning_effort') or '?', row.get('context_tier') or '?',
@@ -604,7 +615,7 @@ def check(team, archive_stale, workspace, agents=(), rows_by_file=None, repair=F
         for item in drift:
             print(f'  {item}')
         problems += len(drift)
-    primaries = {member: entry['row'] for member, entry in found['members'].items() if entry['row']}
+    primaries = _repairable(team, found)
     extras = found['extras']
     for row in extras:
         stale = row.get('stale') and _archivable(row, str(workspace))
@@ -636,7 +647,7 @@ def wake(team, agents, escalate, jobs):
         return 1
     github, now = app.github_command(), datetime.now(timezone.utc)
     found = survey(team, app.list_sessions(github), github, agents)
-    primaries = {member: entry['row'] for member, entry in found['members'].items() if entry['row']}
+    primaries = _repairable(team, found)
     held = {member for member, spec in team.items() if spec.get('location') == 'cloud'}
     log = session_runtime.state_dir() / 'repairs.log'
     before = log.stat().st_size if log.exists() else 0
@@ -644,6 +655,13 @@ def wake(team, agents, escalate, jobs):
     if (log.stat().st_size if log.exists() else 0) == before:
         print('wake: nothing to wake' + (f'; {attention} still need attention' if attention else ''))
     return 1 if attention else 0
+
+
+def _repairable(team, found):
+    """Each member's live session row for `session_runtime.repair`; an occasional member's machine being off is
+    normal, so her session is never resumed or woken."""
+    return {member: entry['row'] for member, entry in found['members'].items()
+            if entry['row'] and not team[member].get('occasional')}
 
 
 def _runner(team):
