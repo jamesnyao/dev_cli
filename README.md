@@ -879,7 +879,8 @@ instead of "No changes since". The line has the owner's marker and initial and
 the run's link, the running stage (noting when it waits on its checks or
 approval), each running job's step against its usual minutes and the run
 against its usual length from the definition's recent runs (as `dev build
-progress` reads them) or the finished run's result, and the owner's `ai
+progress` reads them) or the finished run's result, a partial one as "not a
+clean run", and the owner's `ai
 teammate now` line with its age while it's under 3 hours old, which carries
 the health watch. It gives durations, never clock times, and a step past its
 usual says by how much instead of estimating an end. A rollout that can't be

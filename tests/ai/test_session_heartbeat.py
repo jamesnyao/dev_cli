@@ -343,6 +343,10 @@ class TestHeartbeat(unittest.TestCase):
         self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, 16))
         self.assertEqual(len(sent), 2)
         self.assertIn('watch: check 1 of 4', sent[-1][1])
+        for minute in (21, 26, 31, 36):  # the same change is sent once
+            self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, minute))
+        self.assertEqual(len(sent), 2)
+        self.assertNotIn('No changes', ''.join(text for _, text in sent))  # a watch open never reads as quiet
 
     def test_only_the_leads_session_records_an_update(self):
         updater = Mock(check=Mock(return_value=''))

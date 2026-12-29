@@ -115,6 +115,14 @@ class RolloutTests(unittest.TestCase):
         session_runtime.save_state(rollout.FILE, {})
         self.assertFalse(rollout.due(NOW + timedelta(minutes=20), timedelta(minutes=5)))
 
+    def test_a_partial_run_never_reads_as_a_pass(self):
+        for result, shown in (('partiallySucceeded', 'partially succeeded, not a clean run'),
+                              ('succeededWithIssues', 'succeeded with issues, not a clean run')):
+            self.progress.return_value = [f'RE Deploy 123456789: {result}, 78 min']
+            self.assertEqual(self.detail(), [f'stage Deploy Prod; RE Deploy: {shown}, 78 min'])
+        self.progress.return_value = ['RE Deploy 123456789: succeeded, 78 min']
+        self.assertEqual(self.detail(), ['stage Deploy Prod; RE Deploy: succeeded, 78 min'])
+
     def test_each_update_opens_with_the_rollouts_and_a_flagged_line_keeps_only_its_owner_and_link(self):
         hourly = status_update.Hourly.__new__(status_update.Hourly)
         hourly.roster, hourly.check = self.roster, lambda text: 'flagged' if 'R0d' in text else ''

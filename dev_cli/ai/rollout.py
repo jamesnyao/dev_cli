@@ -26,6 +26,10 @@ DURATIONS = re.compile(r'\d+(?: of about \d+)? min(?: past its usual \d+| ago)?|
                        r'ninja [\d,]+/[\d,]+ \(\d+%\)')
 SENT = 'rollouts-sent.json'  # each rollout's key as the user last received it
 CHECKED = 'rollouts-checked.json'  # when the rollouts were last read for a change while the user was away
+# A run that finished with part of it failing never reads as a pass.
+PARTIALS = {'partiallySucceeded': 'partially succeeded, not a clean run',
+            'succeededWithIssues': 'succeeded with issues, not a clean run'}
+PARTIAL = re.compile(r'\b(partiallySucceeded|succeededWithIssues)\b')
 
 
 def age(span):
@@ -87,7 +91,7 @@ def _status(dev, project_url, build, now):
               for record in sorted(running, key=lambda record: record.get('order') or 0)
               if record.get('type') == 'Stage']
     gated = any(str(record.get('type')).startswith('Checkpoint') for record in running)
-    jobs = [line.replace(f' {build}: ', ': ', 1)
+    jobs = [PARTIAL.sub(lambda match: PARTIALS[match[1]], line.replace(f' {build}: ', ': ', 1))
             for line in progress.lines(dev, project_url, build, now=now, durations=True)]
     stage = f"stage {', '.join(stages)}" + (', waiting on its checks or approval' if gated else '') if stages else ''
     return '; '.join(part for part in (stage, *jobs) if part)
