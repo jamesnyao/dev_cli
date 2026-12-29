@@ -484,6 +484,14 @@ class TestHeartbeat(unittest.TestCase):
         # resumed: the lead is woken once.
         self.assertEqual(sessions, [['L1', 'P1'], ['L1'], ['L1'], []])
 
+    def test_the_call_check_leaves_occasional_members_posts_unchecked(self):
+        # 12-29 13:32: the heartbeat's own call check still flagged Max's posts, since only `ai proxy-monitor run`
+        # passed the roster's occasional members.
+        self.heartbeat.roster = {'mara': {'occasional': True}, 'lead': {}}
+        with redirect_stdout(io.StringIO()):
+            self.run_at(*MONDAY, 9, 20)
+        self.assertEqual(self.calls.call_args.kwargs['unlogged'], {'M'})
+
     def test_a_failed_call_check_resumes_a_dropped_proxy_chat_in_the_same_run_once(self):
         error = "github session log P1 failed: remote host `h1` recovery failed: client shut down"
         self.calls.side_effect = ValueError(error)

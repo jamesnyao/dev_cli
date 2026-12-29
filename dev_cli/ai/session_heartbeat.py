@@ -326,7 +326,9 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         (`_failing`), and its end once, with how long it lasted, each again until it reaches the lead (`_reached`);
         the resume's own lines always go."""
         try:
-            found = proxy_monitor.mismatches(github, self.proxies[0], now) if self.proxies else []
+            found = (proxy_monitor.mismatches(github, self.proxies[0], now,
+                                              unlogged=proxy_monitor.unlogged_speakers(self.roster))
+                     if self.proxies else [])
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             return [*self._failing(error, now), *self._resume_proxy(github, now)]
         since = _parsed(session_runtime.load_state(CALLS_FAILING).get('since'))
