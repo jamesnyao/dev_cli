@@ -1685,7 +1685,11 @@ and each check such a
 service runs as builds on `refs/pull/<id>/merge`, by its newest run, which
 counts when it succeeded on the PR's current merge commit, or on an older one
 while every status passes on the newest iteration, since the service reports its
-own verdict there; none read at all is not ready. A coverage row counts when its
+own verdict there; none read at all is not ready. A path-filtered build policy
+that ADO no longer evaluates, because the PR's current diff touches none of its
+files, doesn't require its older run or the statuses that run posted on an
+older iteration: both are listed as not required, and a run on the current merge
+still counts. A coverage row counts when its
 verdict is Pass or N/A at the PR's head, or at an older head that the PR's head
 only merged the target into since, leaving the PR's own change byte for byte
 what it was (as `dev pr push --conflict-fix` checks, in the repository's local

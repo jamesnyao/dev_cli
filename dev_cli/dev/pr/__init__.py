@@ -369,7 +369,8 @@ def cmd_pr_ready(args, coverage=None):
     try:
         threads, iterations, statuses, evaluations, builds = ready.read(org, project, repo, pr_id, pr)
         found = ready.checks(pr, evaluations, builds, statuses, iterations, pr_policies.pr_policy_exclusions(),
-                             ready.optional_pipelines(org, project, evaluations))
+                             ready.optional_pipelines(org, project, evaluations),
+                             ready.path_filtered(org, project, pr, evaluations))
         commits = {((iteration.get('sourceRefCommit') or {}).get('commitId') or '').lower() for iteration in iterations}
         commits.add(((pr.get('lastMergeCommit') or {}).get('commitId') or '').lower())
         rows = coverage(pr_id, commits - {''})

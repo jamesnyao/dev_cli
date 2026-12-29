@@ -107,6 +107,61 @@ class TestReady(unittest.TestCase):
         self.assertIn(('pr-ssl', False, f'succeeded on an older merge {OLD_MERGE[:10]}, not current, run 3', 'run'),
                       found(coverage))
 
+    def test_a_path_filtered_policys_old_run_and_reports_are_listed_but_do_not_count(self):
+        # 17809441: after a push, the diff touches only service/, so ADO no longer evaluates two policies path-filtered
+        # to sync/ files: sync-checks (202287) and Sync Validation (35537, the "Sync PR validation" pipeline). Their run
+        # and coverage reports from iteration 5 still read as not ready on iteration 17.
+        evaluations = [_evaluation('Service validation', definition=58946)]
+        configurations = [
+            {'isEnabled': True, 'settings': {'buildDefinitionId': 202287,
+                                             'filenamePatterns': ['/sync/ci.yml']}},
+            {'isEnabled': True, 'settings': {'buildDefinitionId': 35537, 'filenamePatterns': ['/sync/*']}},
+            {'isEnabled': True, 'settings': {'buildDefinitionId': 58946, 'filenamePatterns': ['/service/*']}},
+            {'isEnabled': False, 'settings': {'buildDefinitionId': 137595, 'filenamePatterns': ['/sync/*']}},
+            {'isEnabled': True, 'settings': {'buildDefinitionId': 147718}},
+        ]
+        definitions = [{'id': 35537, 'name': 'Sync PR validation'}, {'id': 202287, 'name': 'sync-checks'}]
+        pr = _pr(repository={'id': 'repo-id'}, targetRefName='refs/heads/master')
+
+        def request(method, url):
+            self.assertEqual(method, 'GET')
+            if '/policy/configurations?' in url:
+                self.assertIn('repositoryId=repo-id&refName=refs%2Fheads%2Fmaster&policyType=', url)
+                return {'value': configurations}
+            self.assertIn('/build/definitions?definitionIds=35537,202287&', url)
+            return {'value': definitions}
+        with patch.object(ready.ado_client, 'ado_request', side_effect=request):
+            filtered = ready.path_filtered('o', 'p', pr, evaluations)
+        self.assertEqual(filtered, ({35537, 202287}, {'sync pr validation', 'sync-checks'}))
+        for failure in (ready.ado_client.AdoError('ADO GET failed (403)', 403), OSError('timed out')):
+            with patch.object(ready.ado_client, 'ado_request', side_effect=failure):
+                self.assertEqual(ready.path_filtered('o', 'p', pr, evaluations), (set(), set()))
+        self.assertEqual(ready.path_filtered('o', 'p', _pr(), evaluations), (set(), set()))
+
+        builds = [_build(166998035, 'sync-checks', source=OLD_MERGE, definition=202287),
+                  _build(169628775, 'Service validation', definition=58946)]
+        reports = [{**STATUS, 'iterationId': 17},
+                   {'id': 10, 'state': 'succeeded', 'iterationId': 5, 'description': 'Coverage succeeded',
+                    'context': {'genre': 'sync pr validation', 'name': 'codecoverage'}},
+                   {'id': 11, 'state': 'notApplicable', 'iterationId': 5, 'description': 'Coverage not applicable',
+                    'context': {'genre': 'sync-checks', 'name': 'codecoverage'}}]
+
+        def found(runs=builds, **options):
+            return ready.checks(pr, evaluations, runs, reports, [{'id': 5}, {'id': 17}], **options)
+        before = found()
+        self.assertEqual([name for name, passed, _, _ in before if not passed],
+                         ['sync-checks', 'sync pr validation/codecoverage', 'sync-checks/codecoverage'])
+        after = found(filtered=filtered)
+        self.assertTrue(all(passed for _, passed, _, _ in after))
+        self.assertIn(('sync-checks', True, f'succeeded on an older merge {OLD_MERGE[:10]}; its policy\'s '
+                       'path filter leaves out this diff, not required, run 166998035', 'run'), after)
+        self.assertIn(('sync pr validation/codecoverage', True, "succeeded: Coverage succeeded (iteration 5, not 17; "
+                       "its policy's path filter leaves out this diff, not required)", 'status'), after)
+        # A run of that pipeline on the current merge still counts, as before.
+        current = [_build(169700000, 'sync-checks', result='failed', definition=202287)]
+        self.assertIn(('sync-checks', False, 'failed, run 169700000', 'run'),
+                      found(current, filtered=filtered))
+
     def test_a_blocking_policy_that_stops_completion_is_named_first(self):
         # 17871204: the missing vote, not a Prism run, is what stops it.
         evaluations = [_evaluation('RE Build and Test', definition=8),
