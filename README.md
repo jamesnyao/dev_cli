@@ -46,8 +46,10 @@ Next, add a `workspaceRoots` entry for this machine to that file and set
 which tracked repositories exist here, without changing anything.
 
 Commands that use Azure DevOps (`dev pr`, `dev ado`, `dev build`, and
-`dev pipeline`) need the Azure CLI signed in: run `az login` first. The
-commands above need no credentials.
+`dev pipeline`) need the Azure CLI signed in: run `az login` first. They share
+one Azure DevOps token per signed-in account, cached under `~/.dev_temp` until five
+minutes before it expires, so `az` starts about once an hour rather than on
+every command. The commands above need no credentials.
 
 `dev repo sync` changes things: it clones and updates tracked repositories, and
 can commit and push the bootstrap repository ([Sync](#sync)).
@@ -684,8 +686,9 @@ undone.
 - When the scheduled `ai work-monitor run` hasn't run for 15 minutes, the
   roster's `scheduled` member is messaged to run it, at most once per 15
   minutes, so an automation that stops firing is noticed.
-- It checks that `az` can mint an Azure DevOps token and that `gh` is signed
-  in, logging a failing credential at most once per 30 minutes.
+- It checks that an Azure DevOps token is available, the one cached for the
+  Azure CLI's current tenant or a new one from `az` within a minute, and that
+  `gh` is signed in, logging a failing credential at most once per 30 minutes.
 
 Each resume or wake happens at most once per 30 minutes per member, except
 that a resume that failed (its host still down) is tried again on the next
@@ -1857,7 +1860,8 @@ with `Impact: unproven` when no impact was recorded.
 
 An optional `workBoard: "ORG/PROJECT"` makes `dev work sync` reconcile Azure
 Boards with the local list. It uses `az boards` with the signed-in identity
-matching `identity.creatorEmail`, derives the current cycle from dated project
+matching `identity.creatorEmail`, which it reads from the Azure CLI's profile
+(`az account show` only when that can't be read), derives the current cycle from dated project
 iterations, and reports assigned Started/Active items with no tracked entry
 or active entries with a closed or reassigned primary item. A primary item
 Resolved while its WIP waits on the rollout (`State: shipped`, or

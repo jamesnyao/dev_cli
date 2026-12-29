@@ -156,22 +156,31 @@ class TestRepair(unittest.TestCase):
         self.assertIn('\tapp\tlaunch\t-\tstarted', (self.folder / 'repairs.log').read_text(encoding='utf-8'))
 
     def test_a_failing_credential_is_logged_once_per_half_hour_and_cleared_when_it_works(self):
-        results = {'az': 1, 'gh': 0}
+        results = {'ado': None, 'gh': 0}
 
         def run(command, **_):
             return subprocess.CompletedProcess(command, results[Path(command[0]).stem.lower()], '', '')
 
         with patch.object(session_runtime.shutil, 'which', side_effect=lambda tool: tool), \
+                patch.object(session_runtime.ado_client, 'get_ado_token', side_effect=lambda **_: results['ado']), \
                 patch.object(session_runtime.subprocess, 'run', side_effect=run), redirect_stdout(io.StringIO()):
             self.assertEqual(session_runtime.credentials(NOW), 1)
             self.assertEqual(session_runtime.credentials(NOW + timedelta(minutes=10)), 1)
-            results['az'] = 0
+            results['ado'] = 'token'
             self.assertEqual(session_runtime.credentials(NOW + timedelta(minutes=20)), 0)
-            results['az'] = 1
+            results['ado'] = None
             session_runtime.credentials(NOW + timedelta(minutes=21))
         log = (self.folder / 'repairs.log').read_text(encoding='utf-8')
         self.assertEqual(log.count('\tcredentials\tado\t-\tfailed'), 2)
         self.assertNotIn('\tgithub\t', log)
+
+    def test_the_ado_credential_uses_the_token_cache_with_a_one_minute_bound(self):
+        with patch.object(session_runtime.ado_client, 'get_ado_token', return_value='token') as token, \
+                patch.object(session_runtime.subprocess, 'run',
+                             return_value=subprocess.CompletedProcess([], 0, '', '')) as run:
+            self.assertEqual(session_runtime._credential_failures(), [])
+        token.assert_called_once_with(timeout=60)
+        self.assertEqual([Path(call.args[0][0]).stem.lower() for call in run.call_args_list], ['gh'])
 
     def test_check_starts_the_app_only_with_repair_and_after_two_failures_in_a_row(self):
         with patch.object(teammate.app, 'github_command', return_value='github'), \

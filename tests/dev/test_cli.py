@@ -914,91 +914,133 @@ class TestBuildCommitMessage(unittest.TestCase):
 
 
 class TestAdoTokenCache(unittest.TestCase):
-    """Tests for the ADO token cache helpers — especially the JWT-aware expiry."""
+    """The ADO token cache: keyed by the Azure CLI's tenant and the resource, and never inside the expiry margin."""
 
     @staticmethod
-    def _make_jwt(exp):
-        """Build a minimal JWT (header.payload.sig) with the given exp claim."""
+    def _make_jwt(exp, tid='tenant-a'):
+        """Build a minimal JWT (header.payload.sig) with the given exp and tid claims."""
         import base64 as _b64
 
         def b64url(d):
             return _b64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b'=').decode()
 
         header = b64url({'alg': 'none', 'typ': 'JWT'})
-        payload = b64url({'exp': exp, 'aud': 'test'})
+        payload = b64url({'exp': exp, 'tid': tid, 'aud': ado_client.ADO_RESOURCE})
         return f'{header}.{payload}.sig'
 
+    def setUp(self):
+        self.cache = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'ado_token_cache.json'
+        self.enterContext(patch.object(ado_client, 'ADO_TOKEN_CACHE_FILE', self.cache))
+        self.account = self.enterContext(patch.object(ado_client, 'az_account', return_value=('u@x', 'tenant-a')))
+        self.run = self.enterContext(patch.object(ado_client.subprocess, 'run'))
+        self.now = datetime.now(timezone.utc).timestamp()
+
+    def minted(self, token):
+        self.run.return_value = subprocess.CompletedProcess([], 0, token + '\n', '')
+
+    def cached(self):
+        return json.loads(self.cache.read_text(encoding='utf-8'))
+
     def test_decode_jwt_exp_returns_claim(self):
-        token = self._make_jwt(1234567890)
-        self.assertEqual(ado_client._decode_jwt_exp(token), 1234567890.0)
+        self.assertEqual(ado_client._decode_jwt_exp(self._make_jwt(1234567890)), 1234567890.0)
 
     def test_decode_jwt_exp_handles_garbage(self):
-        self.assertIsNone(ado_client._decode_jwt_exp(''))
-        self.assertIsNone(ado_client._decode_jwt_exp(None))
-        self.assertIsNone(ado_client._decode_jwt_exp('not-a-jwt'))
-        self.assertIsNone(ado_client._decode_jwt_exp('only.two'))
-        self.assertIsNone(ado_client._decode_jwt_exp('a.@@notbase64@@.c'))
+        for garbage in ('', None, 'not-a-jwt', 'only.two', 'a.@@notbase64@@.c'):
+            self.assertIsNone(ado_client._decode_jwt_exp(garbage))
 
-    def test_cache_uses_jwt_exp_when_available(self):
-        now = datetime.now(timezone.utc).timestamp()
-        token_exp = now + 300  # token expires in 5 minutes
-        token = self._make_jwt(token_exp)
-        with tempfile.TemporaryDirectory() as tmp:
-            cache_file = Path(tmp) / 'ado_token_cache.json'
-            with patch('dev_cli.core.ado_client.ADO_TOKEN_CACHE_FILE', cache_file), \
-                 patch('dev_cli.core.dev_config.CONFIG_DIR', Path(tmp)):
-                ado_client._cache_ado_token(token)
-                cache = json.loads(cache_file.read_text())
-            self.assertAlmostEqual(cache['expires'], token_exp - ado_client.ADO_TOKEN_EXPIRY_BUFFER, places=2)
+    def key(self, tenant='tenant-a', user='u@x'):
+        return f'{tenant}/{user}/{ado_client.ADO_RESOURCE}'
 
-    def test_cache_falls_back_to_heuristic_for_opaque_token(self):
-        now = datetime.now(timezone.utc).timestamp()
-        with tempfile.TemporaryDirectory() as tmp:
-            cache_file = Path(tmp) / 'ado_token_cache.json'
-            with patch('dev_cli.core.ado_client.ADO_TOKEN_CACHE_FILE', cache_file), \
-                 patch('dev_cli.core.dev_config.CONFIG_DIR', Path(tmp)):
-                ado_client._cache_ado_token('not-a-jwt')
-                cache = json.loads(cache_file.read_text())
-            # Should be ~now + ADO_TOKEN_CACHE_SECONDS, allow some scheduling slack.
-            self.assertGreaterEqual(cache['expires'], now + ado_client.ADO_TOKEN_CACHE_SECONDS - 5)
-            self.assertLessEqual(cache['expires'], now + ado_client.ADO_TOKEN_CACHE_SECONDS + 5)
+    def test_a_token_cached_for_the_current_account_is_reused_without_starting_az(self):
+        token = self._make_jwt(self.now + 3600)
+        self.cache.write_text(json.dumps({self.key(): token}), encoding='utf-8')
+        self.account.return_value = ('U@X', 'tenant-a')
+        self.assertEqual(ado_client.get_ado_token(), token)
+        self.run.assert_not_called()
 
-    def test_get_cached_rejects_expired_jwt_even_when_cache_says_valid(self):
-        """Regression: az can hand us a token already past its exp; trust the JWT."""
-        now = datetime.now(timezone.utc).timestamp()
-        token = self._make_jwt(now - 60)  # already expired
-        with tempfile.TemporaryDirectory() as tmp:
-            cache_file = Path(tmp) / 'ado_token_cache.json'
-            cache_file.write_text(json.dumps({
-                'token': token,
-                'expires': now + 600,  # cache thinks it's still good
-            }))
-            with patch('dev_cli.core.ado_client.ADO_TOKEN_CACHE_FILE', cache_file):
-                self.assertIsNone(ado_client._get_cached_ado_token())
+    def test_another_account_or_the_expiry_margin_mints_a_new_token(self):
+        cases = (('another tenant', {self.key('tenant-b'): self._make_jwt(self.now + 3600, tid='tenant-b')}),
+                 ('another user in the tenant', {self.key(user='other@x'): self._make_jwt(self.now + 3600)}),
+                 ('inside the margin', {self.key(): self._make_jwt(self.now + ado_client.ADO_TOKEN_EXPIRY_BUFFER - 5)}),
+                 ('the old format', {'token': self._make_jwt(self.now + 3600), 'expires': self.now + 3000}))
+        for label, entries in cases:
+            with self.subTest(label):
+                self.cache.write_text(json.dumps(entries), encoding='utf-8')
+                fresh = self._make_jwt(self.now + 3600)
+                self.minted(fresh)
+                self.assertEqual(ado_client.get_ado_token(), fresh)
+                kept = {key: value for key, value in entries.items() if key != self.key() and '/' in key}
+                self.assertEqual(self.cached(), {**kept, self.key(): fresh})
 
-    def test_get_cached_returns_valid_token(self):
-        now = datetime.now(timezone.utc).timestamp()
-        token = self._make_jwt(now + 600)
-        with tempfile.TemporaryDirectory() as tmp:
-            cache_file = Path(tmp) / 'ado_token_cache.json'
-            cache_file.write_text(json.dumps({
-                'token': token,
-                'expires': now + 500,
-            }))
-            with patch('dev_cli.core.ado_client.ADO_TOKEN_CACHE_FILE', cache_file):
-                self.assertEqual(ado_client._get_cached_ado_token(), token)
+    @unittest.skipIf(os.name == 'nt', 'POSIX file modes')
+    def test_the_cache_file_is_readable_by_its_owner_only(self):
+        self.minted(self._make_jwt(self.now + 3600))
+        ado_client.get_ado_token()
+        self.assertEqual(self.cache.stat().st_mode & 0o077, 0)
 
-    def test_get_cached_returns_none_when_cache_expiry_passed(self):
-        now = datetime.now(timezone.utc).timestamp()
-        token = self._make_jwt(now + 600)
-        with tempfile.TemporaryDirectory() as tmp:
-            cache_file = Path(tmp) / 'ado_token_cache.json'
-            cache_file.write_text(json.dumps({
-                'token': token,
-                'expires': now - 1,
-            }))
-            with patch('dev_cli.core.ado_client.ADO_TOKEN_CACHE_FILE', cache_file):
-                self.assertIsNone(ado_client._get_cached_ado_token())
+    def test_a_token_minted_for_one_user_is_never_handed_to_another_in_the_same_tenant(self):
+        first, second = self._make_jwt(self.now + 3600), self._make_jwt(self.now + 3601)
+        self.account.return_value = ('first@x', 'tenant-a')
+        self.minted(first)
+        self.assertEqual(ado_client.get_ado_token(), first)
+        self.account.return_value = ('second@x', 'tenant-a')
+        self.minted(second)
+        self.assertEqual(ado_client.get_ado_token(), second)
+        self.assertEqual(self.run.call_count, 2)
+
+    def test_a_token_without_an_expiry_or_for_another_tenant_is_returned_but_not_cached(self):
+        for token in ('not-a-jwt', self._make_jwt(self.now + 3600, tid='tenant-b')):
+            with self.subTest(token=token[:12]):
+                self.minted(token)
+                self.assertEqual(ado_client.get_ado_token(), token)
+                self.assertFalse(self.cache.exists())
+
+    def test_without_a_readable_profile_az_mints_and_nothing_is_cached(self):
+        self.account.return_value = None
+        self.cache.write_text(json.dumps({self.key(): self._make_jwt(self.now + 3600)}), encoding='utf-8')
+        fresh = self._make_jwt(self.now + 3600)
+        self.minted(fresh)
+        before = self.cache.read_bytes()
+        self.assertEqual(ado_client.get_ado_token(), fresh)
+        self.assertEqual(self.cache.read_bytes(), before)
+
+    def test_az_runs_windowless_within_the_timeout_and_a_failure_or_timeout_is_no_token(self):
+        self.run.side_effect = subprocess.TimeoutExpired('az', 60)
+        self.assertIsNone(ado_client.get_ado_token(timeout=60))
+        options = self.run.call_args.kwargs
+        self.assertEqual(options['timeout'], 60)
+        if os.name == 'nt':
+            self.assertTrue(options['creationflags'] & subprocess.CREATE_NO_WINDOW)
+        self.run.side_effect = None
+        self.run.return_value = subprocess.CompletedProcess([], 1, '', 'Please run az login')
+        self.assertIsNone(ado_client.get_ado_token())
+        self.assertFalse(self.cache.exists())
+
+
+class TestAzAccount(unittest.TestCase):
+    """The Azure CLI's default account read from its profile, as `az account show` reads it."""
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {'AZURE_CONFIG_DIR': str(self.folder)}))
+
+    def write(self, subscriptions):
+        (self.folder / 'azureProfile.json').write_text(json.dumps({'subscriptions': subscriptions}),
+                                                       encoding='utf-8-sig')
+
+    def test_the_default_subscription_names_the_user_and_tenant(self):
+        self.write([{'isDefault': False, 'tenantId': 'other', 'user': {'name': 'other@x'}},
+                    {'isDefault': True, 'tenantId': 'tenant-a', 'user': {'name': 'u@x'}}])
+        self.assertEqual(ado_client.az_account(), ('u@x', 'tenant-a'))
+
+    def test_a_missing_unreadable_or_defaultless_profile_is_none(self):
+        self.assertIsNone(ado_client.az_account())
+        for subscriptions in ([], [{'isDefault': False, 'tenantId': 't', 'user': {'name': 'u'}}],
+                              [{'isDefault': True, 'tenantId': '', 'user': {'name': 'u'}}],
+                              [{'isDefault': True, 'tenantId': 't'}], 'broken'):
+            with self.subTest(subscriptions=subscriptions):
+                self.write(subscriptions)
+                self.assertIsNone(ado_client.az_account())
 
 
 class TestParseAdoRemote(unittest.TestCase):

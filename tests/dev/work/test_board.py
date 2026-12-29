@@ -45,10 +45,22 @@ class TestWorkBoard(unittest.TestCase):
                                         f'- Work item: [Bug]({ITEM}702)\n', encoding='utf-8')
         (wips / 'wip-backlog.md').write_text(f'# Backlog\n\n- Work item: {ITEM}704\n', encoding='utf-8')
         self.az = self.enterContext(patch('dev_cli.dev.work.board._az'))
+        self.account = self.enterContext(patch('dev_cli.core.ado_client.az_account', return_value=None))
         self.enterContext(patch.dict('os.environ', {'AZURE_DEVOPS_EXT_PAT': ''}))
 
     def check(self, path, text):
         return work_board.check(path, text, 'contoso/Platform', LOGIN)
+
+    def test_a_readable_az_profile_names_the_login_without_starting_az(self):
+        self.account.return_value = (LOGIN.upper(), 'tenant')
+        self.az.side_effect = [TREE, [_row(701)], [_row(702, **{'System.State': 'Active'})]]
+        self.assertEqual(self.check(self.path, WORK), [])
+        self.assertNotIn('account', [call.args[0] for call in self.az.call_args_list])
+        self.account.return_value = ('other@example.test', 'tenant')
+        self.az.reset_mock(side_effect=True)
+        with self.assertRaisesRegex(ValueError, 'configured work-board identity'):
+            self.check(self.path, WORK)
+        self.az.assert_not_called()
 
     def test_current_cycle_board_reports_only_missing_rows_and_departed_primary(self):
         board = [_row(701), _row(711, **{'System.Parent': 701}), _row(703), _row(704)]

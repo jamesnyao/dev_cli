@@ -121,13 +121,19 @@ def _tracked_items(path, text, org, project):
     return tracked, primaries, rollout
 
 
+def _login():
+    """The Azure CLI's signed-in user: from its profile when readable, so no az process starts, else from
+    `az account show`."""
+    account = ado_client.az_account()
+    return account[0] if account else _az('account', 'show', '--query', 'user.name', output='tsv')
+
+
 def check(path, text, board, login):
     """Return board discrepancies, raising before sync when the read cannot be verified."""
     org, separator, project = board.partition('/') if isinstance(board, str) else ('', '', '')
     if not (org and separator and project and '/' not in project and isinstance(login, str) and login.strip()):
         raise ValueError('workBoard needs ORG/PROJECT and identity.creatorEmail')
-    if os.environ.get('AZURE_DEVOPS_EXT_PAT') or _az(
-            'account', 'show', '--query', 'user.name', output='tsv').casefold() != login.casefold():
+    if os.environ.get('AZURE_DEVOPS_EXT_PAT') or _login().casefold() != login.casefold():
         raise ValueError('Cannot verify Azure CLI uses the configured work-board identity')
     org_url = ado_client.project_url(org)
     try:

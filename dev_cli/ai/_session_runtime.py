@@ -21,6 +21,7 @@ import subprocess
 import sys
 
 from dev_cli.ai import app
+from dev_cli.core import ado_client
 from dev_cli.core import user as core_user
 
 GAP = timedelta(minutes=30)
@@ -57,7 +58,6 @@ TICK_NUDGE = ('`ai work-monitor run` last ran at {}; run your scheduled check no
 SW_SHOWMINNOACTIVE = 7
 WINDOWS = os.name == 'nt'
 HIDDEN = 'DEV_CLI_HIDDEN_CONSOLE'  # set on the scheduled run's hidden-console rerun
-ADO_RESOURCE = '499b84ac-1321-427f-aa17-267ca6975798'
 # The shell context a dev shell sets and a Task Scheduler run lacks: the workspace root and the machine config.
 CONTEXT = ('DEV', 'DEVCONFIG')
 
@@ -320,23 +320,17 @@ def _nudge_tick(github, runner, session, state, now):
 
 
 def _credential_failures():
-    """The credentials that fail: `ado` when `az` cannot mint an Azure DevOps token, `github` when `gh` is not
-    signed in to github.com (other hosts' accounts do not decide it). Each runs with no console window, so a
-    windowless scheduled run stays invisible."""
-    checks = {'ado': [shutil.which('az') or 'az', 'account', 'get-access-token', '--resource', ADO_RESOURCE,
-                      '--query', 'expiresOn', '--output', 'tsv'],
-              'github': [shutil.which('gh') or 'gh', 'auth', 'status', '--hostname', 'github.com']}
-    failed = []
-    for name, command in checks.items():
-        try:
-            result = subprocess.run(command, capture_output=True, text=True, errors='replace', timeout=60,
-                                    check=False, creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
-        except (OSError, subprocess.SubprocessError):
-            failed.append(name)
-            continue
-        if result.returncode:
-            failed.append(name)
-    return failed
+    """The credentials that fail: `ado` when no Azure DevOps token is cached for the Azure CLI's tenant and `az`
+    cannot mint one within a minute, `github` when `gh` is not signed in to github.com (other hosts' accounts do
+    not decide it). Each runs with no console window, so a windowless scheduled run stays invisible."""
+    failed = [] if ado_client.get_ado_token(timeout=60) else ['ado']
+    command = [shutil.which('gh') or 'gh', 'auth', 'status', '--hostname', 'github.com']
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, errors='replace', timeout=60,
+                                check=False, creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
+    except (OSError, subprocess.SubprocessError):
+        return [*failed, 'github']
+    return [*failed, 'github'] if result.returncode else failed
 
 
 def credentials(now):

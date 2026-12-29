@@ -3,6 +3,8 @@ import base64
 from datetime import datetime, timezone
 import http.client
 import json
+import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -15,13 +17,30 @@ from dev_cli.core import terminal
 ADO_TOKEN_CACHE_FILE = dev_config.DEV_TEMP_DIR / 'ado_token_cache.json'
 
 
-ADO_TOKEN_CACHE_SECONDS = 2400  # 40 minute fallback when JWT exp can't be parsed
+ADO_RESOURCE = '499b84ac-1321-427f-aa17-267ca6975798'
 
 
-ADO_TOKEN_EXPIRY_BUFFER = 60  # Treat token as expired this many seconds before its real exp
+# A cached token is handed out only while at least this many seconds of its JWT lifetime remain.
+ADO_TOKEN_EXPIRY_BUFFER = 300
 
 
 ADO_API_VERSION = '7.1'
+
+
+def _jwt_claims(token):
+    """The claims in a JWT's payload, or {} when `token` isn't one."""
+    if not token or not isinstance(token, str):
+        return {}
+    parts = token.split('.')
+    if len(parts) < 2:
+        return {}
+    payload = parts[1]
+    padding = '=' * (-len(payload) % 4)
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(payload + padding))
+    except ValueError:
+        return {}
+    return claims if isinstance(claims, dict) else {}
 
 
 def _decode_jwt_exp(token):
@@ -31,77 +50,91 @@ def _decode_jwt_exp(token):
     fetched token may already be partway through (or past) its lifetime. The JWT
     itself carries the real expiry — trust that instead of a wall-clock heuristic.
     """
-    if not token or not isinstance(token, str):
-        return None
-    parts = token.split('.')
-    if len(parts) < 2:
-        return None
-    payload = parts[1]
-    padding = '=' * (-len(payload) % 4)
-    try:
-        decoded = base64.urlsafe_b64decode(payload + padding)
-        claims = json.loads(decoded)
-    except (ValueError, json.JSONDecodeError):
-        return None
-    exp = claims.get('exp')
-    if isinstance(exp, (int, float)):
+    exp = _jwt_claims(token).get('exp')
+    if isinstance(exp, (int, float)) and not isinstance(exp, bool):
         return float(exp)
     return None
 
 
-def _get_cached_ado_token():
-    """Return cached token if still valid, else None."""
-    if not ADO_TOKEN_CACHE_FILE.exists():
-        return None
+def az_account():
+    """The Azure CLI's default account as (user, tenant ID), read from its profile file, which is all
+    `az account show` reads, so no az process starts; None when the profile is missing, unreadable or has no
+    default account."""
+    folder = Path(os.environ.get('AZURE_CONFIG_DIR') or Path.home() / '.azure')
     try:
-        cache = json.loads(ADO_TOKEN_CACHE_FILE.read_text())
-        expires = cache.get('expires', 0)
-        token = cache.get('token')
-        now = datetime.now(timezone.utc).timestamp()
-        if now >= expires:
-            return None
-        jwt_exp = _decode_jwt_exp(token)
-        if jwt_exp is not None and now >= jwt_exp - ADO_TOKEN_EXPIRY_BUFFER:
-            return None
-        return token
-    except (json.JSONDecodeError, KeyError):
-        pass
+        profile = json.loads((folder / 'azureProfile.json').read_text(encoding='utf-8-sig'))
+        account = next(entry for entry in profile['subscriptions'] if entry.get('isDefault'))
+        user, tenant = account['user']['name'], account['tenantId']
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
+        return None
+    if isinstance(user, str) and user and isinstance(tenant, str) and tenant:
+        return user, tenant
     return None
 
 
-def _cache_ado_token(token):
-    """Cache a token with expiry derived from its JWT `exp` claim when possible."""
-    jwt_exp = _decode_jwt_exp(token)
-    if jwt_exp is not None:
-        expires = jwt_exp - ADO_TOKEN_EXPIRY_BUFFER
-    else:
-        expires = datetime.now(timezone.utc).timestamp() + ADO_TOKEN_CACHE_SECONDS
-    cache = {
-        'token': token,
-        'expires': expires,
-    }
+def _token_key(account, resource):
+    """The cache key for the Azure CLI account (user, tenant) and `resource`, so another account's token is never
+    handed out, even in the same tenant."""
+    user, tenant = account
+    return f'{tenant}/{user.casefold()}/{resource}'
+
+
+def _get_cached_ado_token(account, resource=ADO_RESOURCE):
+    """The token cached for `account` and `resource` while more than ADO_TOKEN_EXPIRY_BUFFER of it remains, else
+    None."""
+    try:
+        token = json.loads(ADO_TOKEN_CACHE_FILE.read_text(encoding='utf-8'))[_token_key(account, resource)]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    exp = _decode_jwt_exp(token)
+    if exp is None or datetime.now(timezone.utc).timestamp() >= exp - ADO_TOKEN_EXPIRY_BUFFER:
+        return None
+    return token
+
+
+def _cache_ado_token(account, token, resource=ADO_RESOURCE):
+    """Cache `token` for `account` and `resource` when its own claims carry an expiry and name the account's tenant.
+    The file is readable by its owner only."""
+    claims = _jwt_claims(token)
+    if _decode_jwt_exp(token) is None or claims.get('tid') != account[1]:
+        return
+    try:
+        cache = json.loads(ADO_TOKEN_CACHE_FILE.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        cache = {}
+    entries = {key: value for key, value in cache.items() if '/' in key and isinstance(value, str)} \
+        if isinstance(cache, dict) else {}
+    entries[_token_key(account, resource)] = token
     ADO_TOKEN_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    ADO_TOKEN_CACHE_FILE.write_text(json.dumps(cache))
+    spare = ADO_TOKEN_CACHE_FILE.with_name(f'{ADO_TOKEN_CACHE_FILE.name}.{os.getpid()}.tmp')
+    try:
+        spare.unlink(missing_ok=True)
+        with os.fdopen(os.open(spare, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as stream:
+            stream.write(json.dumps(entries))
+        os.replace(spare, ADO_TOKEN_CACHE_FILE)
+    except OSError:
+        spare.unlink(missing_ok=True)
 
 
-def get_ado_token():
-    """Get an ADO access token, using cache if available."""
-    cached = _get_cached_ado_token()
-    if cached:
+def get_ado_token(timeout=None):
+    """An ADO access token: the one cached for the Azure CLI's current account, or a new one from az, run with no
+    console window. None when az fails, can't start, or runs past `timeout` seconds."""
+    account = az_account()
+    if account and (cached := _get_cached_ado_token(account)):
         return cached
-
-    az_cmd = shutil.which('az') or 'az'
-    result = subprocess.run(
-        [az_cmd, 'account', 'get-access-token',
-         '--resource', '499b84ac-1321-427f-aa17-267ca6975798',
-         '--query', 'accessToken', '-o', 'tsv'],
-        capture_output=True, text=True
-    )
+    try:
+        result = subprocess.run(
+            [shutil.which('az') or 'az', 'account', 'get-access-token', '--resource', ADO_RESOURCE,
+             '--query', 'accessToken', '-o', 'tsv'],
+            capture_output=True, text=True, timeout=timeout, check=False,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+    except (OSError, subprocess.SubprocessError):
+        return None
     if result.returncode != 0:
         return None
     token = result.stdout.strip()
-    if token:
-        _cache_ado_token(token)
+    if token and account:
+        _cache_ado_token(account, token)
     return token
 
 
