@@ -21,7 +21,6 @@ import urllib.request
 
 from dev_cli.core import user
 from dev_cli.core.config import expand_config_path
-from dev_cli.dev import md
 from dev_cli.core import ado_client
 from dev_cli.core import dev_config
 from dev_cli.core import terminal
@@ -469,146 +468,110 @@ def cmd_pr_link(args):
     return status
 
 
-REVIEW_KEYS = {'reviewers': list, 'verdict': str, 'risk': str, 'summary': str, 'change': str, 'why': str,
-               'risks': list, 'comments': list}
-
-
-REVIEW_COMMENT_KEYS = {'label': str, 'file': str, 'line': int, 'text': str}
-
-
+REVIEW_COMMENT_KEYS = {'file': str, 'line': int, 'severity': str, 'concern': str, 'text': str}
+REVIEW_COMMENT_OPTIONAL = {'pr': int, 'lineEnd': int}
+REVIEW_SEVERITIES = ('Low', 'Medium', 'High')
 REVIEW_WIDTH = 100
 
 
-def _review_input(path):
-    """The reviewers' structured review, validated: every section present and nonempty, nothing unknown."""
+def _review_input(path, default_pr):
+    """The reviewers' proposed comments, validated, each with its PR: `{"comments": [{file, line, severity, concern,
+    text, and optionally pr and lineEnd}]}`."""
     try:
         review = json.loads(Path(path).read_text(encoding='utf-8-sig'))
     except (OSError, ValueError) as error:
         raise ValueError(f'cannot read review input {path}: {error}') from error
-    if not isinstance(review, dict):
-        raise ValueError('review input must be a JSON object')
-    unknown, missing = review.keys() - REVIEW_KEYS.keys(), REVIEW_KEYS.keys() - review.keys()
-    if unknown or missing:
-        raise ValueError(f"review input has unknown {sorted(unknown)} or missing {sorted(missing)} sections")
-    for key, kind in REVIEW_KEYS.items():
-        value = review[key]
-        if not isinstance(value, kind) or (key != 'comments' and not value):
-            raise ValueError(f'review section {key} must be a nonempty {kind.__name__}')
-        if kind is list and key != 'comments' and not all(isinstance(entry, str) and entry.strip() for entry in value):
-            raise ValueError(f'review section {key} must list nonempty strings')
-    if review['risk'] not in ('Low', 'Medium', 'High'):
-        raise ValueError('review risk must be Low, Medium or High')
-    for key in ('summary', 'verdict', 'change'):
-        if '\n' in review[key].strip():
-            raise ValueError(f'review {key} must be one line: the doc opens with what the PR does, the verdict and '
-                             'why, and what must change')
+    if not isinstance(review, dict) or review.keys() != {'comments'} or not isinstance(review['comments'], list):
+        raise ValueError('review input must be {"comments": [...]}')
+    comments = []
     for number, comment in enumerate(review['comments'], 1):
-        if not isinstance(comment, dict) or comment.keys() != REVIEW_COMMENT_KEYS.keys() or not all(
-                isinstance(comment[key], kind) and (comment[key] if kind is str else comment[key] > 0)
-                for key, kind in REVIEW_COMMENT_KEYS.items()):
-            raise ValueError(f'review comment {number} needs a nonempty label, file and text, and a positive line')
-    return review
+        allowed = REVIEW_COMMENT_KEYS.keys() | REVIEW_COMMENT_OPTIONAL.keys()
+        kinds = {**REVIEW_COMMENT_KEYS, **REVIEW_COMMENT_OPTIONAL}
+        if (not isinstance(comment, dict) or not REVIEW_COMMENT_KEYS.keys() <= comment.keys() <= allowed
+                or not all(isinstance(value, kinds[key]) and not isinstance(value, bool)
+                           and (value.strip() if isinstance(value, str) else value > 0)
+                           for key, value in comment.items())):
+            raise ValueError(f'review comment {number} needs a nonempty file, severity, concern and text, a positive '
+                             'line, and optionally a positive pr and lineEnd')
+        if comment['severity'] not in REVIEW_SEVERITIES:
+            raise ValueError(f"review comment {number}'s severity must be {', '.join(REVIEW_SEVERITIES)}")
+        if comment.get('lineEnd', comment['line']) < comment['line']:
+            raise ValueError(f'review comment {number} ends before its first line')
+        if not comment.get('pr', default_pr):
+            raise ValueError(f'review comment {number} names no PR: give it a pr, or give --id')
+        comments.append({**comment, 'pr': comment.get('pr', default_pr)})
+    return comments
 
 
-def _wrap(text, indent='', first=None):
-    """Paragraphs wrapped for Markdown: blank lines separate paragraphs; `first` prefixes the first line."""
-    out = []
-    for paragraph in re.split(r'\n\s*\n', text.strip()):
-        # A Markdown link's text stays on one line, so wrapping never splits it.
-        joined = re.sub(r'\[[^]\n]*\]\([^)\s]*\)', lambda link: link[0].replace(' ', '\0'), ' '.join(paragraph.split()))
-        lines = textwrap.wrap(joined, REVIEW_WIDTH, initial_indent=first or indent, subsequent_indent=indent,
-                              break_long_words=False, break_on_hyphens=False)
-        out.append('\n'.join(lines).replace('\0', ' '))
-        first = None
-    return f'\n{indent.rstrip()}\n'.join(out)
+def _review_pr(pr_id):
+    """{link, url, repo, head} for a PR the review comments on, from ADO; None when it can't be read."""
+    lookup = argparse.Namespace(id=pr_id, resolved_pr=None)
+    ctx = resolve_pr_context(lookup)
+    pr = lookup.resolved_pr
+    head = ((pr or {}).get('lastMergeSourceCommit') or {}).get('commitId') if isinstance(pr, dict) else None
+    if not ctx or not head:
+        return None
+    org, project, repo = ctx[:3]
+    repo_url = f'{ado_client.project_url(org, project)}/_git/{ado_client.quoted(repo)}'
+    url = f'{repo_url}/pullrequest/{pr_id}'
+    label = re.sub(r'([][])', r'\\\1', f"PR {pr_id} {pr.get('title', '')}".rstrip())
+    return {'link': f'[{label}]({url})', 'url': url, 'repo': repo_url, 'head': head}
 
 
-def _review_markdown(pr_id, link, pr, repo, review):
-    def cell(value):
-        return value.replace('|', '\\|')
-
-    branches = ' → '.join(f"`{ref.removeprefix('refs/heads/')}`" for ref in (pr['sourceRefName'], pr['targetRefName']))
-    lines = [f'# Review: PR {pr_id}', '', link, '', f"- **What it does:** {review['summary'].strip()}",
-             f"- **Verdict:** {review['verdict'].strip()}", f"- **What must change:** {review['change'].strip()}",
-             '', '| | |', '| --- | --- |',
-             f"| Author | {cell((pr.get('createdBy') or {}).get('displayName') or 'unknown')} |",
-             f'| Repository | {cell(repo)}, {branches} |',
-             f"| Head | `{((pr.get('lastMergeSourceCommit') or {}).get('commitId') or 'unknown')[:10]}` |",
-             f"| Reviewers | {cell(', '.join(review['reviewers']))} |", f"| Risk | **{review['risk']}** |",
-             '', "## Why it's needed", '', _wrap(review['why']),
-             '', '## Risk', '']
-    lines += [_wrap(risk, '  ', '- ') for risk in review['risks']]
-    lines += ['', '## Proposed comments', '']
-    for number, comment in enumerate(review['comments'], 1):
-        lines += [f"{number}. {comment['label'].strip()}, `{comment['file'].strip()}:{comment['line']}`:", '',
-                  _wrap(comment['text'], '   > '), '']
-    if not review['comments']:
-        lines += ['None.', '']
-    lines.append('Nothing has been posted or voted.')
-    return '\n'.join(lines) + '\n'
+def _review_blurb(comments, prs):
+    """The review as the user reads it: per proposed comment, its PR, links to its lines in the PR's files view
+    (which drops line ranges, so the lines are named) and at the PR's head, its severity, the concern and its
+    justification, and the comment exactly as it would be posted."""
+    blocks = []
+    for number, comment in enumerate(comments, 1):
+        pr = prs[comment['pr']]
+        path = urllib.parse.quote('/' + comment['file'].strip().lstrip('/'), safe='/')
+        start, end = comment['line'], comment.get('lineEnd', comment['line'])
+        lines = f'line {start}' if start == end else f'lines {start}-{end}'
+        exact = (f"{pr['repo']}?path={path}&version=GC{pr['head']}&line={start}&lineEnd={end}"
+                 '&lineStartColumn=1&lineEndColumn=1&lineStyle=plain&_a=contents')
+        blocks.append('\n'.join([
+            f"{number}. Comment {number}, {comment['severity']}:", pr['link'],
+            f"Snippet, {lines} on the right: {pr['url']}?_a=files&path={path}",
+            f"The same {lines} at the PR's head: {exact}",
+            f"Concern and justification: {' '.join(comment['concern'].split())}",
+            f"Comment: \"{comment['text'].strip()}\""]))
+    return '\n\n'.join(blocks) + '\n' if blocks else 'No comments to propose; nothing to post.\n'
 
 
-REVIEW_REF = re.compile(r'(?<![\w/])[\w./-]+\.\w{1,8}:\d+\b')
-
-
-def _review_warnings(review):
-    """Readability misses in a review: a paragraph over 3 wrapped lines, or a file:line reference outside the
-    proposed comments."""
+def _review_warnings(comments):
+    """Readability misses: a concern or comment paragraph over 3 wrapped lines."""
     found = []
-    parts = [('why', review['why']), *((f'risk {n}', risk) for n, risk in enumerate(review['risks'], 1)),
-             *((f'comment {n}', comment['text']) for n, comment in enumerate(review['comments'], 1))]
-    for name, text in parts:
-        longest = max((len(textwrap.wrap(' '.join(paragraph.split()), REVIEW_WIDTH))
-                       for paragraph in re.split(r'\n\s*\n', text.strip())), default=0)
-        if longest > 3:
-            found.append(f'{name} has a {longest}-line paragraph; keep each to about 3 lines')
-    for name in ('summary', 'verdict', 'change', 'why', *(f'risk {n}' for n in range(1, len(review['risks']) + 1))):
-        text = review[name] if name in review else review['risks'][int(name.split()[1]) - 1]
-        if REVIEW_REF.search(text):
-            found.append(f'{name} names {REVIEW_REF.search(text)[0]}; keep file:line references in the proposed '
-                         'comments')
+    for number, comment in enumerate(comments, 1):
+        for key in ('concern', 'text'):
+            longest = max((len(textwrap.wrap(' '.join(paragraph.split()), REVIEW_WIDTH))
+                           for paragraph in re.split(r'\n\s*\n', comment[key].strip())), default=0)
+            if longest > 3:
+                found.append(f'comment {number} has a {longest}-line {key}; keep it to about 3 lines')
     return found
 
 
 def cmd_pr_review_doc(args):
-    """Write a formatted local review of a PR from the reviewers' JSON; nothing is posted to the PR."""
+    """Print the review blurb for PRs someone else wrote, from the reviewers' JSON; nothing is posted."""
     try:
-        review = _review_input(args.input)
+        comments = _review_input(args.input, args.id)
     except ValueError as error:
         terminal.emit_error(f'Review not written: {error}')
         return 1
-    folder = (dev_config.load_config().get('pr') or {}).get('reviewDir')
-    out = Path(args.out) if args.out else Path(expand_config_path(folder)) / f'{args.id}.md' if folder else None
-    if out is None:
-        terminal.emit_error('Review not written: give --out, or set pr.reviewDir in dev_config.json')
-        return 1
-    lookup = argparse.Namespace(id=args.id, resolved_pr=None)
-    ctx = resolve_pr_context(lookup)
-    pr = lookup.resolved_pr
-    if not ctx or not isinstance(pr, dict) or not pr.get('sourceRefName') or not pr.get('targetRefName'):
-        terminal.emit_error(f'Review not written: cannot read PR {args.id}')
-        return 1
-    org, project, repo = ctx[:3]
-    url = (f'{ado_client.project_url(org, project)}/_git/'
-           f'{ado_client.quoted(repo)}/pullrequest/{args.id}')
-    label = re.sub(r'([][])', r'\\\1', f"PR {args.id} {pr.get('title', '')}".rstrip())
-    text = _review_markdown(args.id, f'[{label}]({url})', pr, repo, review)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    draft = out.with_name(f'.{out.stem}.draft.md')
-    draft.write_text(text, encoding='utf-8', newline='\n')
-    with redirect_stdout(sys.stderr):
-        lint = md.cmd_md(argparse.Namespace(paths=[str(draft)], config=None))
-    if lint == 1:
-        draft.unlink()
-        terminal.emit_error('Review not written: the generated Markdown fails lint (above)')
-        return 1
-    draft.replace(out)
-    for warning in _review_warnings(review):
+    prs = {}
+    for pr_id in dict.fromkeys(comment['pr'] for comment in comments):
+        prs[pr_id] = _review_pr(pr_id)
+        if prs[pr_id] is None:
+            terminal.emit_error(f'Review not written: cannot read PR {pr_id}')
+            return 1
+    text = _review_blurb(comments, prs)
+    if args.out:
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, encoding='utf-8', newline='\n')
+    print(text, end='')
+    for warning in _review_warnings(comments):
         terminal.emit_warn(f'Review readability: {warning}')
-    if lint:
-        terminal.emit_warn(f'Wrote {out}, but it was not linted (no offline markdownlint)')
-    else:
-        print(f'Wrote {out}')
     return 0
 
 
@@ -2191,13 +2154,13 @@ def register(subparsers):
                                                  'reviewers, labels, and work items (read-only)')
     pr_show_p.add_argument('--json', action='store_true', help='Print JSON')
     review_doc_p = pr_sub.add_parser(
-        'review-doc', help="Write a formatted local review of a PR from the reviewers' JSON; posts nothing")
-    review_doc_p.add_argument('--id', type=int, required=True, help='PR ID')
+        'review-doc', help="Print the review of someone else's PR from the reviewers' JSON: each proposed comment "
+                           'with links to its lines, severity, concern and exact text; posts nothing')
+    review_doc_p.add_argument('--id', type=int, help="PR ID for comments that don't name their own pr")
     review_doc_p.add_argument('--input', required=True, metavar='JSON',
-                              help='Review JSON: reviewers, verdict (one line, with why), risk (Low|Medium|High), '
-                                   'summary (one line), change (one line: what must change), why, risks, '
-                                   'comments [{label, file, line, text}]')
-    review_doc_p.add_argument('--out', metavar='FILE', help='Output file (default: pr.reviewDir/<id>.md)')
+                              help='Review JSON: {"comments": [{file, line, severity (Low|Medium|High), concern, '
+                                   'text, and optionally lineEnd and pr}]}')
+    review_doc_p.add_argument('--out', metavar='FILE', help='Also write the review to this file')
     push_review_p = pr_sub.add_parser(
         'push-review', help="Write a push's review document (link, base check, commits, inventory, diff, pin)")
     push_review_p.add_argument('--id', type=int, required=True, help='PR ID')

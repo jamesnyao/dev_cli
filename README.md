@@ -1491,18 +1491,19 @@ success.
 for each PR, with the title and repository resolved from ADO rather than typed. An ID that no known project has is reported and returns
 nonzero after the other links print.
 
-`review-doc --id <PR_ID> --input <JSON>` writes a formatted local review to
-`--out`, or `<pr.reviewDir>/<id>.md` from the private configuration, and posts
-nothing. Its header (PR link, author, repository and branches, head) comes from
-ADO; the JSON supplies `reviewers` (list), `verdict`, `risk` (`Low`, `Medium`
-or `High`), a one-line `summary`, a one-line `change` (what must change), `why`,
-`risks` (list) and `comments` (list of `{label, file, line, text}`, possibly
-empty). The file opens with three plain lines (what the PR does, the verdict and
-why, and what must change), then a header table, Why it's needed, Risk and
-Proposed comments, and ends with "Nothing has been posted or voted." A missing,
-unknown or malformed section, or output that fails `dev md lint`, writes nothing
-and returns nonzero. It warns, after writing, on a paragraph over 3 wrapped
-lines and on a `file:line` reference outside the proposed comments.
+`review-doc --input <JSON>` prints the review of a PR someone else wrote, for
+the user to approve its comments from, and posts nothing; `--out` also writes it
+to a file. The JSON is `{"comments": [...]}`, each comment with `file`, `line`
+and optionally `lineEnd`, `severity` (`Low`, `Medium` or `High`), `concern`
+(what breaks, for whom, how likely, and the evidence), `text` (the comment
+exactly as it would be posted), and optionally `pr` for a comment on another
+PR of a stack; `--id <PR_ID>` is the PR of comments without one. Each comment
+reads: its number and severity, the PR's `[PR <id> <title>](<url>)` link
+resolved from ADO, a link to the file in the PR's files view with the lines
+named (that view drops line ranges), a link to the exact lines at the PR's
+head commit, "Concern and justification:", and the quoted comment. A missing,
+unknown or malformed field, or a PR it can't read, prints nothing and returns
+nonzero. It warns on a concern or comment over 3 wrapped lines.
 
 `push-review --id <PR_ID>` writes the review of a push to the PR, run in the
 PR's worktree (or `--repo`), to `--out` or `<pr.reviewDir>/<id>-push.md`: the PR

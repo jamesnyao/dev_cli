@@ -658,112 +658,88 @@ class TestCmdPrDiff(unittest.TestCase):
 
 
 class TestCmdPrReviewDoc(unittest.TestCase):
-    """dev pr review-doc writes a formatted local review from the reviewers' JSON, or nothing."""
+    """dev pr review-doc prints the review the user approves comments from, or nothing."""
 
     def setUp(self):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch('sys.stdout', new_callable=StringIO))
+        self.output = self.enterContext(patch('sys.stdout', new_callable=StringIO))
         self.errors = self.enterContext(patch('sys.stderr', new_callable=StringIO))
-        self.lint = self.enterContext(patch('dev_cli.dev.md.cmd_md', return_value=0))
-        self.review = {
-            'reviewers': ['Area owner', 'Security'], 'verdict': 'Comment, no blockers', 'risk': 'Low',
-            'summary': 'Adds a cache.', 'change': 'Nothing blocks it.',
-            'why': 'Builds fetch the tool [from the store](https://x/y) every time.',
-            'risks': ['Only one | template line changes.'],
-            'comments': [{'label': 'Optional, Low', 'file': 'a/b.yml', 'line': 12, 'text': 'Could you pin it?'}]}
+        self.comments = [
+            {'file': 'src/client.py', 'line': 53, 'lineEnd': 56, 'severity': 'Low',
+             'concern': 'A new consumer that skips registration reaches production from a test.',
+             'text': 'Could the docstring say to register the policy first?'},
+            {'pr': 6, 'file': '/src/version.py', 'line': 19, 'lineEnd': 23, 'severity': 'Medium',
+             'concern': 'A brief outage stops the build:\none injected 503 aborts it.',
+             'text': 'Could we keep bounded retries?'}]
 
         def resolve(lookup):
-            lookup.resolved_pr = {'title': 'Add [cache]', 'sourceRefName': 'refs/heads/user/x/cache',
-                                  'targetRefName': 'refs/heads/main', 'createdBy': {'displayName': 'Ada'},
-                                  'lastMergeSourceCommit': {'commitId': 'e33c34b108bf2cee'}}
-            return ('contoso', 'Platform', 'repo one', 'feature', 5, 'az', None)
+            lookup.resolved_pr = {'title': f'Add [part {lookup.id}]',
+                                  'lastMergeSourceCommit': {'commitId': f'{lookup.id}' * 40}}
+            return ('contoso', 'Platform', 'repo one', 'feature', lookup.id, 'az', None)
 
         self.resolve = self.enterContext(patch('dev_cli.dev.pr.resolve_pr_context', side_effect=resolve))
 
-    def write(self, review=None):
+    def run_doc(self, comments=None, pr_id=5, out=None):
         path = self.tmp / 'review.json'
-        path.write_text(json.dumps(self.review if review is None else review), encoding='utf-8')
-        return str(path)
+        path.write_text(json.dumps({'comments': self.comments if comments is None else comments}), encoding='utf-8')
+        return dev_pr.cmd_pr_review_doc(argparse.Namespace(id=pr_id, input=str(path), out=out and str(self.tmp / out)))
 
-    def run_doc(self, review=None, out='out/5.md'):
-        return dev_pr.cmd_pr_review_doc(argparse.Namespace(id=5, input=self.write(review),
-                                                        out=out and str(self.tmp / out)))
+    def test_each_comment_carries_its_pr_links_to_its_lines_severity_concern_and_text(self):
+        self.assertEqual(self.run_doc(out='saved/review.txt'), 0)
+        repo = 'https://dev.azure.com/contoso/Platform/_git/repo%20one'
+        expected = f'''1. Comment 1, Low:
+[PR 5 Add \\[part 5\\]]({repo}/pullrequest/5)
+Snippet, lines 53-56 on the right: {repo}/pullrequest/5?_a=files&path=/src/client.py
+The same lines 53-56 at the PR's head: {repo}?path=/src/client.py&version=GC{"5" * 40}&line=53&lineEnd=56\
+&lineStartColumn=1&lineEndColumn=1&lineStyle=plain&_a=contents
+Concern and justification: A new consumer that skips registration reaches production from a test.
+Comment: "Could the docstring say to register the policy first?"
 
-    def test_writes_the_header_and_every_section_in_order(self):
-        self.assertEqual(self.run_doc(), 0)
-        self.assertEqual((self.tmp / 'out' / '5.md').read_text(encoding='utf-8'), '''# Review: PR 5
+2. Comment 2, Medium:
+[PR 6 Add \\[part 6\\]]({repo}/pullrequest/6)
+Snippet, lines 19-23 on the right: {repo}/pullrequest/6?_a=files&path=/src/version.py
+The same lines 19-23 at the PR's head: {repo}?path=/src/version.py&version=GC{"6" * 40}&line=19&lineEnd=23\
+&lineStartColumn=1&lineEndColumn=1&lineStyle=plain&_a=contents
+Concern and justification: A brief outage stops the build: one injected 503 aborts it.
+Comment: "Could we keep bounded retries?"
+'''
+        self.assertEqual(self.output.getvalue(), expected)
+        self.assertEqual((self.tmp / 'saved' / 'review.txt').read_text(encoding='utf-8'), expected)
+        self.assertEqual(self.errors.getvalue(), '')
 
-[PR 5 Add \\[cache\\]](https://dev.azure.com/contoso/Platform/_git/repo%20one/pullrequest/5)
+    def test_one_comment_on_one_line_and_none_read_naturally(self):
+        self.assertEqual(self.run_doc([{**self.comments[0], 'lineEnd': 53}]), 0)
+        self.assertIn('Snippet, line 53 on the right:', self.output.getvalue())
+        self.assertTrue(self.output.getvalue().endswith('Comment: "Could the docstring say to register the policy '
+                                                        'first?"\n'))
+        self.output.seek(0)
+        self.output.truncate()
+        self.assertEqual(self.run_doc([], pr_id=None), 0)
+        self.assertEqual(self.output.getvalue(), 'No comments to propose; nothing to post.\n')
 
-- **What it does:** Adds a cache.
-- **Verdict:** Comment, no blockers
-- **What must change:** Nothing blocks it.
-
-| | |
-| --- | --- |
-| Author | Ada |
-| Repository | repo one, `user/x/cache` → `main` |
-| Head | `e33c34b108` |
-| Reviewers | Area owner, Security |
-| Risk | **Low** |
-
-## Why it's needed
-
-Builds fetch the tool [from the store](https://x/y) every time.
-
-## Risk
-
-- Only one | template line changes.
-
-## Proposed comments
-
-1. Optional, Low, `a/b.yml:12`:
-
-   > Could you pin it?
-
-Nothing has been posted or voted.
-''')
-        self.assertEqual(list((self.tmp / 'out').iterdir()), [self.tmp / 'out' / '5.md'])
-        self.assertNotIn('Review readability', self.errors.getvalue())
-
-    def test_warns_on_long_paragraphs_and_file_refs_outside_the_comments(self):
-        review = {**self.review, 'change': 'Drop the retry in src/build/fetch.py:40.',
-                  'why': ' '.join(['The store throttles every build that fetches the tool.'] * 8)}
-        self.assertEqual(self.run_doc(review), 0)
-        warnings = [line for line in self.errors.getvalue().splitlines() if 'Review readability' in line]
-        self.assertEqual(len(warnings), 2, warnings)
-        self.assertIn('why has a 5-line paragraph', warnings[0])
-        self.assertIn('change names src/build/fetch.py:40', warnings[1])
-
-    def test_no_comments_still_ends_with_the_closing_line(self):
-        self.assertEqual(self.run_doc({**self.review, 'comments': []}), 0)
-        self.assertTrue((self.tmp / 'out' / '5.md').read_text(encoding='utf-8').endswith(
-            '## Proposed comments\n\nNone.\n\nNothing has been posted or voted.\n'))
-
-    def test_a_missing_or_malformed_section_writes_nothing_and_reads_no_pr(self):
-        cases = ({key: value for key, value in self.review.items() if key != 'why'}, {**self.review, 'extra': 1},
-                 {**self.review, 'risk': 'Severe'}, {**self.review, 'summary': 'One.\nTwo.'},
-                 {**self.review, 'change': 'One.\nTwo.'},
-                 {**self.review, 'risks': []}, {**self.review, 'comments': [{'label': 'Low', 'file': 'a', 'line': 0,
-                                                                              'text': 'x'}]})
-        for review in cases:
-            with self.subTest(review=review):
-                self.assertEqual(self.run_doc(review), 1)
-        self.assertIn('Review not written', self.errors.getvalue())
-        self.assertFalse((self.tmp / 'out').exists())
+    def test_a_malformed_comment_or_one_without_a_pr_prints_nothing_and_reads_no_pr(self):
+        first = self.comments[0]
+        cases = ([{key: value for key, value in first.items() if key != 'severity'}], [{**first, 'severity': 'Severe'}],
+                 [{**first, 'lineEnd': 50}], [{**first, 'line': 0}], [{**first, 'extra': 1}], [{**first, 'line': True}],
+                 [{**first, 'concern': ' '}])
+        for comments in cases:
+            with self.subTest(comments=comments):
+                self.assertEqual(self.run_doc(comments), 1)
+        self.assertEqual(self.run_doc([first], pr_id=None), 1)
+        self.assertIn('names no PR', self.errors.getvalue())
+        self.assertEqual(self.output.getvalue(), '')
         self.resolve.assert_not_called()
 
-    def test_lint_failure_keeps_no_file_and_the_folder_comes_from_config(self):
-        self.lint.return_value = 1
+    def test_an_unreadable_pr_prints_nothing(self):
+        self.resolve.side_effect = lambda lookup: None
         self.assertEqual(self.run_doc(), 1)
-        self.assertEqual(list((self.tmp / 'out').iterdir()), [])
-        self.lint.return_value = 0
-        with patch('dev_cli.core.dev_config.load_config', return_value={}):
-            self.assertEqual(self.run_doc(out=None), 1)
-        self.assertIn('set pr.reviewDir', self.errors.getvalue())
-        with patch('dev_cli.core.dev_config.load_config', return_value={'pr': {'reviewDir': str(self.tmp / 'reviews')}}):
-            self.assertEqual(self.run_doc(out=None), 0)
-        self.assertTrue((self.tmp / 'reviews' / '5.md').exists())
+        self.assertIn('cannot read PR 5', self.errors.getvalue())
+        self.assertEqual(self.output.getvalue(), '')
+
+    def test_warns_on_a_long_concern(self):
+        self.assertEqual(self.run_doc([{**self.comments[0], 'concern': ' '.join(['The store throttles builds.'] * 20)}]),
+                         0)
+        self.assertIn('comment 1 has a 6-line concern', self.errors.getvalue())
 
 
 class TestCmdPrPolicy(unittest.TestCase):
