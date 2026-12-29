@@ -825,7 +825,9 @@ run`, which the heartbeat runs every 5 minutes, reads the relay's chat (the
 roster's pinned cloud member) and reports, without text, each logged message
 it never posted or posted altered, each group message it posted that no
 teammate logged, and each header whose speaker isn't the sending session's
-member. Entries younger than two minutes wait for the next run; checked ones
+member. An `occasional` member's sends log on her own machine, which this one
+can't read, so her group messages go unchecked rather than flagged. Entries
+younger than two minutes wait for the next run; checked ones
 are pruned. `ai proxy-monitor status` counts the logged sends waiting for a
 check, recording nothing.
 

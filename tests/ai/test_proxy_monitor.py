@@ -91,6 +91,14 @@ class TestTeamCalls(unittest.TestCase):
                                         'sending her'])
         self.assertEqual(self.check(), [])
 
+    def test_an_occasional_members_group_post_is_never_flagged_unlogged(self):
+        self.check()
+        self.posts = [('🔶 M', clock(4), '🔶 M to 🟧 P, 19:26: logged on her own machine')]
+        unlogged = proxy_monitor.unlogged_speakers({'mara': {'occasional': True}, 'pat': {}})
+        self.assertEqual(unlogged, {'M'})
+        self.assertEqual(proxy_monitor.mismatches('github', PROXY, NOW, log=self.log, settings=lambda _: {},
+                                                  unlogged=unlogged), [])
+
     def test_a_reply_line_quoted_to_proxy_is_not_her_post(self):
         self.check()
         self.entry(5)

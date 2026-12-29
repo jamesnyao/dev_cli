@@ -121,8 +121,10 @@ def _key(post):
     return f"{post['speaker']}|{post['at']:%H:%M}|{post['sha256']}"
 
 
-def mismatches(github, proxy_session, now, log=None, settings=app.settings):
-    """One line per mismatch between the call log and proxy's chat, with no message text; prunes what it checked."""
+def mismatches(github, proxy_session, now, log=None, settings=app.settings, unlogged=frozenset()):  # pylint: disable=too-many-arguments
+    """One line per mismatch between the call log and proxy's chat, with no message text; prunes what it checked.
+    A group post from an `unlogged` speaker (an occasional member, whose sends log on her own machine) can't be
+    checked here, so it is never flagged."""
     log = Path(log or log_path())
     checking, pending = log.with_name(log.name + '.checking'), log.with_name(log.name + '.pending')
     seen_file = log.with_name('calls.posts.json')
@@ -153,7 +155,7 @@ def mismatches(github, proxy_session, now, log=None, settings=app.settings):
     logged = {digest for entry in entries for digest in _hashes(entry)}
     extra = [post for post in unmatched
              if post['headed'] and _key(post) not in seen and post['sha256'] not in logged
-             and now - post['at'] >= SETTLE]
+             and post['speaker'] not in unlogged and now - post['at'] >= SETTLE]
     for entry in missing:
         when = entry['at'].astimezone()
         near = next((post for post in extra
@@ -192,6 +194,13 @@ def proxy_chat(roster):
                  if isinstance(spec, dict) and spec.get('location') == 'cloud' and spec.get('session')), None)
 
 
+def unlogged_speakers(roster):
+    """The initials of occasional members, as the guard derives them from agent IDs; their sends log on their own
+    machine, which this computer can't read."""
+    return frozenset(member[:1].upper() for member, spec in (roster or {}).items()
+                     if isinstance(spec, dict) and spec.get('occasional'))
+
+
 def main(config, arguments, github=None, now=None):
     """`ai proxy-monitor run|status`. `run`, the scheduled pass the heartbeat makes every 5 minutes, prints a line per
     mismatch and prunes what it checked; `status` counts what waits, read-only."""
@@ -213,10 +222,11 @@ def main(config, arguments, github=None, now=None):
     refused = commands.refuse_session('proxy-monitor')
     if refused:
         raise ValueError(refused)
-    session = proxy_chat((config.get('ai') or {}).get('team'))
+    team = (config.get('ai') or {}).get('team')
+    session = proxy_chat(team)
     if not session:
         raise ValueError('proxy-monitor needs a cloud member with a pinned session in ai.team')
-    lines = mismatches(github or app.github_command(), session, now)
+    lines = mismatches(github or app.github_command(), session, now, unlogged=unlogged_speakers(team))
     for line in lines:
         print(line)
     return 1 if lines else 0
