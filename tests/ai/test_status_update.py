@@ -1,6 +1,8 @@
 """User's hourly update: what it drafts, and that it is always sent, recorded, or reported."""
 
 from datetime import datetime, timedelta, timezone
+from contextlib import redirect_stdout
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -9,8 +11,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from dev_cli.ai import _session_runtime as session_runtime
+from dev_cli.ai import rollout
 from dev_cli.ai import status_update
+from dev_cli.ai import teammate
 from dev_cli.ai import work_monitor
+from dev_cli.core import ado_client
 from dev_cli.core import terminal
 
 NOW = datetime(2026, 12, 17, 18, 0, tzinfo=timezone.utc)
@@ -23,6 +29,66 @@ def link(pr_id):
 
 def result(code):
     return subprocess.CompletedProcess([], code, '', 'client shut down' if code else '')
+
+
+class RolloutTests(unittest.TestCase):
+    """A Prod rollout's line opens every update: the run's stage and step timing, the owner's watch, then the verdict."""
+
+    RUN = 'https://dev.azure.com/o/p/_build/results?buildId=123456789'
+
+    def setUp(self):
+        self.enterContext(patch.object(session_runtime, 'state_dir',
+                                       return_value=Path(self.enterContext(tempfile.TemporaryDirectory()))))
+        self.roster = {'echo': {'name': 'Echo', 'color': '🟩'}, 'cloud': {'location': 'cloud'}}
+        self.records = [{'type': 'Stage', 'name': '🔒 Sources', 'state': 'completed', 'order': 2},
+                        {'type': 'Stage', 'name': 'Deploy Prod', 'state': 'inProgress', 'order': 1}]
+        self.dev = Mock(ado_request=Mock(side_effect=lambda method, url: {'records': self.records}))
+        self.progress = self.enterContext(patch.object(rollout.progress, 'lines', return_value=[
+            'Apply image 123456789: now Apply new image 37 of about 35 min; run 53 of about 82 min (median of 5 runs)']))
+        with redirect_stdout(io.StringIO()):
+            rollout.start('echo', f'{self.RUN}&view=logs', self.roster, NOW)
+
+    def detail(self, now=NOW, notes=None):
+        return [detail for _, detail in rollout.lines(self.roster, notes, now, self.dev)]
+
+    def test_the_line_has_the_owner_link_stage_step_timing_and_watch_until_the_verdict_shows_for_an_hour(self):
+        [(head, detail)] = rollout.lines(self.roster, {'echo': 'check 1 of 4: no errors (as of 5:55 PM)'}, NOW, self.dev)
+        self.assertEqual(head, f"🟩 E's Prod rollout, [run 123456789]({self.RUN})")
+        self.assertEqual(detail, 'stage Deploy Prod; Apply image: now Apply new image 37 of about 35 min; run 53 of about '
+                                 '82 min (median of 5 runs); watch: check 1 of 4: no errors (as of 5:55 PM)')
+        self.progress.assert_called_once_with(self.dev, 'https://dev.azure.com/o/p', 123456789, now=NOW)
+        self.records.append({'type': 'Checkpoint', 'state': 'inProgress'})
+        self.assertTrue(self.detail()[0].startswith('stage Deploy Prod, waiting on its checks or approval; Apply image'))
+        self.dev.ado_request.side_effect = ado_client.AdoError('401 Unauthorized')
+        self.assertEqual(self.detail(), ["can't read the run: 401 Unauthorized"])
+        with redirect_stdout(io.StringIO()):
+            rollout.done(123456789, 'healthy: all 4 checks passed', NOW)
+        self.assertEqual(self.detail(NOW + timedelta(minutes=59)),
+                         [f'verdict at {status_update.clock(NOW)}: healthy: all 4 checks passed'])
+        self.assertEqual(self.detail(NOW + timedelta(hours=1)), [])
+        with self.assertRaisesRegex(ValueError, 'no active rollout'):
+            rollout.done(123456789, 'again', NOW)
+        for member, url in (('cloud', self.RUN), ('nobody', self.RUN), ('echo', 'https://example.com/run/1')):
+            with self.assertRaises(ValueError):
+                rollout.start(member, url, self.roster, NOW)
+
+    def test_each_update_opens_with_the_rollouts_and_a_flagged_line_keeps_only_its_owner_and_link(self):
+        hourly = status_update.Hourly.__new__(status_update.Hourly)
+        hourly.roster, hourly.check = self.roster, lambda text: 'flagged' if 'R0d' in text else ''
+        session_runtime.save_state(teammate.NOW_FILE, {
+            'echo': {'text': 'check 2 of 4: healthy', 'at': (NOW - timedelta(minutes=5)).isoformat()},
+            'zulu': {'text': 'old', 'at': (NOW - timedelta(hours=4)).isoformat()}})
+        with patch.object(rollout, 'lines', return_value=[('A', 'fine'), ('B', 'run R0d')]) as read:
+            self.assertEqual(hourly.rollout_lines(NOW), ['A: fine', 'B: open the run for its live state'])
+        self.assertEqual(read.call_args.args[1],
+                         {'echo': f'check 2 of 4: healthy (as of {status_update.clock(NOW - timedelta(minutes=5))})'})
+        hourly.parts = lambda now: ([], [], [], NOW)
+        hourly.team_lines, hourly.rollout_lines = lambda now: ['🟥 L: x'], lambda now: ['R']
+        self.assertEqual(hourly.draft(NOW).splitlines()[:5], [f'{status_update.OPENING} {status_update.clock(NOW)}.',
+                                                              '', 'R', '', '🟥 L: x'])
+        hourly.check = lambda text: 'flagged'
+        self.assertEqual(hourly.summary(NOW).splitlines()[:3], [f'{status_update.OPENING} {status_update.clock(NOW)}.',
+                                                                '', 'R'])
 
 
 class HourlyTests(unittest.TestCase):
@@ -186,6 +252,7 @@ class HourlyTests(unittest.TestCase):
                          ['5:53 PM', '12:05 AM', '12:00 PM', '9:07 AM'])
         self.hourly.parts = lambda now: ([], [], [], now - timedelta(hours=1))
         self.hourly.team_lines = lambda now: []
+        self.hourly.rollout_lines = lambda now: []
         since = status_update.clock(NOW - timedelta(hours=1))
         self.assertTrue(status_update.Hourly.draft(self.hourly, NOW).startswith(
             f'{status_update.OPENING} {status_update.clock(NOW)}.\n\nMerged and done since {since}:'))

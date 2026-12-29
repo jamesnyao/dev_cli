@@ -353,7 +353,8 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         with `ai status-update add` since the last send, at most every 5 minutes, with the hourly's lint and send
         path, opening like the hourly: as a toast at the PC when their newest message was typed there
         (`typed_at_pc`), otherwise, or when the toast can't show, through their relay. No new lines: one short
-        "No changes since" line, so a quiet cycle still shows they missed nothing. Returns 1 when a send failed."""
+        "No changes since" line, so a quiet cycle still shows they missed nothing; a Prod rollout in progress opens
+        every update instead, with "No other changes since". Returns 1 when a send failed."""
         now = now or datetime.now(timezone.utc)
         github, via = app.github_command(), self.options.get('via', [])
         rows = {member: row for member, row
@@ -368,12 +369,18 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         since = last or now - ACTIVE
         lines = [entry for entry in status_update.updates() if entry[0] > since]
         opening = f'{status_update.OPENING} {status_update.clock(now)}.'
+        hourly = self.hourly()
+        # A Prod rollout in progress opens every update, so a quiet cycle never hides it behind "No changes since".
+        live = hourly.rollout_lines(now)
         if lines:
-            text = '\n'.join([opening, '', *(f'- {status_update.clock(at)}: {line}' for at, line in lines)]) + '\n'
+            text = '\n'.join([opening, '', *live, *([''] if live else []),
+                              *(f'- {status_update.clock(at)}: {line}' for at, line in lines)]) + '\n'
+        elif live:
+            text = '\n'.join([opening, '', *live, '', f'No other changes since {status_update.clock(since)}.']) + '\n'
         else:
             text = f'{opening} No changes since {status_update.clock(since)}.\n'
         transport = status_update.at_pc_first if typed and typed >= user else app.send_message
-        sent, detail = self.hourly().send(now, text, path=record, send=transport)
+        sent, detail = hourly.send(now, text, path=record, send=transport)
         if not sent:
             print(f'status update: {detail}')
         return 0 if sent else 1

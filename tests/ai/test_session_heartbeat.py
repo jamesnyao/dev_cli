@@ -253,7 +253,7 @@ class TestHeartbeat(unittest.TestCase):
             self.transports.append(send)
             return True, 'sent'
         self.transports = []
-        updater = Mock(check=Mock(return_value=''), send=Mock(side_effect=send))
+        updater = Mock(check=Mock(return_value=''), send=Mock(side_effect=send), rollout_lines=Mock(return_value=[]))
         self.heartbeat.hourly = lambda: updater
         self.enterContext(patch.object(teammate, 'newest_sessions', return_value={
             member: row for member, row in ROWS.items()}))
@@ -308,6 +308,19 @@ class TestHeartbeat(unittest.TestCase):
         self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, 2))
         self.assertEqual(sent, [(local(*FRIDAY, 18, 2),
                                  "Here's where the team stands at 6:02 PM. No changes since 5:52 PM.\n")])
+
+    def test_a_prod_rollout_in_progress_opens_every_update_and_a_quiet_one_too(self):
+        updater, sent = self.hourly()
+        updater.rollout_lines.return_value = ["E's Prod rollout, [run 9](u): stage Deploy Prod"]
+        self.user.return_value = local(*FRIDAY, 18, 0)
+        self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, 2))
+        self.assertEqual(sent[-1][1], "Here's where the team stands at 6:02 PM.\n\n"
+                                      "E's Prod rollout, [run 9](u): stage Deploy Prod\n\nNo other changes since 5:52 PM.\n")
+        with redirect_stdout(io.StringIO()):
+            status_update.update(lambda: updater, 'PR 5 merged', local(*FRIDAY, 18, 3))
+        self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, 7))
+        self.assertEqual(sent[-1][1], "Here's where the team stands at 6:07 PM.\n\n"
+                                      "E's Prod rollout, [run 9](u): stage Deploy Prod\n\n- 6:03 PM: PR 5 merged\n")
 
     def test_only_the_leads_session_records_an_update(self):
         updater = Mock(check=Mock(return_value=''))

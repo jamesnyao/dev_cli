@@ -29,6 +29,7 @@ import time
 from dev_cli.ai import _commands as commands
 from dev_cli.ai import app
 from dev_cli.ai import blocked
+from dev_cli.ai import rollout
 from dev_cli.ai import teammate
 from dev_cli.core import user
 from dev_cli.ai import _session_runtime as session_runtime
@@ -378,25 +379,42 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
         return working(self._read(self.work), self._read(self.ledger), self.roster, now, self.dev.pr_link, self.lead,
                        session_runtime.load_state(teammate.NOW_FILE))
 
+    def rollout_lines(self, now):
+        """One line for each Prod rollout in progress (`rollout.lines`), with its owner's `ai teammate now` line, and
+        its time, while it's under 3 hours old; a line the brief lint flags keeps only its owner and link."""
+        notes = {}
+        for member, entry in session_runtime.load_state(teammate.NOW_FILE).items():
+            set_at = _when(entry.get('at')) if isinstance(entry, dict) and isinstance(entry.get('text'), str) else None
+            if set_at and set_at.tzinfo and timedelta(0) <= now - set_at < FRESH:
+                notes[member] = f"{entry['text']} (as of {clock(set_at)})"
+        found = []
+        for head, detail in rollout.lines(self.roster, notes, now):
+            line = f'{head}: {detail}'
+            found.append(line if not self.check(f'- {line}\n') else f'{head}: open the run for its live state')
+        return found
+
     def draft(self, now):
         done, todo, work, since = self.parts(now)
-        team = self.team_lines(now)
-        return '\n'.join([f'{OPENING} {clock(now)}.', '', *([*team, ''] if team else []),
+        team, live = self.team_lines(now), self.rollout_lines(now)
+        return '\n'.join([f'{OPENING} {clock(now)}.', '', *([*live, ''] if live else []),
+                          *([*team, ''] if team else []),
                           f'Merged and done since {clock(since)}:', *(done or ['- nothing new']), '',
                           'P0 and P1 work:', *(work or ['- none']), '', 'Your to-do:', *todo]) + '\n'
 
     def summary(self, now):
-        """The short update: what each teammate is working on, when that passes the brief lint, then the counts, so
-        a summary always goes out."""
+        """The short update: each Prod rollout in progress, and what each teammate is working on when that passes
+        the brief lint, then the counts, so a summary always goes out."""
         done, todo, work, since = self.parts(now)
         waiting = sum(1 for line in todo if _unmarked(line).lstrip().startswith('- Item'))
         landed = sum(1 for line in done if _unmarked(line).startswith(('- Done', '- Merged:')))
         goals = sum(1 for line in work if _unmarked(line).startswith(('- P0', '- P1')))
         counts = (f'{landed} merged or done since {clock(since)}, {waiting} items on your to-do, {goals} P0 and P1 '
                   'items in progress. The lead has the details.')
-        team = self.team_lines(now)
-        full = '\n'.join([f'{OPENING} {clock(now)}.', '', *team, '', counts]) + '\n'
-        return full if team and not self.check(full) else f'{OPENING} {clock(now)}: {counts}\n'
+        team, live = self.team_lines(now), self.rollout_lines(now)
+        full = '\n'.join([f'{OPENING} {clock(now)}.', '', *([*live, ''] if live else []), *team, '', counts]) + '\n'
+        short = '\n'.join([f'{OPENING} {clock(now)}.', '', *live, '', counts]) + '\n' if live else (
+            f'{OPENING} {clock(now)}: {counts}\n')
+        return full if team and not self.check(full) else short
 
     def check(self, text, run=subprocess.run):
         """The brief lint's findings for `text`, empty when it passes; raises ValueError when it can't run."""
@@ -562,6 +580,22 @@ def update(hourly, text, now=None, lead=None):
     return 0
 
 
+def _rollout(args, built, now):
+    """`ai status-update rollout start|done|list`; a verdict must pass the brief lint, since it goes to the user."""
+    if args.verb == 'start':
+        return rollout.start(args.member, args.run, built.roster, now)
+    if args.verb == 'done':
+        verdict = ' '.join(' '.join(args.verdict).split())
+        findings = built.check(f'- {verdict}\n')
+        if findings:
+            print(f'not recorded: the brief lint flags the verdict:\n{findings}')
+            return 1
+        return rollout.done(args.build, verdict, now)
+    shown = built.rollout_lines(now)
+    print('\n'.join(shown) if shown else 'no Prod rollout lines')
+    return 0
+
+
 def status_update(arguments, hourly, lead=None, run_lint=None, now=None):
     """`ai status-update add|list|send|lint`: the lines in the user's 5- and 45-minute updates. `hourly()` gives the
     `Hourly` that drafts and sends them, `lead()` the lead's live session (only it adds), and
@@ -578,8 +612,21 @@ def status_update(arguments, hourly, lead=None, run_lint=None, now=None):
                                                         "draft, with the time")
     linting = actions.add_parser('lint', help="Check a brief for the user against the brief lint's rules")
     linting.add_argument('file', nargs='?', help='The brief as UTF-8 text; stdin without it')
+    rolling = actions.add_parser('rollout',
+                                 help='Start, end or list the live Prod rollout lines that open every update')
+    verbs = rolling.add_subparsers(dest='verb', required=True)
+    starting = verbs.add_parser('start', help="Show a member's rollout run in every update until its verdict")
+    starting.add_argument('member', help="The owner's roster ID")
+    starting.add_argument('run', help="The run's link, "
+                                      'https://dev.azure.com/<org>/<project>/_build/results?buildId=<id>')
+    ending = verbs.add_parser('done', help='Record the verdict, shown for an hour in place of the live line')
+    ending.add_argument('build', type=int, help='The run (build) ID')
+    ending.add_argument('verdict', nargs='+', help='The verdict, in plain words')
+    verbs.add_parser('list', help='Print the rollout lines as the next update shows them')
     args = parser.parse_args(list(arguments))
     now = now or datetime.now(timezone.utc)
+    if args.action == 'rollout':
+        return _rollout(args, hourly(), now)
     if args.action == 'add':
         return update(hourly, ' '.join(args.text), now, lead)
     if args.action == 'lint':

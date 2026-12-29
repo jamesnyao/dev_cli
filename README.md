@@ -851,6 +851,9 @@ ai status-update add "<text>"      # one line for the user (the lead only)
 ai status-update list              # today's lines, sent or queued, and the draft
 ai status-update send [--file <text>]  # the 45-minute update, now
 ai status-update lint [file]       # lint a brief (stdin without a file)
+ai status-update rollout start <member> <run link>   # a live Prod rollout line in every update
+ai status-update rollout done <build> "<verdict>"    # its verdict, shown for an hour
+ai status-update rollout list      # the rollout lines as the next update shows them
 ```
 
 `ai status-update add "<text>"`, run from the lead's own session, records one
@@ -867,6 +870,19 @@ replaces the previous one and opens the full text when clicked; it writes
 nothing into any session. Otherwise, or when Windows won't show it, the update
 goes to the relay's chat. The full update goes out every 45 minutes on hours,
 through the relay.
+
+`ai status-update rollout start <member> <run link>` puts a Prod rollout's
+live line at the top of every 5- and 45-minute update until `rollout done
+<build> "<verdict>"` records its verdict, which then shows in its place for an
+hour; a quiet 5-minute cycle shows the line and "No other changes since"
+instead of "No changes since". The line has the owner's marker and initial and
+the run's link, the running stage (noting when it waits on its checks or
+approval), each running job's step against its usual minutes and the run
+against its usual length from the definition's recent runs (as `dev build
+progress` reads them) or the finished run's result, and the owner's `ai
+teammate now` line with its time while it's under 3 hours old, which carries
+the health watch. A run that can't be read keeps the line with why; a line the
+brief lint flags keeps only the owner and the link.
 
 `ai status-update list` prints today's lines, each marked `sent` or `queued`,
 then the 45-minute draft. It leads with what each teammate is working on: one
