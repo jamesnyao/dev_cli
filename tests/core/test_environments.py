@@ -132,5 +132,35 @@ class TestPowerShellDevFunction(unittest.TestCase):
                              ['set', 'alpha', '--shell', 'pwsh'])
 
 
+@unittest.skipUnless(os.name == 'nt' and POWERSHELL, 'requires Windows PowerShell')
+class TestPowerShellDevShim(unittest.TestCase):
+    def test_set_applies_in_a_session_without_the_dev_function(self):
+        with tempfile.TemporaryDirectory(prefix='dev shim ') as temp:
+            tool = Path(temp).resolve()
+            target = tool / "it's here"
+            target.mkdir()
+            shutil.copy2(ROOT / 'dev.ps1', tool)
+            (tool / 'runtime.ps1').write_text(
+                'Add-Content "$PSScriptRoot\\calls" ($args -join " ")\n'
+                "if ($args -contains '--shell') { Get-Content \"$PSScriptRoot\\switch.ps1\" } "
+                "else { Write-Output 'listed' }\nexit 0\n", encoding='utf-8')
+            quoted_target = str(target).replace("'", "''")
+            (tool / 'switch.ps1').write_text(
+                f"$env:SET_TEST = 'alpha'\nSet-Location -LiteralPath '{quoted_target}'\n", encoding='utf-8')
+            shim = str(tool / 'dev.ps1').replace("'", "''")
+            command = [
+                POWERSHELL, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
+                f"$ErrorActionPreference='Stop'; & '{shim}' set alpha; $Code = $LASTEXITCODE; "
+                f"$Listed = & '{shim}' set; "
+                '@($env:SET_TEST, (Get-Location).Path, $Code, $Listed) | ConvertTo-Json -Compress']
+            env = dict(os.environ)
+            env.pop('SET_TEST', None)
+            result = subprocess.run(command, env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), ['alpha', str(target), 0, 'listed'])
+            self.assertEqual((tool / 'calls').read_text(encoding='utf-8').splitlines(),
+                             ['--dev set alpha --shell pwsh', '--dev set'])
+
+
 if __name__ == '__main__':
     unittest.main()
