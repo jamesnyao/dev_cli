@@ -1644,7 +1644,10 @@ that isn't (exit 1): a merge that hasn't succeeded first, since a conflicted PR
 isn't ready whatever else waits, then a blocking policy that stops completion (a
 reviewer vote included). Required checks are its blocking policies, judged as
 `dev pr policy` judges them; its latest status for each context on the newest
-iteration, such as an external policy service's summary; and each check such a
+iteration, such as an external policy service's summary, except that a status
+an optional (non-blocking) build policy's own run posted on an older iteration
+is listed but not required, since that run reruns only when queued by hand;
+and each check such a
 service runs as builds on `refs/pull/<id>/merge`, by its newest run, which
 counts when it succeeded on the PR's current merge commit, or on an older one
 while every status passes on the newest iteration, since the service reports its

@@ -71,6 +71,42 @@ class TestReady(unittest.TestCase):
         self.assertEqual([passed for _, passed, _, _ in expired], [False, False])
         self.assertEqual(expired[1][2], 'succeeded: Required Policies: 2 passed. (iteration 1, not 2)')
 
+    def test_an_optional_policys_own_report_from_an_older_iteration_is_listed_but_does_not_count(self):
+        # 17871264: the optional rolling test's coverage status from iteration 1; the head is on iteration 2, and the
+        # test reruns only when queued by hand. Its run is gone to retention, so its name comes from the definition.
+        optional = _evaluation('Integration Tests', definition=86)
+        optional['configuration']['isBlocking'] = False
+        evaluations = [optional, _evaluation('Validation', definition=8)]
+        definitions = {86: {'name': 'Rolling Test'}}
+
+        def get(url):
+            number = int(url.split('/definitions/')[1].split('?')[0])
+            if number not in definitions:
+                raise ready.ado_client.AdoError('ADO GET failed (404)', 404)
+            return definitions[number]
+        with patch.object(ready.ado_client, 'ado_get_json', side_effect=get) as read:
+            names = ready.optional_pipelines('o', 'p', evaluations)
+            self.assertEqual(names, {'rolling test'})
+            self.assertEqual(read.call_count, 1)  # the blocking policy's definition is never read
+            del definitions[86]
+            self.assertEqual(ready.optional_pipelines('o', 'p', evaluations), set())  # unreadable: it keeps counting
+        builds = [_build(3, 'pr-ssl', source=OLD_MERGE), _build(6, 'Validation', definition=8)]
+        coverage = {'id': 11, 'state': 'notApplicable', 'iterationId': 1, 'description': 'Coverage not applicable',
+                    'context': {'genre': 'rolling test', 'name': 'codecoverage'}}
+
+        def found(*statuses):
+            return ready.checks(_pr(), evaluations, builds, list(statuses), [{'id': 1}, {'id': 2}], optional=names)
+        self.assertIn(('rolling test/codecoverage', True, 'notApplicable: Coverage not applicable (iteration 1, not 2; '
+                       "an optional policy's run, not required)", 'status'), found(STATUS, coverage))
+        self.assertTrue(all(passed for _, passed, _, _ in found(STATUS, coverage)))
+        self.assertTrue(found(STATUS, {**coverage, 'state': 'failed'})[-1][1])
+        # On the newest iteration it counts as before, and a blocking pipeline's old report still doesn't pass.
+        self.assertFalse(found(STATUS, {**coverage, 'state': 'failed', 'iterationId': 2})[-1][1])
+        self.assertFalse(found(STATUS, {**coverage, 'context': {'genre': 'validation', 'name': 'codecoverage'}})[-1][1])
+        # Alone, it can't accept another service's run on an older merge.
+        self.assertIn(('pr-ssl', False, f'succeeded on an older merge {OLD_MERGE[:10]}, not current, run 3', 'run'),
+                      found(coverage))
+
     def test_a_blocking_policy_that_stops_completion_is_named_first(self):
         # 17871204: the missing vote, not a Prism run, is what stops it.
         evaluations = [_evaluation('RE Build and Test', definition=8),

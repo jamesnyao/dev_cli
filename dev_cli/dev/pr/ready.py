@@ -56,21 +56,51 @@ def latest_statuses(statuses, iterations):
     return latest, max((iteration.get('id') or 0 for iteration in iterations), default=0)
 
 
-def _statuses(statuses, iterations):
-    """[(name, passed, state, 'status')] for the PR's latest status per context, such as an external policy service's
-    summary: it passes when succeeded or not applicable on the newest iteration."""
+def _statuses(statuses, iterations, optional=frozenset()):
+    """([(name, passed, state, 'status')], the ones that count) for the PR's latest status per context, such as an
+    external policy service's summary: it passes when succeeded or not applicable on the newest iteration. A status
+    whose genre names an `optional` pipeline (casefolded), a non-blocking build policy's own run, posted on an older
+    iteration, is listed but doesn't count: no policy requires it, and that run only refreshes when queued by hand."""
     latest, newest = latest_statuses(statuses, iterations)
-    found = []
+    found, counted = [], []
     for (genre, name), status in latest.items():
         state, iteration = status.get('state'), status.get('iterationId')
         stale = bool(iteration) and iteration != newest
         text = f"{state}: {status.get('description') or ''}".rstrip(': ')
-        found.append(('/'.join(filter(None, (genre, name))), state in ('succeeded', 'notApplicable') and not stale,
-                      f'{text} (iteration {iteration}, not {newest})' if stale else text, 'status'))
+        aside = stale and str(genre or '').casefold() in optional
+        passed = aside or (state in ('succeeded', 'notApplicable') and not stale)
+        note = "; an optional policy's run, not required" if aside else ''
+        entry = ('/'.join(filter(None, (genre, name))), passed,
+                 f'{text} (iteration {iteration}, not {newest}{note})' if stale else text, 'status')
+        found.append(entry)
+        if not aside:
+            counted.append(entry)
+    return found, counted
+
+
+def optional_pipelines(org, project, evaluations):
+    """The casefolded pipeline names of the PR's non-blocking build policies, read from their definitions (a run may
+    be gone to retention); a test service's status names its pipeline as its genre. A definition that can't be read
+    is left out, so its status keeps counting."""
+    found = set()
+    for record in evaluations:
+        config = record.get('configuration') or {}
+        definition = (config.get('settings') or {}).get('buildDefinitionId')
+        if (config.get('type') or {}).get('displayName') != 'Build' or config.get('isBlocking') or not definition:
+            continue
+        try:
+            definition_read = ado_client.ado_get_json(f'{ado_client.project_url(org, project)}/_apis/build/'
+                                                      f'definitions/{definition}?api-version='
+                                                      f'{ado_client.ADO_API_VERSION}')
+        except (ado_client.AdoError, OSError):
+            continue
+        if isinstance(definition_read, dict) and isinstance(definition_read.get('name'), str) \
+                and definition_read['name']:
+            found.add(definition_read['name'].casefold())
     return found
 
 
-def checks(pr, evaluations, builds, statuses, iterations, exclude=()):  # pylint: disable=too-many-arguments,too-many-locals
+def checks(pr, evaluations, builds, statuses, iterations, exclude=(), optional=frozenset()):  # pylint: disable=too-many-arguments,too-many-locals
     """[(name, passed, state, kind)] for each required check, as the module describes; `exclude` is
     `pr.policyExclude`. Kind is `policy` for a blocking ADO policy of any type, a reviewer vote included; `run` for a
     check an external service runs; `status` for a status. A service's run that succeeded on an older merge counts
@@ -90,8 +120,8 @@ def checks(pr, evaluations, builds, statuses, iterations, exclude=()):  # pylint
         run = f", run {context['buildId']}" if context.get('buildId') else ''
         found.append((next((name for name in pr_policies.pr_policy_names(record) if name), kind), passed, state + run,
                       'policy'))
-    reported = _statuses(statuses, iterations)
-    accepted = bool(reported) and all(passed for _, passed, _, _ in reported)
+    reported, counted = _statuses(statuses, iterations, optional)
+    accepted = bool(counted) and all(passed for _, passed, _, _ in counted)
     owned = {((record.get('configuration') or {}).get('settings') or {}).get('buildDefinitionId')
              for record in evaluations}
     newest = {}
