@@ -23,6 +23,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -52,6 +53,16 @@ CLOSED = re.compile(r'^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})')
 AT_EOD = re.compile(r'^State: EOD\b', re.MULTILINE)
 # An item line's owner marker, after its dash, which counting and trimming skip.
 MARKED = re.compile(r'^(\s*- )\S+ (?=Item |Done |Merged:|P\d)')
+PR_LINK = re.compile(r'\[(PR\s+' + blocked.PR_ID.pattern + r')(?:\\.|[^\]\\\n])*\]\([^\s)]+\)', re.IGNORECASE)
+BRIEF_PREFIX = re.compile(r'^\s*(?:(?:#{1,6}|[-*+]|\d+[.)])\s+)?(?:[^\w\s]\ufe0f?\s+[A-Z]\s+)?')
+PR_ASK = (r'(?:(?:please|(?:can|could|would|will) you(?: please)?)\s+)?'
+          r'(?:abandon|activate|approve|ask (?:the )?reviewers?|choose|complete|decide|merge|publish|push|review)\b')
+PR_FIRST = r'(?:PR\s+)?(' + blocked.PR_ID.pattern + ')'
+ASK_FIRST = re.compile(PR_ASK, re.IGNORECASE)
+ASK_AFTER_PR = re.compile(r'(?:for\s+)?' + PR_FIRST + r'\s*(?:[:,\u2013\u2014-]|\s)\s*' + PR_ASK, re.IGNORECASE)
+PR_ONLY = re.compile(PR_FIRST, re.IGNORECASE)
+NEXT_PR = re.compile(r'(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)' + PR_FIRST, re.IGNORECASE)
+ASK_CONTEXT = re.compile(r'\b(?:after|because|before|once|since|unless|until|when|while)\b', re.IGNORECASE)
 # Every hourly opens with this: a message sent through the app's command line carries no sender, so the chat that
 # relays to the user tells the update from the user's own words by it.
 OPENING = session_runtime.HOURLY_OPENING
@@ -320,6 +331,45 @@ def clock(moment):
     return f'{moment.astimezone():%I:%M %p}'.lstrip('0')
 
 
+def _asked_prs(text):
+    """PRs named in direct asks or listed under an action heading, not references in status prose."""
+    under_ask = False
+    for line in text.splitlines():
+        line = BRIEF_PREFIX.sub('', PR_LINK.sub(r'\1', line.replace('**', '')), count=1).strip()
+        if not line:
+            continue
+        if under_ask and (listed := PR_ONLY.fullmatch(line)):
+            yield listed[1]
+            continue
+        under_ask = False
+        for clause in re.split(r'[.!?;]\s+', line):
+            if linked := ASK_AFTER_PR.match(clause):
+                yield linked[1]
+            elif action := ASK_FIRST.match(clause):
+                target = ASK_CONTEXT.split(clause[action.end():], maxsplit=1)[0]
+                if pr_id := blocked.PR_ID.search(target):
+                    yield pr_id[0]
+                    end = pr_id.end()
+                    # A comma before an explanation is not another target; only continue a list of IDs.
+                    while next_id := NEXT_PR.match(target, end):
+                        yield next_id[1]
+                        end = next_id.end()
+                else:
+                    under_ask = clause.endswith(':')
+
+
+def _order_findings(text, state):
+    """Check all requested PRs against Review order; do not read state for a brief with no PR asks."""
+    asked = dict.fromkeys(_asked_prs(text)) if state else {}
+    if not asked:
+        return []
+    before, order, after = blocked.split_section(state.read_text(encoding='utf-8-sig'))
+    recorded = (line for line in before + after if line.startswith((blocked.done_line(), blocked.WITHDRAWN)))
+    tracked = set(blocked.PR_ID.findall('\n'.join([*order, *recorded])))
+    return [f"PR {pr_id} is asked of {user.name()} but isn't in the Review order; add it with `ai blocked add` first"
+            for pr_id in asked if pr_id not in tracked]
+
+
 class Hourly:  # pylint: disable=too-many-instance-attributes
     """The hourly update from the configured team log folder, state file, work list, brief lint and proxy's chat."""
 
@@ -327,7 +377,8 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
         ai = config.get('ai', {})
         expand = expand_config_path
         self.dev, self.logs = dev, Path(expand((ai.get('teamReport') or {}).get('logs', '')))
-        self.state = Path(expand((ai.get('teamTick') or {}).get('state', '')))
+        state = (ai.get('teamTick') or {}).get('state')
+        self.state = Path(expand(state)) if state else None
         self.lint = expand(ai['briefLint']) if ai.get('briefLint') else None
         self.session = ((ai.get('team') or {}).get('cloud') or {}).get('session')
         lists = dev_work.configured(config.get('workLists') or {}, expand)
@@ -338,7 +389,7 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
 
     def at_eod(self):
         try:
-            return bool(AT_EOD.search(self.state.read_text(encoding='utf-8-sig')))
+            return bool(self.state and AT_EOD.search(self.state.read_text(encoding='utf-8-sig')))
         except OSError:
             return False
 
@@ -431,7 +482,12 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
         result = run([node, self.lint], input=text, capture_output=True, text=True, encoding='utf-8', check=False)
         if result.returncode not in (0, 1):
             raise ValueError((result.stderr or result.stdout).strip() or f'the brief lint exited {result.returncode}')
-        return result.stdout.strip() if result.returncode else ''
+        if result.returncode:
+            return result.stdout.strip()
+        try:
+            return '\n'.join(_order_findings(text, self.state))
+        except (OSError, ValueError) as error:
+            raise ValueError(f"can't check the Review order: {error}") from error
 
     def send(self, now, text=None, *, send=app.send_message, sleep=time.sleep, path=None):
         """(sent, detail): send `text` (default: the draft, or the summary when the draft fails the lint) to proxy's
@@ -465,10 +521,12 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
         return False, 'not sent, twice: ' + ((result.stderr or result.stdout or '').strip()[:200] or 'no output')
 
 
-def lint(lint_script, file):
-    """`ai status-update lint [file]`: run the brief lint `ai.briefLint` names, a node script, on a brief for the user
-    (the file, or stdin). The script prints each finding and exits 1 when there is any. A lint that can't run exits
-    2 and says why, never a pass."""
+def lint(lint_script, file, state=None):
+    """Run the configured Node brief lint and, when state is configured, check PR asks against Review order.
+
+    The brief comes from a UTF-8 file or stdin. Preserve the Node script's nonzero exit; return 1 for an untracked
+    ask and 2 when the check cannot run.
+    """
     script, node = Path(expand_config_path(lint_script)) if lint_script else None, shutil.which('node')
     problem = None
     if not script:
@@ -480,10 +538,22 @@ def lint(lint_script, file):
     if problem:
         terminal.emit_error(f"can't run the brief lint: {problem}")
         return 2
-    status = subprocess.run([node, str(script), *([file] if file else [])], check=False).returncode
-    if status == 0:
-        terminal.emit_ok('The brief follows the rules the lint checks')
-    return status
+    try:
+        stdin = {'input': sys.stdin.buffer.read()} if state and not file else {}
+        status = subprocess.run([node, str(script), *([file] if file else [])], check=False, **stdin).returncode
+        if status:
+            return status
+        if state:
+            text = Path(file).read_text(encoding='utf-8-sig') if file else stdin['input'].decode('utf-8-sig')
+            findings = _order_findings(text, Path(expand_config_path(state)))
+            if findings:
+                print('\n'.join(findings))
+                return 1
+    except (OSError, ValueError) as error:
+        terminal.emit_error(f"can't run the brief lint: {error}")
+        return 2
+    terminal.emit_ok('The brief follows the rules the lint checks')
+    return 0
 
 
 # At the PC, an update shows as a toast under Windows PowerShell's app ID, which Windows shows toasts for out of the

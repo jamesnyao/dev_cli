@@ -930,9 +930,13 @@ by that opening.
 Optional `ai.briefLint` is the path of a node script that lints a brief
 written for the user (`$DEV` and `~` expand). `ai status-update lint [file]`
 runs it on the file, or on stdin: the script prints each finding and exits 1
-when there is any, and the command reports a clean brief. When the path is
-unset or missing, or node isn't on PATH, it exits 2 with "can't run the brief
-lint", never a pass.
+when there is any. If `ai.teamTick.state` is configured, a brief that passes
+the script is also checked for PRs the user is asked to act on. Each must
+appear in `## Review order`, on a `Done by <user>:` line, or on a `Withdrawn:`
+line. References that only report status, such as a merged PR, don't count
+as asks. An untracked ask exits 1 and points to `ai blocked add`. The same
+check applies before sending a status update. The command reports a clean
+brief only after the configured checks pass; if they can't run, it exits 2.
 
 #### summary-report
 

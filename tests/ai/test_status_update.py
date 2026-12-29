@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from dev_cli.ai import _session_runtime as session_runtime
+from dev_cli.ai import cli
 from dev_cli.ai import rollout
 from dev_cli.ai import status_update
 from dev_cli.ai import teammate
@@ -378,6 +379,85 @@ class HourlyTests(unittest.TestCase):
 
 
 class TestTeamBrief(unittest.TestCase):
+    def test_lint_flags_only_untracked_pr_asks(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
+        script, brief, state = (folder / name for name in ('guard.mjs', 'brief.md', 'state.md'))
+        script.touch()
+        state.write_text('## Review order\n0. Approve 10000001\nDone by Alfa: 10000002\n'
+                         'Withdrawn: 10000003\n\n## Notes\nMentioned: 10000004\n', encoding='utf-8')
+        brief.write_text(
+            '- Approve PR 10000001.\n- Publish PR 10000002 and PR 10000003.\n'
+            '- Abandon obsolete draft 10000004, since PR 10000006 already shipped.\n'
+            '2. Publish the ready drafts:\n'
+            '[PR 10000005 Alfa](https://example.com/pull/10000005)\n'
+            '[PR 10000001 Beta](https://example.com/pull/10000001)\n'
+            '- PR 10000007 merged and PR 10000008 completed.\n'
+            '- I will publish PR 10000009 after the checks pass.\n'
+            '- Could you decide whether to abandon PR 10000004?\n'
+            '- Ask the reviewers to look at PR 10000010.\n',
+            encoding='utf-8')
+        config = {'ai': {'briefLint': str(script), 'teamTick': {'state': str(state)}}}
+        output = io.StringIO()
+        with patch.object(status_update.user, 'name', return_value='Alfa'), \
+                patch.object(status_update.shutil, 'which', return_value='node'), \
+                patch.object(status_update.subprocess, 'run', return_value=result(0)), redirect_stdout(output):
+            code = cli._team_command(  # pylint: disable=protected-access
+                config, ['status-update', 'lint', str(brief)], folder, None)
+            self.assertEqual(code, 1)
+        self.assertEqual(output.getvalue().splitlines(), [
+            "PR 10000004 is asked of Alfa but isn't in the Review order; add it with `ai blocked add` first",
+            "PR 10000005 is asked of Alfa but isn't in the Review order; add it with `ai blocked add` first",
+            "PR 10000010 is asked of Alfa but isn't in the Review order; add it with `ai blocked add` first",
+        ])
+
+    def test_status_update_paths_block_untracked_asks_but_keep_context(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
+        state, script = folder / 'state.md', folder / 'guard.mjs'
+        state.write_text('## Review order\n0. Publish PR 10000002\n', encoding='utf-8')
+        script.touch()
+        hourly = status_update.Hourly({'workLists': {str(folder / 'work.txt'): 'work'},
+                                       'ai': {'teamTick': {'state': str(state)}, 'briefLint': str(script),
+                                              'team': {'cloud': {'session': 'relay'}}}}, None)
+        sender = Mock(return_value=result(0))
+        opening = f'{status_update.OPENING} 6:00 PM.\n\n'
+        brief = opening + 'Please approve PR 10000004 after PR 10000001 merges.'
+        check = hourly.check
+        hourly.check = lambda text: check(text, run=Mock(return_value=result(0)))
+        live = ('100000001', 'Queue build 100000001', 'waiting for approval', 'key')
+        with patch.object(status_update.shutil, 'which', return_value='node'), \
+                patch.object(status_update, 'updates_path', return_value=folder / 'updates.jsonl'), \
+                patch.object(status_update.session_runtime, 'load_state', return_value={}), \
+                patch.object(rollout, 'lines', return_value=[live]), \
+                patch.object(status_update.app, 'github_command', return_value='github'):
+            ok, detail = hourly.send(NOW, brief, send=sender)
+            self.assertFalse(ok)
+            self.assertIn('PR 10000004 is asked', detail)
+            self.assertNotIn('PR 10000001 is asked', detail)
+            sender.assert_not_called()
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(status_update.update(lambda: hourly, 'PR 10000001 merged.', NOW), 0)
+            self.assertEqual(hourly.rollout_lines(NOW), ['Queue build 100000001: waiting for approval'])
+            draft = opening + 'Merged: PR 10000001.\n\nYour to-do:\n1. Publish PR 10000002.'
+            hourly.draft = lambda now: draft
+            self.assertTrue(hourly.send(NOW, send=sender, path=folder / 'sent.json')[0])
+            sender.assert_called_once_with('github', 'relay', draft)
+
+    def test_stdin_order_check_requires_readable_state_and_preserves_a_node_failure(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
+        script, state = folder / 'guard.mjs', folder / 'missing-state.md'
+        script.touch()
+        brief = b'Publish PR 10000004.'
+        with patch.object(status_update.shutil, 'which', return_value='node'), \
+                patch.object(status_update.subprocess, 'run', side_effect=[result(1), result(0)]) as run, \
+                patch.object(terminal, 'emit_error') as error, patch.object(terminal, 'emit_ok') as ok:
+            for expected in (1, 2):
+                with patch.object(status_update.sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(brief))):
+                    self.assertEqual(status_update.lint(str(script), None, str(state)), expected)
+                self.assertEqual(run.call_args.kwargs['input'], brief)
+        ok.assert_not_called()
+        error.assert_called_once()
+        self.assertIn('missing-state.md', error.call_args.args[0])
+
     def test_the_lint_runs_on_the_brief_and_never_passes_when_it_cannot_run(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
         script = folder / 'guard.mjs'
