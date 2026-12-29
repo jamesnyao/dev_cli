@@ -2326,3 +2326,38 @@ class TestPushReview(unittest.TestCase):
         self.assertIn('````diff\n', text)
         self.assertIn('+two', text)
         self.assertIn(f"dev pr push --id 7 --pin {state['base']}..{state['tree']}", text)
+
+    def test_a_merge_of_the_target_is_reviewed_against_the_target_not_its_history(self):
+        # 18025898: a temporary branch at one upstream commit, with the target's whole history merged in locally.
+        def commit(name, message):
+            (self.work / name).write_text(f'{name}\n', encoding='utf-8')
+            self.git(self.work, 'add', name)
+            self.git(self.work, 'commit', '--quiet', '-m', message)
+        self.git(self.work, 'checkout', '--quiet', '-b', 'main')
+        commit('m1.txt', 'Target one')
+        commit('m2.txt', 'Target two')
+        self.git(self.work, 'push', '--quiet', 'origin', 'main')
+        self.git(self.work, 'checkout', '--quiet', 'feat')
+        commit('u.txt', 'Upstream')
+        self.git(self.work, 'push', '--quiet', 'origin', 'feat')
+        (self.work / 'u.txt').write_text('edited\n', encoding='utf-8')
+        state = dev_pr._push_state(self.work, 'feat', 'main')
+        self.assertEqual((state['merged'], state['since']), (0, state['base']))  # nothing of the target: unchanged
+        self.git(self.work, 'checkout', '--quiet', '--', 'u.txt')
+        self.git(self.work, 'merge', '--quiet', '--no-edit', 'origin/main')
+        state = dev_pr._push_state(self.work, 'feat', 'main')
+        self.assertEqual(len(state['commits']), 1)
+        self.assertIn('Merge', state['commits'][0])
+        self.assertEqual(state['merged'], 2)
+        self.assertEqual(state['since'], self.git(self.work, 'rev-parse', 'origin/main'))
+        self.assertIn('u.txt', state['stat'])
+        self.assertNotIn('m1.txt', state['stat'] + state['diff'])
+        text = dev_pr._push_review_markdown(7, '[PR 7 Fix](https://x)', {
+            'sourceRefName': 'refs/heads/feat', 'targetRefName': 'refs/heads/main', 'isDraft': False}, 'repo', state)
+        self.assertIn('| Pushes | 1 commit(s), plus 2 already in `main` |', text)
+        self.assertIn(f"| Diff | against `main`, from their merge base `{state['since'][:10]}`", text)
+        self.assertIn(f"dev pr push --id 7 --pin {state['base']}..{state['tree']}", text)
+        whole = dev_pr._push_state(self.work, 'feat')  # without the target, as before: the whole history
+        self.assertEqual((len(whole['commits']), whole['merged'], whole['since']), (3, 0, whole['base']))
+        self.assertIn('m1.txt', whole['stat'])
+        self.assertEqual(whole['tree'], state['tree'])

@@ -831,12 +831,17 @@ def _git_out(repo, *cmd_args, env=None, binary=False):
     return result.stdout if binary else result.stdout.decode('utf-8', 'replace').strip()
 
 
-def _push_state(repo, branch):
+def _push_state(repo, branch, target=None):
     """The outgoing change if the worktree were pushed to origin's `branch`: the published tip (`base`), HEAD, the
     tree it would commit with everything added (`tree`, untracked files included), whether anything is uncommitted,
     whether it rewrites history (HEAD doesn't contain the published tip), the outgoing commits, and the stat and diff
-    from base to tree. A rewrite must be committed first, so its commit can be pinned; otherwise ValueError."""
-    _git_out(repo, 'fetch', '--quiet', 'origin', f'+refs/heads/{branch}:refs/remotes/origin/{branch}')
+    of the change. With the PR's `target` branch, outgoing commits already in the target aren't listed but counted
+    (`merged`); when there are any, as when the push merges the target in, the stat and diff are against the
+    target's merge base with HEAD (`since`), what the PR changes in the target, rather than from the published tip.
+    A rewrite must be committed first, so its commit can be pinned; otherwise ValueError."""
+    refs = [f'+refs/heads/{branch}:refs/remotes/origin/{branch}'] + (
+        [f'+refs/heads/{target}:refs/remotes/origin/{target}'] if target else [])
+    _git_out(repo, 'fetch', '--quiet', 'origin', *refs)
     base = _git_out(repo, 'rev-parse', f'refs/remotes/origin/{branch}^{{commit}}')
     head = _git_out(repo, 'rev-parse', 'HEAD^{commit}')
     rewrite = bool(subprocess.run(['git', '-C', str(repo), 'merge-base', '--is-ancestor', base, head],
@@ -847,14 +852,25 @@ def _push_state(repo, branch):
     import tempfile  # pylint: disable=import-outside-toplevel
     with tempfile.TemporaryDirectory() as folder:
         index = {**os.environ, 'GIT_INDEX_FILE': str(Path(folder) / 'index')}
-        _git_out(repo, 'read-tree', 'HEAD', env=index)
+        # A copy of the worktree's own index keeps git's file stat cache, so `add --all` hashes only what changed;
+        # a fresh index from HEAD rehashes every file, minutes in a large checkout.
+        live = Path(_git_out(repo, 'rev-parse', '--git-path', 'index'))
+        live = live if live.is_absolute() else Path(repo) / live
+        if live.is_file():
+            shutil.copyfile(live, index['GIT_INDEX_FILE'])
+        else:
+            _git_out(repo, 'read-tree', 'HEAD', env=index)
         _git_out(repo, 'add', '--all', env=index)
         tree = _git_out(repo, 'write-tree', env=index)
+    onto = _git_out(repo, 'rev-parse', f'refs/remotes/origin/{target}^{{commit}}') if target else None
+    commits = _git_out(repo, 'log', '--format=%h %s', f'{base}..{head}', *([f'^{onto}'] if onto else [])).splitlines()
+    merged = int(_git_out(repo, 'rev-list', '--count', f'{base}..{head}')) - len(commits) if onto else 0
+    since = _git_out(repo, 'merge-base', onto, head) if merged else base
     return {'base': base, 'head': head, 'tree': tree, 'rewrite': rewrite,
             'dirty': bool(_git_out(repo, 'status', '--porcelain')),
-            'commits': _git_out(repo, 'log', '--format=%h %s', f'{base}..{head}').splitlines(),
-            'stat': _git_out(repo, 'diff', '--stat', base, tree),
-            'diff': _git_out(repo, 'diff', '--no-ext-diff', '--binary', base, tree, binary=True).decode(
+            'commits': commits, 'merged': merged, 'target': target, 'since': since,
+            'stat': _git_out(repo, 'diff', '--stat', since, tree),
+            'diff': _git_out(repo, 'diff', '--no-ext-diff', '--binary', since, tree, binary=True).decode(
                 'utf-8', 'replace')}
 
 
@@ -1000,9 +1016,13 @@ REWRITE_NOTE = (' It replaces the published history only through this pin, and o
 def _push_review_markdown(pr_id, link, pr, name, state):
     pin = _push_pin(state)
     branches = ' → '.join(f"`{ref.removeprefix('refs/heads/')}`" for ref in (pr['sourceRefName'], pr['targetRefName']))
-    pending = (f"{len(state['commits'])} commit(s)" + (', plus uncommitted changes' if state['dirty'] else '')
-               if state['commits'] else 'uncommitted changes only')
-    commit = (f"commit {state['head'][:10]}" if state['commits'] and not state['dirty']
+    merged = state.get('merged', 0)
+    outgoing = bool(state['commits'] or merged)
+    pending = (f"{len(state['commits'])} commit(s)"
+               + (f", plus {merged} already in `{state['target']}`" if merged else '')
+               + (', plus uncommitted changes' if state['dirty'] else '')
+               if outgoing else 'uncommitted changes only')
+    commit = (f"commit {state['head'][:10]}" if outgoing and not state['dirty']
               else 'commit after review (uncommitted changes)')
     if state['rewrite']:
         commit += ', rewrites history'
@@ -1010,13 +1030,18 @@ def _push_review_markdown(pr_id, link, pr, name, state):
                'not added to')
     else:
         tip = f"`{state['base'][:10]}`, fast-forwards"
+    scope = (f"against `{state['target']}`, from their merge base `{state['since'][:10]}`: what the PR changes in "
+             f"`{state['target']}` once pushed" if merged else 'from the published tip')
     lines = [f"- [ ] {user.name()} approves: push to PR {pr_id}, pin {state['base'][:10]}.."
              f"{state['tree'][:10]}, {commit}",
              '', f'# Push review: PR {pr_id}', '', link, '', '| | |', '| --- | --- |',
              f'| Repository | {name}, {branches} |', f"| State | {'draft' if pr.get('isDraft') else 'published'} |",
              f'| Published tip | {tip} |', f'| Pushes | {pending} |',
-             f"| Reviewed tree | `{state['tree'][:10]}` |", '', '## Outgoing commits', '']
-    lines += [f'- {commit}' for commit in state['commits']] or ['None yet: commit the whole reviewed change.']
+             f"| Reviewed tree | `{state['tree'][:10]}` |", f'| Diff | {scope} |', '', '## Outgoing commits', '']
+    lines += [f'- {commit}' for commit in state['commits']] or (
+        [] if merged else ['None yet: commit the whole reviewed change.'])
+    if merged:
+        lines.append(f"- plus {merged} commit(s) already in `{state['target']}`, not listed")
     lines += ['', '## Inventory', '', '```text', state['stat'] or '(no changes)', '```', '', '## Diff', '',
               '````diff', state['diff'].rstrip('\n'), '````', '', '## Approve and push', '', f'Pin: `{pin}`', '',
               'After approval, commit exactly this change if any of it is uncommitted (`git add --all`), then:', '',
@@ -1030,7 +1055,7 @@ def cmd_pr_push_review(args):
     """Write the push-review document for a PR's outgoing change: link, base check, commits, inventory, diff, pin."""
     try:
         org, project, name, pr, repo, branch = _push_target(args)
-        state = _push_state(repo, branch)
+        state = _push_state(repo, branch, (pr.get('targetRefName') or '').removeprefix('refs/heads/') or None)
     except ValueError as error:
         terminal.emit_error(f'Push review not written: {error}')
         return 1

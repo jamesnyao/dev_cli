@@ -1453,7 +1453,11 @@ inventory (`git diff --stat`), the full diff, and a pin, `<published
 tip>..<reviewed tree>`. Its first line is an unticked approval box naming the
 PR, the pin and the commit (see `ai pop`). The tree is what the worktree would commit with every
 change added, untracked files included, so a reviewer sees uncommitted work
-too. It refuses when the worktree isn't on the PR's source branch of the PR's
+too. When the push brings in commits already on the PR's target branch, as a
+merge of the target does, the doc lists only the commits not on the target and
+counts the rest, and its inventory and diff run from the target's merge base
+with HEAD: what the PR changes in the target once pushed, not the target's own
+history; the pin stays the same. It refuses when the worktree isn't on the PR's source branch of the PR's
 repository. When HEAD no longer contains the published tip, the push rewrites
 history: the doc says so in plain words, the rewrite must be committed first, and
 the pin names the new commit too, `<published tip>..<commit>:<tree>`, so a
