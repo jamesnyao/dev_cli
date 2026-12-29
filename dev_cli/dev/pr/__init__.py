@@ -1053,9 +1053,34 @@ def cmd_pr_push_review(args):
     return 0
 
 
-def cmd_pr_push(args):
-    """Push HEAD to the PR's source branch only when it is exactly the approved review, or a conflict fix, then read
-    the head back."""
+def _push_hold(pr, branch, base):
+    """Why the PR, read just before the push, no longer takes it, or None: it can't be read, it isn't active (an
+    abandoned or completed PR), its source ref isn't `branch`, or its head isn't `base`, the tip the push builds on."""
+    if not isinstance(pr, dict) or not pr.get('status'):
+        return "the PR's state can't be read"
+    if pr['status'] != 'active':
+        return f"the PR is {pr['status']}"
+    if pr.get('sourceRefName') != f'refs/heads/{branch}':
+        return f"the PR's source is now {pr.get('sourceRefName') or 'unknown'}, not {branch}"
+    head = (pr.get('lastMergeSourceCommit') or {}).get('commitId') or ''
+    if head != base:
+        return f"the PR's head is {head[:10] or 'unknown'}, not the reviewed {(base or 'unknown')[:10]}"
+    return None
+
+
+def _branch_tip(repo, branch):
+    """The commit origin's `branch` reads now, or 'unknown'."""
+    try:
+        return (_git_out(repo, 'ls-remote', 'origin', f'refs/heads/{branch}').split() or ['unknown'])[0]
+    except ValueError:
+        return 'unknown'
+
+
+def cmd_pr_push(args):  # pylint: disable=too-many-locals
+    """Push HEAD to the PR's source branch only when it is exactly the approved review, or a conflict fix, and the PR,
+    read again just before, is still active on that branch at the reviewed head; then report the branch's tip and the
+    PR's own state apart, since a closed PR's head doesn't follow its branch. The second read narrows the race with a
+    PR closed meanwhile; it can't close it."""
     try:
         org, project, name, pr, repo, branch = _push_target(args)
     except ValueError as error:
@@ -1067,24 +1092,35 @@ def cmd_pr_push(args):
         terminal.emit_error(f'Not pushed: {problem}')
         return 1
     head = _git_out(repo, 'rev-parse', 'HEAD')
+    base = (_git_out(repo, 'rev-parse', f'refs/remotes/origin/{branch}^{{commit}}') if args.conflict_fix
+            else (_parse_pin(args.pin) or [None])[0])
+    if hold := _push_hold(fetch_pr(org, project, name, args.id), branch, base):
+        terminal.emit_error(f'Not pushed: {hold}; nothing was written')
+        return 1
     command = ['push', 'origin', f'HEAD:refs/heads/{branch}'] if args.conflict_fix else _push_command(branch, args.pin)
     result = subprocess.run(['git', '-C', str(repo), *command], capture_output=True, text=True, check=False)
     if result.returncode:
         terminal.emit_error(f'Push failed: {result.stderr.strip()}')
         return 1
-    seen = None
+    tip, seen = _branch_tip(repo, branch), None
     for _ in range(12):
         pr = fetch_pr(org, project, name, args.id)
         seen = ((pr or {}).get('lastMergeSourceCommit') or {}).get('commitId')
+        if isinstance(pr, dict) and pr.get('status') not in (None, 'active'):
+            terminal.emit_error(f"Pushed {head[:10]}: branch {branch} reads {tip[:10]}. PR {args.id} is "
+                                f"{pr['status']}, so its head stays {(seen or 'unknown')[:10]}")
+            return 1
         if seen == head:
-            terminal.emit_ok(f'Pushed {head[:10]} to {branch}; PR {args.id} reads it back as its head')
+            terminal.emit_ok(f'Pushed {head[:10]}: branch {branch} reads {tip[:10]}, and PR {args.id} reads it back '
+                             'as its head')
             project_id = (((pr or {}).get('repository') or {}).get('project') or {}).get('id')
             if missing := pr_presence(org, project_id, args.id, head) if project_id else "couldn't read the PR":
                 page = _pr_page(org, project, name, args.id)
                 terminal.emit_warn(f'Pushed; Proof of presence still needed ({missing}): {page}')
             return 0
         time.sleep(5)
-    terminal.emit_warn(f"Pushed {head[:10]} to {branch}, but PR {args.id} still reads head {(seen or 'unknown')[:10]}")
+    terminal.emit_warn(f"Pushed {head[:10]}: branch {branch} reads {tip[:10]}, but PR {args.id} still reads head "
+                       f"{(seen or 'unknown')[:10]}")
     return 1
 
 

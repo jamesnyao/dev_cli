@@ -1461,8 +1461,12 @@ fast-forward approval can never authorize it. `push --id <PR_ID> --pin <pin>`
 then pushes HEAD only when the worktree is clean, the published branch is still
 at the pinned tip, HEAD's tree is the pinned tree, and for a rewrite HEAD is the
 pinned commit; a rewrite pushes with a lease on the pinned tip, so git itself
-refuses if the branch moved. It reads the PR's head back from ADO; anything else
-returns nonzero without pushing.
+refuses if the branch moved. Just before pushing, it reads the PR again and
+writes nothing unless the PR is still active, its source is still the branch,
+and its head is still the pinned tip; this narrows the race with a PR closed
+meanwhile rather than closing it. Afterward it reports the branch's tip and the
+PR's state apart, since a closed PR's head doesn't follow its branch, then reads
+the PR's head back from ADO; anything else returns nonzero without pushing.
 
 `push --id <PR_ID> --conflict-fix` pushes, with no review, a fix for the PR's
 merge conflicts: HEAD must fast-forward the published tip through merges only,
@@ -1471,8 +1475,9 @@ against the target must be what it was at the published tip, by `git patch-id
 --verbatim` of zero-context diffs: a target edit beside the change, the usual
 cause of a conflict, doesn't count, while any byte of the PR's own added or
 removed lines does, whitespace included. Where the resolution places those
-lines isn't checked. The worktree must be clean. It reads the head back like a
-reviewed push; anything else returns nonzero without pushing, and the change
+lines isn't checked. The worktree must be clean. It checks the PR again and
+reads the head back like a reviewed push, against the published tip it builds
+on; anything else returns nonzero without pushing, and the change
 goes through `push-review`.
 
 `show` prints one PR's live state: status and draft flag, source and target refs

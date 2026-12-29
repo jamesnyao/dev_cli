@@ -2075,6 +2075,7 @@ class TestPushPresence(unittest.TestCase):
         pr = {'lastMergeSourceCommit': {'commitId': head}, 'repository': {'project': {'id': 'pid'}}}
         with patch('dev_cli.dev.pr._push_target', return_value=('contoso', 'Platform', 'tools.service', {}, Path('.'), 'feat')), \
                 patch('dev_cli.dev.pr._push_problem', return_value=None), patch('dev_cli.dev.pr._git_out', return_value=head), \
+                patch('dev_cli.dev.pr._push_hold', return_value=None), \
                 patch('dev_cli.dev.pr._push_command', return_value=['push']), \
                 patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, '', '')), \
                 patch('dev_cli.dev.pr.fetch_pr', return_value=pr), \
@@ -2095,6 +2096,48 @@ class TestPushPresence(unittest.TestCase):
         self.assertIn('(it passed for 53f604a5af, not head d1a039de69)', self.push(head, [older])[1])
         self.assertIn("(couldn't read its policies: reset)", self.push(head, OSError('reset'))[1])
         self.assertEqual(self.push(head, [current]), (0, ''))
+
+
+class TestPushPrState(unittest.TestCase):
+    """dev pr push reads the PR again just before it writes, and reports the branch and the PR apart (12-28: a push
+    wrote the branch 6.3 seconds after its PR was abandoned, while the frozen PR head read as nothing pushed)."""
+
+    BASE, HEAD = 'b' * 40, 'c' * 40
+
+    def push(self, *reads):
+        args = argparse.Namespace(id=17929381, pin=f'{self.BASE}..{"d" * 40}', conflict_fix=False)
+        served = []
+
+        def fetch(*_):  # each read in turn, then the last one again
+            served.append(reads[min(len(served), len(reads) - 1)])
+            return served[-1]
+
+        def git(repo, *cmd, **_):
+            return f'{self.HEAD}\trefs/heads/feat' if cmd[0] == 'ls-remote' else self.HEAD
+        with patch('dev_cli.dev.pr._push_target', return_value=('o', 'p', 'r', {}, Path('.'), 'feat')), \
+                patch('dev_cli.dev.pr._push_problem', return_value=None), patch('dev_cli.dev.pr._git_out', git), \
+                patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, '', '')) as run, \
+                patch('dev_cli.dev.pr.fetch_pr', fetch), patch('time.sleep') as sleep, \
+                patch('sys.stdout', new_callable=StringIO), patch('sys.stderr', new_callable=StringIO) as err:
+            status = dev_pr.cmd_pr_push(args)
+        return status, err.getvalue(), run.call_count, sleep.call_count
+
+    def pr(self, status='active', head=BASE, source='refs/heads/feat'):
+        return {'status': status, 'sourceRefName': source, 'lastMergeSourceCommit': {'commitId': head}}
+
+    def test_a_pr_closed_or_moved_before_the_push_gets_no_write(self):
+        for read, why in ((self.pr('abandoned'), 'the PR is abandoned'), (self.pr('completed'), 'the PR is completed'),
+                          (None, "the PR's state can't be read"), ({}, "the PR's state can't be read"),
+                          (self.pr(source='refs/heads/other'), "the PR's source is now refs/heads/other, not feat"),
+                          (self.pr(head='e' * 40), f"the PR's head is {'e' * 10}, not the reviewed {'b' * 10}")):
+            with self.subTest(why=why):
+                self.assertEqual(self.push(read), (1, f'[X] Not pushed: {why}; nothing was written\n', 0, 0))
+
+    def test_a_pr_closed_after_the_check_still_shows_the_written_branch_and_its_closed_state(self):
+        status, err, writes, _ = self.push(self.pr(), self.pr('abandoned'))
+        self.assertEqual((status, writes), (1, 1))
+        self.assertEqual(err, f"[X] Pushed {'c' * 10}: branch feat reads {'c' * 10}. PR 17929381 is abandoned, so "
+                              f"its head stays {'b' * 10}\n")
 
 
 class TestPushReview(unittest.TestCase):
