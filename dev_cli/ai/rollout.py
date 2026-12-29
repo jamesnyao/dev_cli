@@ -100,7 +100,8 @@ def _status(dev, project_url, build, now):
 def _line(build, entry, roster, notes, now, dev):  # pylint: disable=too-many-arguments
     """One rollout's (head, detail, key), or None when it isn't shown (malformed, or its verdict is over an hour
     old). The key changes when the line says something new: its stage, steps or result, its watch note, or its
-    verdict; the minutes counting up don't change it."""
+    verdict; the minutes counting up don't change it. A run that can't be read has no run part in its key (None),
+    so a passing failure never counts as news while a new watch note still does."""
     if not isinstance(entry, dict) or not entry.get('member'):
         return None
     closed = _when(entry.get('closed'))
@@ -113,13 +114,13 @@ def _line(build, entry, roster, notes, now, dev):  # pylint: disable=too-many-ar
     if closed:
         verdict = entry.get('verdict', '')
         return head, f'verdict, {age(now - closed)}: {verdict}', ['verdict', verdict]
+    text, suffix = (notes or {}).get(entry['member']) or (None, None)
+    watch = f'; watch: {text} {suffix}' if text else ''
     try:
         detail = _status(dev, project_url, int(build), now) or 'between stages'
     except Exception as error:  # pylint: disable=broad-exception-caught
-        detail = f"can't read the run: {error}"
-    text, suffix = (notes or {}).get(entry['member']) or (None, None)
-    return (head, detail + (f'; watch: {text} {suffix}' if text else ''),
-            ['live', DURATIONS.sub('#', detail), text])
+        return head, f"can't read the run: {error}{watch}", ['live', None, text]
+    return head, detail + watch, ['live', DURATIONS.sub('#', detail), text]
 
 
 def due(now, every):
@@ -132,15 +133,38 @@ def due(now, every):
     return True
 
 
+def _news(key, last):
+    """Whether a rollout's key says something the one the user last received (`last`) didn't. A run part that
+    couldn't be read now (None) is never news by itself; its watch note still is. A run part read after one the user
+    got unread is news, as are its later changes."""
+    if key is None:
+        return False
+    if not last:
+        return True
+    if key[0] == 'live' == last[0] and key[1] is None:
+        return key[2] != last[2]
+    return key != last
+
+
 def changed(keys):
-    """Whether any rollout's key (`lines`) differs from the one the user last received; a new rollout counts."""
+    """Whether any rollout's key (`lines`) says something new to the user (`_news`); a new rollout counts, and one
+    with no key (it couldn't be shown) doesn't."""
     sent = session_runtime.load_state(SENT)
-    return any(sent.get(build) != key for build, key in keys.items())
+    return any(_news(key, sent.get(build)) for build, key in keys.items())
 
 
 def received(keys):
-    """Record the keys of the rollout lines the user just received."""
-    session_runtime.save_state(SENT, keys)
+    """Record the keys of the rollout lines the user just received; one with no key keeps the last it had, and an
+    unread run part keeps the last one read."""
+    sent = session_runtime.load_state(SENT)
+    known = {}
+    for build, key in keys.items():
+        last = sent.get(build)
+        if key is not None and last and key[0] == 'live' == last[0] and key[1] is None:
+            key = ['live', last[1], key[2]]
+        if key is not None or last:
+            known[build] = key if key is not None else last
+    session_runtime.save_state(SENT, known)
 
 
 def lines(roster, notes, now, dev=ado_client):
@@ -155,8 +179,7 @@ def lines(roster, notes, now, dev=ado_client):
         try:
             line = _line(build, entry, roster, notes, now, dev)
         except Exception as error:  # pylint: disable=broad-exception-caught
-            shown = f"can't show it: {type(error).__name__}: {error}"
-            line = (f'Prod rollout, run {build}', shown, ['unshown', shown])
+            line = (f'Prod rollout, run {build}', f"can't show it: {type(error).__name__}: {error}", None)
         if line:
             found.append((build, *line))
     return found

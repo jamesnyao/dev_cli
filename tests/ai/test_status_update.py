@@ -105,6 +105,36 @@ class RolloutTests(unittest.TestCase):
         self.assertTrue(rollout.changed({'123456789': past[0]}))
         rollout.received({'123456789': past[0]})
         self.assertFalse(rollout.changed({'123456789': past[0]}))
+        current = self.key(note)[0]
+        rollout.received({'123456789': current})
+        self.dev.ado_request.side_effect = OSError('timed out')  # a passing failure is never news
+        self.assertEqual(self.key(note), [['live', None, 'check 1 of 4: no errors']])
+        self.assertFalse(rollout.changed({'123456789': self.key(note)[0]}))
+        later = {'echo': ('check 2 of 4: no errors', "(E's note, 0 min old)")}
+        [unread] = self.key(later)  # while the run can't be read, a new watch note is still news
+        self.assertTrue(rollout.changed({'123456789': unread}))
+        rollout.received({'123456789': unread})
+        self.assertEqual(session_runtime.load_state(rollout.SENT)['123456789'], [current[0], current[1], unread[2]])
+        self.dev.ado_request.side_effect = lambda method, url: {'records': self.records}
+        self.assertFalse(rollout.changed({'123456789': self.key(later)[0]}))  # the read recovers: not news
+        self.assertFalse(rollout.changed({'123456789': None}))
+        rollout.received({'123456789': None})
+        self.assertFalse(rollout.changed({'123456789': self.key(later)[0]}))
+
+    def test_a_rollout_first_seen_during_an_outage_still_reports_its_run_once_it_can_be_read(self):
+        session_runtime.save_state(rollout.SENT, {})
+        self.dev.ado_request.side_effect = OSError('timed out')
+        note = {'echo': ('watching', "(E's note, 1 min old)")}
+        [unread] = self.key(note)
+        self.assertTrue(rollout.changed({'123456789': unread}))
+        rollout.received({'123456789': unread})
+        self.assertEqual(session_runtime.load_state(rollout.SENT)['123456789'], ['live', None, 'watching'])
+        self.dev.ado_request.side_effect = lambda method, url: {'records': self.records}
+        [read] = self.key(note)
+        self.assertTrue(rollout.changed({'123456789': read}))  # the first read of the run is news
+        rollout.received({'123456789': read})
+        self.records[1]['name'] = 'Verify Prod'
+        self.assertTrue(rollout.changed({'123456789': self.key(note)[0]}))  # and so are its later changes
         with redirect_stdout(io.StringIO()):
             rollout.done(123456789, 'healthy', NOW)
         self.assertEqual(self.key(), [['verdict', 'healthy']])
