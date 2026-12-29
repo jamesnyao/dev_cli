@@ -45,9 +45,14 @@ def fingerprint(text):
     return hashlib.sha256(text.replace('\r\n', '\n').strip().encode('utf-8')).hexdigest()
 
 
+def words(text):
+    """The guard's `wordsSha256`: the words alone, so a post proxy laid out with another blank line still matches."""
+    return hashlib.sha256(' '.join(text.split()).encode('utf-8')).hexdigest()
+
+
 def posts(github, proxy_session, now):
-    """Proxy's reply posts in her last 100 messages, oldest first: {speaker, at, sha256, headed}. Only her own turns
-    count: a reply line quoted in a message to her, such as the user's, is not a post. A post is headed (a group
+    """Proxy's reply posts in her last 100 messages, oldest first: {speaker, at, sha256, words, headed}. Only her own
+    turns count: a reply line quoted in a message to her, such as the user's, is not a post. A post is headed (a group
     message) when it opens with a call header or its reply line names others as cc."""
     result = subprocess.run([github, 'session', 'log', '--json', '--last', '100', proxy_session], capture_output=True,
                             text=True, encoding='utf-8', errors='replace', timeout=60, check=False)
@@ -68,7 +73,8 @@ def posts(github, proxy_session, now):
         at = local.replace(hour=clock.hour, minute=clock.minute, second=0, microsecond=0)
         body = transcript[mark.end():following.start() if following else len(transcript)]
         found.append({'speaker': match[1], 'at': at - timedelta(days=1) if at > local + timedelta(minutes=1) else at,
-                      'sha256': fingerprint(body), 'headed': bool(match[3] or HEADED.match(body.strip()))})
+                      'sha256': fingerprint(body), 'words': words(body),
+                      'headed': bool(match[3] or HEADED.match(body.strip()))})
     return found
 
 
@@ -114,7 +120,11 @@ def _write(file, text):
 
 
 def _hashes(entry):
-    return {entry['sha256'], entry.get('bodySha256')} - {None}
+    return {entry['sha256'], entry.get('bodySha256'), entry.get('wordsSha256'), entry.get('bodyWordsSha256')} - {None}
+
+
+def _post_hashes(post):
+    return {post['sha256'], post.get('words')} - {None}
 
 
 def _key(post):
@@ -142,11 +152,12 @@ def mismatches(github, proxy_session, now, log=None, settings=app.settings, unlo
     lines = [f'call: {len(stale)} logged message(s) over an hour old were not checked'] if stale else []
 
     # Entries match any post, even one already counted, so a run that stopped early can check them again. Proxy posts
-    # a group message without its header, which the guard fingerprints apart as `bodySha256`.
+    # a group message without its header, which the guard fingerprints apart as `bodySha256`, and may lay it out with
+    # other blank lines, which its words hashes (`wordsSha256`, `bodyWordsSha256`) leave aside.
     unmatched = list(shown)
     missing = []
     for entry in (entry for entry in due if entry.get('to') == [proxy_session]):
-        match = next((post for post in unmatched if post['sha256'] in _hashes(entry)), None)
+        match = next((post for post in unmatched if _post_hashes(post) & _hashes(entry)), None)
         if match:
             unmatched.remove(match)
             seen.add(_key(match))
@@ -154,7 +165,7 @@ def mismatches(github, proxy_session, now, log=None, settings=app.settings, unlo
             missing.append(entry)
     logged = {digest for entry in entries for digest in _hashes(entry)}
     extra = [post for post in unmatched
-             if post['headed'] and _key(post) not in seen and post['sha256'] not in logged
+             if post['headed'] and _key(post) not in seen and not _post_hashes(post) & logged
              and post['speaker'] not in unlogged and now - post['at'] >= SETTLE]
     for entry in missing:
         when = entry['at'].astimezone()

@@ -131,6 +131,18 @@ class TestTeamCalls(unittest.TestCase):
         self.posts = [(f'*reply* 🟧 P — *{clock(5)}*', TEXT)]
         self.assertEqual(self.check(), [])
 
+    def test_a_post_laid_out_with_another_blank_line_matches_by_its_words(self):
+        self.check()
+        body = '1. Pull rcfiles.\nThen read your profile.'
+        at = (NOW - timedelta(minutes=5)).isoformat().replace('+00:00', 'Z')
+        with self.log.open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps({'at': at, 'from': PAT, 'speaker': 'P', 'to': [PROXY],
+                                     'sha256': proxy_monitor.fingerprint(f'🟧 P to 🟨 C, 19:20: {body}'),
+                                     'bodySha256': proxy_monitor.fingerprint(body),
+                                     'bodyWordsSha256': proxy_monitor.words(body)}) + '\n')
+        self.posts = [(f'*reply* 🟧 P — *{clock(4)} — cc* 🟨 C', body.replace('\n', '\n\n'))]
+        self.assertEqual(self.check(), [])
+
     def test_a_header_naming_someone_else_is_flagged(self):
         self.check()
         self.entry(5, sender=CORA)
