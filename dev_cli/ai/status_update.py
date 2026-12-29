@@ -379,21 +379,26 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
         return working(self._read(self.work), self._read(self.ledger), self.roster, now, self.dev.pr_link, self.lead,
                        session_runtime.load_state(teammate.NOW_FILE))
 
-    def rollout_lines(self, now):
-        """One line for each Prod rollout in progress (`rollout.lines`), with its owner's `ai teammate now` line, and
-        its age, while it's under 3 hours old; a line the brief lint flags keeps only its owner and link."""
+    def rollout_state(self, now):
+        """(lines, keys): one line for each Prod rollout in progress (`rollout.lines`), with its owner's `ai teammate
+        now` line and its age while it's under 3 hours old, and each rollout's change key by build. A line the brief
+        lint flags keeps only its owner and link."""
         notes = {}
         for member, entry in session_runtime.load_state(teammate.NOW_FILE).items():
             set_at = _when(entry.get('at')) if isinstance(entry, dict) and isinstance(entry.get('text'), str) else None
             if set_at and set_at.tzinfo and timedelta(0) <= now - set_at < FRESH:
                 initial = str((self.roster.get(member) or {}).get('name') or member)[0].upper()
                 old = int((now - set_at).total_seconds() // 60)
-                notes[member] = f"{entry['text']} ({initial}'s note, {old} min old)"
-        found = []
-        for head, detail in rollout.lines(self.roster, notes, now):
+                notes[member] = (entry['text'], f"({initial}'s note, {old} min old)")
+        found, keys = [], {}
+        for build, head, detail, key in rollout.lines(self.roster, notes, now):
             line = f'{head}: {detail}'
             found.append(line if not self.check(f'- {line}\n') else f'{head}: open the run for its live state')
-        return found
+            keys[build] = key
+        return found, keys
+
+    def rollout_lines(self, now):
+        return self.rollout_state(now)[0]
 
     def draft(self, now):
         done, todo, work, since = self.parts(now)

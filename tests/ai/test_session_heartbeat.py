@@ -14,6 +14,7 @@ from dev_cli.ai import teammate
 from dev_cli.ai import _commands as commands
 from dev_cli.ai import _session_runtime as session_runtime
 from dev_cli.ai import off_hours
+from dev_cli.ai import rollout
 from dev_cli.ai import session_heartbeat
 from dev_cli.ai import status_update
 from tests.ai.test_off_hours import FRIDAY, MONDAY, local
@@ -253,7 +254,8 @@ class TestHeartbeat(unittest.TestCase):
             self.transports.append(send)
             return True, 'sent'
         self.transports = []
-        updater = Mock(check=Mock(return_value=''), send=Mock(side_effect=send), rollout_lines=Mock(return_value=[]))
+        updater = Mock(check=Mock(return_value=''), send=Mock(side_effect=send),
+                       rollout_state=Mock(return_value=([], {})))
         self.heartbeat.hourly = lambda: updater
         self.enterContext(patch.object(teammate, 'newest_sessions', return_value={
             member: row for member, row in ROWS.items()}))
@@ -311,7 +313,7 @@ class TestHeartbeat(unittest.TestCase):
 
     def test_a_prod_rollout_in_progress_opens_every_update_and_a_quiet_one_too(self):
         updater, sent = self.hourly()
-        updater.rollout_lines.return_value = ["E's Prod rollout, [run 9](u): stage Deploy Prod"]
+        updater.rollout_state.return_value = (["E's Prod rollout, [run 9](u): stage Deploy Prod"], {'9': ['a']})
         self.user.return_value = local(*FRIDAY, 18, 0)
         self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, 2))
         self.assertEqual(sent[-1][1], "Here's where the team stands at 6:02 PM.\n\n"
@@ -321,6 +323,26 @@ class TestHeartbeat(unittest.TestCase):
         self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, 7))
         self.assertEqual(sent[-1][1], "Here's where the team stands at 6:07 PM.\n\n"
                                       "E's Prod rollout, [run 9](u): stage Deploy Prod\n\n- 6:03 PM: PR 5 merged\n")
+
+    def test_while_the_user_is_away_an_update_goes_through_the_relay_only_when_a_rollout_says_something_new(self):
+        updater, sent = self.hourly()
+        line = "E's Prod rollout, [run 9](u): stage Deploy Prod"
+        updater.rollout_state.return_value = ([line], {'9': ['a']})
+        self.user.return_value = self.typed.return_value = local(*FRIDAY, 16, 0)  # typed at the PC, then left
+        self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, 0))
+        self.assertEqual(updater.rollout_state.call_count, 0)  # no rollout recorded: nothing read, nothing sent
+        session_runtime.save_state(rollout.FILE, {'9': {'member': 'echo'}})
+        self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, 1))
+        self.assertEqual(sent, [(local(*FRIDAY, 18, 1), f"Here's where the team stands at 6:01 PM.\n\n{line}\n\n"
+                                                        'No other changes since 5:51 PM.\n')])
+        self.assertEqual(self.transports, [session_heartbeat.app.send_message])
+        for minute in (3, 6, 9):  # within 5 minutes of the send or the last read, or the same key
+            self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, minute))
+        self.assertEqual((len(sent), updater.rollout_state.call_count), (1, 2))
+        updater.rollout_state.return_value = ([line + '; watch: check 1 of 4'], {'9': ['b']})
+        self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, 16))
+        self.assertEqual(len(sent), 2)
+        self.assertIn('watch: check 1 of 4', sent[-1][1])
 
     def test_only_the_leads_session_records_an_update(self):
         updater = Mock(check=Mock(return_value=''))

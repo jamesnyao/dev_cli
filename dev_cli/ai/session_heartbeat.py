@@ -21,6 +21,7 @@ from dev_cli.ai import _session_runtime as session_runtime
 from dev_cli.ai import app
 from dev_cli.ai import off_hours
 from dev_cli.ai import proxy_monitor
+from dev_cli.ai import rollout
 from dev_cli.ai import _work_checks as work_checks
 from dev_cli.ai import stats_downtime
 from dev_cli.ai import status_update
@@ -348,13 +349,15 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         last = session_runtime.last_checked()
         return last is None or (now or datetime.now(timezone.utc)) - last >= FULL
 
-    def send_status_update_if_due(self, now=None):
+    def send_status_update_if_due(self, now=None):  # pylint: disable=too-many-locals
         """Every minute, while the user is active (`user_activity` within 10 minutes): send them the lines written
         with `ai status-update add` since the last send, at most every 5 minutes, with the hourly's lint and send
         path, opening like the hourly: as a toast at the PC when their newest message was typed there
         (`typed_at_pc`), otherwise, or when the toast can't show, through their relay. No new lines: one short
         "No changes since" line, so a quiet cycle still shows they missed nothing; a Prod rollout in progress opens
-        every update instead, with "No other changes since". Returns 1 when a send failed."""
+        every update instead, with "No other changes since". While they're away, off hours included, the update goes
+        through their relay only when a rollout's line says something new since they last received it (its stage,
+        steps, result, watch note or verdict), read at most every 5 minutes. Returns 1 when a send failed."""
         now = now or datetime.now(timezone.utc)
         github, via = app.github_command(), self.options.get('via', [])
         rows = {member: row for member, row
@@ -364,14 +367,17 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         typed = typed_at_pc(rows.values(), teammate.session_root())
         record = session_runtime.state_dir() / 'update-sent.json'
         last = status_update.last_sent(record)
-        if not user or now - user >= ACTIVE or (last and now - last < EVERY) or not self.hourly:
+        active = bool(user) and now - user < ACTIVE
+        if (last and now - last < EVERY) or not self.hourly or not (active or rollout.due(now, EVERY)):
+            return 0
+        hourly = self.hourly()
+        # A Prod rollout in progress opens every update, so a quiet cycle never hides it behind "No changes since".
+        live, keys = hourly.rollout_state(now)
+        if not active and not rollout.changed(keys):
             return 0
         since = last or now - ACTIVE
         lines = [entry for entry in status_update.updates() if entry[0] > since]
         opening = f'{status_update.OPENING} {status_update.clock(now)}.'
-        hourly = self.hourly()
-        # A Prod rollout in progress opens every update, so a quiet cycle never hides it behind "No changes since".
-        live = hourly.rollout_lines(now)
         if lines:
             text = '\n'.join([opening, '', *live, *([''] if live else []),
                               *(f'- {status_update.clock(at)}: {line}' for at, line in lines)]) + '\n'
@@ -379,9 +385,11 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
             text = '\n'.join([opening, '', *live, '', f'No other changes since {status_update.clock(since)}.']) + '\n'
         else:
             text = f'{opening} No changes since {status_update.clock(since)}.\n'
-        transport = status_update.at_pc_first if typed and typed >= user else app.send_message
+        transport = status_update.at_pc_first if active and typed and typed >= user else app.send_message
         sent, detail = hourly.send(now, text, path=record, send=transport)
-        if not sent:
+        if sent:
+            rollout.received(keys)
+        else:
             print(f'status update: {detail}')
         return 0 if sent else 1
 

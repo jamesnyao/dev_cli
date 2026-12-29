@@ -884,7 +884,11 @@ teammate now` line with its age while it's under 3 hours old, which carries
 the health watch. It gives durations, never clock times, and a step past its
 usual says by how much instead of estimating an end. A rollout that can't be
 read or shown keeps its line with why, so it never stops the update; a line the
-brief lint flags keeps only the owner and the link.
+brief lint flags keeps only the owner and the link. While the user is away, off
+hours included, the 5-minute update still goes, through the relay, whenever a
+rollout's line says something new since they last received it: its stage,
+steps or result, its watch note, or its verdict, not the minutes counting up;
+the runs are read for that at most every 5 minutes.
 
 `ai status-update list` prints today's lines, each marked `sent` or `queued`,
 then the 45-minute draft. It leads with what each teammate is working on: one

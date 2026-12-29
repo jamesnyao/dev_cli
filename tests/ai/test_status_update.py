@@ -49,13 +49,17 @@ class RolloutTests(unittest.TestCase):
             rollout.start('echo', f'{self.RUN}&view=logs', self.roster, NOW)
 
     def detail(self, now=NOW, notes=None):
-        return [detail for _, detail in rollout.lines(self.roster, notes, now, self.dev)]
+        return [detail for _, _, detail, _ in rollout.lines(self.roster, notes, now, self.dev)]
+
+    def key(self, notes=None):
+        return [key for _, _, _, key in rollout.lines(self.roster, notes, NOW, self.dev)]
 
     def test_the_line_has_the_owner_link_stage_step_timing_and_watch_until_the_verdict_shows_for_an_hour(self):
-        [(head, detail)] = rollout.lines(self.roster, {'echo': 'check 1 of 4: no errors (as of 5:55 PM)'}, NOW, self.dev)
-        self.assertEqual(head, f"🟩 E's Prod rollout, [run 123456789]({self.RUN})")
+        [(build, head, detail, _)] = rollout.lines(
+            self.roster, {'echo': ('check 1 of 4: no errors', "(E's note, 5 min old)")}, NOW, self.dev)
+        self.assertEqual((build, head), ('123456789', f"🟩 E's Prod rollout, [run 123456789]({self.RUN})"))
         self.assertEqual(detail, 'stage Deploy Prod; Apply image: now Apply new image 37 of about 35 min; run 53 of about '
-                                 '82 min (median of 5 runs); watch: check 1 of 4: no errors (as of 5:55 PM)')
+                                 "82 min (median of 5 runs); watch: check 1 of 4: no errors (E's note, 5 min old)")
         self.progress.assert_called_once_with(self.dev, 'https://dev.azure.com/o/p', 123456789, now=NOW,
                                               durations=True)
         self.records.append({'type': 'Checkpoint', 'state': 'inProgress'})
@@ -81,15 +85,46 @@ class RolloutTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rollout.start(member, url, self.roster, NOW)
 
+    def test_the_key_changes_with_a_new_step_stage_note_or_verdict_but_not_as_the_minutes_count(self):
+        note = {'echo': ('check 1 of 4: no errors', "(E's note, 5 min old)")}
+        first = self.key(note)
+        self.progress.return_value = ['Apply image 123456789: now Apply new image, 3 min past its usual 35; run 60 of '
+                                      'about 82 min (median of 6 runs)']
+        self.assertNotEqual(self.key(note), first)  # the step went past its usual
+        past = self.key(note)
+        self.progress.return_value = ['Apply image 123456789: now Apply new image, 9 min past its usual 36; run 66 of '
+                                      'about 83 min (median of 5 runs)']
+        self.assertEqual(self.key({'echo': ('check 1 of 4: no errors', "(E's note, 11 min old)")}), past)
+        self.assertNotEqual(self.key({'echo': ('check 2 of 4: no errors', "(E's note, 0 min old)")}), past)
+        self.progress.return_value = ['Apply image 123456789: now Verify pods 2 of about 5 min; run 67 of about 83 min']
+        self.assertNotEqual(self.key(note), past)
+        before = self.key(note)
+        self.records[1]['name'] = 'Deploy Prod 2'
+        self.assertNotEqual(self.key(note), before)
+        self.assertFalse(rollout.changed({}))
+        self.assertTrue(rollout.changed({'123456789': past[0]}))
+        rollout.received({'123456789': past[0]})
+        self.assertFalse(rollout.changed({'123456789': past[0]}))
+        with redirect_stdout(io.StringIO()):
+            rollout.done(123456789, 'healthy', NOW)
+        self.assertEqual(self.key(), [['verdict', 'healthy']])
+        self.assertTrue(rollout.changed({'123456789': ['verdict', 'healthy']}))
+        self.assertTrue(rollout.due(NOW, timedelta(minutes=5)))
+        self.assertFalse(rollout.due(NOW + timedelta(minutes=4), timedelta(minutes=5)))
+        self.assertTrue(rollout.due(NOW + timedelta(minutes=5), timedelta(minutes=5)))
+        session_runtime.save_state(rollout.FILE, {})
+        self.assertFalse(rollout.due(NOW + timedelta(minutes=20), timedelta(minutes=5)))
+
     def test_each_update_opens_with_the_rollouts_and_a_flagged_line_keeps_only_its_owner_and_link(self):
         hourly = status_update.Hourly.__new__(status_update.Hourly)
         hourly.roster, hourly.check = self.roster, lambda text: 'flagged' if 'R0d' in text else ''
         session_runtime.save_state(teammate.NOW_FILE, {
             'echo': {'text': 'check 2 of 4: healthy', 'at': (NOW - timedelta(minutes=5)).isoformat()},
             'zulu': {'text': 'old', 'at': (NOW - timedelta(hours=4)).isoformat()}})
-        with patch.object(rollout, 'lines', return_value=[('A', 'fine'), ('B', 'run R0d')]) as read:
-            self.assertEqual(hourly.rollout_lines(NOW), ['A: fine', 'B: open the run for its live state'])
-        self.assertEqual(read.call_args.args[1], {'echo': "check 2 of 4: healthy (E's note, 5 min old)"})
+        with patch.object(rollout, 'lines', return_value=[('1', 'A', 'fine', ['a']), ('2', 'B', 'run R0d', ['b'])]) as read:
+            self.assertEqual(hourly.rollout_state(NOW), (['A: fine', 'B: open the run for its live state'],
+                                                         {'1': ['a'], '2': ['b']}))
+        self.assertEqual(read.call_args.args[1], {'echo': ('check 2 of 4: healthy', "(E's note, 5 min old)")})
         hourly.parts = lambda now: ([], [], [], NOW)
         hourly.team_lines, hourly.rollout_lines = lambda now: ['🟥 L: x'], lambda now: ['R']
         self.assertEqual(hourly.draft(NOW).splitlines()[:5], [f'{status_update.OPENING} {status_update.clock(NOW)}.',

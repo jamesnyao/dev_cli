@@ -20,6 +20,12 @@ RUN = re.compile(r'^https://(?:dev\.azure\.com/([^/?#]+)|([^./?#]+)\.visualstudi
                  r'(?:[^#]*&)?buildId=(\d+)')
 # Pictographs, which the brief lint refuses, as in a stage named "🔒 Sources".
 PICTOGRAPHS = re.compile('[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]')
+# The counts in a durations line (`progress.lines`) that move every minute: elapsed and usual minutes, an end
+# estimate, an age, the median's run count and a ninja count.
+DURATIONS = re.compile(r'\d+(?: of about \d+)? min(?: past its usual \d+| ago)?|\(median of \d+ runs\)|'
+                       r'ninja [\d,]+/[\d,]+ \(\d+%\)')
+SENT = 'rollouts-sent.json'  # each rollout's key as the user last received it
+CHECKED = 'rollouts-checked.json'  # when the rollouts were last read for a change while the user was away
 
 
 def age(span):
@@ -88,7 +94,9 @@ def _status(dev, project_url, build, now):
 
 
 def _line(build, entry, roster, notes, now, dev):  # pylint: disable=too-many-arguments
-    """One rollout's (head, detail), or None when it isn't shown (malformed, or its verdict is over an hour old)."""
+    """One rollout's (head, detail, key), or None when it isn't shown (malformed, or its verdict is over an hour
+    old). The key changes when the line says something new: its stage, steps or result, its watch note, or its
+    verdict; the minutes counting up don't change it."""
     if not isinstance(entry, dict) or not entry.get('member'):
         return None
     closed = _when(entry.get('closed'))
@@ -99,19 +107,43 @@ def _line(build, entry, roster, notes, now, dev):  # pylint: disable=too-many-ar
     head = (f"{(str(spec.get('color') or '') + ' ').lstrip()}{str(spec.get('name') or entry['member'])[0].upper()}"
             f"'s Prod rollout, [run {build}]({project_url}/_build/results?buildId={build})")
     if closed:
-        return head, f"verdict, {age(now - closed)}: {entry.get('verdict', '')}"
+        verdict = entry.get('verdict', '')
+        return head, f'verdict, {age(now - closed)}: {verdict}', ['verdict', verdict]
     try:
         detail = _status(dev, project_url, int(build), now) or 'between stages'
     except Exception as error:  # pylint: disable=broad-exception-caught
         detail = f"can't read the run: {error}"
-    note = (notes or {}).get(entry['member'])
-    return head, detail + (f'; watch: {note}' if note else '')
+    text, suffix = (notes or {}).get(entry['member']) or (None, None)
+    return (head, detail + (f'; watch: {text} {suffix}' if text else ''),
+            ['live', DURATIONS.sub('#', detail), text])
+
+
+def due(now, every):
+    """Whether to read the rollouts for a change while the user is away: there are any, and they weren't read in the
+    last `every`, so the runs aren't read every minute; a read is recorded."""
+    checked = _when(session_runtime.load_state(CHECKED).get('at'))
+    if not session_runtime.load_state(FILE) or (checked and timedelta(0) <= now - checked < every):
+        return False
+    session_runtime.save_state(CHECKED, {'at': now.isoformat(timespec='seconds')})
+    return True
+
+
+def changed(keys):
+    """Whether any rollout's key (`lines`) differs from the one the user last received; a new rollout counts."""
+    sent = session_runtime.load_state(SENT)
+    return any(sent.get(build) != key for build, key in keys.items())
+
+
+def received(keys):
+    """Record the keys of the rollout lines the user just received."""
+    session_runtime.save_state(SENT, keys)
 
 
 def lines(roster, notes, now, dev=ado_client):
-    """(head, detail) for each rollout to show: the head is the owner's marker and initial and the run's link; the
-    detail is the run's live status and the owner's watch note (`notes`: member to text), or the verdict. A rollout
-    that fails to render, for any reason, shows why in its line, so it never stops the update it opens."""
+    """(build, head, detail, key) for each rollout to show (`_line`): the head is the owner's marker and initial and
+    the run's link; the detail is the run's live status and the owner's watch note (`notes`: member to (text, how old
+    it is)), or the verdict. A rollout that fails to render, for any reason, shows why in its line, so it never stops
+    the update it opens."""
     found = []
     state = session_runtime.load_state(FILE)
     for build, entry in sorted(state.items(), key=lambda pair: str(pair[1].get('at', ''))
@@ -119,7 +151,8 @@ def lines(roster, notes, now, dev=ado_client):
         try:
             line = _line(build, entry, roster, notes, now, dev)
         except Exception as error:  # pylint: disable=broad-exception-caught
-            line = (f'Prod rollout, run {build}', f"can't show it: {type(error).__name__}: {error}")
+            shown = f"can't show it: {type(error).__name__}: {error}"
+            line = (f'Prod rollout, run {build}', shown, ['unshown', shown])
         if line:
-            found.append(line)
+            found.append((build, *line))
     return found
