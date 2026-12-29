@@ -1457,7 +1457,10 @@ too. When the push brings in commits already on the PR's target branch, as a
 merge of the target does, the doc lists only the commits not on the target and
 counts the rest, and its inventory and diff run from the target's merge base
 with HEAD: what the PR changes in the target once pushed, not the target's own
-history; the pin stays the same. It refuses when the worktree isn't on the PR's source branch of the PR's
+history; the pin stays the same. Paths the published PR changed against the
+target that the push leaves as they are at that merge base are listed under
+"No longer changed", since that diff shows them only by their absence. It
+refuses when the worktree isn't on the PR's source branch of the PR's
 repository. When HEAD no longer contains the published tip, the push rewrites
 history: the doc says so in plain words, the rewrite must be committed first, and
 the pin names the new commit too, `<published tip>..<commit>:<tree>`, so a

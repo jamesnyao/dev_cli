@@ -831,14 +831,20 @@ def _git_out(repo, *cmd_args, env=None, binary=False):
     return result.stdout if binary else result.stdout.decode('utf-8', 'replace').strip()
 
 
+def _changed(repo, old, new):
+    """The paths a diff from `old` to `new` touches, renames as their two paths."""
+    return set(_git_out(repo, 'diff', '--name-only', '--no-renames', old, new).splitlines())
+
+
 def _push_state(repo, branch, target=None):
     """The outgoing change if the worktree were pushed to origin's `branch`: the published tip (`base`), HEAD, the
     tree it would commit with everything added (`tree`, untracked files included), whether anything is uncommitted,
     whether it rewrites history (HEAD doesn't contain the published tip), the outgoing commits, and the stat and diff
     of the change. With the PR's `target` branch, outgoing commits already in the target aren't listed but counted
     (`merged`); when there are any, as when the push merges the target in, the stat and diff are against the
-    target's merge base with HEAD (`since`), what the PR changes in the target, rather than from the published tip.
-    A rewrite must be committed first, so its commit can be pinned; otherwise ValueError."""
+    target's merge base with HEAD (`since`), what the PR changes in the target, rather than from the published tip,
+    and the paths the published PR changed against the target that the push no longer changes are listed
+    (`dropped`). A rewrite must be committed first, so its commit can be pinned; otherwise ValueError."""
     refs = [f'+refs/heads/{branch}:refs/remotes/origin/{branch}'] + (
         [f'+refs/heads/{target}:refs/remotes/origin/{target}'] if target else [])
     _git_out(repo, 'fetch', '--quiet', 'origin', *refs)
@@ -866,9 +872,12 @@ def _push_state(repo, branch, target=None):
     commits = _git_out(repo, 'log', '--format=%h %s', f'{base}..{head}', *([f'^{onto}'] if onto else [])).splitlines()
     merged = int(_git_out(repo, 'rev-list', '--count', f'{base}..{head}')) - len(commits) if onto else 0
     since = _git_out(repo, 'merge-base', onto, head) if merged else base
+    # A diff from the target shows a change the published PR made and this push undoes only by its absence.
+    dropped = sorted(_changed(repo, _git_out(repo, 'merge-base', onto, base), base) - _changed(repo, since, tree)
+                     if merged else [])
     return {'base': base, 'head': head, 'tree': tree, 'rewrite': rewrite,
             'dirty': bool(_git_out(repo, 'status', '--porcelain')),
-            'commits': commits, 'merged': merged, 'target': target, 'since': since,
+            'commits': commits, 'merged': merged, 'target': target, 'since': since, 'dropped': dropped,
             'stat': _git_out(repo, 'diff', '--stat', since, tree),
             'diff': _git_out(repo, 'diff', '--no-ext-diff', '--binary', since, tree, binary=True).decode(
                 'utf-8', 'replace')}
@@ -1042,7 +1051,13 @@ def _push_review_markdown(pr_id, link, pr, name, state):
         [] if merged else ['None yet: commit the whole reviewed change.'])
     if merged:
         lines.append(f"- plus {merged} commit(s) already in `{state['target']}`, not listed")
-    lines += ['', '## Inventory', '', '```text', state['stat'] or '(no changes)', '```', '', '## Diff', '',
+    lines += ['', '## Inventory', '', '```text', state['stat'] or '(no changes)', '```', '']
+    if state.get('dropped'):
+        lines += ['## No longer changed', '',
+                  f"Paths the published PR changed in `{state['target']}` that this push leaves as they are at the "
+                  "merge base, so the diff below shows them only by their absence:", '',
+                  *[f'- `{path}`' for path in state['dropped']], '']
+    lines += ['## Diff', '',
               '````diff', state['diff'].rstrip('\n'), '````', '', '## Approve and push', '', f'Pin: `{pin}`', '',
               'After approval, commit exactly this change if any of it is uncommitted (`git add --all`), then:', '',
               '```text', f'dev pr push --id {pr_id} --pin {pin}', '```', '',

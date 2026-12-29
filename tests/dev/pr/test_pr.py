@@ -2357,6 +2357,17 @@ class TestPushReview(unittest.TestCase):
         self.assertIn('| Pushes | 1 commit(s), plus 2 already in `main` |', text)
         self.assertIn(f"| Diff | against `main`, from their merge base `{state['since'][:10]}`", text)
         self.assertIn(f"dev pr push --id 7 --pin {state['base']}..{state['tree']}", text)
+        self.assertEqual(state['dropped'], [])
+        self.assertNotIn('## No longer changed', text)
+        (self.work / 'u.txt').unlink()  # the merge drops the published PR's own change
+        dropped = dev_pr._push_state(self.work, 'feat', 'main')
+        self.assertEqual((dropped['dropped'], dropped['stat']), (['u.txt'], ''))
+        head = dev_pr._push_review_markdown(7, '[PR 7 Fix](https://x)', {
+            'sourceRefName': 'refs/heads/feat', 'targetRefName': 'refs/heads/main', 'isDraft': False}, 'repo',
+            dropped).split('## Diff')[0]
+        self.assertIn('## No longer changed', head)
+        self.assertIn('- `u.txt`', head)
+        self.git(self.work, 'checkout', '--quiet', '--', 'u.txt')
         whole = dev_pr._push_state(self.work, 'feat')  # without the target, as before: the whole history
         self.assertEqual((len(whole['commits']), whole['merged'], whole['since']), (3, 0, whole['base']))
         self.assertIn('m1.txt', whole['stat'])
