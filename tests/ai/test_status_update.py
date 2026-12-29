@@ -184,7 +184,7 @@ class HourlyTests(unittest.TestCase):
         self.hourly.draft = lambda now: f'{status_update.OPENING} 18:00.\nFull draft.\n'
         self.hourly.summary = lambda now: f'{status_update.OPENING} 18:00: short.\n'
         self.flagged = set()
-        self.hourly.check = lambda text: 'flagged' if text in self.flagged else ''
+        self.hourly.check = lambda text, **_: 'flagged' if text in self.flagged else ''
 
     def send(self, codes, text=None):
         sent = []
@@ -422,7 +422,7 @@ class TestTeamBrief(unittest.TestCase):
         opening = f'{status_update.OPENING} 6:00 PM.\n\n'
         brief = opening + 'Please approve PR 10000004 after PR 10000001 merges.'
         check = hourly.check
-        hourly.check = lambda text: check(text, run=Mock(return_value=result(0)))
+        hourly.check = lambda text, **options: check(text, run=Mock(return_value=result(0)), **options)
         live = ('100000001', 'Queue build 100000001', 'waiting for approval', 'key')
         with patch.object(status_update.shutil, 'which', return_value='node'), \
                 patch.object(status_update, 'updates_path', return_value=folder / 'updates.jsonl'), \
@@ -458,9 +458,10 @@ class TestTeamBrief(unittest.TestCase):
         error.assert_called_once()
         self.assertIn('missing-state.md', error.call_args.args[0])
 
-    def test_automatic_hourly_still_sends_when_the_order_is_unreadable(self):
+    def test_automatic_hourly_keeps_the_full_draft_without_a_second_order_check(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
-        state, script = folder / 'missing-state.md', folder / 'guard.mjs'
+        state, missing, script = (folder / name for name in ('state.md', 'missing-state.md', 'guard.mjs'))
+        state.write_text('## Review order\n', encoding='utf-8')
         script.touch()
         hourly = status_update.Hourly({'workLists': {str(folder / 'work.txt'): 'work'},
                                        'ai': {'teamTick': {'state': str(state)}, 'briefLint': str(script),
@@ -470,20 +471,22 @@ class TestTeamBrief(unittest.TestCase):
         hourly.team_lines = lambda now: []
         hourly.rollout_lines = lambda now: []
         check = hourly.check
-        hourly.check = lambda text: check(text, run=Mock(return_value=result(0)))
+        hourly.check = lambda text, **options: check(text, run=Mock(return_value=result(0)), **options)
         with patch.object(status_update.shutil, 'which', return_value='node'), \
                 patch.object(status_update, 'merged_prs', return_value=[]), \
                 patch.object(status_update, 'last_sent', return_value=None), \
                 patch.object(status_update.app, 'github_command', return_value='github'), \
                 patch.object(terminal, 'emit_warn') as warning:
             path = folder / 'sent.json'
-            late_failure = f'{status_update.OPENING} 6:00 PM.\n\nPlease approve PR 10000004.'
-            with patch.object(hourly, 'draft', return_value=late_failure):
-                sent, detail = hourly.send(NOW, send=sender, path=path)
-            self.assertTrue(sent, detail)
-            self.assertIn('summary', detail)
-            self.assertNotIn('PR 10000004', sender.call_args.args[2])
-            warning.assert_called_once()
+            draft = f'{status_update.OPENING} 6:00 PM.\n\nWork in progress:\n- Publish PR 10000004 after review.\n'
+            for order_file in (state, missing):
+                with self.subTest(order_file), patch.object(hourly, 'state', order_file), \
+                        patch.object(hourly, 'draft', return_value=draft):
+                    sent, detail = hourly.send(NOW, send=sender, path=path)
+                    self.assertTrue(sent, detail)
+                    self.assertEqual(sender.call_args.args[2], draft)
+            warning.assert_not_called()
+            hourly.state = missing
             sent, detail = hourly.send(NOW, send=sender, path=path)
             self.assertTrue(sent, detail)
         self.assertIn('Review order unavailable', sender.call_args.args[2])

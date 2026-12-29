@@ -934,11 +934,13 @@ when there is any. If `ai.teamTick.state` is configured, a brief that passes
 the script is also checked for PRs the user is asked to act on. Each must
 appear in `## Review order`, on a `Done by <user>:` line, or on a `Withdrawn:`
 line. References that only report status, such as a merged PR, don't count
-as asks. An untracked ask exits 1 and points to `ai blocked add`. The same
-check applies before sending a status update. If the order can't be read,
-the automatic update still goes out without unchecked asks and reports
-the unavailable order. The lint command reports a clean brief only after
-the configured checks pass; if they can't run, it exits 2.
+as asks. An untracked ask exits 1 and points to `ai blocked add`. The check
+also applies to manually written status lines and `send --file`. The automatic
+draft takes its to-do directly from the order, so its status prose is not
+rechecked for PR asks. If the order can't be read, the draft shows that its
+to-do is unavailable. The configured Node lint still applies to every send.
+The lint command reports a clean brief only after the configured checks pass;
+if they can't run, it exits 2.
 
 #### summary-report
 

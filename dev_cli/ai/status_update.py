@@ -484,7 +484,7 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
             f'{OPENING} {clock(now)}: {counts}\n')
         return full if team and not self.check(full) else short
 
-    def check(self, text, run=subprocess.run):
+    def check(self, text, run=subprocess.run, *, order=True):
         """The brief lint's findings for `text`, empty when it passes; raises ValueError when it can't run."""
         node = shutil.which('node')
         if not self.lint or not Path(self.lint).is_file() or not node:
@@ -494,6 +494,8 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
             raise ValueError((result.stderr or result.stdout).strip() or f'the brief lint exited {result.returncode}')
         if result.returncode:
             return result.stdout.strip()
+        if not order:
+            return ''
         try:
             return '\n'.join(_order_findings(text, self.state))
         except (OSError, ValueError) as error:
@@ -510,7 +512,8 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
         if not drafted and not text.startswith(OPENING):
             return False, f'not sent: an hourly opens with "{OPENING}" and the time, so the relay knows it'
         text = self.draft(now) if drafted else text
-        findings = self.check(text)
+        # A generated draft already takes its to-do from the order; its status prose is not a new ask.
+        findings = self.check(text, order=not drafted)
         if findings and not drafted:
             return False, f'not sent: the brief lint flags it:\n{findings}'
         if findings:
