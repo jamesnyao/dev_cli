@@ -1,6 +1,7 @@
 """The work monitor's timed checks as plain code, run by the session heartbeat on hours: PR discovery and the tooling
-sync every hour, waiting rollouts and stale files once a day, and the weekday replay wake once a day between 8:00 AM
-and 5:00 PM. Each yields messages only for findings, and a check that can't run is itself a finding.
+sync every hour, waiting rollouts and stale files once a day, the weekday replay wake once a day between 8:00 AM
+and 5:00 PM, and once each working day from 4:00 PM the RSI check: whether a lasting fix from a miss shipped today.
+Each yields messages only for findings, and a check that can't run is itself a finding.
 
 Configured by `ai.teamTimers`: `lead` (findings), `replay` (the replay wake), `tooling` (sync failures; default
 the lead), and `stale` (the stale-file recipients; default the lead), each a roster member ID.
@@ -12,6 +13,7 @@ import re
 import subprocess
 import sys
 
+from dev_cli.ai import stats
 from dev_cli.ai import stats_downtime
 from dev_cli.ai import _session_runtime as session_runtime
 from dev_cli.ai._session_runtime import load_state, save_state
@@ -19,6 +21,10 @@ from dev_cli.dev import work
 
 HOURLY = timedelta(hours=1)
 REPLAY_AT, REPLAY_END = time(8), time(17)  # on hours only
+RSI_AT = time(16)  # working days, on hours
+# A ledger Done line, `  - Done MM-DD HH:MM (owner): text`, and the mark of a lasting fix from a miss in its text.
+DONE = re.compile(r'^\s+- Done (\d{2}-\d{2}) \S+ \([^)]+\): (.*)$')
+RSI = re.compile(r'\brsi:', re.IGNORECASE)
 AGED = timedelta(days=7)
 REPLAY = ("weekday replay: check each commit staged on rcfiles staging/daily against the last working day's misses "
           "and the user's corrections, then send the lead one landing ask.")
@@ -123,9 +129,27 @@ def _stale(recipients):
     return [(member, f'stale files (dry run):\n{_bullets(counts + asks)}') for member in recipients]
 
 
-def checks(options, lists, dev, now):  # pylint: disable=unused-argument
+def _rsi(lists, steering, now):
+    """The lead's line when no ledger Done entry dated today carries `rsi:`, a lasting skill or tool fix shipped from a
+    miss, with today's misses in the steering log (`steering`, `ai.teamLogs.corrections`); None when one does."""
+    today = now.astimezone().date()
+    for path, kind in lists.items():
+        if kind == 'ledger':
+            for line in Path(path).read_text(encoding='utf-8-sig').splitlines():
+                done = DONE.match(line)
+                if done and done[1] == f'{today:%m-%d}' and RSI.search(done[2]):
+                    return None
+    if not steering:
+        return "rsi: no lasting fix shipped today; today's misses unknown (ai.teamLogs.corrections isn't set)"
+    misses = len(stats.lines_on(steering, today))
+    return ('rsi: no lasting fix shipped today; '
+            + (f"today's misses: {misses} in the steering log" if misses else 'no misses logged today'))
+
+
+def checks(options, lists, dev, now, logs=None):  # pylint: disable=unused-argument
     """Each due timed check's messages as (roster member ID, text), only for findings; `timers.json` in the
-    heartbeat's state folder records when each last ran, and its last findings to compare against."""
+    heartbeat's state folder records when each last ran, and its last findings to compare against. `logs` is
+    `ai.teamLogs`, expanded."""
     options = options or {}
     lead = options.get('lead')
     if not lead:
@@ -137,6 +161,15 @@ def checks(options, lists, dev, now):  # pylint: disable=unused-argument
             and state.get('replay') != local.date().isoformat()):
         state['replay'] = local.date().isoformat()
         messages.append((replay, REPLAY))
+    # Every working day, at least one of the day's misses becomes a shipped skill or tool fix (the user, 12-29).
+    if local.weekday() < 5 and local.time() >= RSI_AT and state.get('rsi') != local.date().isoformat():
+        state['rsi'] = local.date().isoformat()
+        try:
+            line = _rsi(lists, (logs or {}).get('corrections'), now)
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            line = f'rsi check failed: {error!r}'
+        if line:
+            messages.append((lead, line))
     at = state['at'] = state['at'] if isinstance(state.get('at'), dict) else {}
     for name, daily in CHECKS:
         if not _due(at.get(name), now, daily):

@@ -700,7 +700,12 @@ WIP owner her own) and the tooling sync (`dev repo sync --tooling`'s output,
 once per distinct failure) every hour; once a day, waiting rollouts (each that
 started, ended, or has waited 7 days or more) and stale files (`dev wt
 stale`'s counts and ask items, dry run, when anything isn't a keep); and the
-replay wake, once each weekday between 8:00 AM and 5:00 PM. A check that
+replay wake, once each weekday between 8:00 AM and 5:00 PM; and once each
+working day from 4:00 PM, the RSI check: when no work-list ledger `Done MM-DD`
+line from today carries `rsi:` (a lasting skill or tool fix shipped from a
+miss, with its measurable signal), the lead hears "rsi: no lasting fix shipped
+today" with the day's count of lines in the steering log
+(`ai.teamLogs.corrections`). A check that
 can't run is itself a finding. Configure it with `ai.teamTimers`: `{"lead":
 "<member>", "replay": "<member>", "tooling": "<member>", "stale":
 ["<member>"], "watch": ["<member>"]}`, where `tooling` and `stale` default to

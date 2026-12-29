@@ -58,6 +58,11 @@ def _days(path):
     return days
 
 
+def lines_on(path, day):
+    """A dated log's top-level lines for one day (`_days`): a day's misses in the steering log."""
+    return _days(path).get(day.isoformat(), [])
+
+
 def _line_date(dated, last):
     """The day a `DATED` match names, or None when it names no real day or, without a year, has no date above it."""
     year, month, day = dated.groups()

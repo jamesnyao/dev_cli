@@ -278,6 +278,8 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         self.scope = self.options.get('offHoursScope', 'p1-in-flight')
         # ai.teamTimers: the timed checks (`work_checks`), and `watch`, who hears that the heartbeat itself failed.
         self.timers = ai.get('teamTimers') or {}
+        self.logs = {name: expand_config_path(path) for name, path in (ai.get('teamLogs') or {}).items()
+                     if isinstance(path, str)}
         self.watchers = self.timers.get('watch') or [self.lead]
 
     @staticmethod
@@ -542,7 +544,8 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
                 deliver(self.lead, f'at {status_update.clock(now)}:\n' + '\n'.join(lines))
             reached = bool(calls) and deliver(self.lead, f'at {status_update.clock(now)}:\n' + '\n'.join(calls),
                                               opening=session_runtime.PROXY_MONITOR)
-            for member, text in work_checks.checks(self.timers, self.lists, self.dev, now) if self.timers else ():
+            for member, text in work_checks.checks(self.timers, self.lists, self.dev, now,
+                                                   self.logs) if self.timers else ():
                 deliver(member, text)
         else:
             runs, missing = off_hours.in_flight(self.lists)

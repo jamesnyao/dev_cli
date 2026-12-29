@@ -48,6 +48,33 @@ class TestTimers(unittest.TestCase):
             with self.subTest(now=now):
                 self.assertEqual([message for message in self.checks(now, OPTIONS) if message[0] == 'bravo'], expected)
 
+    def test_the_rsi_check_tells_the_lead_once_each_working_day_from_four_when_no_lasting_fix_shipped(self):
+        # The user, 12-29 11:05: "make sure you rsi every day".
+        ledger, steering = self.root / 'ledger.txt', self.root / 'steering.md'
+        self.lists[ledger] = 'ledger'
+        ledger.write_text('# Done\n\n- (P2) Old - id: old - owner: Alfa\n'
+                          '  - Done 12-28 15:00 (Alfa): rsi: corrections in the steering log\n', encoding='utf-8')
+        steering.write_text('## 2026-12-29\n\n- 08:25 self-caught (rubric 4): x\n- 11:00 the user: y\n'
+                            '- 12-28 17:00 z\n', encoding='utf-8')
+        logs = {'corrections': str(steering)}
+
+        def rsi(now, given=logs):
+            return [text for member, text in work_checks.checks({**OPTIONS, 'replay': None}, self.lists, None, now,
+                                                                given) if text.startswith('rsi')]
+        self.assertEqual(rsi(local(2026, 12, 29, 15, 59)), [])
+        self.assertEqual(rsi(local(2026, 12, 29, 16, 0)),
+                         ["rsi: no lasting fix shipped today; today's misses: 2 in the steering log"])
+        self.assertEqual(rsi(local(2026, 12, 29, 17, 0)), [])  # once a day
+        self.assertEqual(rsi(local(2027, 1, 2, 16, 30)), [])  # a Saturday
+        with ledger.open('a', encoding='utf-8') as stream:
+            stream.write('  - Done 12-30 14:10 (Alfa): live as dev_cli abc; RSI: Evidence-class corrections\n')
+        self.assertEqual(rsi(local(2026, 12, 30, 16, 5)), [])  # one shipped today
+        self.assertEqual(rsi(local(2026, 12, 31, 16, 5)), ['rsi: no lasting fix shipped today; no misses logged today'])
+        self.assertEqual(rsi(local(2027, 1, 4, 16, 5), {}), [
+            "rsi: no lasting fix shipped today; today's misses unknown (ai.teamLogs.corrections isn't set)"])
+        ledger.unlink()
+        self.assertTrue(rsi(local(2027, 1, 5, 16, 5))[0].startswith('rsi check failed: FileNotFoundError'))
+
     def test_checks_run_only_when_due(self):
         start = local(2026, 12, 18, 10, 0)
         for offset, commands in ((0, ['work', 'repo', 'wt']), (30, []), (60, ['work', 'repo']),
