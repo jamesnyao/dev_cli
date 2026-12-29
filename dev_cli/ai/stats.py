@@ -33,14 +33,28 @@ HANDBACK_NOTED = re.compile(r'^- \d{1,2}:\d{2} ([^:\s(]+)[^:]*:.*\(handback')
 ASK = re.compile(r'^- \d{1,2}:\d{2} (\S+?):')
 DONE_LINE = re.compile(r'^(\d{4}-\d{2}-\d{2}) .*?\bImpact: (.*?)(?: - id: \S+)?$', re.MULTILINE)
 PREFIXED = ('unproven', 'none', 'modeled')
-SELF_CAUGHT = '(self-caught)'
+# A steering-log line's opening, as `_days` keeps it: the text after its time, up to its first colon or closing
+# parenthesis. An opening that says "caught" or starts with "self" ("self-caught (rubric 4", "(self, via Z",
+# "Teammate-caught (R", "(caught by P") marks a miss the team caught itself, unless it names the user ("James-caught");
+# a note of what the user looks at ("What <name> looks at") is neither; anything else is the user's correction.
+OPENING = re.compile(r'^- (?:\d{1,2}:\d[\dx]\s+)?([^:)\n]{0,80})')
+LOOKS_AT = re.compile(r'^what [^:\n]+? looks at\b')
+
+
+def _kind(line):
+    """'user' (the user's correction), 'team' (a miss the team caught itself) or 'note', from how the line opens."""
+    opening = (match[1] if (match := OPENING.match(line)) else '').casefold()
+    if LOOKS_AT.match(opening):
+        return 'note'
+    caught = 'caught' in opening or opening.lstrip('(').startswith('self')
+    return 'team' if caught and user.name().casefold() not in opening else 'user'
 HANDBACK_LIMIT = 3
 
 
 def _days(path):
     """{yyyy-mm-dd: [top-level `- ` lines]} under each `## yyyy-mm-dd` heading of a dated log. A line dated by itself
-    (`DATED`) goes under its own day instead, as `- HH:MM ...` like the lines under a heading; `mm-dd` takes the year
-    that puts it nearest the last date above it, since a log runs in order."""
+    (`DATED`) goes under its own day instead, as `- HH:MM ...` like the lines under a heading, and so does each undated
+    line after it, since a log runs in order; `mm-dd` takes the year that puts it nearest the last date above it."""
     days, current, last = {}, None, None
     for line in Path(path).read_text(encoding='utf-8-sig').splitlines():
         heading = DAY.match(line)
@@ -52,7 +66,8 @@ def _days(path):
             day = dated and _line_date(dated, last)
             if day:
                 last = day
-                days.setdefault(day.isoformat(), []).append(f'- {line[dated.end():]}')
+                current = days.setdefault(day.isoformat(), [])
+                current.append(f'- {line[dated.end():]}')
             elif current is not None:
                 current.append(line)
     return days
@@ -80,12 +95,13 @@ def _date(year, month, day):
 
 
 def corrections(path, today):
-    """Corrections today and the day before; a correction logged as self-caught isn't one. Not halved once today's
-    count passes half of yesterday's, since a day's count only grows."""
-    days = _days(path)
-    counts = [sum(SELF_CAUGHT not in line for line in days.get(day.isoformat(), ())) for day in _two_days(today)]
+    """The user's corrections today and the day before, then the misses the team caught itself, counted apart
+    (`_kind`); a note of what the user looks at is neither. Not halved once today's corrections pass half of
+    yesterday's, since a day's count only grows."""
+    kinds = [[_kind(line) for line in _days(path).get(day.isoformat(), ())] for day in _two_days(today)]
+    counts, caught = [day.count('user') for day in kinds], [day.count('team') for day in kinds]
     flag = '  not halved' if counts[1] and counts[0] * 2 > counts[1] else ''
-    return f'corrections {_label(today, counts)}{flag}'
+    return f'corrections {_label(today, counts)}{flag}; self-caught {_label(today, caught)}'
 
 
 def handbacks(path, today):

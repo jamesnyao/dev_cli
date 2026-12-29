@@ -1138,10 +1138,16 @@ source, and the work monitor adds them as one `hourly: metrics:` line after
 the downtime line. Optional `ai.teamLogs` maps `corrections`, `handbacks`, and
 `manualAsks` to dated Markdown logs: a `## yyyy-mm-dd` heading per day with
 one `- ` line per event; a line dated itself (`- mm-dd HH:MM ...` or
-`- yyyy-mm-dd HH:MM ...`) counts on its own day.
+`- yyyy-mm-dd HH:MM ...`) counts on its own day, and so does each undated line
+after it.
 
-- Corrections: today's and yesterday's counts, leaving out lines marked
-  `(self-caught)`, and `not halved` once today's passes half of yesterday's.
+- Corrections: the user's corrections today and yesterday, and `not halved`
+  once today's pass half of yesterday's; then, apart, the misses the team caught
+  itself. A line's opening (after its time, up to its first `:` or `)`) decides:
+  one that says "caught" or starts with "self" (`self-caught (rubric 4`,
+  `(self, via Z`, `Teammate-caught (R`, `(caught by P`) is the team's, unless it
+  names the user (`ai.user`, as in `<name>-caught`); a `What <name> looks at`
+  note counts as neither; anything else is the user's correction.
 - Handbacks (`- <Name> HH:MM: ...`, or a dated `- HH:MM <Name>: ... (handback)`):
   today's count per member, naming those at 3 or more.
 - Manual asks (`- HH:MM <change>: ...`): today's and yesterday's count of

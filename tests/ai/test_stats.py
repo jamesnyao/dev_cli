@@ -44,6 +44,9 @@ class TestTeamMetrics(unittest.TestCase):
                                                            f'{TODAY.fromordinal(TODAY.toordinal() - 2)} 09:00'))
         yesterday = TODAY.fromordinal(TODAY.toordinal() - 1)
         self.write('corrections.md', f'# Log\n\n## {TODAY}\n\n- 09:00 one\n- 09:10 (self-caught) mine\n- 09:20 two\n'
+                                     '- 09:22 self-caught (rubric 4): mine too\n- 09:24 (self-caught, via Bea) and mine\n'
+                                     '- 09:26 What the user looks at: a note\n- What the user looks at, undated: a note\n'
+                                     '- 09:27 (caught by Bea) theirs\n- 09:28 User-caught: the user found it\n'
                                      f'- 09:30 three\n\n## {yesterday}\n\n- 10:00 a\n- 10:01 b\n- 10:02 c\n'
                                      '- 10:03 d\n- 10:04 e\n')
         self.write('handbacks.md', f'## {TODAY}\n\n- Ada 09:00: a\n- Ada 09:05: b\n- Ada 09:10: c\n- Bea 09:20: d\n'
@@ -66,7 +69,7 @@ class TestTeamMetrics(unittest.TestCase):
     def test_each_metric_reads_its_source(self):
         day, before = f'{TODAY:%m-%d}', f'{TODAY.fromordinal(TODAY.toordinal() - 1):%m-%d}'
         self.assertEqual(self.collect(reader=lambda path: ({1, 2, 3, 4}, {5})), [
-            f'corrections {day} 3, {before} 5  not halved',
+            f'corrections {day} 4, {before} 5  not halved; self-caught {day} 4, {before} 0',
             'handbacks today Ada 3, Bea 1  at 3+: Ada',
             f'repeat manual asks {day} 1 (17892846 x3), {before} 0',
             'goals P0-P2 3: 1 confirmed, 1 unconfirmed, 1 missing (goal-missing)',
@@ -80,11 +83,13 @@ class TestTeamMetrics(unittest.TestCase):
         self.write('dated.md', '# Log\n\n## 2026-12-18\n\n- 12-18 19:01 one\n- 12-21 08:10 a\n- 12-21 19:1x b\n'
                                '- 2026-12-21 10:59 (self, caught by Z) c\n- 2026-12-21 11:07 d\n'
                                '- 12-21 12:00 Ada: asked L a routine call (handback)\n'
-                               '- 2026-12-22 11:16 e\n- 12-22 11:19 f\n\n## 2026-12-30\n\n'
+                               '- 2026-12-22 11:16 e\n- 12-22 11:19 f\n- 12:30 g, undated after f\n\n## 2026-12-30\n\n'
                                '- 01-02 09:00 next year\n')
         path = self.root / 'dated.md'
-        self.assertEqual(stats.corrections(path, date(2026, 12, 22)), 'corrections 12-22 2, 12-21 5')
-        self.assertEqual(stats.corrections(path, date(2027, 1, 2)), 'corrections 01-02 1, 01-01 0')
+        self.assertEqual(stats.corrections(path, date(2026, 12, 22)),
+                         'corrections 12-22 3, 12-21 4  not halved; self-caught 12-22 0, 12-21 1')
+        self.assertEqual(stats.corrections(path, date(2027, 1, 2)),
+                         'corrections 01-02 1, 01-01 0; self-caught 01-02 0, 01-01 0')
         self.assertEqual(stats.handbacks(path, date(2026, 12, 21)), 'handbacks today Ada 1')
 
     def test_a_repeat_manual_ask_shows_on_a_day_it_was_asked_again(self):
