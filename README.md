@@ -771,9 +771,12 @@ when it printed any. Lines are:
 - `desc edited by <user>:` an open PR an active WIP lists whose live
   description no longer matches the tooling's last write to it; the team
   writes under the user's account, so the monitor treats that edit as the
-  user's. It prints once per edit, with the `dev pr desc --reviewed` command
-  that records it once reviewed. `title edited by <user>:` is the same for a
-  title recorded with a write.
+  user's. A pull request assistant's summary appended to the end, a `----`
+  rule and an `#### AI description` block ending in its
+  `GitOpsUserAgent=...pullrequestcopilot` marker, is not an edit; a change
+  above it or after the marker is. It prints once per edit, with the
+  `dev pr desc --reviewed` command that records it once reviewed.
+  `title edited by <user>:` is the same for a title recorded with a write.
 - `order:` the `ai blocked check` findings, on the hourly pass.
 
 The job view leaves out entries whose WIP header says `State: waiting`, and

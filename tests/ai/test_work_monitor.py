@@ -192,6 +192,27 @@ class TestTick(unittest.TestCase):
                                       f'last write; once reviewed, run dev pr desc --id 17886617 --reviewed '
                                       f'{key[-12:]}'})
 
+    def test_the_pr_assistants_appended_summary_is_not_a_user_edit_but_an_edit_above_or_after_it_is(self):
+        # 18001121 at 15:50: the GitOps PR Assistant appended its AI description after the publish, and the check
+        # flagged it as the user's edit; the text above it was still the tooling's 12-28 write.
+        record = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'record.json'
+        ours = 'Fail the query run on an error in an HTTP 200 response.\n\nTest run: https://x/_build?buildId=1'
+        work_monitor.descriptions.remember('o', 18001121, ours, record)
+        block = ('\n\n----\n#### AI description  (iteration 5)\n#### PR Classification\nBug fix: the query pipeline.\n\n'
+                 '#### PR Summary\n- `run-kql-query.yml`: fails the run.\n'
+                 '<!-- GitOpsUserAgent=GitOps.Apps.Server.pullrequestcopilot -->\n')
+        live = {'description': ours + block}
+        with patch.object(work_monitor.descriptions, 'RECORD', record), \
+                patch.object(work_monitor, '_work_wips', return_value=[('kql', {'Owner': 'Ada', 'State': 'review'},
+                                                                      'a')]), \
+                patch.object(work_monitor.work, 'linked_prs', return_value=[('o', 'p', 'r', 18001121)]), \
+                patch.object(work_monitor.stats_downtime, 'read_threads', side_effect=lambda dev, *link: (live, [])):
+            self.assertEqual(work_monitor.desc_lines({}, None), {})
+            live['description'] = ours.replace('an error', 'any error') + block
+            self.assertEqual(len(work_monitor.desc_lines({}, None)), 1)
+            live['description'] = ours + block + '\nA line the user added.'
+            self.assertEqual(len(work_monitor.desc_lines({}, None)), 1)
+
     def test_a_reviewed_edit_is_not_flagged_again_but_a_later_edit_is(self):
         # 17941879: User cut the plan paragraph at 13:46, Z folded it in, and the 16:17 tick flagged it again
         # because the record still held the 12:10 write.

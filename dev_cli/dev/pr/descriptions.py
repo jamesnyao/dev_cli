@@ -93,10 +93,18 @@ def title_warnings(title):
     return warnings
 
 
+# The GitOps PR Assistant appends its own summary to a published description: a `----` rule, an `#### AI description`
+# heading and its block, with its user-agent marker as the last line. It isn't an edit by the user, so a fingerprint
+# leaves it out; an edit above it, or anything after its marker, still changes the fingerprint.
+ASSISTANT_BLOCK = re.compile(r'\n-{3,}[ \t]*\n#### AI description\b.*\n<!-- GitOpsUserAgent=[^>\n]*pullrequestcopilot'
+                             r'[^>\n]*-->\Z', re.S)
+
+
 def fingerprint(text):
-    """sha256 of a description as ADO stores it, with line endings and trailing spaces normalized."""
+    """sha256 of a description as ADO stores it, with line endings and trailing spaces normalized and without the
+    GitOps PR Assistant's appended summary (`ASSISTANT_BLOCK`)."""
     lines = [line.rstrip() for line in (text or '').replace('\r\n', '\n').split('\n')]
-    return hashlib.sha256('\n'.join(lines).strip().encode('utf-8')).hexdigest()
+    return hashlib.sha256(ASSISTANT_BLOCK.sub('', '\n'.join(lines).strip()).strip().encode('utf-8')).hexdigest()
 
 
 def _key(org, pr_id):
