@@ -344,6 +344,18 @@ class TestAI(unittest.TestCase):
         self.assertEqual(self.setup_existing(), 0)
         self.assertTrue(any('Profile extensions are linked' in call.args[0] for call in self.dev.emit_ok.call_args_list))
 
+    def test_default_profile_agents_are_linked_and_an_empty_folder_gives_way(self):
+        self.bundles('dev-cli')
+        agents = self.home / 'dev_ai' / 'default' / '.github' / 'agents'
+        agents.mkdir(parents=True)
+        (agents / 'alfa.agent.md').write_text('---\nname: Alfa\n---\n', encoding='utf-8')
+        link = self.home / '.copilot' / 'agents'
+        link.mkdir(parents=True)  # an empty folder, as a new machine's app may leave
+        self.assertEqual(self.setup_existing(), 0)
+        self.assertTrue(cli._is_link(link) and cli._same_path(link, agents))
+        self.assertTrue((link / 'alfa.agent.md').is_file())
+        self.dev.emit_warn.assert_not_called()
+
     def test_link_failure_returns_error(self):
         with patch.object(cli, '_create_directory_link', side_effect=OSError('read-only fixture')):
             self.assertEqual(self.setup_existing(), 1)

@@ -133,15 +133,18 @@ def _create_directory_link(link, target):
 
 
 def _link_directory(link, target, what):
-    """Link `link` to `target` unless something else is already there, which is preserved and reported."""
+    """Link `link` to `target` unless something else is already there, which is preserved and reported; an empty
+    folder there holds nothing to keep, so it is replaced."""
     if _is_link(link):
         if _same_path(link, target):
             terminal.emit_ok(f"{what.capitalize()} are linked: {link}")
         else:
             terminal.emit_warn(f"Preserving {link}, which links elsewhere; point it at {target} for {what}.")
-    elif link.exists():
+    elif link.exists() and not (link.is_dir() and not any(link.iterdir())):
         terminal.emit_warn(f"Preserving existing {link}; replace it with a link to {target} for {what}.")
     else:
+        if link.exists():
+            link.rmdir()
         link.parent.mkdir(parents=True, exist_ok=True)
         _create_directory_link(link, target)
         terminal.emit_ok(f"Linked {what}: {link} -> {target}")
@@ -160,6 +163,9 @@ def _link_skills():
     extensions = profiles_root() / DEFAULT_PROFILE / 'extensions'
     if extensions.is_dir():
         _link_directory(Path.home() / '.copilot' / 'extensions', extensions.resolve(), 'profile extensions')
+    agents = profiles_root() / DEFAULT_PROFILE / '.github' / 'agents'
+    if agents.is_dir():
+        _link_directory(Path.home() / '.copilot' / 'agents', agents.resolve(), 'profile agents')
     for source in sorted(target.iterdir()) if not (_is_link(personal) and _same_path(personal, profile)) else []:
         shadow = personal / source.name
         if (source / 'SKILL.md').is_file() and (shadow.exists() or _is_link(shadow)):

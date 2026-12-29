@@ -182,13 +182,15 @@ With `ai.skills` (default `true`), `dev init` links `~/.agents/skills` to the
 bundled [`skills/`](skills) directory (a junction on Windows, a symlink
 elsewhere), so Copilot loads every bundled skill and sees updates after
 `git pull` without reinstalling. Set it to `false` to skip the link. An existing
-`~/.agents/skills` directory or link is preserved with a warning. A personal
+`~/.agents/skills` directory or link is preserved with a warning, unless it is an
+empty folder, which the link replaces. A personal
 skill in `~/.copilot/skills` with a bundled skill's name takes precedence and
 is reported. Keep private skills in the default [AI profile](#ai-profiles),
 `<privateRoot>/dev_ai/default/skills`, so they stay separate from profiles that
 should not load them. The default profile's `extensions/` directory, when present, is
 linked as `~/.copilot/extensions`, the user extensions directory Copilot loads
-extensions from. A bundled skill hides a same-named profile skill
+extensions from, and its `.github/agents/` directory as `~/.copilot/agents`, the
+user custom-agent directory, with the same rules. A bundled skill hides a same-named profile skill
 (`dev init` reports it), so keep the names distinct.
 
 ## AI chat
