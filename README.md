@@ -1621,7 +1621,10 @@ policy prints its run URL. A rejected request, or one
 whose response was lost (the run may still have started), returns nonzero.
 `pr.policyQueueHold` lists build definition IDs or names that run only when a
 selector names them exactly, for example a validation that takes a shared
-deployment lock. `pr.policyQueueLimit` maps a build definition ID to the most
+deployment lock. Azure DevOps requeues a PR's expired automatic build policies
+together, so while a held one is triggered automatically and needs a run,
+`--queue` queues nothing unless the selectors name it too, and says why.
+`pr.policyQueueLimit` maps a build definition ID to the most
 runs of it that may be queued or running, across all PRs, before `--queue`
 holds it, for example `{"35537": 3}` for a pipeline that slows down under its
 own concurrency. A held policy is listed with its active count and isn't

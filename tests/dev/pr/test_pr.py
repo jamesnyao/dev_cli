@@ -1230,10 +1230,12 @@ class TestPrPolicyQueue(unittest.TestCase):
         status['configuration']['type'] = {'displayName': 'Status'}
         never_run = self._build(4, 'queued')
         never_run['context'] = {}
+        manual = self._build(198012, 'rejected')  # triggered by hand only, so ADO never requeues it with the others
+        manual['configuration']['settings']['manualQueueOnly'] = True
         self.fetch.return_value = [
             self._build(1, 'rejected', 'Validation'), self._build(2, isExpired=True),
             self._build(3, buildIsNotCurrent=True), never_run,
-            self._build(5, 'running'), self._build(6), status, self._build(198012, 'rejected'),
+            self._build(5, 'running'), self._build(6), status, manual,
         ]
         self.assertEqual(self.queue(), 0)
         # A pass that is only not current is still accepted, so a bare --queue leaves it.
@@ -1308,11 +1310,31 @@ class TestPrPolicyQueue(unittest.TestCase):
         self.fetch.return_value = [self._build(35537, 'rejected', 'Integration Pump Validation'),
                                    self._build(58946, 'rejected', 'pr_checks - PR validation'),
                                    self._build(198012, 'rejected')]
-        self.assertEqual(self.queue('integration*', '*'), 0)
-        self.assertEqual(self.queued(), ['evaluation-35537', 'evaluation-58946'])
-        self.request.reset_mock()
+        self.assertEqual(self.queue('integration*', '*'), 1)  # ADO would start the held one with them
+        self.assertEqual(self.queued(), [])
         self.assertEqual(self.queue('198012'), 0)
         self.assertEqual(self.queued(), ['evaluation-198012'])
+        self.request.reset_mock()
+        self.assertEqual(self.queue('198012', 'integration*'), 0)
+        self.assertEqual(self.queued(), ['evaluation-35537', 'evaluation-198012'])
+
+    def test_an_expired_held_policy_refuses_queueing_any_other_since_ado_would_requeue_it_too(self):
+        # Requeueing a PR's two other expired build policies made ADO requeue its expired, held validation too, a
+        # deploy, though --queue held it.
+        self.config.return_value = {'pr': {'policyQueueHold': [198012]}}
+        batch = self._build(198012, name='PR Validation Batch', isExpired=True)
+        self.fetch.return_value = [self._build(35537, name='Integration Pump Validation', isExpired=True),
+                                   self._build(58946, name='pr_checks - PR validation', isExpired=True), batch]
+        for selectors in ((), ('35537',), ('pr_checks*',)):
+            with self.subTest(selectors=selectors):
+                self.assertEqual(self.queue(*selectors), 1)
+                self.assertEqual(self.queued(), [])
+        self.assertIn('Nothing queued: PR Validation Batch (definition 198012) is held and needs a run',
+                      self.errors.getvalue())
+        self.assertIn('would start PR Validation Batch (definition 198012) too', self.errors.getvalue())
+        batch['context'] = {'buildId': 300}  # current: ADO has nothing of it to requeue
+        self.assertEqual(self.queue(), 0)
+        self.assertEqual(self.queued(), ['evaluation-35537', 'evaluation-58946'])
 
     def test_failed_requests_return_nonzero_and_say_whether_a_run_may_have_started(self):
         self.fetch.return_value = [self._build(1, 'rejected', 'A'), self._build(2, 'rejected', 'B')]

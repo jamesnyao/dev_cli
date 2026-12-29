@@ -150,26 +150,52 @@ def _active_runs(org, project_id, definition):
     return [build.get('id') for build in result['value']]
 
 
-def _queue_pr_policies(org, project, project_id, records, exclude, selectors):
+def _policy_keys(record):
+    """A build evaluation's (definition ID, display names, the keys selectors and holds match, its label)."""
+    config = record['configuration']
+    definition = str((config.get('settings') or {}).get('buildDefinitionId', ''))
+    # The type name ("Build") is shared by every build policy, so only display and status names select.
+    display = [name for name in pr_policies.pr_policy_names(record)[:2] if name]
+    names = [name.casefold() for name in display]
+    return (definition, names, {definition.casefold(), *names},
+            f"{display[0] if display else 'Build'} (definition {definition})")
+
+
+def _requeued_with_any(records, exclude, hold, exact):
+    """The held build policies ADO would requeue along with any other one: each that needs a run, is triggered
+    automatically, and isn't named exactly. Requeueing one expired evaluation makes ADO re-evaluate the PR and queue
+    every expired automatic build policy at once (12-29: two requeued on one PR, and the held one with them, all
+    started at the same instant)."""
+    found = []
+    for record in records:
+        config = record['configuration']
+        if (config.get('type') or {}).get('displayName') != 'Build' \
+                or not pr_policies.pr_policy_included(record, exclude) \
+                or (config.get('settings') or {}).get('manualQueueOnly') is True \
+                or not pr_policies.needs_run(record):
+            continue
+        _, _, keys, label = _policy_keys(record)
+        if keys & hold and not keys & exact:
+            found.append(label)
+    return found
+
+
+def _queue_pr_policies(org, project, project_id, records, exclude, selectors):  # pylint: disable=too-many-locals
     """Queue matching build evaluations; return 0, or 1 when any request failed or a capacity count couldn't be
-    read."""
+    read, or when queueing would also start a held policy (`_requeued_with_any`), which queues nothing."""
     hold, limits, active = _pr_policy_queue_hold(), _pr_policy_queue_limits(), {}
     exact = {selector.casefold() for selector in selectors}
+    risky, waiting = _requeued_with_any(records, exclude, hold, exact), []
     status, queued, held = 0, 0, 0
     for record in records:
         config = record['configuration']
         if (config.get('type') or {}).get('displayName') != 'Build' \
                 or not pr_policies.pr_policy_included(record, exclude):
             continue
-        definition = str((config.get('settings') or {}).get('buildDefinitionId', ''))
-        # The type name ("Build") is shared by every build policy, so only display and status names select.
-        display = [name for name in pr_policies.pr_policy_names(record)[:2] if name]
-        names = [name.casefold() for name in display]
-        keys = {definition.casefold(), *names}
+        definition, names, keys, label = _policy_keys(record)
         if selectors and not any(selector.casefold() == definition or any(
                 fnmatch.fnmatchcase(name, selector.casefold()) for name in names) for selector in selectors):
             continue
-        label = f"{display[0] if display else 'Build'} (definition {definition})"
         # A bare --queue runs only blocking builds; optional ones run when a selector picks them.
         if not selectors and not config.get('isBlocking'):
             continue
@@ -197,6 +223,9 @@ def _queue_pr_policies(org, project, project_id, records, exclude, selectors):
                                    f"({', '.join(map(str, runs))}); queue again when one finishes")
                 held += 1
                 continue
+        if risky:
+            waiting.append(label)
+            continue
         try:
             url = (f'{ado_client.project_url(org, project_id)}/_apis/policy/evaluations/'
                    f'{ado_client.quoted(record["evaluationId"])}'
@@ -216,6 +245,14 @@ def _queue_pr_policies(org, project, project_id, records, exclude, selectors):
             active[definition].append(build_id or 'new')
         print(f"Queued {label}: " + (f'{ado_client.project_url(org, project)}/_build/results?buildId={build_id}'
                                      if build_id else (result or {}).get('status', 'requested')))
+    if waiting:
+        names = ', '.join(risky)
+        terminal.emit_error(
+            f"Nothing queued: {names} is held and needs a run, and Azure DevOps requeues a PR's expired automatic "
+            f"build policies together, so queueing {', '.join(waiting)} would start {names} too. To run it "
+            'knowingly, name it by definition ID with the others (--queue <its ID> ...); otherwise leave this PR '
+            'until it is current.')
+        return 1
     if not queued and not status and not held:
         print("No selected build policy needs a run.")
     return status
