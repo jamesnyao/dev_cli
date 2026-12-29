@@ -1334,10 +1334,26 @@ def cmd_pr_stack(args):
     return 0
 
 
-def cmd_pr_create(args):
+def _fix_squad_refusal(branch, over_cap, hold):
+    """Why a new PR from `branch` must not open, or None. `hold(branch)`, the work join's `new_pr_hold` that the dev
+    command passes in, says why fix-squad or unclassified work waits for the fix-squad cap; `over_cap`, a reason,
+    opens it anyway and is printed for the session's log."""
+    held = hold(branch) if hold else None
+    if not held:
+        return None
+    origin, problem, until = held
+    if over_cap and over_cap.strip():
+        terminal.emit_warn(f"Opening over the fix-squad cap: {problem}. Reason given: {over_cap.strip()}")
+        return None
+    return (f"Not opening a new PR from {branch}: {origin}, and {problem}. {until} If this one can't wait, rerun "
+            "with --over-cap \"<why>\".")
+
+def cmd_pr_create(args, hold=None):
     """Create an ADO pull request from the current branch.
 
-    Creates a draft PR by default. Pass ``--draft false`` to create as active.
+    Creates a draft PR by default. Pass ``--draft false`` to create as active. With ``hold`` (the work join's
+    ``new_pr_hold``), a new PR for fix-squad or unclassified work waits while the fix-squad cap is reached, unless
+    ``--over-cap`` gives the reason.
     """
     description = ''
     if args.description_file:
@@ -1355,6 +1371,12 @@ def cmd_pr_create(args):
     if public_names.refuse_teammate_names(args.title, description, branch) or _description_refused(description):
         return 1
     _title_warned(args.title)
+
+    if not pr_id:
+        refusal = _fix_squad_refusal(branch, getattr(args, 'over_cap', None), hold)
+        if refusal:
+            terminal.emit_error(refusal)
+            return 1
 
     if getattr(args, 'base_pr', None) is not None:
         return _create_stacked_pr(args, ctx, description)
@@ -2113,6 +2135,9 @@ def register(subparsers):
     pr_create_p.add_argument('--draft', type=_parse_bool_arg, nargs='?', const=True, default=True,
                              metavar='{true,false}',
                              help='Create PR as draft (default: true). Use "--draft false" to create as active.')
+    pr_create_p.add_argument('--over-cap', metavar='REASON',
+                             help='Open a fix-squad or unclassified PR even though the open fix-squad PRs reach the '
+                                  'cap (dev work check --live: FIXSQUAD HOLD or OVER CAP); the reason is printed')
 
     pr_desc_p = pr_sub.add_parser('desc', help='Show or update PR description')
     pr_desc_p.add_argument('description', nargs='*',
@@ -2219,11 +2244,12 @@ def register(subparsers):
     _PARSERS.update(pr=pr_parser)
 
 
-def run(args, coverage=None):
+def run(args, coverage=None, hold=None):
     """Run one `dev pr` subcommand, or print `dev pr`'s help when none was given. `coverage` is `dev pr ready`'s
-    Review coverage lookup (`work.pr_coverage`), passed in because the work lists read PRs through this module."""
+    Review coverage lookup (`work.pr_coverage`), and `hold` is `dev pr create`'s fix-squad cap check (the work join's
+    `new_pr_hold`), passed in because the work lists read PRs through this module."""
     cmd_map = {
-        'create': cmd_pr_create,
+        'create': partial(cmd_pr_create, hold=hold),
         'list': cmd_pr_list,
         'stack': cmd_pr_stack,
         'desc': cmd_pr_desc,

@@ -16,6 +16,7 @@ import dev
 from dev_cli.dev import pr as dev_pr
 from dev_cli.core import ado_client
 from dev_cli.dev.pr import policies
+from dev_cli.dev.work import join as work_join
 
 
 def setUpModule():
@@ -430,6 +431,80 @@ class TestNativePrCreate(unittest.TestCase):
                 self.assertEqual(dev_pr.cmd_pr_create(self.args), 1)
                 self.assertIn('/pullrequest/99', error.getvalue())
         self.patch.assert_not_called()
+
+
+class TestPrCreateFixSquadCap(unittest.TestCase):
+    """A new fix-squad or unclassified PR waits while the open fix-squad PRs reach the cap; other work doesn't."""
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        work = root / 'work.txt'
+        work.write_text('# Work In Progress\n\n(2) Found - id: found - owner: Ada\n'
+                        '(2) Asked - id: asked - owner: Ada\n(2) Spotted - id: spotted - owner: Ada\n'
+                        '(2) Unsorted - id: unsorted - owner: Ada\n', encoding='utf-8')
+        (root / 'wip').mkdir()
+        for entry, kind in (('found', '- Kind: fix-squad\n'), ('asked', '- Kind: requested\n'),
+                            ('spotted', '- Kind: team-found\n'), ('unsorted', '')):
+            (root / 'wip' / f'wip-{entry}.md').write_text(
+                f'# {entry}\n\n## Work tracking\n\n- Priority: P2\n{kind}- Owner: Ada\n- State: active\n'
+                f'- Impact: unproven\n\n## Design and goals\n\nBranch `user/dev/{entry}`.\n', encoding='utf-8')
+        self.enterContext(patch('dev_cli.core.dev_config.load_config', return_value={
+            'workBoard': 'contoso/Platform', 'workLists': {str(work): 'work'}}))
+        self.open_prs = ({11, 12, 13, 14, 15}, set())
+        self.reads = []
+
+        def reader(path):
+            self.reads.append(path)
+            if isinstance(self.open_prs, Exception):
+                raise self.open_prs
+            return self.open_prs
+        self.enterContext(patch('dev_cli.dev.work.join.fix_squad_reader', return_value=reader))
+        self.enterContext(patch('dev_cli.dev.pr._remember_description'))
+        self.run = self.enterContext(patch('subprocess.run', return_value=Mock(returncode=0)))
+        self.error = self.enterContext(patch('dev_cli.core.terminal.emit_error'))
+        self.warn = self.enterContext(patch('dev_cli.core.terminal.emit_warn'))
+
+    def create(self, branch, over_cap=None):
+        with patch('dev_cli.dev.pr.resolve_pr_context', return_value=(
+                'contoso', 'Platform', 'repo', branch, None, 'az', lambda *a: (0, 'main'))):
+            return dev_pr.cmd_pr_create(argparse.Namespace(
+                title='Fix the cache', description_file=None, repo=None, branch=None, id=None, draft=True,
+                over_cap=over_cap), hold=work_join.new_pr_hold)
+
+    def test_fix_squad_work_at_the_cap_is_not_opened(self):
+        self.assertEqual(self.create('user/dev/found'), 1)
+        self.run.assert_not_called()
+        refusal = self.error.call_args.args[0]
+        self.assertIn('Kind is fix-squad', refusal)
+        self.assertIn('FIXSQUAD HOLD', refusal)
+        self.assertIn('--over-cap', refusal)
+
+    def test_a_reason_opens_it_and_is_printed(self):
+        self.assertEqual(self.create('user/dev/found', over_cap='the outage fix cannot wait'), 0)
+        self.run.assert_called_once()
+        self.assertIn('the outage fix cannot wait', self.warn.call_args.args[0])
+
+    def test_work_no_wip_classifies_counts_as_unknown(self):
+        for branch in ('user/dev/elsewhere', 'user/dev/unsorted'):
+            with self.subTest(branch=branch):
+                self.assertEqual(self.create(branch), 1)
+                self.assertIn('counts as unknown', self.error.call_args.args[0])
+        self.run.assert_not_called()
+
+    def test_a_failed_cap_read_refuses(self):
+        self.open_prs = OSError('board unreachable')
+        self.assertEqual(self.create('user/dev/found'), 1)
+        self.assertIn("couldn't be read (board unreachable)", self.error.call_args.args[0])
+        self.run.assert_not_called()
+
+    def test_requested_or_team_found_work_or_room_under_the_cap_opens(self):
+        self.assertEqual(self.create('user/dev/asked'), 0)
+        self.assertEqual(self.create('user/dev/spotted'), 0)
+        self.assertEqual(self.reads, [])
+        self.open_prs = ({11, 12, 13, 14}, set())
+        self.assertEqual(self.create('user/dev/found'), 0)
+        self.assertEqual(self.run.call_count, 3)
+        self.error.assert_not_called()
 
 
 class TestCmdPrStack(unittest.TestCase):
@@ -1382,6 +1457,7 @@ class TestPrPolicyAndTagWiring(unittest.TestCase):
             self.assertEqual(dev.main(), 7)
         self.assertEqual(dispatch.call_args.args[0].base_pr, 42)
         self.assertIs(dispatch.call_args.args[0].draft, True)
+        self.assertIs(dispatch.call_args.kwargs['hold'], work_join.new_pr_hold)
 
 
 class TestPrCommentHashes(unittest.TestCase):

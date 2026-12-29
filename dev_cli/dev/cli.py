@@ -195,7 +195,7 @@ def _dispatch():
     elif args.command == 'ado':
         return ado.run(args)
     elif args.command == 'pr':
-        return pr.run(args, work.pr_coverage)
+        return pr.run(args, work.pr_coverage, join.new_pr_hold)
     elif args.command == 'pipeline':
         return pipeline.run(args)
     elif args.command == 'build':

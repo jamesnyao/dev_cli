@@ -435,6 +435,14 @@ including in identifiers such as `alice_agent_id`. Optional
 `ai.publicNameExempt` lists roster IDs that are ordinary words, such as
 `["cloud"]`, and skips them.
 
+With `workBoard` and one `workLists` work list configured, `dev pr create`
+also refuses a new PR for fix-squad or unclassified work while
+`dev work check --live` would report FIXSQUAD HOLD or OVER CAP, or while that
+cap can't be read. The work's origin is the `Kind` of the open WIP that names
+the source branch; a branch no WIP names, or a WIP without a `Kind`, counts as
+unknown, as it does toward the cap. `--over-cap "<reason>"` opens it anyway
+and prints the reason.
+
 `dev pr create` and `dev pr desc` also refuse a description that breaks an
 exact rule: an em or en dash, bold, an emoji, a work-item link or ID
 (`AB#<id>`, `#<6+ digits>`, or a work-item URL; the native link is enough),

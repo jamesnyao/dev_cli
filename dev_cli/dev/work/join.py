@@ -8,7 +8,8 @@ from datetime import date
 from pathlib import Path
 import re
 import urllib.parse
-
+from dev_cli.core import dev_config
+from dev_cli.core.config import expand_config_path
 from dev_cli.dev import work
 from dev_cli.dev.work import board as work_board
 
@@ -331,6 +332,54 @@ def fix_squad_verdict(confirmed, unknown):
     return 'HOLD' if len(confirmed) + len(unknown) >= FIX_SQUAD_CAP else None
 
 
+def fix_squad_listing(confirmed, unknown, verdict):
+    """The open fix-squad PRs, and any of unknown origin, against the cap, as the check and PR creation word it."""
+    listed = f"{len(confirmed)} open fix-squad PRs ({', '.join(map(str, sorted(confirmed))) or 'none'})"
+    if unknown:
+        listed += f" and {len(unknown)} of unknown origin ({', '.join(map(str, sorted(unknown)))})"
+    return f"{listed} {'exceed' if verdict == 'OVER CAP' else 'reach'} the cap of {FIX_SQUAD_CAP}"
+
+
+def new_pr_hold(branch):
+    """Why a new PR from `branch` waits for the fix-squad cap, as (origin, problem, until) in plain words, or None
+    when it may open. Fix-squad and unclassified work (no open WIP names the branch, or its WIP has no Kind), which
+    the cap counts, waits while the open fix-squad PRs reach the cap (FIXSQUAD HOLD or OVER CAP) or while the cap
+    can't be read. Without `workBoard` and exactly one work list there's no cap to keep."""
+    kinds = None
+    try:
+        config = dev_config.load_config()
+        reader = fix_squad_reader(config)
+        lists = work.configured(config['workLists'], expand_config_path) if config.get('workLists') else {}
+        works = [Path(path) for path, kind in lists.items() if kind == 'work']
+        if reader is None or len(works) != 1:
+            return None
+        org, _, project = config['workBoard'].partition('/')
+        efforts, _ = load(work.Report(), works[0], org, project)
+        named = re.compile(rf'(?<![\w.-]){re.escape(branch)}(?![\w/-])')
+        kinds = {effort.kind for effort in efforts.values() if effort.section != 'done' and effort.document.exists()
+                 and named.search(effort.document.read_text(encoding='utf-8-sig'))}
+        if kinds and 'fix-squad' not in kinds and None not in kinds:
+            return None
+        confirmed, unknown = reader(works[0])
+        verdict = fix_squad_verdict(confirmed, unknown)
+        if not verdict:
+            return None
+        problem = f'{fix_squad_listing(confirmed, unknown, verdict)} (dev work check --live: FIXSQUAD {verdict})'
+        until = 'No new fix-squad PR opens until one lands.'
+    except (OSError, ValueError, KeyError) as error:
+        problem, until = f"the fix-squad cap couldn't be read ({error})", 'It opens once the cap reads with room.'
+    if kinds is None:
+        origin = 'its origin is unread'
+    elif not kinds:
+        origin = (f"no open WIP names {branch}, so its origin counts as unknown; name the branch in its WIP and set "
+                  "that WIP's Kind (fix-squad, team-found or requested) in its Work tracking header")
+    elif None in kinds:
+        origin = "its WIP has no Kind, so its origin counts as unknown; set Kind in that WIP's Work tracking header"
+    else:
+        origin = "its WIP's Kind is fix-squad"
+    return origin, problem, until
+
+
 def _fix_squad_counts(efforts, owners, authored, org, project):
     confirmed, unknown, unclassified = set(), set(), set()
     for pr in authored:
@@ -355,12 +404,9 @@ def _check_fix_squad(report, work_path, efforts, owners, authored, org, project)
     verdict = fix_squad_verdict(confirmed, unknown)
     if not verdict:
         return
-    listed = f"{len(confirmed)} open fix-squad PRs ({', '.join(map(str, sorted(confirmed))) or 'none'})"
-    if unknown:
-        listed += f" and {len(unknown)} of unknown origin ({', '.join(map(str, sorted(unknown)))})"
-    report.add(work_path, 0, 'FIXSQUAD', f"{verdict}: {listed} {'exceed' if verdict == 'OVER CAP' else 'reach'} the "
-                                         f'cap of {FIX_SQUAD_CAP}; no new fix-squad proposal until one lands and '
-                                         f'the confirmed count is below {FIX_SQUAD_CAP}')
+    report.add(work_path, 0, 'FIXSQUAD', f"{verdict}: {fix_squad_listing(confirmed, unknown, verdict)}; no new "
+                                         f'fix-squad proposal until one lands and the confirmed count is below '
+                                         f'{FIX_SQUAD_CAP}')
 
 
 def _check_stacks(report, work_path, efforts, owners, authored, org, project):
