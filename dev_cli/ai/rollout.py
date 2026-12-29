@@ -22,8 +22,9 @@ RUN = re.compile(r'^https://(?:dev\.azure\.com/([^/?#]+)|([^./?#]+)\.visualstudi
 PICTOGRAPHS = re.compile('[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]')
 
 
-def _clock(moment):
-    return f'{moment.astimezone():%I:%M %p}'.lstrip('0')
+def age(span):
+    """How long ago, in whole minutes: the user reads durations, never clock times."""
+    return f'{max(int(span.total_seconds() // 60), 0)} min ago'
 
 
 def _when(text):
@@ -80,33 +81,45 @@ def _status(dev, project_url, build, now):
               for record in sorted(running, key=lambda record: record.get('order') or 0)
               if record.get('type') == 'Stage']
     gated = any(str(record.get('type')).startswith('Checkpoint') for record in running)
-    jobs = [line.replace(f' {build}: ', ': ', 1) for line in progress.lines(dev, project_url, build, now=now)]
+    jobs = [line.replace(f' {build}: ', ': ', 1)
+            for line in progress.lines(dev, project_url, build, now=now, durations=True)]
     stage = f"stage {', '.join(stages)}" + (', waiting on its checks or approval' if gated else '') if stages else ''
     return '; '.join(part for part in (stage, *jobs) if part)
 
 
+def _line(build, entry, roster, notes, now, dev):  # pylint: disable=too-many-arguments
+    """One rollout's (head, detail), or None when it isn't shown (malformed, or its verdict is over an hour old)."""
+    if not isinstance(entry, dict) or not entry.get('member'):
+        return None
+    closed = _when(entry.get('closed'))
+    if closed and now - closed >= SHOWN:
+        return None
+    spec = (roster or {}).get(entry['member']) or {}
+    project_url = ado_client.project_url(entry.get('org', ''), entry.get('project', ''))
+    head = (f"{(str(spec.get('color') or '') + ' ').lstrip()}{str(spec.get('name') or entry['member'])[0].upper()}"
+            f"'s Prod rollout, [run {build}]({project_url}/_build/results?buildId={build})")
+    if closed:
+        return head, f"verdict, {age(now - closed)}: {entry.get('verdict', '')}"
+    try:
+        detail = _status(dev, project_url, int(build), now) or 'between stages'
+    except Exception as error:  # pylint: disable=broad-exception-caught
+        detail = f"can't read the run: {error}"
+    note = (notes or {}).get(entry['member'])
+    return head, detail + (f'; watch: {note}' if note else '')
+
+
 def lines(roster, notes, now, dev=ado_client):
     """(head, detail) for each rollout to show: the head is the owner's marker and initial and the run's link; the
-    detail is the run's live status and the owner's watch note (`notes`: member to text), or the verdict."""
+    detail is the run's live status and the owner's watch note (`notes`: member to text), or the verdict. A rollout
+    that fails to render, for any reason, shows why in its line, so it never stops the update it opens."""
     found = []
     state = session_runtime.load_state(FILE)
-    for build, entry in sorted(state.items(), key=lambda pair: str((pair[1] or {}).get('at', ''))):
-        if not isinstance(entry, dict) or not entry.get('member'):
-            continue
-        closed = _when(entry.get('closed'))
-        if closed and now - closed >= SHOWN:
-            continue
-        spec = (roster or {}).get(entry['member']) or {}
-        project_url = ado_client.project_url(entry.get('org', ''), entry.get('project', ''))
-        head = (f"{(str(spec.get('color') or '') + ' ').lstrip()}{str(spec.get('name') or entry['member'])[0].upper()}"
-                f"'s Prod rollout, [run {build}]({project_url}/_build/results?buildId={build})")
-        if closed:
-            found.append((head, f"verdict at {_clock(closed)}: {entry.get('verdict', '')}"))
-            continue
+    for build, entry in sorted(state.items(), key=lambda pair: str(pair[1].get('at', ''))
+                               if isinstance(pair[1], dict) else ''):
         try:
-            detail = _status(dev, project_url, int(build), now) or 'between stages'
-        except (ado_client.AdoError, OSError, ValueError, KeyError, TypeError) as error:
-            detail = f"can't read the run: {error}"
-        note = (notes or {}).get(entry['member'])
-        found.append((head, detail + (f'; watch: {note}' if note else '')))
+            line = _line(build, entry, roster, notes, now, dev)
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            line = (f'Prod rollout, run {build}', f"can't show it: {type(error).__name__}: {error}")
+        if line:
+            found.append(line)
     return found

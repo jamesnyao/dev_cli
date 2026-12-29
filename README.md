@@ -880,8 +880,10 @@ the run's link, the running stage (noting when it waits on its checks or
 approval), each running job's step against its usual minutes and the run
 against its usual length from the definition's recent runs (as `dev build
 progress` reads them) or the finished run's result, and the owner's `ai
-teammate now` line with its time while it's under 3 hours old, which carries
-the health watch. A run that can't be read keeps the line with why; a line the
+teammate now` line with its age while it's under 3 hours old, which carries
+the health watch. It gives durations, never clock times, and a step past its
+usual says by how much instead of estimating an end. A rollout that can't be
+read or shown keeps its line with why, so it never stops the update; a line the
 brief lint flags keeps only the owner and the link.
 
 `ai status-update list` prints today's lines, each marked `sent` or `queued`,

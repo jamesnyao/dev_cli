@@ -56,15 +56,24 @@ class RolloutTests(unittest.TestCase):
         self.assertEqual(head, f"🟩 E's Prod rollout, [run 123456789]({self.RUN})")
         self.assertEqual(detail, 'stage Deploy Prod; Apply image: now Apply new image 37 of about 35 min; run 53 of about '
                                  '82 min (median of 5 runs); watch: check 1 of 4: no errors (as of 5:55 PM)')
-        self.progress.assert_called_once_with(self.dev, 'https://dev.azure.com/o/p', 123456789, now=NOW)
+        self.progress.assert_called_once_with(self.dev, 'https://dev.azure.com/o/p', 123456789, now=NOW,
+                                              durations=True)
         self.records.append({'type': 'Checkpoint', 'state': 'inProgress'})
         self.assertTrue(self.detail()[0].startswith('stage Deploy Prod, waiting on its checks or approval; Apply image'))
         self.dev.ado_request.side_effect = ado_client.AdoError('401 Unauthorized')
         self.assertEqual(self.detail(), ["can't read the run: 401 Unauthorized"])
+        self.dev.ado_request.side_effect = lambda method, url: {'records': self.records}
+        self.progress.side_effect = AttributeError('no attribute')
+        self.assertEqual(self.detail(), ["can't read the run: no attribute"])
+        state = session_runtime.load_state(rollout.FILE)
+        session_runtime.save_state(rollout.FILE, {**state, '7': {'member': 'echo', 'closed': '2026-12-17T17:00:00'}})
+        self.assertEqual(sorted(self.detail()), ["can't read the run: no attribute",
+                                                 "can't show it: TypeError: can't subtract offset-naive and "
+                                                 'offset-aware datetimes'])
+        session_runtime.save_state(rollout.FILE, state)
         with redirect_stdout(io.StringIO()):
             rollout.done(123456789, 'healthy: all 4 checks passed', NOW)
-        self.assertEqual(self.detail(NOW + timedelta(minutes=59)),
-                         [f'verdict at {status_update.clock(NOW)}: healthy: all 4 checks passed'])
+        self.assertEqual(self.detail(NOW + timedelta(minutes=59)), ['verdict, 59 min ago: healthy: all 4 checks passed'])
         self.assertEqual(self.detail(NOW + timedelta(hours=1)), [])
         with self.assertRaisesRegex(ValueError, 'no active rollout'):
             rollout.done(123456789, 'again', NOW)
@@ -80,8 +89,7 @@ class RolloutTests(unittest.TestCase):
             'zulu': {'text': 'old', 'at': (NOW - timedelta(hours=4)).isoformat()}})
         with patch.object(rollout, 'lines', return_value=[('A', 'fine'), ('B', 'run R0d')]) as read:
             self.assertEqual(hourly.rollout_lines(NOW), ['A: fine', 'B: open the run for its live state'])
-        self.assertEqual(read.call_args.args[1],
-                         {'echo': f'check 2 of 4: healthy (as of {status_update.clock(NOW - timedelta(minutes=5))})'})
+        self.assertEqual(read.call_args.args[1], {'echo': "check 2 of 4: healthy (E's note, 5 min old)"})
         hourly.parts = lambda now: ([], [], [], NOW)
         hourly.team_lines, hourly.rollout_lines = lambda now: ['🟥 L: x'], lambda now: ['R']
         self.assertEqual(hourly.draft(NOW).splitlines()[:5], [f'{status_update.OPENING} {status_update.clock(NOW)}.',

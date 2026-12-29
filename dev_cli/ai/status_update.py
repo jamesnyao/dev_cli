@@ -381,12 +381,14 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
 
     def rollout_lines(self, now):
         """One line for each Prod rollout in progress (`rollout.lines`), with its owner's `ai teammate now` line, and
-        its time, while it's under 3 hours old; a line the brief lint flags keeps only its owner and link."""
+        its age, while it's under 3 hours old; a line the brief lint flags keeps only its owner and link."""
         notes = {}
         for member, entry in session_runtime.load_state(teammate.NOW_FILE).items():
             set_at = _when(entry.get('at')) if isinstance(entry, dict) and isinstance(entry.get('text'), str) else None
             if set_at and set_at.tzinfo and timedelta(0) <= now - set_at < FRESH:
-                notes[member] = f"{entry['text']} (as of {clock(set_at)})"
+                initial = str((self.roster.get(member) or {}).get('name') or member)[0].upper()
+                old = int((now - set_at).total_seconds() // 60)
+                notes[member] = f"{entry['text']} ({initial}'s note, {old} min old)"
         found = []
         for head, detail in rollout.lines(self.roster, notes, now):
             line = f'{head}: {detail}'

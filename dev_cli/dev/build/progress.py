@@ -157,25 +157,27 @@ def _target(records, until, job_name):
     return _named(records, until, job_name) or _named(records, until)
 
 
-def _headline(name, running, awaited, step, typical, now):
+def _headline(name, running, awaited, step, typical, now, durations=False):  # pylint: disable=too-many-arguments
     """How much longer until the target ends, by the references' median timings from the running step on.
 
-    Steps after the target don't count; without `--until` the target is the run's end."""
+    Steps after the target don't count; without `--until` the target is the run's end. With `durations`, no clock
+    time (the ETA) is given."""
     step_time, to_end, after, _ = typical
     step_start = _time(step.get('startTime')) or now
+    eta = (lambda ends: '') if durations else (lambda ends: f' (ETA {_clock(ends)})')
     if running:
         ends = max(step_start + step_time, now)
         late = '' if ends > now else f', past its usual {_minutes(step_time)} min'
-        return f'{name} running, ends in about {_minutes(ends - now)} min (ETA {_clock(ends)}){late}'
+        return f'{name} running, ends in about {_minutes(ends - now)} min{eta(ends)}{late}'
     if after < timedelta(0):
         return f"{name} not reached; it runs before {step.get('name')} in the reference runs, so it can't be timed"
     ends = max(step_start + to_end, now + after)
     reached = 'not reached, ' if awaited else ''
-    return f'{name} {reached}ends in about {_minutes(ends - now)} min (ETA {_clock(ends)})'
+    return f'{name} {reached}ends in about {_minutes(ends - now)} min{eta(ends)}'
 
 
-def _job_line(dev, context, job, records):
-    project_url, endpoint, build, override, until, now = context
+def _job_line(dev, context, job, records):  # pylint: disable=too-many-locals
+    project_url, endpoint, build, override, until, now, durations = context
     head, job_name = f"{job.get('name')} {build['id']}", job.get('name')
     step = next((record for record in records if record.get('type') == 'Task' and record.get('state') == 'inProgress'
                  and record.get('parentId') == job.get('id')), None)
@@ -184,8 +186,10 @@ def _job_line(dev, context, job, records):
         return f'{head}: between steps; run {run} min'
     target = _target(records, until, job_name) if until else None
     if target and _time(target.get('finishTime')):
-        return (f"{head}: {target.get('name')} {target.get('result') or 'done'} at "
-                f"{_clock(_time(target['finishTime']))}; now {step.get('name')}; run {run} min")
+        finished = _time(target['finishTime'])
+        at = f'{_minutes(now - finished)} min ago' if durations else f'at {_clock(finished)}'
+        return (f"{head}: {target.get('name')} {target.get('result') or 'done'} {at}; now {step.get('name')}; "
+                f'run {run} min')
 
     step_key, target_key = _key(records, step), _key(records, target) if target else None
 
@@ -212,20 +216,26 @@ def _job_line(dev, context, job, records):
         timings.append((finish - start, end - start, end - finish, _time(ref['finishTime']) - _time(ref['startTime'])))
     typical = [statistics.median(column) for column in zip(*timings)]
     name = (target or (awaited(refs[0][1]) if refs and until else None) or {}).get('name') or until or 'run'
-    if typical:
+    elapsed = now - (_time(step.get('startTime')) or now)
+    # Past its usual, the running step says by how much, and nothing estimates an end that the overrun makes too early.
+    over = durations and typical and elapsed > typical[0]
+    if over:
+        parts = [f"now {step.get('name')}, {_minutes(elapsed - typical[0])} min past its usual "
+                 f'{_minutes(typical[0])}']
+    elif typical:
         parts = [_headline(name, target is not None and target.get('id') == step.get('id'), bool(until), step,
-                           typical, now)]
+                           typical, now, durations)]
     else:
         wanted = f"{step.get('name')}" + (f" and a step matching {until}" if until else '')
         parts = [f"{name}: can't time it; ref {override} didn't finish {wanted}" if override else
                  f"{name}: can't time it; no recent same-flavor run finished {wanted}; pass {build['id']}:<ref>"]
-    if not target or target.get('id') != step.get('id'):
+    if not over and (not target or target.get('id') != step.get('id')):
         usual = _minutes(typical[0]) if typical else None
-        parts.append(f"now {step.get('name')} {_of(_minutes(now - (_time(step.get('startTime')) or now)), usual)}")
+        parts.append(f"now {step.get('name')} {_of(_minutes(elapsed), usual)}")
     latest = _ninja(dev, endpoint, step)
     if latest:
-        parts.append(f'ninja {latest[1]:,}/{latest[2]:,} ({latest[1] * 100 // max(latest[2], 1)}%) '
-                     f'as of {_clock(latest[0])}')
+        seen = f'{_minutes(now - latest[0])} min ago' if durations else f'as of {_clock(latest[0])}'
+        parts.append(f'ninja {latest[1]:,}/{latest[2]:,} ({latest[1] * 100 // max(latest[2], 1)}%) {seen}')
     elif COMPILE.search(step.get('name') or ''):
         parts.append('no ninja [n/m] line in its uploaded log yet')
     if typical:
@@ -236,8 +246,9 @@ def _job_line(dev, context, job, records):
     return f"{head}: {'; '.join(parts)}"
 
 
-def lines(dev, project_url, build_id, override=None, until=None, now=None):
-    """One line per running job of the build, or one line for a queued or finished build."""
+def lines(dev, project_url, build_id, override=None, until=None, now=None, durations=False):  # pylint: disable=too-many-arguments
+    """One line per running job of the build, or one line for a queued or finished build. With `durations`, the lines
+    give how long, never a clock time, and a running step past its usual says by how much instead of an end."""
     now, dev = now or datetime.now(timezone.utc), _Reads(dev)
     endpoint = f'{project_url}/_apis/build/builds/{build_id}'
     build = _get(dev, endpoint)
@@ -255,5 +266,5 @@ def lines(dev, project_url, build_id, override=None, until=None, now=None):
     jobs = [record for record in records if record.get('type') == 'Job' and record.get('state') == 'inProgress']
     if not jobs:
         return [f"{head}: between jobs; run {_minutes(now - (_time(build.get('startTime')) or now))} min"]
-    context = (project_url, endpoint, build, override, until, now)
+    context = (project_url, endpoint, build, override, until, now, durations)
     return [_job_line(dev, context, job, records) for job in jobs]

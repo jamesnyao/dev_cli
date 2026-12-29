@@ -234,6 +234,20 @@ class TestBuildProgress(unittest.TestCase):
         self.assertTrue(self.lines(701, 701)[0].startswith(
             "iOS 701: run: can't time it; ref 701 didn't finish Execute autoninja; now Execute autoninja 40 min"))
 
+    def test_durations_give_no_clock_time_and_a_step_past_its_usual_says_by_how_much_without_an_end(self):
+        def lines(now, until=None):
+            return progress.lines(self.cli, ROOT, 701, None, until, now=now, durations=True)
+        self.assertEqual(lines(NOW), ['iOS 701: run ends in about 60 min; now Execute autoninja 40 of about 50 min; '
+                                      'ninja 39,000/100,000 (39%) 1 min ago; run 60 of about 110 min (ref 703)'])
+        self.assertEqual(lines(NOW, 'checkout'), ['iOS 701: Checkout succeeded 60 min ago; now Execute autoninja; '
+                                                  'run 60 min'])
+        # The reference compiled for 50 minutes; 55 minutes in, the end it predicts has already passed.
+        self.assertEqual(lines(stamp(23, 15)), ['iOS 701: now Execute autoninja, 5 min past its usual 50; ninja '
+                                                '39,000/100,000 (39%) 16 min ago; run 75 of about 110 min (ref 703)'])
+        self.assertEqual(lines(stamp(23, 15), 'autoninja'), [
+            'iOS 701: now Execute autoninja, 5 min past its usual 50; ninja 39,000/100,000 (39%) 16 min ago; '
+            'run 75 of about 110 min (ref 703)'])
+
     def test_timings_are_the_median_of_the_recent_same_flavor_runs_so_the_answer_holds_steady(self):
         # Three runs compiled for 50, 30 and 40 minutes, took 110, 90 and 100 minutes in all, and each ended 50
         # minutes after its compile: the median compile is 40, and the run ends 90 minutes after its compile starts.
