@@ -2327,6 +2327,16 @@ class TestPushReview(unittest.TestCase):
         self.assertIn('+two', text)
         self.assertIn(f"dev pr push --id 7 --pin {state['base']}..{state['tree']}", text)
 
+    def test_an_edit_in_the_same_clock_tick_as_the_index_reaches_the_reviewed_tree(self):
+        # Windows' clock ticks every ~15 ms, so a same-size edit right after an index write can keep the size and time
+        # the index recorded; git rehashes it only because the index's own time falls in that tick too.
+        index, edited = self.work / '.git' / 'index', self.work / 'a.txt'
+        tick = edited.stat().st_mtime_ns
+        edited.write_text('two\n', encoding='utf-8')
+        for path in (edited, index):
+            os.utime(path, ns=(tick, tick))
+        self.assertIn('+two', dev_pr._push_state(self.work, 'feat')['diff'])
+
     def test_a_merge_of_the_target_is_reviewed_against_the_target_not_its_history(self):
         # 18025898: a temporary branch at one upstream commit, with the target's whole history merged in locally.
         def commit(name, message):

@@ -859,11 +859,12 @@ def _push_state(repo, branch, target=None):
     with tempfile.TemporaryDirectory() as folder:
         index = {**os.environ, 'GIT_INDEX_FILE': str(Path(folder) / 'index')}
         # A copy of the worktree's own index keeps git's file stat cache, so `add --all` hashes only what changed;
-        # a fresh index from HEAD rehashes every file, minutes in a large checkout.
+        # a fresh index from HEAD rehashes every file, minutes in a large checkout. The copy keeps the index's
+        # timestamp, which git compares file times with to rehash an edit made in the same clock tick as the index.
         live = Path(_git_out(repo, 'rev-parse', '--git-path', 'index'))
         live = live if live.is_absolute() else Path(repo) / live
         if live.is_file():
-            shutil.copyfile(live, index['GIT_INDEX_FILE'])
+            shutil.copy2(live, index['GIT_INDEX_FILE'])
         else:
             _git_out(repo, 'read-tree', 'HEAD', env=index)
         _git_out(repo, 'add', '--all', env=index)
