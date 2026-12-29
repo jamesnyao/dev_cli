@@ -400,7 +400,7 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
             return ''
 
     def parts(self, now):
-        """(landed lines, to-do lines, work lines, since) as of `now`."""
+        """(landed lines, to-do lines or None when unavailable, work lines, since) as of `now`."""
         local, since = now.astimezone(), (last_sent() or now - timedelta(hours=1)).astimezone()
         try:
             merged = merged_prs(self.dev, since)
@@ -413,12 +413,16 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
                               since if since.date() == local.date() else None)
         landed = ledger_done(self._read(self.ledger), since)
         done = receipts(landed, merged, new, self.dev.pr_link, self.marks) + unknown
-        _, section, _ = blocked.split_section(self._read(self.state))
-        read_pr = blocked.pr_reader(self.dev)
-        todo, _ = blocked.todo(section, self.dev.pr_link, 3, read_pr,
-                               blocked.publish_hold(self.work, self.dev),
-                               blocked.presence_reader(self.dev, read_pr), self.marks)
-        todo = [_first_sentence(line) if _unmarked(line).lstrip().startswith('- Item') else line for line in todo]
+        try:
+            _, section, _ = blocked.split_section(self.state.read_text(encoding='utf-8-sig') if self.state else '')
+        except (OSError, ValueError):
+            todo = None
+        else:
+            read_pr = blocked.pr_reader(self.dev)
+            todo, _ = blocked.todo(section, self.dev.pr_link, 3, read_pr,
+                                   blocked.publish_hold(self.work, self.dev),
+                                   blocked.presence_reader(self.dev, read_pr), self.marks)
+            todo = [_first_sentence(line) if _unmarked(line).lstrip().startswith('- Item') else line for line in todo]
         work = work_items(self._read(self.work), self.dev.pr_link, self.marks)
         team = ledger_items(self._read(self.ledger), self.dev.pr_link, self.marks)
         if team:
@@ -454,6 +458,8 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
     def draft(self, now):
         done, todo, work, since = self.parts(now)
         team, live = self.team_lines(now), self.rollout_lines(now)
+        if todo is None:
+            todo = ['- Review order unavailable; to-do not checked.']
         return '\n'.join([f'{OPENING} {clock(now)}.', '', *([*live, ''] if live else []),
                           *([*team, ''] if team else []),
                           f'Merged and done since {clock(since)}:', *(done or ['- nothing new']), '',
@@ -463,10 +469,14 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
         """The short update: each Prod rollout in progress, and what each teammate is working on when that passes
         the brief lint, then the counts, so a summary always goes out."""
         done, todo, work, since = self.parts(now)
-        waiting = sum(1 for line in todo if _unmarked(line).lstrip().startswith('- Item'))
+        if todo is None:
+            waiting = 'Review order unavailable'
+        else:
+            count = sum(1 for line in todo if _unmarked(line).lstrip().startswith('- Item'))
+            waiting = f'{count} items on your to-do'
         landed = sum(1 for line in done if _unmarked(line).startswith(('- Done', '- Merged:')))
         goals = sum(1 for line in work if _unmarked(line).startswith(('- P0', '- P1')))
-        counts = (f'{landed} merged or done since {clock(since)}, {waiting} items on your to-do, {goals} P0 and P1 '
+        counts = (f'{landed} merged or done since {clock(since)}, {waiting}, {goals} P0 and P1 '
                   'items in progress. The lead has the details.')
         team, live = self.team_lines(now), self.rollout_lines(now)
         full = '\n'.join([f'{OPENING} {clock(now)}.', '', *([*live, ''] if live else []), *team, '', counts]) + '\n'
@@ -487,7 +497,9 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
         try:
             return '\n'.join(_order_findings(text, self.state))
         except (OSError, ValueError) as error:
-            raise ValueError(f"can't check the Review order: {error}") from error
+            warning = f"can't check the Review order: {error}"
+            terminal.emit_warn(warning)
+            return warning
 
     def send(self, now, text=None, *, send=app.send_message, sleep=time.sleep, path=None):
         """(sent, detail): send `text` (default: the draft, or the summary when the draft fails the lint) to proxy's

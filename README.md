@@ -935,8 +935,10 @@ the script is also checked for PRs the user is asked to act on. Each must
 appear in `## Review order`, on a `Done by <user>:` line, or on a `Withdrawn:`
 line. References that only report status, such as a merged PR, don't count
 as asks. An untracked ask exits 1 and points to `ai blocked add`. The same
-check applies before sending a status update. The command reports a clean
-brief only after the configured checks pass; if they can't run, it exits 2.
+check applies before sending a status update. If the order can't be read,
+the automatic update still goes out without unchecked asks and reports
+the unavailable order. The lint command reports a clean brief only after
+the configured checks pass; if they can't run, it exits 2.
 
 #### summary-report
 

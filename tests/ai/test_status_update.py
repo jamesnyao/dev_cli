@@ -458,6 +458,37 @@ class TestTeamBrief(unittest.TestCase):
         error.assert_called_once()
         self.assertIn('missing-state.md', error.call_args.args[0])
 
+    def test_automatic_hourly_still_sends_when_the_order_is_unreadable(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
+        state, script = folder / 'missing-state.md', folder / 'guard.mjs'
+        script.touch()
+        hourly = status_update.Hourly({'workLists': {str(folder / 'work.txt'): 'work'},
+                                       'ai': {'teamTick': {'state': str(state)}, 'briefLint': str(script),
+                                              'team': {'cloud': {'session': 'relay'}}}},
+                                      SimpleNamespace(pr_link=link))
+        sender = Mock(return_value=result(0))
+        hourly.team_lines = lambda now: []
+        hourly.rollout_lines = lambda now: []
+        check = hourly.check
+        hourly.check = lambda text: check(text, run=Mock(return_value=result(0)))
+        with patch.object(status_update.shutil, 'which', return_value='node'), \
+                patch.object(status_update, 'merged_prs', return_value=[]), \
+                patch.object(status_update, 'last_sent', return_value=None), \
+                patch.object(status_update.app, 'github_command', return_value='github'), \
+                patch.object(terminal, 'emit_warn') as warning:
+            path = folder / 'sent.json'
+            late_failure = f'{status_update.OPENING} 6:00 PM.\n\nPlease approve PR 10000004.'
+            with patch.object(hourly, 'draft', return_value=late_failure):
+                sent, detail = hourly.send(NOW, send=sender, path=path)
+            self.assertTrue(sent, detail)
+            self.assertIn('summary', detail)
+            self.assertNotIn('PR 10000004', sender.call_args.args[2])
+            warning.assert_called_once()
+            sent, detail = hourly.send(NOW, send=sender, path=path)
+            self.assertTrue(sent, detail)
+        self.assertIn('Review order unavailable', sender.call_args.args[2])
+        self.assertNotIn('0 items on your to-do', sender.call_args.args[2])
+
     def test_the_lint_runs_on_the_brief_and_never_passes_when_it_cannot_run(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
         script = folder / 'guard.mjs'
