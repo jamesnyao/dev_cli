@@ -76,6 +76,20 @@ class TestPowerShellRender(unittest.TestCase):
             self.assertEqual(values[3:], [f'{target / "b"}{sep}base', '', 'two', 'second', ''])
             self.assertIn('Directory does not exist', result.stdout + result.stderr)
 
+    def test_a_typographic_quote_stays_inside_the_value(self):
+        # PowerShell ends a single-quoted string at U+2018 to U+201B as well as ', so this value ran its middle as code.
+        value = 'x\u2019; $env:INJECTED = 1; \u2018'
+        with tempfile.TemporaryDirectory() as temp:
+            script = Path(temp) / 'apply.ps1'
+            # A byte order mark, so Windows PowerShell reads the quotes as UTF-8.
+            script.write_text(environments.render('quoted', {'path': [], 'env': {'QUOTED': value}, 'cwd': ''}, 'pwsh')
+                              + '@($env:QUOTED, "$env:INJECTED") | ConvertTo-Json -Compress\n', encoding='utf-8-sig')
+            env = {k: v for k, v in os.environ.items() if k not in ('DEV_BASE_PATH', 'DEV_SET_VARS', 'INJECTED')}
+            result = subprocess.run([POWERSHELL, '-NoProfile', '-NonInteractive', '-File', str(script)],
+                                    env=env, text=True, capture_output=True, encoding='utf-8')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout.strip().splitlines()[-1]), [value, ''])
+
 
 @unittest.skipUnless(BASH, 'requires a native bash')
 class TestPosixRender(unittest.TestCase):

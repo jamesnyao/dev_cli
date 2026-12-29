@@ -78,7 +78,8 @@ def posix_path(value: str) -> str:
 
 
 def pwsh_quote(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
+    # PowerShell also ends a single-quoted string at the typographic quotes U+2018 to U+201B, so each is doubled too.
+    return "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r'\1\1', value) + "'"
 
 
 def sh_quote(value: str) -> str:
