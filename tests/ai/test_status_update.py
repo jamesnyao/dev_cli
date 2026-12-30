@@ -166,11 +166,25 @@ class RolloutTests(unittest.TestCase):
         self.assertEqual(read.call_args.args[1], {'echo': ('check 2 of 4: healthy', "(E's note, 5 min old)")})
         hourly.parts = lambda now: ([], [], [], NOW)
         hourly.team_lines, hourly.rollout_lines = lambda now: ['🟥 L: x'], lambda now: ['R']
+        hourly.rollout_state = lambda now: (['R'], {})
         self.assertEqual(hourly.draft(NOW).splitlines()[:5], [f'{status_update.OPENING} {status_update.clock(NOW)}.',
                                                               '', 'R', '', '🟥 L: x'])
         hourly.check = lambda text: 'flagged'
         self.assertEqual(hourly.summary(NOW).splitlines()[:3], [f'{status_update.OPENING} {status_update.clock(NOW)}.',
                                                                 '', 'R'])
+
+    def test_a_verdict_shows_until_the_user_has_received_it_and_a_live_line_always_shows(self):
+        hourly = status_update.Hourly.__new__(status_update.Hourly)
+        hourly.roster, hourly.check = self.roster, lambda text: ''
+        with redirect_stdout(io.StringIO()):
+            rollout.done(123456789, 'healthy', NOW)
+        lines, keys = hourly.rollout_state(NOW)
+        self.assertEqual((lines, keys), ([f"🟩 E's Prod rollout, [run 123456789]({self.RUN}): verdict, 0 min ago: healthy"],
+                                         {'123456789': ['verdict', 'healthy']}))
+        rollout.received(keys)
+        self.assertEqual(hourly.rollout_state(NOW + timedelta(minutes=5)), ([], keys))
+        self.assertFalse(rollout.changed(keys))
+        self.assertFalse(rollout.repeat('1', ['live', 'stage Deploy', None], {'1': ['live', 'stage Deploy', None]}))
 
 
 class HourlyTests(unittest.TestCase):
@@ -335,6 +349,7 @@ class HourlyTests(unittest.TestCase):
         self.hourly.parts = lambda now: ([], [], [], now - timedelta(hours=1))
         self.hourly.team_lines = lambda now: []
         self.hourly.rollout_lines = lambda now: []
+        self.hourly.rollout_state = lambda now: ([], {})
         since = status_update.clock(NOW - timedelta(hours=1))
         self.assertTrue(status_update.Hourly.draft(self.hourly, NOW).startswith(
             f'{status_update.OPENING} {status_update.clock(NOW)}.\n\nMerged and done since {since}:'))
@@ -365,6 +380,44 @@ class HourlyTests(unittest.TestCase):
             with self.subTest(text=text):
                 (ok, detail), sent = self.send([0], text)
                 self.assertEqual((ok, sent), (False, []))
+
+    def test_the_to_do_repeats_no_item_the_user_received_unchanged(self):
+        hourly = status_update.Hourly.__new__(status_update.Hourly)
+        hourly.session, hourly.check, hourly.team_lines = 'p1', lambda text, **_: '', lambda now: []
+        hourly.rollout_state = lambda now: (['verdict line'], {'9': ['verdict', 'healthy']})
+        order = ['1. Decide', '   - Item 0: Approve run 1 (workers; P0): reply yes. Run 2 follows.', '   - Blocks: run 1',
+                 '   - Item 2: Approve the test disable: reply yes.', '   - Blocks: the branch',
+                 '2. Act at the PC', f'   - [PR 17809434 Title]({URL})', '   - 🟩 Item 1: Apply the role: one command.',
+                 '   - Blocks: the deploy', '25 more items in the order.']
+
+        def todo(draft):
+            return draft.split('Your to-do:\n', 1)[1]
+
+        def send(text=None):
+            with patch.object(rollout, 'received') as received:
+                self.assertTrue(hourly.send(NOW, text, send=lambda *args: result(0), sleep=lambda seconds: None)[0])
+            return received
+        hourly.parts = lambda now: ([], list(order), [], NOW)
+        self.assertEqual(todo(hourly.draft(NOW)), '\n'.join([*order[:1], '   - Item 0: Approve run 1 (workers; P0): reply yes.',
+                                                              *order[2:]]) + '\n')
+        send().assert_called_once_with({'9': ['verdict', 'healthy']})
+        self.assertEqual(todo(hourly.draft(NOW)), '- 3 unchanged in your order; next: Approve run 1 (workers; P0)\n'
+                                                  '25 more items in the order.\n')
+        send(f'{status_update.OPENING} 6:05 PM. A note.\n').assert_not_called()  # text of one's own carries no to-do
+        self.assertEqual(len(status_update.received_todo(self.record)), 3)
+        # Item 0 is done, so the rest move up a rank; one is edited and one is new.
+        hourly.parts = lambda now: ([], ['1. Act at the PC', f'   - [PR 17809434 Title]({URL})',
+                                         '   - 🟩 Item 0: Apply the role: one command.', '   - Blocks: the deploy',
+                                         '2. Decide', '   - Item 1: Approve the test disable: reply yes, today.',
+                                         '   - Blocks: the branch', '   - Item 2: Review the plan: reply ok.',
+                                         '   - Blocks: the plan', '24 more items in the order.'], [], NOW)
+        self.assertEqual(todo(hourly.draft(NOW)), '1. Decide\n   - Item 1: Approve the test disable: reply yes, today.\n'
+                                                  '   - Blocks: the branch\n   - Item 2: Review the plan: reply ok.\n'
+                                                  '   - Blocks: the plan\n'
+                                                  '- 1 unchanged in your order; next: Apply the role\n'
+                                                  '24 more items in the order.\n')
+        self.assertEqual(status_update._todo_title(  # pylint: disable=protected-access
+            ['   - Item 4: Review run 2. Then at 18:22 the proof of presence: done.']), 'Review run 2.')
 
     def test_the_tick_sends_only_when_due_and_not_at_eod(self):
         self.hourly.at_eod = lambda: False
@@ -470,6 +523,8 @@ class TestTeamBrief(unittest.TestCase):
         sender = Mock(return_value=result(0))
         hourly.team_lines = lambda now: []
         hourly.rollout_lines = lambda now: []
+        hourly.rollout_state = lambda now: ([], {})
+        self.enterContext(patch.object(status_update.session_runtime, 'state_dir', return_value=folder))
         check = hourly.check
         hourly.check = lambda text, **options: check(text, run=Mock(return_value=result(0)), **options)
         with patch.object(status_update.shutil, 'which', return_value='node'), \

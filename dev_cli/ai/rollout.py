@@ -2,7 +2,8 @@
 
 While a rollout is active, its line opens every update: the owner's marker, the run's link, the running stage and
 step timed against the definition's recent runs (as `dev build progress` reads them), and the owner's `ai teammate
-now` line, which carries the health watch. It stays until the owner records the verdict, which shows for an hour.
+now` line, which carries the health watch. It stays until the owner records the verdict, which shows until the user
+has received it once (`repeat`), for at most an hour.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -69,7 +70,7 @@ def start(member, url, roster, now=None):
 
 
 def done(build, verdict, now=None):
-    """`rollout done`: record the verdict, which replaces the live line for an hour."""
+    """`rollout done`: record the verdict, which replaces the live line until the user has received it once."""
     state = session_runtime.load_state(FILE)
     entry = state.get(str(build))
     if not isinstance(entry, dict) or entry.get('verdict'):
@@ -77,7 +78,7 @@ def done(build, verdict, now=None):
     entry.update(verdict=' '.join(verdict.split()),
                  closed=(now or datetime.now(timezone.utc)).isoformat(timespec='seconds'))
     session_runtime.save_state(FILE, state)
-    print(f'rollout {build}: verdict recorded; it shows in the updates for the next hour')
+    print(f'rollout {build}: verdict recorded; it shows in the next update the user receives, within the hour')
     return 0
 
 
@@ -151,6 +152,12 @@ def changed(keys):
     with no key (it couldn't be shown) doesn't."""
     sent = session_runtime.load_state(SENT)
     return any(_news(key, sent.get(build)) for build, key in keys.items())
+
+
+def repeat(build, key, sent):
+    """Whether a rollout's line is a verdict the user already received (`sent`: the `received` record), which stays
+    out of later updates; a live line always shows."""
+    return bool(key) and key[0] == 'verdict' and sent.get(build) == key
 
 
 def received(keys):

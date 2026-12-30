@@ -323,6 +323,21 @@ class TestHeartbeat(unittest.TestCase):
         self.assertEqual(self.transports, [status_update.at_pc_first,  # pylint: disable=protected-access
                                            session_heartbeat.app.send_message])
 
+    def test_only_an_update_through_the_relay_counts_its_rollout_lines_as_received(self):
+        updater, sent = self.hourly()
+        updater.rollout_state.return_value = (["E's Prod rollout, [run 9](u): verdict, 5 min ago: healthy"],
+                                              {'9': ['verdict', 'healthy']})
+        received = self.enterContext(patch.object(rollout, 'received'))
+        self.user.return_value = self.typed.return_value = local(*FRIDAY, 18, 0)  # at the PC: a toast
+        with redirect_stdout(io.StringIO()) as out:
+            self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, 2))
+        self.assertEqual(out.getvalue(), '')  # a toast that showed is no failure
+        received.assert_not_called()  # so the next update, and the hourly, still carry the verdict
+        self.typed.return_value = local(*FRIDAY, 17, 58)  # typed elsewhere: through the relay's chat
+        self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, 7))
+        received.assert_called_once_with({'9': ['verdict', 'healthy']})
+        self.assertEqual([text.count('verdict') for _, text in sent], [1, 1])
+
     def test_an_update_the_pc_cant_show_goes_to_the_relay(self):
         relay = self.enterContext(patch.object(session_heartbeat.app, 'send_message',
                                                return_value=subprocess.CompletedProcess([], 0)))

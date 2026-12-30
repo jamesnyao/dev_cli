@@ -430,9 +430,11 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         path, opening like the hourly: as a toast at the PC when their newest message was typed there
         (`typed_at_pc`), otherwise, or when the toast can't show, through their relay. No new lines: one short
         "No changes since" line, so a quiet cycle still shows they missed nothing; a Prod rollout in progress opens
-        every update instead, with "No other changes since". While they're away, off hours included, the update goes
-        through their relay only when a rollout's line says something new since they last received it (its stage,
-        steps, result, watch note or verdict), read at most every 5 minutes. Returns 1 when a send failed."""
+        every update instead, with "No other changes since"; a recorded verdict shows until the user has received it
+        through the relay's chat, since a toast the next one replaces may go unseen. While they're away, off hours
+        included, the update goes through their relay only when a rollout's line says something new since they last
+        received it (its stage, steps, result, watch note or verdict), read at most every 5 minutes. Returns 1 when a
+        send failed."""
         now = now or datetime.now(timezone.utc)
         github, via = app.github_command(), self.options.get('via', [])
         rows = {member: row for member, row
@@ -462,9 +464,11 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
             text = f'{opening} No changes since {status_update.clock(since)}.\n'
         transport = status_update.at_pc_first if active and typed and typed >= user else app.send_message
         sent, detail = hourly.send(now, text, path=record, send=transport)
-        if sent:
+        # Only an update through the relay's chat counts as received: a toast the next one replaces may go unseen, so
+        # a verdict it carried stays in the updates until one reaches the chat.
+        if sent and transport is app.send_message:
             rollout.received(keys)
-        else:
+        elif not sent:
             print(f'status update: {detail}')
         return 0 if sent else 1
 

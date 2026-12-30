@@ -3,9 +3,11 @@
 `Hourly.draft` leads with what each teammate is working on (`working`: one line per teammate, her marker first), then
 what landed since the last update (the team's PRs merged since then, and the team ledger's `Done` entries; a merge is
 reported as merged, never as rolled out), a pointer to any newer entries in today's team log, the P0-P2 items in the
-work list and then the team ledger's P0 and P1 items, and last the user's to-do (`ai blocked todo`). `Hourly.send`
+work list and then the team ledger's P0 and P1 items, and last the user's to-do (`ai blocked todo`), where each item
+the user already received in an update, unchanged since, folds into one line (`fold_todo`). `Hourly.send`
 lints it with the brief lint (`ai.briefLint`), sends it to proxy's chat through the app, tries
-once more after 30 seconds, and records the send. When the full draft fails the lint it sends a short summary instead,
+once more after 30 seconds, and records the send with the to-do items it carried. When the full draft fails the lint
+it sends a short summary instead,
 so an update always goes out. The work monitor calls `Hourly.send` itself on any run where `due` finds no update
 recorded in the last 45 minutes, unless the state file says the team is at EOD.
 
@@ -16,6 +18,7 @@ the session heartbeat sends while they are active; at the PC an update shows as 
 import argparse
 import base64
 from datetime import datetime, timedelta, timezone
+import hashlib
 import html
 import json
 import os
@@ -83,6 +86,90 @@ def last_sent(path=None):
 def due(now, path=None):
     sent = last_sent(path)
     return sent is None or now - sent >= DUE
+
+
+def _record(path):
+    try:
+        found = json.loads(Path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def received_todo(path=None):
+    """The keys (`_todo_key`) of the to-do items the last recorded update carried."""
+    keys = _record(path or record_path()).get('todo')
+    return set(keys) if isinstance(keys, list) else set()
+
+
+TODO_HEADING = re.compile(r'^\d+\. ')
+TODO_ITEM = re.compile(r'^\s*- (?:\S+ )?Item (\d+): (.*)$')
+TODO_RANK = re.compile(r'\bItem \d+: ')
+TODO_DETAIL = ('- Blocks:', '- Proof of presence needed')
+
+
+def _todo_groups(lines):
+    """([(heading, [item, ...]), ...], the other lines) from `blocked.todo`'s lines, where each item is its lines:
+    its PR link lines, its `Item N:` line, then its `Blocks:` and presence lines."""
+    groups, rest, pending = [], [], []
+    for line in lines:
+        if TODO_HEADING.match(line):
+            groups.append((line, []))
+        elif not groups or not line.startswith(' '):
+            rest.append(line)
+        elif TODO_ITEM.match(line):
+            groups[-1][1].append([*pending, line])
+            pending = []
+        elif line.lstrip().startswith(TODO_DETAIL) and groups[-1][1] and not pending:
+            groups[-1][1][-1].append(line)
+        else:
+            pending.append(line)
+    return groups, rest
+
+
+def _todo_line(item):
+    return next(match for line in item if (match := TODO_ITEM.match(line)))
+
+
+def _todo_key(item):
+    """An item's key: its lines without its rank, which changes whenever an item above it leaves."""
+    text = '\n'.join(TODO_RANK.sub('Item: ', line, count=1) if TODO_ITEM.match(line) else line for line in item)
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]
+
+
+def _todo_title(item):
+    """An item's title: its text up to its first colon outside brackets, or its first sentence if that's shorter."""
+    text, depth = _todo_line(item)[2], 0
+    sentence = _first_sentence(text)
+    for index, char in enumerate(text):
+        depth += (char in '([') - (char in ')]')
+        if char == ':' and depth == 0 and text[index + 1:index + 2] in ('', ' '):
+            return min(text[:index], sentence, key=len)
+    return sentence
+
+
+def fold_todo(lines, received):
+    """(lines, keys): the to-do (`blocked.todo`'s lines) with each item whose key is in `received`, so the user
+    already has it unchanged, folded into one line, "N unchanged in your order; next: <title>", naming the
+    top-ranked of them; new and changed items show in full under their place headings, renumbered. `keys` names
+    every item, shown or folded, as the user now has them."""
+    groups, rest = _todo_groups(lines)
+    shown, folded, keys = [], [], []
+    for heading, items in groups:
+        kept = []
+        for item in items:
+            keys.append(key := _todo_key(item))
+            (folded if key in received else kept).append(item)
+        if kept:
+            shown.append((heading, kept))
+    found = []
+    for number, (heading, items) in enumerate(shown, 1):
+        found.append(TODO_HEADING.sub(f'{number}. ', heading, count=1))
+        found += [line for item in items for line in item]
+    if folded:
+        top = min(folded, key=lambda item: int(_todo_line(item)[1]))
+        found.append(f'- {len(folded)} unchanged in your order; next: {_todo_title(top)}')
+    return found + rest, keys
 
 
 def _link_prs(text, link):
@@ -386,6 +473,7 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
         self.ledger = next((path for path, kind in lists.items() if kind == 'ledger'), None)
         self.marks = blocked.markers(ai.get('team'))
         self.roster, self.lead = ai.get('team') or {}, (ai.get('teamTick') or {}).get('presence')
+        self.shown = None
 
     def at_eod(self):
         try:
@@ -422,7 +510,6 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
             todo, _ = blocked.todo(section, self.dev.pr_link, 3, read_pr,
                                    blocked.publish_hold(self.work, self.dev),
                                    blocked.presence_reader(self.dev, read_pr), self.marks)
-            todo = [_first_sentence(line) if _unmarked(line).lstrip().startswith('- Item') else line for line in todo]
         work = work_items(self._read(self.work), self.dev.pr_link, self.marks)
         team = ledger_items(self._read(self.ledger), self.dev.pr_link, self.marks)
         if team:
@@ -436,8 +523,9 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
 
     def rollout_state(self, now):
         """(lines, keys): one line for each Prod rollout in progress (`rollout.lines`), with its owner's `ai teammate
-        now` line and its age while it's under 3 hours old, and each rollout's change key by build. A line the brief
-        lint flags keeps only its owner and link."""
+        now` line and its age while it's under 3 hours old, and each rollout's change key by build. A verdict the
+        user already received has no line (`rollout.repeat`) but keeps its key. A line the brief lint flags keeps
+        only its owner and link."""
         notes = {}
         for member, entry in session_runtime.load_state(teammate.NOW_FILE).items():
             set_at = _when(entry.get('at')) if isinstance(entry, dict) and isinstance(entry.get('text'), str) else None
@@ -445,21 +533,30 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
                 initial = str((self.roster.get(member) or {}).get('name') or member)[0].upper()
                 old = int((now - set_at).total_seconds() // 60)
                 notes[member] = (entry['text'], f"({initial}'s note, {old} min old)")
-        found, keys = [], {}
+        found, keys, sent = [], {}, session_runtime.load_state(rollout.SENT)
         for build, head, detail, key in rollout.lines(self.roster, notes, now):
+            keys[build] = key
+            if rollout.repeat(build, key, sent):
+                continue
             line = f'{head}: {detail}'
             found.append(line if not self.check(f'- {line}\n') else f'{head}: open the run for its live state')
-            keys[build] = key
         return found, keys
 
     def rollout_lines(self, now):
         return self.rollout_state(now)[0]
 
     def draft(self, now):
+        """The 45-minute update. Its to-do folds each item the user received unchanged (`fold_todo`), and its
+        rollout lines leave out a verdict they received; `self.shown` keeps (to-do keys or None, rollout keys) for
+        `send` to record."""
         done, todo, work, since = self.parts(now)
-        team, live = self.team_lines(now), self.rollout_lines(now)
+        team, (live, keys) = self.team_lines(now), self.rollout_state(now)
         if todo is None:
-            todo = ['- Review order unavailable; to-do not checked.']
+            todo, carried = ['- Review order unavailable; to-do not checked.'], None
+        else:
+            todo, carried = fold_todo(todo, received_todo())
+            todo = [_first_sentence(line) if _unmarked(line).lstrip().startswith('- Item') else line for line in todo]
+        self.shown = carried, keys
         return '\n'.join([f'{OPENING} {clock(now)}.', '', *([*live, ''] if live else []),
                           *([*team, ''] if team else []),
                           f'Merged and done since {clock(since)}:', *(done or ['- nothing new']), '',
@@ -505,19 +602,22 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
 
     def send(self, now, text=None, *, send=app.send_message, sleep=time.sleep, path=None):
         """(sent, detail): send `text` (default: the draft, or the summary when the draft fails the lint) to proxy's
-        chat, once more after RETRY_AFTER seconds if that fails, and record it."""
+        chat, once more after RETRY_AFTER seconds if that fails, and record it: for the draft, the to-do items it
+        carried, and for the draft or the summary, the rollout lines the user received (`rollout.received`)."""
         if not self.session:
             return False, 'no proxy chat: set ai.team.cloud.session'
         note, drafted = '', text is None
         if not drafted and not text.startswith(OPENING):
             return False, f'not sent: an hourly opens with "{OPENING}" and the time, so the relay knows it'
+        self.shown = None
         text = self.draft(now) if drafted else text
+        carried, keys = self.shown or (None, None)
         # A generated draft already takes its to-do from the order; its status prose is not a new ask.
         findings = self.check(text, order=not drafted)
         if findings and not drafted:
             return False, f'not sent: the brief lint flags it:\n{findings}'
         if findings:
-            text, note = self.summary(now), ' (the summary: the full draft failed the brief lint)'
+            text, note, carried = self.summary(now), ' (the summary: the full draft failed the brief lint)', None
             if self.check(text):
                 return False, 'not sent: even the summary fails the brief lint'
         github = app.github_command()
@@ -525,11 +625,15 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
             result = send(github, self.session, text)
             if result.returncode == 0:
                 record = Path(path or record_path())
+                todo = carried if carried is not None else _record(record).get('todo')
                 record.parent.mkdir(parents=True, exist_ok=True)
                 with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=record.parent, delete=False) as stream:
                     json.dump({'sent': now.isoformat(timespec='seconds'),
-                               'by': os.environ.get('COPILOT_AGENT_SESSION_ID')}, stream)
+                               'by': os.environ.get('COPILOT_AGENT_SESSION_ID'),
+                               **({'todo': todo} if todo is not None else {})}, stream)
                 os.replace(stream.name, record)
+                if keys:
+                    rollout.received(keys)
                 return True, f"sent to proxy at {now.astimezone():%H:%M}{' on the retry' if attempt == 2 else ''}{note}"
             if attempt == 1:
                 sleep(RETRY_AFTER)
@@ -711,7 +815,8 @@ def status_update(arguments, hourly, lead=None, run_lint=None, now=None):
     starting.add_argument('member', help="The owner's roster ID")
     starting.add_argument('run', help="The run's link, "
                                       'https://dev.azure.com/<org>/<project>/_build/results?buildId=<id>')
-    ending = verbs.add_parser('done', help='Record the verdict, shown for an hour in place of the live line')
+    ending = verbs.add_parser('done', help='Record the verdict, shown in place of the live line until the user '
+                                           'receives it')
     ending.add_argument('build', type=int, help='The run (build) ID')
     ending.add_argument('verdict', nargs='+', help='The verdict, in plain words')
     verbs.add_parser('list', help='Print the rollout lines as the next update shows them')

@@ -924,7 +924,7 @@ ai status-update list              # today's lines, sent or queued, and the draf
 ai status-update send [--file <text>]  # the 45-minute update, now
 ai status-update lint [file]       # lint a brief (stdin without a file)
 ai status-update rollout start <member> <run link>   # a live Prod rollout line in every update
-ai status-update rollout done <build> "<verdict>"    # its verdict, shown for an hour
+ai status-update rollout done <build> "<verdict>"    # its verdict, shown until the user receives it
 ai status-update rollout list      # the rollout lines as the next update shows them
 ```
 
@@ -945,9 +945,11 @@ through the relay.
 
 `ai status-update rollout start <member> <run link>` puts a Prod rollout's
 live line at the top of every 5- and 45-minute update until `rollout done
-<build> "<verdict>"` records its verdict, which then shows in its place for an
-hour; a quiet 5-minute cycle shows the line and "No other changes since"
-instead of "No changes since". The line has the owner's marker and initial and
+<build> "<verdict>"` records its verdict, which then shows in its place until
+the user has received it once through the relay's chat (a notification at the
+PC doesn't count, since the next one replaces it), for at most an hour; a
+quiet 5-minute cycle shows the line and "No other changes since" instead of
+"No changes since". The line has the owner's marker and initial and
 the run's link, the running stage (noting when it waits on its checks or
 approval), each running job's step against its usual minutes and the run
 against its usual length from the definition's recent runs (as `dev build
@@ -976,7 +978,11 @@ PRs completed since then that no Done entry names, reported as merged, never
 as rolled out; a pointer to any newer entries in today's team log (by place in
 the log, so a stamp that ran ahead never counts as new); each P0-P2 item in
 the work list's In Progress section with its owner and latest status, PR IDs
-linked; and last the user's to-do from `ai blocked todo`.
+linked; and last the user's to-do from `ai blocked todo`. A to-do item the
+user received in an earlier 45-minute update, unchanged since, isn't repeated:
+those items fold into one line, "N unchanged in your order; next:" and the
+top-ranked one's title. A new or edited item shows in full; an item's rank
+moving up as others leave doesn't count as a change.
 
 `ai status-update send` lints the draft with `ai.briefLint`, sends it to the
 chat `ai.team.cloud.session` names, tries once more after 30 seconds if that

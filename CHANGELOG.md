@@ -4,6 +4,11 @@ Release tags identify tested snapshots of dev_cli. The default installer continu
 
 ## Unreleased
 
+- The 45-minute update folds to-do items the user already received, unchanged, into one line. New and edited items
+  still show in full.
+- A recorded rollout verdict shows only until the user has received it once through the relay's chat, for at most an
+  hour. A live rollout line still opens every update.
+
 ## 2.0.0 - 2026-12-21
 
 ### Added
