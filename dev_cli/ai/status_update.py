@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -33,6 +34,7 @@ import time
 from dev_cli.ai import _commands as commands
 from dev_cli.ai import app
 from dev_cli.ai import blocked
+from dev_cli.ai import proxy_monitor
 from dev_cli.ai import rollout
 from dev_cli.ai import teammate
 from dev_cli.core import user
@@ -45,6 +47,11 @@ from dev_cli.core.config import expand_config_path
 
 DUE = timedelta(minutes=45)
 RETRY_AFTER = 30
+FOCUS = 'status-focus.json'  # whether the lead turned focus on (`ai status-update focus on|off`)
+FOCUS_SENT = 'focus-sent.json'  # the focus lines' keys as the user last received them in the relay's chat
+FOCUS_TIMEOUT = 120
+# The ages in a focus line that move every minute, which never make it new.
+FOCUS_AGES = re.compile(r'\b\d+ h \d+ min ago\b|\b\d+ min ago\b')
 ITEM = re.compile(r'^\(([0-2])\) (.+?) - id: [\w-]+ - owner: (\S+)')
 ANY_ITEM = re.compile(r'^\(\d+\) ')
 ENTRY = re.compile(r'^- (\d{1,2}):(\d{2}) (.*)$')
@@ -96,10 +103,36 @@ def _record(path):
     return found if isinstance(found, dict) else {}
 
 
+def run_bounded(command, timeout):
+    """`command`'s completed process, its output as text; when it outlives `timeout`, its whole process tree is
+    killed and TimeoutExpired raised. Killing only the process would leave a child that inherited its pipes, and
+    waiting on those would outlast the timeout."""
+    group = ({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt'
+             else {'start_new_session': True})
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8',
+                          errors='replace', **group) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(process.pid)], capture_output=True, check=False)
+            else:
+                os.killpg(process.pid, signal.SIGKILL)  # pylint: disable=no-member  # POSIX only
+            process.kill()
+            process.communicate(timeout=timeout)
+            raise
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
 def received_todo(path=None):
     """The keys (`_todo_key`) of the to-do items the last recorded update carried."""
     keys = _record(path or record_path()).get('todo')
     return set(keys) if isinstance(keys, list) else set()
+
+
+def focus_received(keys):
+    """Record the keys of the focus lines the user now has in the relay's chat (`Hourly.focus_lines`)."""
+    session_runtime.save_state(FOCUS_SENT, {'keys': list(keys)})
 
 
 TODO_HEADING = re.compile(r'^\d+\. ')
@@ -460,6 +493,8 @@ def _order_findings(text, state):
 class Hourly:  # pylint: disable=too-many-instance-attributes
     """The hourly update from the configured team log folder, state file, work list, brief lint and proxy's chat."""
 
+    focus, shown = {}, None
+
     def __init__(self, config, dev):
         ai = config.get('ai', {})
         expand = expand_config_path
@@ -473,7 +508,50 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
         self.ledger = next((path for path, kind in lists.items() if kind == 'ledger'), None)
         self.marks = blocked.markers(ai.get('team'))
         self.roster, self.lead = ai.get('team') or {}, (ai.get('teamTick') or {}).get('presence')
-        self.shown = None
+        self.focus = ai.get('statusFocus') if isinstance(ai.get('statusFocus'), dict) else {}
+
+    def focused(self, now):
+        """Why the statuses are focused on `ai.statusFocus`'s lines, or None: the lead turned focus on, or its
+        `member` is on the user's live call (`ai call`)."""
+        if not self.focus.get('command'):
+            return None
+        if session_runtime.load_state(FOCUS).get('on'):
+            return 'the lead turned focus on'
+        member = str(self.focus.get('member') or '')
+        initial = str((self.roster.get(member) or {}).get('name') or member)[:1].upper()
+        if initial and initial in proxy_monitor.on_call(proxy_monitor.read_roster(), now):
+            return f'{initial} is on the call'
+        return None
+
+    def focus_lines(self, run=run_bounded):
+        """(lines, keys): `ai.statusFocus.command`'s output lines, PR IDs linked, and each one's key, its text
+        without the ages that move every minute. The command gets FOCUS_TIMEOUT seconds, its process tree included.
+        A line the brief lint flags is left out and counted; a command that fails gives one line saying why."""
+        command = [expand_config_path(str(part)) for part in self.focus.get('command') or []]
+        try:
+            result = run(command, timeout=FOCUS_TIMEOUT)
+            why = '' if result.returncode == 0 else ((result.stderr or '').strip().splitlines() or
+                                                     [f'it exited {result.returncode}'])[-1]
+            found = [] if why else [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        except (OSError, subprocess.TimeoutExpired) as error:
+            found, why = [], str(error)
+        if why or not found:
+            found = [f"The focus lines can't be read: {why or 'the command printed nothing'}"]
+        lines = [_link_prs(line, self.dev.pr_link) for line in found]
+        kept = [line for line in lines if not self.check(f'- {line}\n', order=False)]
+        if len(kept) < len(lines):
+            kept.append(f'{len(lines) - len(kept)} more focus lines fail the brief lint; the focus command '
+                        'prints them.')
+        return kept, [FOCUS_AGES.sub('#', line) for line in kept]
+
+    def focus_news(self, now):
+        """(lines, keys): while `focused`, the focus lines whose keys the user hasn't received in the relay's chat,
+        and every line's key; otherwise nothing."""
+        if not self.focused(now):
+            return [], None
+        lines, keys = self.focus_lines()
+        received = set(session_runtime.load_state(FOCUS_SENT).get('keys') or [])
+        return [line for line, key in zip(lines, keys) if key not in received], keys
 
     def at_eod(self):
         try:
@@ -546,9 +624,14 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
         return self.rollout_state(now)[0]
 
     def draft(self, now):
-        """The 45-minute update. Its to-do folds each item the user received unchanged (`fold_todo`), and its
-        rollout lines leave out a verdict they received; `self.shown` keeps (to-do keys or None, rollout keys) for
-        `send` to record."""
+        """The 45-minute update. While `focused`, it is the rollout lines and then the focus lines alone. Otherwise its
+        to-do folds each item the user received unchanged (`fold_todo`), and its rollout lines leave out a verdict
+        they received; `self.shown` keeps (to-do keys or None, rollout keys, focus keys or None) for `send`."""
+        if self.focused(now):
+            lines, focus_keys = self.focus_lines()
+            live, keys = self.rollout_state(now)
+            self.shown = None, keys, focus_keys
+            return '\n'.join([f'{OPENING} {clock(now)}.', '', *([*live, ''] if live else []), *lines]) + '\n'
         done, todo, work, since = self.parts(now)
         team, (live, keys) = self.team_lines(now), self.rollout_state(now)
         if todo is None:
@@ -556,7 +639,7 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
         else:
             todo, carried = fold_todo(todo, received_todo())
             todo = [_first_sentence(line) if _unmarked(line).lstrip().startswith('- Item') else line for line in todo]
-        self.shown = carried, keys
+        self.shown = carried, keys, None
         return '\n'.join([f'{OPENING} {clock(now)}.', '', *([*live, ''] if live else []),
                           *([*team, ''] if team else []),
                           f'Merged and done since {clock(since)}:', *(done or ['- nothing new']), '',
@@ -611,13 +694,14 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
             return False, f'not sent: an hourly opens with "{OPENING}" and the time, so the relay knows it'
         self.shown = None
         text = self.draft(now) if drafted else text
-        carried, keys = self.shown or (None, None)
+        carried, keys, focus_keys = self.shown or (None, None, None)
         # A generated draft already takes its to-do from the order; its status prose is not a new ask.
         findings = self.check(text, order=not drafted)
         if findings and not drafted:
             return False, f'not sent: the brief lint flags it:\n{findings}'
         if findings:
-            text, note, carried = self.summary(now), ' (the summary: the full draft failed the brief lint)', None
+            text, note = self.summary(now), ' (the summary: the full draft failed the brief lint)'
+            carried = focus_keys = None
             if self.check(text):
                 return False, 'not sent: even the summary fails the brief lint'
         github = app.github_command()
@@ -634,6 +718,8 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
                 os.replace(stream.name, record)
                 if keys:
                     rollout.received(keys)
+                if focus_keys is not None:
+                    focus_received(focus_keys)
                 return True, f"sent to proxy at {now.astimezone():%H:%M}{' on the retry' if attempt == 2 else ''}{note}"
             if attempt == 1:
                 sleep(RETRY_AFTER)
@@ -776,6 +862,21 @@ def update(hourly, text, now=None, lead=None):
     return 0
 
 
+def focus(built, state, now, lead=None):
+    """`ai status-update focus [on|off]`: whether the statuses lead with `ai.statusFocus`'s lines, and why; on or off
+    records the lead's choice (the lead's session only), which its member being on the user's call also turns on."""
+    if not built.focus.get('command'):
+        print('no ai.statusFocus command is configured, so the statuses never focus')
+        return 1 if state else 0
+    if state:
+        if lead is not None and (not (caller := os.environ.get(commands.SESSION_ENV)) or caller != lead()):
+            raise ValueError('only the lead turns focus on or off')
+        session_runtime.save_state(FOCUS, {'on': state == 'on', 'at': now.isoformat(timespec='seconds')})
+    why = built.focused(now)
+    print(f'focus is on: {why}' if why else 'focus is off')
+    return 0
+
+
 def _rollout(args, built, now):
     """`ai status-update rollout start|done|list`; a verdict must pass the brief lint, since it goes to the user."""
     if args.verb == 'start':
@@ -808,6 +909,9 @@ def status_update(arguments, hourly, lead=None, run_lint=None, now=None):
                                                         "draft, with the time")
     linting = actions.add_parser('lint', help="Check a brief for the user against the brief lint's rules")
     linting.add_argument('file', nargs='?', help='The brief as UTF-8 text; stdin without it')
+    focusing = actions.add_parser('focus', help="Show whether the statuses lead with ai.statusFocus's lines and why; "
+                                                "on or off turns that on or off (the lead's session only)")
+    focusing.add_argument('state', nargs='?', choices=('on', 'off'))
     rolling = actions.add_parser('rollout',
                                  help='Start, end or list the live Prod rollout lines that open every update')
     verbs = rolling.add_subparsers(dest='verb', required=True)
@@ -828,6 +932,8 @@ def status_update(arguments, hourly, lead=None, run_lint=None, now=None):
         return update(hourly, ' '.join(args.text), now, lead)
     if args.action == 'lint':
         return run_lint(args.file)
+    if args.action == 'focus':
+        return focus(hourly(), args.state, now, lead)
     if args.action == 'send':
         text = Path(args.file).read_text(encoding='utf-8-sig') if args.file else None
         sent, detail = hourly().send(now, text)

@@ -285,7 +285,7 @@ class TestHeartbeat(unittest.TestCase):
             return True, 'sent'
         self.transports = []
         updater = Mock(check=Mock(return_value=''), send=Mock(side_effect=send),
-                       rollout_state=Mock(return_value=([], {})))
+                       rollout_state=Mock(return_value=([], {})), focus_news=Mock(return_value=([], None)))
         self.heartbeat.hourly = lambda: updater
         self.enterContext(patch.object(teammate, 'newest_sessions', return_value={
             member: row for member, row in ROWS.items()}))
@@ -337,6 +337,19 @@ class TestHeartbeat(unittest.TestCase):
         self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, 7))
         received.assert_called_once_with({'9': ['verdict', 'healthy']})
         self.assertEqual([text.count('verdict') for _, text in sent], [1, 1])
+
+    def test_while_focused_an_update_carries_the_focus_lines_the_chat_has_not_had(self):
+        updater, sent = self.hourly()
+        updater.focus_news.return_value = (['Oldest Pump branch 26-12-29-C: not landed.'], ['k1', 'k2'])
+        received = self.enterContext(patch.object(status_update, 'focus_received'))
+        self.user.return_value = local(*FRIDAY, 18, 0)
+        self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, 2))
+        self.assertEqual(sent[-1][1], "Here's where the team stands at 6:02 PM.\n\n"
+                                      'Oldest Pump branch 26-12-29-C: not landed.\n')
+        received.assert_called_once_with(['k1', 'k2'])
+        updater.focus_news.return_value = ([], ['k1', 'k2'])  # nothing new: the quiet line
+        self.heartbeat.send_status_update_if_due(local(*FRIDAY, 18, 7))
+        self.assertEqual(sent[-1][1], "Here's where the team stands at 6:07 PM. No changes since 6:02 PM.\n")
 
     def test_an_update_the_pc_cant_show_goes_to_the_relay(self):
         relay = self.enterContext(patch.object(session_heartbeat.app, 'send_message',

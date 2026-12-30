@@ -431,7 +431,8 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         (`typed_at_pc`), otherwise, or when the toast can't show, through their relay. No new lines: one short
         "No changes since" line, so a quiet cycle still shows they missed nothing; a Prod rollout in progress opens
         every update instead, with "No other changes since"; a recorded verdict shows until the user has received it
-        through the relay's chat, since a toast the next one replaces may go unseen. While they're away, off hours
+        through the relay's chat, since a toast the next one replaces may go unseen. While the statuses are focused
+        (`Hourly.focus_news`), a focus line the user hasn't received in the chat goes too. While they're away, off hours
         included, the update goes through their relay only when a rollout's line says something new since they last
         received it (its stage, steps, result, watch note or verdict), read at most every 5 minutes. Returns 1 when a
         send failed."""
@@ -454,9 +455,10 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
             return 0
         since = last or now - ACTIVE
         lines = [entry for entry in status_update.updates() if entry[0] > since]
+        news, focus = hourly.focus_news(now) if active else ([], None)
         opening = f'{status_update.OPENING} {status_update.clock(now)}.'
-        if lines:
-            text = '\n'.join([opening, '', *live, *([''] if live else []),
+        if lines or news:
+            text = '\n'.join([opening, '', *live, *([''] if live else []), *news, *([''] if news and lines else []),
                               *(f'- {status_update.clock(at)}: {line}' for at, line in lines)]) + '\n'
         elif live:
             text = '\n'.join([opening, '', *live, '', f'No other changes since {status_update.clock(since)}.']) + '\n'
@@ -465,9 +467,11 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         transport = status_update.at_pc_first if active and typed and typed >= user else app.send_message
         sent, detail = hourly.send(now, text, path=record, send=transport)
         # Only an update through the relay's chat counts as received: a toast the next one replaces may go unseen, so
-        # a verdict it carried stays in the updates until one reaches the chat.
+        # a verdict or focus line it carried stays in the updates until one reaches the chat.
         if sent and transport is app.send_message:
             rollout.received(keys)
+            if focus is not None:
+                status_update.focus_received(focus)
         elif not sent:
             print(f'status update: {detail}')
         return 0 if sent else 1

@@ -30,7 +30,7 @@ TREE = (
      'your list of everything waiting on you'),
     ('pop', 'list | arm | watch | check | verify | key (add | list | revoke)',
      'approve pushes from your phone with your passkey'),
-    ('status-update', 'list | add | send | lint',
+    ('status-update', 'list | add | send | lint | focus',
      'the lines in your 5- and 45-minute updates'),
     ('summary-report', 'draft',
      'drafts the end-of-day report'),

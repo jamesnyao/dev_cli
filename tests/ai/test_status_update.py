@@ -6,13 +6,16 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 from dev_cli.ai import _session_runtime as session_runtime
 from dev_cli.ai import cli
+from dev_cli.ai import proxy_monitor
 from dev_cli.ai import rollout
 from dev_cli.ai import status_update
 from dev_cli.ai import teammate
@@ -429,6 +432,76 @@ class HourlyTests(unittest.TestCase):
             self.hourly.at_eod = lambda: True
             self.assertEqual(work_monitor.hourly_lines(lambda: self.hourly, NOW + timedelta(hours=3)), [])
         self.assertEqual(send.call_count, 1)
+
+
+class FocusTests(unittest.TestCase):
+    """While the configured member is on the call, or the lead turns focus on, the statuses lead with its lines."""
+
+    def setUp(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))  # pylint: disable=consider-using-with
+        self.enterContext(patch.object(session_runtime, 'state_dir', return_value=folder))
+        self.enterContext(patch.object(status_update, 'record_path', return_value=folder / 'hourly.json'))
+        self.on_call = self.enterContext(patch.object(proxy_monitor, 'on_call', return_value=set()))
+        self.enterContext(patch.object(proxy_monitor, 'read_roster', return_value={}))
+        self.hourly = status_update.Hourly({'workLists': {str(folder / 'work.txt'): 'work'},
+                                            'ai': {'statusFocus': {'command': ['$DEV/read.ps1', 'branches'],
+                                                                   'member': 'papa'},
+                                                   'team': {'papa': {'name': 'Papa'}}}}, SimpleNamespace(pr_link=link))
+        self.hourly.check = lambda text, **_: 'flagged' if 'FLAG' in text else ''
+
+    def test_focus_turns_on_with_the_member_on_the_call_or_the_leads_choice(self):
+        self.assertIsNone(self.hourly.focused(NOW))
+        self.on_call.return_value = {'L', 'P'}
+        self.assertEqual(self.hourly.focused(NOW), 'P is on the call')
+        self.on_call.return_value = set()
+        with patch.dict(status_update.os.environ, {status_update.commands.SESSION_ENV: 'C1'}), \
+                self.assertRaisesRegex(ValueError, 'only the lead'):
+            status_update.focus(self.hourly, 'on', NOW, lead=lambda: 'L1')
+        with patch.dict(status_update.os.environ, {status_update.commands.SESSION_ENV: 'L1'}), \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(status_update.focus(self.hourly, 'on', NOW, lead=lambda: 'L1'), 0)
+            status_update.focus(self.hourly, 'off', NOW, lead=lambda: 'L1')
+        self.assertEqual(out.getvalue(), 'focus is on: the lead turned focus on\nfocus is off\n')
+        self.hourly.focus = {}
+        self.on_call.return_value = {'P'}
+        self.assertIsNone(self.hourly.focused(NOW))
+
+    def test_the_lines_are_linked_and_linted_and_a_failed_read_says_why(self):
+        run = Mock(return_value=subprocess.CompletedProcess([], 0, '26-12-29-B landed 1 h 5 min ago.\n\n'
+                                                                    'Oldest branch, PR 17809434: not landed.\nFLAG\n', ''))
+        with patch.dict(status_update.os.environ, {'DEV': '/work'}):
+            lines, keys = self.hourly.focus_lines(run)
+        self.assertEqual(run.call_args.args[0], ['/work/read.ps1', 'branches'])
+        self.assertEqual(lines, ['26-12-29-B landed 1 h 5 min ago.', f'Oldest branch, PR [17809434]({URL}): not landed.',
+                                 '1 more focus lines fail the brief lint; the focus command prints them.'])
+        self.assertEqual(keys[0], '26-12-29-B landed #.')  # the age counting up is never news
+        run.return_value = subprocess.CompletedProcess([], 1, '', "The Pump branches can't be read: 401\n")
+        self.assertEqual(self.hourly.focus_lines(run)[0],
+                         ["The focus lines can't be read: The Pump branches can't be read: 401"])
+        run.side_effect = subprocess.TimeoutExpired('read.ps1', 300)
+        self.assertTrue(self.hourly.focus_lines(run)[0][0].startswith("The focus lines can't be read: Command"))
+
+    def test_a_command_past_its_time_is_stopped_with_the_children_holding_its_output(self):
+        child = ('import subprocess, sys, time; '
+                 'subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]); time.sleep(60)')
+        started = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            status_update.run_bounded([sys.executable, '-c', child], 2)
+        self.assertLess(time.monotonic() - started, 20)  # not the grandchild's 60 seconds
+        self.assertEqual(status_update.run_bounded([sys.executable, '-c', 'print("ok")'], 30).stdout, 'ok\n')
+
+    def test_a_focused_hourly_is_the_rollouts_then_the_focus_lines_and_records_them_as_received(self):
+        self.on_call.return_value = {'P'}
+        self.hourly.session, self.hourly.rollout_state = 'relay', lambda now: (['R'], {})
+        self.hourly.focus_lines = lambda: (['A', 'B'], ['a', 'b'])
+        self.assertEqual(self.hourly.draft(NOW), f'{status_update.OPENING} {status_update.clock(NOW)}.\n\nR\n\nA\nB\n')
+        with patch.object(status_update.app, 'github_command', return_value='github'):
+            self.assertTrue(self.hourly.send(NOW, send=lambda *args: result(0))[0])
+        self.assertEqual(status_update.received_todo(), set())  # no to-do went out
+        self.hourly.focus_lines = lambda: (['A', 'B2'], ['a', 'b2'])
+        self.assertEqual(self.hourly.focus_news(NOW), (['B2'], ['a', 'b2']))
+        self.on_call.return_value = set()
+        self.assertEqual(self.hourly.focus_news(NOW), ([], None))
 
 
 class TestTeamBrief(unittest.TestCase):

@@ -8,6 +8,8 @@ Release tags identify tested snapshots of dev_cli. The default installer continu
   still show in full.
 - A recorded rollout verdict shows only until the user has received it once through the relay's chat, for at most an
   hour. A live rollout line still opens every update.
+- Optional `ai.statusFocus` focuses the statuses on one command's lines while a roster member is on the user's call,
+  or while the lead turns it on with `ai status-update focus on`.
 
 ## 2.0.0 - 2026-12-21
 

@@ -304,7 +304,7 @@ ai
   pop                      list | arm | watch | check | verify
                            | key (add | list | revoke)
       approve pushes from your phone with your passkey
-  status-update            list | add | send | lint
+  status-update            list | add | send | lint | focus
       the lines in your 5- and 45-minute updates
   summary-report           draft
       drafts the end-of-day report
@@ -429,6 +429,9 @@ The other settings under `ai`, and the commands that read them:
 - `teamTimers`: the timed checks and who hears of them (the heartbeat and the
   pager).
 - `briefLint`: the brief lint (`status-update`).
+- `statusFocus`: a command whose lines the statuses lead with while focus is
+  on, and the roster member whose time on the call turns it on
+  (`status-update focus`).
 - `teamReport`: the dated logs (`summary-report`).
 - `teamLogs`: the improvement logs (`stats team`).
 - `approvalPage`: the passkey approval page (`pop`).
@@ -923,6 +926,7 @@ ai status-update add "<text>"      # one line for the user (the lead only)
 ai status-update list              # today's lines, sent or queued, and the draft
 ai status-update send [--file <text>]  # the 45-minute update, now
 ai status-update lint [file]       # lint a brief (stdin without a file)
+ai status-update focus [on|off]    # whether the statuses lead with the focus lines
 ai status-update rollout start <member> <run link>   # a live Prod rollout line in every update
 ai status-update rollout done <build> "<verdict>"    # its verdict, shown until the user receives it
 ai status-update rollout list      # the rollout lines as the next update shows them
@@ -992,6 +996,18 @@ flags it or it doesn't open like the draft (`Here's where the team stands at`
 and the 12-hour time, such as `5:53 PM`): a message sent through the app's
 command line carries no sender, so the relaying chat tells the update apart
 by that opening.
+
+Optional `ai.statusFocus` narrows the statuses to one subject while it
+matters: `command` is the command (a list of arguments; `$DEV` and `~`
+expand) that prints the lines, and `member` is a roster ID. Focus is on while
+that member is on the user's live call (`ai call`), or from the lead's `ai
+status-update focus on` until `focus off`; `ai status-update focus` says
+whether it's on and why. While it's on, the 45-minute update is the rollout
+lines and then the command's lines, PR IDs linked, and nothing else. A
+5-minute update carries the command's lines the user hasn't received in the
+relay's chat (an age counting up doesn't make a line new), with the lead's
+lines as usual. A line the brief lint flags is left out and counted, and a
+command that fails gives one line saying why.
 
 Optional `ai.briefLint` is the path of a node script that lints a brief
 written for the user (`$DEV` and `~` expand). `ai status-update lint [file]`
