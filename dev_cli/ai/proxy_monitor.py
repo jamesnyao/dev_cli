@@ -24,7 +24,9 @@ import time
 
 from dev_cli.ai import app
 from dev_cli.ai import _commands as commands
+from dev_cli.ai import _session_runtime as session_runtime
 from dev_cli.ai import teammate
+from dev_cli.core import user as core_user
 
 SETTLE = timedelta(minutes=2)
 # Older entries may have left the 100 messages the app prints, so they are dropped unchecked, with a line.
@@ -37,8 +39,22 @@ REPLY = re.compile(r'\*reply\* \S+ ?([A-Z]) (?:[-—] )?\*(\d{1,2}:\d{2} [AP]M)(
 # Her relay line for what one teammate on a call says to another, with its header dropped: `*relay* 🟥 L to 🟧 P —
 # *9:47 AM*`. It's a group message, shown apart from a reply to the user.
 RELAY = re.compile(r'\*relay\* \S+ ?([A-Z]) to .+? (?:[-—] )?\*(\d{1,2}:\d{2} [AP]M)\*')
-# Her joined and left lines, which start, change and end a call: `*joined* 🟥 L 🟧 P — *12:24 PM*`.
+# Her joined and left lines, which start, change and end a call: `*joined* 🟥 L 🟧 P — *12:24 PM*`. One the user
+# asked for carries his words: `*left* 🟦 A (User: remove A) — *2:11 PM*`.
 CALL_LINE = re.compile(r'\*(joined|left)\* (.+?) (?:[-—] )?\*(\d{1,2}:\d{2} [AP]M)\*')
+ASKED = re.compile(r'\s*\(([^():]+):[^()]*\)\s*$')
+# What she may post as her own text, outside status lines: the hourly and code messages passed through, word for word,
+# and her own line, which answers the message before it.
+PASSED = ('Here\'s where the team stands at', 'Watchdog:', 'session-heartbeat:', 'session-heartbeat-pager:',
+          'work-monitor:', 'proxy-monitor:', 'pop:', 'teammate:')
+# The code's routing line to proxy: who the user removed, the remote members' chats, and the pair that conducts.
+ROUTING = session_runtime.ROUTING
+OWN = re.compile(r'^(?:\u2601\ufe0f?\s*)?proxy:', re.IGNORECASE)
+# Her status line for a status update on a call, with the time it reached her: `*status* 🟥 L — *2:43 PM*`.
+STATUS = re.compile(r'\*status\* \S+ ?[A-Z] (?:[-—] )?\*(\d{1,2}:\d{2} [AP]M)\*')
+# A status's own time, in its opening: "Here's where the team stands at 2:43 PM."
+STANDS = re.compile(r"Here's where the team stands at (\d{1,2}:\d{2} [AP]M)")
+LATE = timedelta(minutes=2)
 # Where a post's text ends: the next status or reply line (one message can carry several), or the next turn.
 BREAK = re.compile(r'(?m)^(?:\*\w+\* .*\*\d{1,2}:\d{2} [AP]M(?:\*| [-—] cc\* .+)|User:|Assistant:)$')
 HEADED = re.compile(r'\S+\s*[A-Z]\s+to\s+.+?,\s*\d{1,2}:\d{2}\s*:')
@@ -49,6 +65,14 @@ LIVE = timedelta(hours=12)
 def log_path():
     return Path(os.environ.get('TEAM_CALLS_LOG') or
                 Path.home() / '.dev_temp' / 'dev_cli' / 'team-watchdog' / 'calls.jsonl')
+
+
+def routing_on(file=None):
+    """Whether the lead turned the routing line on (`ai call routing on`), once the relay's profile knows it."""
+    try:
+        return json.loads(Path(file or log_path().with_name('routing-on.json')).read_text(encoding='utf-8')) is True
+    except (OSError, ValueError):
+        return False
 
 
 def roster_path():
@@ -78,23 +102,38 @@ def chat(github, proxy_session, now):
     """(posts, call lines) in proxy's last 100 messages, oldest first. Only her own turns count: a line quoted in a
     message to her, such as the user's, is not hers. A post is {speaker, at, sha256, words, headed}, headed (a group
     message) when it's a relay, opens with a call header, or its reply line names others as cc. A call line is
-    {kind: joined or left, members: [initials], at, line}."""
+    {kind: joined or left, members: [initials], at, line, asked: who asked for it, from its own words, or None}.
+    Her own text in a turn, outside status lines, comes third, as {text, after: the message it answers}, and the status
+    updates she posted fourth, as {words, at: when it reached her, from her status line, or None outside a call}."""
     result = subprocess.run([github, 'session', 'log', '--json', '--last', '100', proxy_session], capture_output=True,
                             text=True, encoding='utf-8', errors='replace', timeout=60, check=False)
     if result.returncode:
         raise ValueError(f'github session log {proxy_session} failed: {(result.stderr or result.stdout).strip()}')
     transcript = json.loads(result.stdout).get('transcript', '')
     marks = list(BREAK.finditer(transcript))
-    found, calls, turn = [], [], None
+    found, calls, loose, statuses, turn, asked = [], [], [], [], None, ''
     for mark, following in zip(marks, marks[1:] + [None]):
+        after = transcript[mark.end():following.start() if following else len(transcript)].strip()
         if mark[0] in ('User:', 'Assistant:'):
             turn = mark[0]
+            if turn == 'User:':
+                asked = after
+            elif after.startswith(session_runtime.HOURLY_OPENING):
+                statuses.append({'words': words(after), 'text': after, 'at': None})
+            elif after:
+                loose.append({'text': after, 'after': asked})
             continue
         if turn != 'Assistant:':
             continue
+        if status := STATUS.fullmatch(mark[0]):
+            body = transcript[mark.end():following.start() if following else len(transcript)].strip()
+            statuses.append({'words': words(body), 'text': body, 'at': _clock(status[1], now)})
+            continue
         if call := CALL_LINE.fullmatch(mark[0]):
-            calls.append({'kind': call[1], 'members': re.findall(r'(?<![A-Za-z])[A-Z](?![A-Za-z])', call[2]),
-                          'at': _clock(call[3], now), 'line': mark[0]})
+            by = ASKED.search(call[2])
+            named = call[2][:by.start()] if by else call[2]
+            calls.append({'kind': call[1], 'members': re.findall(r'(?<![A-Za-z])[A-Z](?![A-Za-z])', named),
+                          'at': _clock(call[3], now), 'line': mark[0], 'asked': by[1].strip() if by else None})
             continue
         match = REPLY.fullmatch(mark[0]) or RELAY.fullmatch(mark[0])
         if not match:
@@ -104,13 +143,59 @@ def chat(github, proxy_session, now):
         found.append({'speaker': match[1], 'at': _clock(match[2], now), 'sha256': fingerprint(body),
                       'words': words(body), 'headed': relay or bool(match[3] or HEADED.match(body.strip())),
                       'relay': relay})
-    return found, calls
+    return found, calls, loose, statuses
+
+
+def status_problems(statuses, sent, now):
+    """A line for each status she posted that no status sent matches word for word (relabeled or cut), or that reached
+    her chat over LATE after it was sent (James, December 30 11:32: never held). `sent` is the status sender's log,
+    [{at, words}]; a post older than the log's first entry can't be judged."""
+    logged = [(at, entry['words']) for entry in sent if isinstance(entry, dict)
+              and (at := _time(entry.get('at'))) and isinstance(entry.get('words'), str)]
+    if not logged:
+        return []
+    first, lines = min(at for at, _ in logged), []
+    for status in statuses:
+        stands = STANDS.match(status['text'])
+        own = _clock(stands[1], now) if stands else None
+        if own is None or own < first - timedelta(minutes=1):
+            continue
+        match = next((at for at, hashed in logged if hashed == status['words']), None)
+        if match is None:
+            lines.append(f"call: proxy posted a {own.astimezone():%H:%M} status that matches none sent, word for "
+                         'word (relabeled or cut)')
+        elif status['at'] and status['at'] - match > LATE:
+            lines.append(f"call: the {match.astimezone():%H:%M} status reached the user's chat "
+                         f"{_minutes(status['at'] - match)} min late, at {status['at'].astimezone():%H:%M}")
+    return lines
+
+
+def _minutes(span):
+    return int(span.total_seconds() // 60)
+
+
+def narrated(loose):
+    """Her own text that isn't hers to post: anything but the hourly or a code message passed through, or her own
+    line answering a message from the user (any but a teammate's headed one or the code's), such as her readings."""
+    flagged = []
+    for item in loose:
+        text, after = item['text'], item['after']
+        if text.startswith(PASSED):
+            continue
+        teammate_or_code = bool(HEADED.match(after)) or after.startswith((*PASSED, ROUTING))
+        if OWN.match(text) and after and not teammate_or_code:
+            continue
+        flagged.append(text)
+    return flagged
 
 
 def read_roster(file=None):
     """The call roster: {members: {initial: since}, active: when the call last showed activity, sessions: {session:
     initial}, lead: the initial of the team's lead, on any live call, source: what set it last, setAt: when `ai call`
-    last set or cleared it, applied: the call lines already folded in}. Missing or unreadable, it's empty: no call."""
+    last set or cleared it, applied: the call lines already folded in, removed: the initials the user took off the
+    call, who stay off until he adds them back, remote: the initials of remote members, mirror: the pair whose
+    messages to each other also go through the relay, while one conducts}. Missing or unreadable, it's empty: no
+    call."""
     try:
         data = json.loads(Path(file or roster_path()).read_text(encoding='utf-8'))
     except (OSError, ValueError):
@@ -120,7 +205,9 @@ def read_roster(file=None):
             'active': _text(data, 'active'), 'lead': _text(data, 'lead'), 'setAt': _text(data, 'setAt'),
             'sessions': data.get('sessions') if isinstance(data.get('sessions'), dict) else {},
             'source': str(data.get('source') or ''),
-            'applied': [line for line in data.get('applied') or [] if isinstance(line, str)]}
+            'applied': [line for line in data.get('applied') or [] if isinstance(line, str)],
+            **{key: [item for item in data.get(key) or [] if isinstance(item, str)]
+               for key in ('removed', 'remote', 'mirror')}}
 
 
 def _text(data, key):
@@ -147,15 +234,19 @@ def _write_roster(file, roster):
     _write(Path(file), json.dumps(roster, indent=1, ensure_ascii=False))
 
 
-def _fold(file, calls, shown, now, sessions=None, lead=None):  # pylint: disable=too-many-arguments
+def _fold(file, calls, shown, now, sessions=None, lead=None, routing=None):  # pylint: disable=too-many-arguments,too-many-locals
     """Fold proxy's call lines the roster hasn't seen into it, in order, and record the call's last activity: a call
     line, or a group post other than a relay, which the guard makes members send, so a missed left line can't keep a
     call live by itself. A roster that has gone stale starts empty, so later activity can't revive it, and a call line
-    from before `ai call` last set or cleared it is skipped. `sessions` ({session: initial}, from the live survey) and
-    `lead` (the lead's initial) replace the saved ones when given."""
+    from before `ai call` last set or cleared it is skipped. A left line the user asked for (`asked`) marks its members
+    removed, and one he asked for joining clears it. `sessions` ({session: initial}, from the live survey), `lead` (the
+    lead's initial) and `routing` ({remote, mirror}) replace the saved ones when given. Returns a line for each joined
+    line that brought back a member the user removed without his asking."""
     roster = read_roster(file)
     applied = set(roster['applied'])
     members = dict(roster['members']) if on_call(roster, now) else {}
+    removed, problems = set(roster['removed']), []
+    user_name = core_user.name().casefold()
     cut = _time(roster['setAt'])
     cut = cut.replace(second=0, microsecond=0) if cut else None
     counted = []
@@ -166,19 +257,29 @@ def _fold(file, calls, shown, now, sessions=None, lead=None):  # pylint: disable
         if cut and call['at'] < cut:
             continue
         counted.append(call)
+        by_user = (call.get('asked') or '').casefold() == user_name
         for initial in call['members']:
             if call['kind'] == 'joined':
                 members.setdefault(initial, call['at'].isoformat())
+                if by_user:
+                    removed.discard(initial)
+                elif initial in removed:
+                    problems.append(f"call: proxy added {initial} at {call['at'].astimezone():%H:%M}, whom "
+                                    f"{core_user.name()} removed, without his asking")
             else:
                 members.pop(initial, None)
+                if by_user:
+                    removed.add(initial)
         roster['source'] = f"proxy's {call['kind']} line at {call['at']:%H:%M}"
     stamps = [call['at'] for call in counted] + [post['at'] for post in shown
                                                  if post['headed'] and not post.get('relay')]
     active = max([*filter(None, [_time(roster['active'])]), *stamps], default=None)
     _write_roster(file, {**roster, 'members': members, 'active': active.isoformat() if active else None,
                          'sessions': sessions if sessions is not None else roster['sessions'],
-                         'lead': lead or roster['lead'],
+                         'lead': lead or roster['lead'], 'removed': sorted(removed),
+                         **{key: list((routing or {}).get(key, roster[key])) for key in ('remote', 'mirror')},
                          'applied': sorted(applied & {call['line'] for call in calls})})
+    return problems
 
 
 def _entries(*files):
@@ -255,8 +356,20 @@ def _known(file, shown, now):
     return sorted(known.values(), key=lambda post: post['at'])
 
 
+def expected(entry, roster):
+    """Whether a logged send to proxy belongs in the user's chat: one to him or the group, one a remote member sends or
+    gets, or one between the pair that conducts (`mirror`). Two members at the same location otherwise talk directly,
+    so the relay keeps their copy out of his chat. An entry from before the guard logged its addressees counts."""
+    heads = entry.get('heads')
+    if not isinstance(heads, list) or not heads or any(len(str(head)) != 1 for head in heads):
+        return True
+    pair = {entry.get('speaker'), *heads}
+    mirror = set(roster['mirror'])
+    return bool(pair & set(roster['remote'])) or (len(mirror) == 2 and pair <= mirror)
+
+
 def mismatches(github, proxy_session, now, log=None, settings=app.settings, unlogged=frozenset(),  # pylint: disable=too-many-arguments,too-many-locals
-               sessions=None, lead=None):
+               sessions=None, lead=None, routing=None):
     """One line per mismatch between the call log and proxy's chat, with no message text; prunes what it checked.
     A group post from an `unlogged` speaker (a remote member, whose sends log on her own machine) can't be
     checked here, so it is never flagged. It also folds proxy's joined and left lines into the call roster beside the
@@ -265,9 +378,10 @@ def mismatches(github, proxy_session, now, log=None, settings=app.settings, unlo
     log = Path(log or log_path())
     checking, pending = log.with_name(log.name + '.checking'), log.with_name(log.name + '.pending')
     seen_file, shown_file = log.with_name('calls.posts.json'), log.with_name('calls.shown.json')
-    found, calls = chat(github, proxy_session, now)
+    found, calls, loose, statuses = chat(github, proxy_session, now)
     shown = _known(shown_file, found, now)
-    _fold(log.with_name('calls.roster.json'), calls, shown, now, sessions, lead)
+    problems = _fold(log.with_name('calls.roster.json'), calls, shown, now, sessions, lead, routing)
+    roster = read_roster(log.with_name('calls.roster.json'))
     _take(log, checking)
     entries = _entries(pending, checking)
     due = [entry for entry in entries if now - entry['at'] >= SETTLE]
@@ -279,6 +393,8 @@ def mismatches(github, proxy_session, now, log=None, settings=app.settings, unlo
     except (OSError, ValueError, TypeError):
         seen, first = set(), True
     lines = [f'call: {len(stale)} logged message(s) over an hour old were not checked'] if stale else []
+    lines += problems + _narrations(log.with_name('calls.narrated.json'), loose)
+    lines += _once(log.with_name('calls.statuses.json'), status_problems(statuses, _sent_log(log), now))
 
     # Entries match any post, even one already counted, so a run that stopped early can check them again. Proxy posts
     # a group message without its header, which the guard fingerprints apart as `bodySha256`, and may lay it out with
@@ -287,7 +403,7 @@ def mismatches(github, proxy_session, now, log=None, settings=app.settings, unlo
     # for proxy writing her reply time by hand, a few minutes early at times.
     unmatched = list(shown)
     missing = []
-    for entry in (entry for entry in due if entry.get('to') == [proxy_session]):
+    for entry in (entry for entry in due if entry.get('to') == [proxy_session] and expected(entry, roster)):
         match = next((post for post in unmatched
                       if _post_hashes(post) & _hashes(entry) and post['at'] >= entry['at'] - NEAR), None)
         if match:
@@ -333,11 +449,41 @@ def mismatches(github, proxy_session, now, log=None, settings=app.settings, unlo
     return lines
 
 
-def fold_calls(github, proxy_session, now):
+def _sent_log(log):
+    try:
+        return json.loads(log.with_name('status-sent.json').read_text(encoding='utf-8')).get('sent') or []
+    except (OSError, ValueError, TypeError, AttributeError):
+        return []
+
+
+def _once(file, lines):
+    """`lines` not told in the last run that also had them, so each is told once while it lasts."""
+    try:
+        told = set(json.loads(file.read_text(encoding='utf-8')))
+    except (OSError, ValueError, TypeError):
+        told = set()
+    _write(file, json.dumps(sorted(lines)))
+    return [line for line in lines if line not in told]
+
+
+def _narrations(file, loose):
+    """A line for each of proxy's own posts that isn't hers to make (`narrated`), once each while it stays in her
+    chat's window."""
+    flagged = {hashlib.sha256(text.encode('utf-8')).hexdigest(): text for text in narrated(loose)}
+    try:
+        told = set(json.loads(file.read_text(encoding='utf-8')))
+    except (OSError, ValueError, TypeError):
+        told = set()
+    _write(file, json.dumps(sorted(flagged)))
+    return [f'call: proxy posted text of her own that answers no message, such as a note on one she kept out of '
+            f'the chat: "{" ".join(text.split())[:80]}"' for key, text in flagged.items() if key not in told]
+
+
+def fold_calls(github, proxy_session, now, routing=None):
     """Fold proxy's joined and left lines into the call roster (`read_roster`) without the call check, for the
-    heartbeat's minutes between its full runs."""
-    _, calls = chat(github, proxy_session, now)
-    _fold(roster_path(), calls, [], now)
+    heartbeat's minutes between its full runs, with `routing` ({remote, mirror}) when given."""
+    _, calls, _, _ = chat(github, proxy_session, now)
+    _fold(roster_path(), calls, [], now, routing=routing)
 
 
 def proxy_chat(roster):
@@ -379,22 +525,41 @@ def call_main(config, arguments, now=None):  # pylint: disable=too-many-locals
     setter = actions.add_parser('set', help="Replace who's on the call now, to seed or correct it")
     setter.add_argument('members', nargs='+', help='their initials, with or without markers: L P M or 🟥 L 🟧 P')
     actions.add_parser('clear', help='Record that no call is live')
+    routing = actions.add_parser('routing', help="Turn the heartbeat's routing line to the relay on or off")
+    routing.add_argument('state', choices=('on', 'off'))
+    for verb, text in (('remove', "Take members off the call at the user's word; they stay off until added back"),
+                       ('add', "Put members back on the call at the user's word, clearing a removal")):
+        actions.add_parser(verb, help=text).add_argument('members', nargs='+', help='their initials, as for set')
     args = parser.parse_args(list(arguments))
     now = now or datetime.now(timezone.utc)
+    if args.action == 'routing':
+        _write(log_path().with_name('routing-on.json'), json.dumps(args.state == 'on'))
+        print(f"routing line {args.state}")
+        return 0
     team = {member[:1].upper(): spec.get('color', '') for member, spec in ((config.get('ai') or {}).get('team') or {}
                                                                           ).items()
             if isinstance(spec, dict) and spec.get('location') != 'cloud'}
     file, roster = roster_path(), read_roster()
     roster['lead'] = call_lead(config) or roster['lead']
     clock = f'{now.astimezone():%H:%M}'
-    if args.action == 'set':
-        named = [part for part in ' '.join(args.members).split() if re.fullmatch('[A-Za-z]', part)]
-        unknown = sorted({part.upper() for part in named} - set(team))
+    named = []
+    if args.action in ('set', 'remove', 'add'):
+        named = [part.upper() for part in ' '.join(args.members).split() if re.fullmatch('[A-Za-z]', part)]
+        unknown = sorted(set(named) - set(team))
         if not named or unknown:
-            raise ValueError("ai call set needs members' initials; not on the team: "
+            raise ValueError(f"ai call {args.action} needs members' initials; not on the team: "
                              f"{', '.join(unknown) or 'none given'}")
-        roster.update(members={part.upper(): now.isoformat() for part in named}, active=now.isoformat(),
+    if args.action == 'set':
+        roster.update(members={part: now.isoformat() for part in named}, active=now.isoformat(),
                       setAt=now.isoformat(), source=f'ai call set at {clock}')
+    elif args.action == 'remove':
+        roster.update(members={initial: at for initial, at in roster['members'].items() if initial not in named},
+                      removed=sorted(set(roster['removed']) | set(named)), source=f'ai call remove at {clock}')
+    elif args.action == 'add':
+        live = on_call(roster, now) and roster['members']
+        roster.update(members={**(roster['members'] if live else {}), **{part: now.isoformat() for part in named}},
+                      removed=sorted(set(roster['removed']) - set(named)), active=now.isoformat(),
+                      source=f'ai call add at {clock}')
     elif args.action == 'clear':
         roster.update(members={}, active=None, setAt=now.isoformat(), source=f'ai call clear at {clock}')
     if args.action != 'status':
@@ -407,6 +572,8 @@ def call_main(config, arguments, now=None):  # pylint: disable=too-many-locals
             return ' '.join(filter(None, [team.get(initial), initial, when]))
         print(f"on the call: {', '.join(entry(initial) for initial in sorted(live))} (from {roster['source']}; last "
               f"activity {datetime.fromisoformat(roster['active']).astimezone():%H:%M})")
+        if roster['removed']:
+            print(f"removed until added back: {', '.join(roster['removed'])}")
     else:
         last = f" (last: {roster['source']})" if roster['source'] else ''
         print(f'no call live{last}')

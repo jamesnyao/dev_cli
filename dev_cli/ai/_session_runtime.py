@@ -39,9 +39,10 @@ TEAMMATE = 'teammate:'  # `ai teammate greet`
 # from session history.
 LEGACY_OPENING = 'Watchdog:'
 HOURLY_OPENING = "Here's where the team stands at"  # the status updates sent to the user's relay
+ROUTING = 'routing:'  # the heartbeat's routing line to the relay
 # Messages code sends that never count as the user; a profile reload (`ai teammate kickoff --reload`) is matched by
 # `NOT_USER`.
-CODE_OPENINGS = (HEARTBEAT, PAGER, WORK, PROXY_MONITOR, POP, TEAMMATE, LEGACY_OPENING, HOURLY_OPENING,
+CODE_OPENINGS = (HEARTBEAT, PAGER, WORK, PROXY_MONITOR, POP, TEAMMATE, LEGACY_OPENING, HOURLY_OPENING, ROUTING,
                  'Roster probe:')
 # `user.pattern` templates, with the user's name for {user}.
 NOT_USER = r"This is for [^:\n]+, not for {user}:"

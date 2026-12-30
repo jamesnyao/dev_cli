@@ -318,6 +318,84 @@ class TestCallRoster(TestTeamCalls):
             with self.assertRaises(ValueError):
                 call('set', *wrong)
 
+    def test_a_removal_the_user_asked_for_holds_until_he_adds_her_back(self):
+        # 12-30 14:23, rule 2: "anyone you remove stays off until you add her back"; a left line for any other reason
+        # isn't a removal (L, 14:37).
+        self.posts = [(f'*joined* 🟥 L 🟦 A 🟩 E — *{clock(30)}*', ''), (f'*left* 🟩 E — *{clock(25)}*', ''),
+                      (f'*left* 🟦 A (User: remove A) — *{clock(20)}*', '')]
+        with patch.object(proxy_monitor.core_user, 'name', return_value='User'):
+            self.run_at()
+            self.assertEqual((set(self.roster()['members']), self.roster()['removed']), ({'L'}, ['A']))
+            self.posts.append((f'*joined* 🟦 A — *{clock(10)}*', ''))
+            self.assertEqual([line for line in self.run_at() if 'removed' in line],
+                             [f'call: proxy added A at {(NOW - timedelta(minutes=10)).astimezone():%H:%M}, whom User '
+                              'removed, without his asking'])
+            self.posts.append((f'*joined* 🟦 A (User: add A back) — *{clock(5)}*', ''))
+            self.run_at()
+        self.assertEqual(self.roster()['removed'], [])
+
+    def test_only_what_the_rules_show_the_user_is_expected_in_his_chat(self):
+        # L, 14:24: P's 14:20 copy to R, both on the host and R off the call, rightly stayed out of his chat.
+        roster = {'remote': ['N'], 'mirror': ['L', 'P']}
+        for speaker, heads, want in (('P', ['R'], False), ('P', ['L'], True), ('A', ['N'], True), ('P', ['all'], True),
+                                     ('P', None, True)):
+            entry = {'speaker': speaker, **({'heads': heads} if heads else {})}
+            self.assertEqual(proxy_monitor.expected(entry, roster), want, (speaker, heads))
+        self.assertFalse(proxy_monitor.expected({'speaker': 'P', 'heads': ['L']}, {'remote': [], 'mirror': []}))
+        with self.log.open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps({'at': (NOW - timedelta(minutes=5)).isoformat(), 'from': PAT, 'speaker': 'P',
+                                     'to': [PROXY], 'heads': ['R'], 'sha256': proxy_monitor.fingerprint('x')}) + '\n')
+        self.assertEqual(self.run_at(), [])
+
+    def test_her_own_text_is_flagged_only_when_it_answers_no_message(self):
+        # 12-30 14:30: "proxy why do you keep saying that", after her notes on messages she kept out of his chat.
+        loose = [{'text': "I forwarded H's message to L and kept it out of your chat.", 'after': 'For L: thanks'},
+                 {'text': '☁️ proxy: readings: the build, or the branch?', 'after': 'is it green'},
+                 {'text': 'proxy: i kept that one back.', 'after': '🟧 P to 🟪 R, 14:20: the log is attached'},
+                 {'text': "Here's where the team stands at 2:30 PM. No changes since 2:25 PM.", 'after': ''},
+                 {'text': 'Watchdog: box 2 touched', 'after': ''}]
+        self.assertEqual(proxy_monitor.narrated(loose), [loose[0]['text'], loose[2]['text']])
+        self.posts = [("I kept P's note to R out of your chat.", '')]
+        self.assertEqual(len([line for line in self.run_at() if 'answers no message' in line]), 1)
+        self.assertEqual([line for line in self.run_at() if 'answers no message' in line], [])  # told once
+
+    def test_a_status_late_or_altered_in_her_chat_is_flagged_once(self):
+        # 12-30 14:59 sweep: the 22:38 and 22:44 statuses reached the user at 22:45, and the quiet one read 2:37, not
+        # 2:43 (11:32: "proxy, you shouldnt need to hold the status").
+        sent_at = NOW - timedelta(minutes=10)
+        text = f"Here's where the team stands at {clock(10)}. No changes since {clock(15)}."
+        altered = f"Here's where the team stands at {clock(12)}. No changes since {clock(15)}."
+        sent = [{'at': (NOW - timedelta(minutes=40)).isoformat(), 'words': 'an earlier status'},
+                {'at': sent_at.isoformat(), 'words': proxy_monitor.words(text)}]
+        on_time = {'words': proxy_monitor.words(text), 'text': text, 'at': sent_at + timedelta(seconds=30)}
+        self.assertEqual(proxy_monitor.status_problems([on_time], sent, NOW), [])
+        (self.folder / 'status-sent.json').write_text(json.dumps({'sent': sent}), encoding='utf-8')
+        self.posts = [(f'*status* 🟥 L — *{clock(3)}*', text), (altered, '')]
+        want = [f"call: the {sent_at.astimezone():%H:%M} status reached the user's chat 7 min late, at "
+                f"{(NOW - timedelta(minutes=3)).astimezone():%H:%M}",
+                f"call: proxy posted a {(NOW - timedelta(minutes=12)).astimezone():%H:%M} status that matches none "
+                'sent, word for word (relabeled or cut)']
+        self.assertEqual([line for line in self.run_at() if 'status' in line], want)
+        self.assertEqual([line for line in self.run_at() if 'status' in line], [])  # told once
+
+    def test_ai_call_remove_holds_her_off_and_add_brings_her_back(self):
+        config = {'ai': {'team': {'lola': {'color': '🟥'}, 'abel': {'color': '🟦'}, 'cloud': {'location': 'cloud'}}}}
+
+        def call(*arguments):
+            with patch.object(proxy_monitor, 'log_path', return_value=self.log), \
+                    redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(proxy_monitor.call_main(config, list(arguments), now=NOW), 0)
+            return out.getvalue()
+        call('set', 'L', 'A')
+        self.assertIn('removed until added back: A', call('remove', 'A'))
+        self.assertEqual((set(self.roster()['members']), self.roster()['removed']), ({'L'}, ['A']))
+        call('add', 'A')
+        self.assertEqual((set(self.roster()['members']), self.roster()['removed']), ({'L', 'A'}, []))
+        with patch.object(proxy_monitor, 'log_path', return_value=self.log):
+            self.assertFalse(proxy_monitor.routing_on())
+            self.assertEqual(call('routing', 'on'), 'routing line on\n')
+            self.assertTrue(proxy_monitor.routing_on())
+
     def test_the_session_map_leaves_out_the_cloud_member_and_missing_sessions(self):
         roster = {'lola': {}, 'cloud': {'location': 'cloud'}, 'pat': {}}
         rows = {'lola': {'id': 'l-1'}, 'cloud': {'id': 'c-1'}, 'pat': None}

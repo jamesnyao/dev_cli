@@ -84,6 +84,23 @@ def record_path():
     return session_runtime.state_dir() / 'hourly.json'
 
 
+SENT_LOG = 'status-sent.json'  # each status sent in the last two hours: when, and its words' fingerprint
+SENT_KEPT = timedelta(hours=2)
+
+
+def log_sent(now, text):
+    """Record a status sent to the relay, so the call check can tell a late or altered post of it."""
+    words = hashlib.sha256(' '.join(text.split()).encode('utf-8')).hexdigest()
+    kept = []
+    for entry in session_runtime.load_state(SENT_LOG).get('sent') or []:
+        try:
+            if now - datetime.fromisoformat(entry['at']) <= SENT_KEPT:
+                kept.append(entry)
+        except (TypeError, KeyError, ValueError):
+            continue
+    session_runtime.save_state(SENT_LOG, {'sent': [*kept, {'at': now.isoformat(timespec='seconds'), 'words': words}]})
+
+
 def last_sent(path=None):
     """When an hourly update was last sent, or None."""
     try:
@@ -728,6 +745,7 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
                                'by': os.environ.get('COPILOT_AGENT_SESSION_ID'),
                                **({'todo': todo} if todo is not None else {})}, stream)
                 os.replace(stream.name, record)
+                log_sent(now, text)
                 if keys:
                     rollout.received(keys)
                 if focus_keys is not None:

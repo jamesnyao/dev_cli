@@ -181,6 +181,7 @@ EVERY = timedelta(minutes=5)  # 18:17: "So when I'm active every five minutes, w
 # 12-23 and 12-24: a same-run resume that failed on the host's recovery took 113 and about 140 seconds later.
 RETRY = timedelta(seconds=120)
 RETRY_STATE = 'proxy-retry.json'
+ROUTING_SENT = 'routing-sent.json'  # the routing line the relay last got
 CALLS_FAILING = 'calls-failing.json'  # when the call check started failing, and which of its lines reached the lead
 CALLS_FAILED, CALLS_STILL, CALLS_BACK = 'call check failed:', 'call check still failing', 'call check working again'
 REMIND = timedelta(hours=1)  # how often a failing call check is told again
@@ -274,6 +275,8 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         self.work_lists, self.dev, self.agents = config.get('workLists'), dev, agents
         self.metrics, self.hourly, self.send = metrics, hourly, send
         self.lead = self.options.get('presence')
+        self.focus_member = (ai.get('statusFocus') or {}).get('member') if isinstance(ai.get('statusFocus'), dict) \
+            else None
         self.runner = next((member for member, spec in self.members.items() if spec.get('scheduled')), None)
         self.proxies = [spec['session'] for name in self.options.get('via', [])
                         if (spec := self.members.get(name, {})).get('location') == 'cloud' and spec.get('session')]
@@ -332,7 +335,8 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
                                               unlogged=proxy_monitor.unlogged_speakers(self.roster),
                                               sessions=proxy_monitor.call_sessions(self.roster, rows)
                                               if rows is not None else None,
-                                              lead=(self.lead or '')[:1].upper() or None)
+                                              lead=(self.lead or '')[:1].upper() or None,
+                                              routing=self.routing(now))
                      if self.proxies else [])
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             return [*self._failing(error, now), *self._resume_proxy(github, now)]
@@ -380,16 +384,52 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
             lines.append(f'call check: one retry at {status_update.clock(now + RETRY)}')
         return lines
 
+    def initial(self, member):
+        """A member's initial as the guard and the call lines write it."""
+        return str((self.roster.get(member) or {}).get('name') or member)[:1].upper()
+
+    def routing(self, now):
+        """The call's routing for the guard and the relay: the remote members' initials, and `mirror`, the lead and
+        the `ai.statusFocus` member while she conducts (the lead turned focus on, or she's on the call), whose
+        messages to each other also go through the relay."""
+        remote = sorted(member[:1].upper() for member, spec in self.roster.items() if teammate.remote(spec))
+        focus = self.focus_member
+        conducting = bool(focus and self.lead) and (
+            bool(session_runtime.load_state(status_update.FOCUS).get('on'))
+            or self.initial(focus) in proxy_monitor.on_call(proxy_monitor.read_roster(), now))
+        pair = sorted({self.initial(self.lead), self.initial(focus)}) if conducting else []
+        return {'remote': remote, 'mirror': pair}
+
+    def routing_line(self, now):
+        """The relay's routing line: whom the user removed, the remote members' chats she may forward from, and the
+        pair that conducts. It changes only with those, never with who joins or leaves."""
+        roster = proxy_monitor.read_roster()
+        marks = {self.initial(member): spec.get('color', '') for member, spec in self.roster.items()}
+        named = lambda initial: ' '.join(filter(None, [marks.get(initial), initial]))  # pylint: disable=unnecessary-lambda-assignment
+        chats = [f"{named(member[:1].upper())} {spec['session']}" for member, spec in self.roster.items()
+                 if teammate.remote(spec) and spec.get('session')]
+        mirror = self.routing(now)['mirror']
+        return (f"{proxy_monitor.ROUTING} removed: {', '.join(map(named, roster['removed'])) or 'none'}; remote chats: "
+                f"{', '.join(chats) or 'none'}; conducting: "
+                f"{' with '.join(map(named, mirror)) if mirror else 'no one'}")
+
     def fold_calls(self, now=None):
         """Every minute between full runs: fold proxy's joined and left lines into the call roster
         (`proxy_monitor.fold_calls`), so the relay guard follows a call change within a minute, not at the next full
-        run. A chat it can't read is left to the full run's call check, which reports it."""
+        run, then send the relay the routing line when it changed. A chat it can't read is left to the full run's
+        call check, which reports it."""
         if not self.proxies:
             return
+        now = now or datetime.now(timezone.utc)
+        github = app.github_command()
         try:
-            proxy_monitor.fold_calls(app.github_command(), self.proxies[0], now or datetime.now(timezone.utc))
+            proxy_monitor.fold_calls(github, self.proxies[0], now, routing=self.routing(now))
         except (ValueError, OSError, subprocess.SubprocessError):
-            pass
+            return
+        line = self.routing_line(now) if proxy_monitor.routing_on() else None
+        if line and session_runtime.load_state(ROUTING_SENT).get('line') != line and \
+                self.send(github, self.proxies[0], line, proxy_monitor.ROUTING).returncode == 0:
+            session_runtime.save_state(ROUTING_SENT, {'line': line, 'at': now.isoformat(timespec='seconds')})
 
     def retry_proxy(self, now=None):
         """Every minute: once a retry `_resume_proxy` set is due, that one retry: `_repair_proxy` with her status read

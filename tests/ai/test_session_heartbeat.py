@@ -512,6 +512,27 @@ class TestHeartbeat(unittest.TestCase):
         # resumed: the lead is woken once.
         self.assertEqual(sessions, [['L1', 'P1'], ['L1'], ['L1'], []])
 
+    def test_the_routing_mirrors_the_conducting_pair_and_the_relay_gets_its_line_once_opted_in(self):
+        # 12-30 14:23, rule 1: the conducting pair's messages also show to the user; 14:24: "ideally as much of the
+        # chat orchestration is code governed".
+        self.heartbeat.roster = {'lead': {'name': 'Lead', 'color': '🟥'}, 'pat': {'color': '🟧'},
+                                 'nell': {'color': '⬛', 'location': 'surface', 'session': 'N1'}}
+        self.heartbeat.focus_member, now = 'pat', local(*MONDAY, 9, 0)
+        self.enterContext(patch.object(session_heartbeat.proxy_monitor, 'fold_calls'))
+        self.enterContext(patch.object(session_heartbeat.proxy_monitor, 'roster_path',
+                                       return_value=self.folder / 'calls.roster.json'))
+        self.assertEqual(self.heartbeat.routing(now), {'remote': ['N'], 'mirror': []})
+        session_runtime.save_state(status_update.FOCUS, {'on': True})  # her shift: the lead turned focus on
+        self.assertEqual(self.heartbeat.routing(now)['mirror'], ['L', 'P'])
+        line = 'routing: removed: none; remote chats: ⬛ N N1; conducting: 🟥 L with 🟧 P'
+        self.assertEqual(self.heartbeat.routing_line(now), line)
+        self.heartbeat.fold_calls(now)
+        self.assertEqual(self.sent, [])  # until the relay's profile knows the line
+        self.enterContext(patch.object(session_heartbeat.proxy_monitor, 'routing_on', return_value=True))
+        self.heartbeat.fold_calls(now)
+        self.heartbeat.fold_calls(now)
+        self.assertEqual(self.sent, [('P1', line)])
+
     def test_the_call_check_leaves_remote_members_posts_unchecked(self):
         # 12-29 13:32: the heartbeat's own call check still flagged Max's posts, since only `ai proxy-monitor run`
         # passed the roster's members whose sends log elsewhere.

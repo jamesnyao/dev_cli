@@ -862,7 +862,17 @@ roster's pinned cloud member) and reports, without text, each logged message
 it never posted or posted altered, each group message it posted that no
 teammate logged, and each header whose speaker isn't the sending session's
 member. A remote member's sends log on her own machine, which this one can't
-read, so her group messages go unchecked rather than flagged. Entries
+read, so her group messages go unchecked rather than flagged. A logged send
+belongs in the user's chat only when it's to him or the group, a remote
+member sends or gets it, or it's between the pair that conducts (the roster's
+`mirror`); two members at the same location otherwise talk directly, so the
+relay keeping their copy out of his chat isn't flagged. An entry from before
+the guard logged its addressees always counts. It also reports, once each,
+text of the relay's own that answers no message, outside its status lines,
+the hourly and code messages it passes through, and its own lines answering
+the user, and each status update that reached the user's chat over 2 minutes
+after it was sent or whose words match none sent (relabeled or cut); the
+status sender logs each send's time and fingerprint for two hours. Entries
 younger than two minutes wait for the next run; checked ones are pruned. Each
 run keeps the fingerprints of the posts it read for an hour, since the app can
 hold only the relay's last few minutes of chat, and a post can leave it before
@@ -886,9 +896,23 @@ it open at most that long; `ai call clear` ends it at once. The team's lead
 the user's words. `ai call status` prints who's on the call, since when and
 from what; `ai call set L P` replaces the roster, to seed a call that started
 before the relay's lines were read or to correct it, and `ai call clear`
-records that no call is live; a call line stamped before either is skipped. The
-relay guard reads the roster to decide which messages between members go
-through the relay, so the user sees them, and which go directly.
+records that no call is live; a call line stamped before either is skipped.
+
+A left line the user asked for carries his words before its time, as in
+`*left* A (User: remove A) — *2:11 PM*`, and marks those members removed: they
+stay off until a joined line he asked for, or `ai call add A`, brings them
+back, and the check reports a joined line that brings one back without his
+asking. `ai call remove A` records a removal by hand. A left line for any
+other reason only takes her off the call. Each heartbeat fold also records the
+roster's remote members' initials (`remote`) and `mirror`, the lead and the
+`ai.statusFocus` member while she conducts (the lead turned focus on, or she's
+on the call), whose messages to each other also go through the relay. After
+`ai call routing on`, which the lead runs once the relay's profile knows it,
+the heartbeat sends the relay a `routing:` line whenever whom the user
+removed, the remote members' chats, or the conducting pair changes; `ai call
+routing off` stops it. The relay guard reads the roster to decide which
+messages between members go through the relay, so the user sees them, and
+which go directly.
 
 #### off-hours
 
