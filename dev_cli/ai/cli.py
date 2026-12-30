@@ -339,6 +339,9 @@ def _team_command(config, arguments, workspace, dev):  # pylint: disable=too-man
     if name == 'proxy-monitor':
         from dev_cli.ai import proxy_monitor  # pylint: disable=import-outside-toplevel
         return proxy_monitor.main(config, rest)
+    if name == 'call':
+        from dev_cli.ai import proxy_monitor  # pylint: disable=import-outside-toplevel
+        return proxy_monitor.call_main(config, rest)
     if name == 'off-hours':
         from dev_cli.ai import off_hours  # pylint: disable=import-outside-toplevel
         return off_hours.main(_heartbeat(config, dev, workspace, always=True), rest)

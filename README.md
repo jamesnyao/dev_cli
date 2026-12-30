@@ -294,6 +294,8 @@ ai
       PRs, rollouts, stale files
   proxy-monitor            run | status
       checks that what you saw on a call matches what was sent
+  call                     status | set | clear
+      who's on your call, from proxy's joined and left lines
   off-hours                status | dry-run
       says whether it's off hours, and why
   blocked                  list | todo | add | where | move | done | drop
@@ -854,6 +856,25 @@ run keeps the fingerprints of the posts it read for an hour, since the app can
 hold only the relay's last few minutes of chat, and a post can leave it before
 its send is old enough to check. `ai proxy-monitor status` counts the logged
 sends waiting for a check, recording nothing.
+
+#### call
+
+Each `ai proxy-monitor run` also folds the relay's `*joined*` and `*left*`
+lines (`*joined* L P — *9:12 AM*`), which start, change and end a call, into
+`calls.roster.json` beside the call log, with each member's live session from
+the heartbeat's survey and when the call last showed activity: a joined or
+left line, or a group post other than the relay's `*relay* L to P — *9:47 AM*`
+line for what one member on the call says to another, since that's traffic the
+guard makes them send. A call with no such activity for 12 hours reads as
+over, and its next run starts from an empty roster, so a missed left line holds
+it open at most that long; `ai call clear` ends it at once. The team's lead
+(`ai.teamTick.presence`) counts as on any live call, since the relay sends her
+the user's words. `ai call status` prints who's on the call, since when and
+from what; `ai call set L P` replaces the roster, to seed a call that started
+before the relay's lines were read or to correct it, and `ai call clear`
+records that no call is live; a call line stamped before either is skipped. The
+relay guard reads the roster to keep messages between two members on the call
+in the user's chat.
 
 #### off-hours
 

@@ -22,6 +22,8 @@ TREE = (
      'checks work and teammates every 5 minutes: idle teammates, your list, PRs, rollouts, stale files'),
     ('proxy-monitor', 'run | status',
      'checks that what you saw on a call matches what was sent'),
+    ('call', 'status | set | clear',
+     "who's on your call, from proxy's joined and left lines"),
     ('off-hours', 'status | dry-run',
      "says whether it's off hours, and why"),
     ('blocked', 'list | todo | add | where | blocks | move | done | drop | check',

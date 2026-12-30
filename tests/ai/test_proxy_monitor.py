@@ -223,5 +223,97 @@ class TestTeamCalls(unittest.TestCase):
             self.assertNotIn('secret', text)
 
 
+class TestCallRoster(TestTeamCalls):
+    """The call roster: who's on the user's call, from proxy's joined and left lines, for the relay guard."""
+
+    def run_at(self, minutes=0, sessions=None):
+        return proxy_monitor.mismatches('github', PROXY, NOW + timedelta(minutes=minutes), log=self.log,
+                                        settings=lambda found: {s: {'agent': self.agents.get(s)} for s in found},
+                                        sessions=sessions)
+
+    def roster(self):
+        return proxy_monitor.read_roster(self.folder / 'calls.roster.json')
+
+    def test_joined_and_left_lines_keep_who_is_on_the_call_and_a_relay_is_a_group_post(self):
+        self.posts = [(f'*joined* 🟥 L 🟧 P 🍎 M — *{clock(30)}*', '')]
+        self.run_at(sessions={'lola-session': 'L', PAT: 'P'})
+        roster = self.roster()
+        self.assertEqual(set(roster['members']), {'L', 'P', 'M'})
+        self.assertEqual(roster['sessions'], {'lola-session': 'L', PAT: 'P'})
+        self.assertEqual(proxy_monitor.on_call(roster, NOW), {'L', 'P', 'M'})
+        # Max leaves; the joined line still in the window isn't folded in again, and the map stays without a survey.
+        self.posts.append((f'*left* 🍎 M — *{clock(20)}*', ''))
+        self.run_at()
+        self.assertEqual((set(self.roster()['members']), self.roster()['sessions']),
+                         ({'L', 'P'}, {'lola-session': 'L', PAT: 'P'}))
+        # L to P on the call, shown as a relay without its header, matches her logged send, but traffic the guard
+        # makes members send doesn't keep the call live by itself (S-CMG-1).
+        body = 'the build is green.'
+        self.entry(5, text=f'🟥 L to 🟧 P, 19:25: {body}', sender='lola-session', speaker='L', body=body)
+        self.agents['lola-session'] = 'lola'
+        self.posts.append((f'*relay* 🟥 L to 🟧 P — *{clock(5)}*', body))
+        self.assertEqual(self.run_at(), [])
+        self.assertEqual(datetime.fromisoformat(self.roster()['active']), NOW - timedelta(minutes=20))
+        # Quiet for over 12 hours, it reads as over, so a missed left line can't hold it open.
+        self.assertEqual(proxy_monitor.on_call(self.roster(), NOW + timedelta(hours=13)), set())
+
+    def test_a_stale_roster_starts_empty_so_later_activity_never_revives_it(self):
+        # S-CMG-1: yesterday's L and P, whose left line was missed, came back with today's first joined line.
+        self.posts = [(f'*joined* 🟥 L 🟧 P — *{clock(30)}*', '')]
+        self.run_at()
+        later = 13 * 60
+        self.posts = [(f'*relay* 🟥 L to 🟧 P — *{clock(-later + 1)}*', 'working detail')]
+        self.run_at(later)
+        self.assertEqual(proxy_monitor.on_call(self.roster(), NOW + timedelta(minutes=later)), set())
+        self.posts.append((f'*joined* 🟩 E — *{clock(-later + 1)}*', ''))
+        self.run_at(later)
+        self.assertEqual(proxy_monitor.on_call(self.roster(), NOW + timedelta(minutes=later)), {'E'})
+
+    def test_the_lead_is_on_any_live_call_and_comma_lists_and_lines_before_a_set_read_right(self):
+        config = {'ai': {'team': {'lola': {'color': '🟥'}, 'pat': {'color': '🟧'}, 'emma': {'color': '🟩'}},
+                         'teamTick': {'presence': 'lola'}}}
+        self.posts = [(f'*joined* 🟧 P, 🟩 E — *{clock(30)}*', '')]
+        proxy_monitor.mismatches('github', PROXY, NOW, log=self.log, settings=lambda found: {}, lead='L')
+        self.assertEqual(proxy_monitor.on_call(self.roster(), NOW), {'L', 'P', 'E'})
+        self.posts.append((f'*left* 🟧 P, 🟩 E — *{clock(20)}*', ''))
+        self.run_at()
+        self.assertEqual(proxy_monitor.on_call(self.roster(), NOW), set())  # nobody else on it: no call, lead or not
+        with patch.object(proxy_monitor, 'log_path', return_value=self.log), redirect_stdout(io.StringIO()) as out:
+            proxy_monitor.call_main(config, ['set', 'P'], now=NOW)
+        self.assertIn('🟥 L (the lead), 🟧 P since', out.getvalue())
+        # S-CMG-4: a left line stamped before the set, read after it, doesn't undo it.
+        self.posts.append((f'*left* 🟧 P — *{clock(2)}*', ''))
+        self.run_at(1)
+        self.assertEqual(proxy_monitor.on_call(self.roster(), NOW + timedelta(minutes=1)), {'L', 'P'})
+
+    def test_ai_call_sets_and_clears_the_roster_and_an_old_joined_line_never_undoes_it(self):
+        config = {'ai': {'team': {'lola': {'color': '🟥'}, 'pat': {'color': '🟧'}, 'cloud': {'location': 'cloud'}}}}
+        self.posts = [(f'*joined* 🟥 L 🟧 P — *{clock(30)}*', '')]
+        self.run_at()
+
+        def call(*arguments):
+            with patch.object(proxy_monitor, 'log_path', return_value=self.log), \
+                    redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(proxy_monitor.call_main(config, list(arguments), now=NOW), 0)
+            return out.getvalue()
+        self.assertEqual(call('status'), f'on the call: 🟥 L since {(NOW - timedelta(minutes=30)).astimezone():%H:%M}, '
+                                         f'🟧 P since {(NOW - timedelta(minutes=30)).astimezone():%H:%M} (from '
+                                         f"proxy's joined line at {(NOW - timedelta(minutes=30)).astimezone():%H:%M}; "
+                                         f'last activity {(NOW - timedelta(minutes=30)).astimezone():%H:%M})\n')
+        self.assertEqual(call('clear'), f'no call live (last: ai call clear at {NOW.astimezone():%H:%M})\n')
+        self.run_at(1)
+        self.assertEqual(self.roster()['members'], {})
+        self.assertIn('on the call: 🟥 L since', call('set', '🟥', 'L'))
+        self.assertEqual(set(self.roster()['members']), {'L'})
+        for wrong in (['C'], ['proxy']):
+            with self.assertRaises(ValueError):
+                call('set', *wrong)
+
+    def test_the_session_map_leaves_out_the_cloud_member_and_missing_sessions(self):
+        roster = {'lola': {}, 'cloud': {'location': 'cloud'}, 'pat': {}}
+        rows = {'lola': {'id': 'l-1'}, 'cloud': {'id': 'c-1'}, 'pat': None}
+        self.assertEqual(proxy_monitor.call_sessions(roster, rows), {'l-1': 'L'})
+
+
 if __name__ == '__main__':
     unittest.main()

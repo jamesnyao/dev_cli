@@ -319,15 +319,18 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         record.unlink(missing_ok=True)
         return True
 
-    def calls(self, github, now):
+    def calls(self, github, now, rows=None):
         """The group-call check's mismatch lines (`proxy_monitor`), or why it couldn't run. A check that can't run
         reads proxy's chat, and resumes it in this run when it's offline or its host connection isn't available, so
         a drop is repaired within 5 minutes rather than at the next run's repair. A failing stretch is told once
         (`_failing`), and its end once, with how long it lasted, each again until it reaches the lead (`_reached`);
-        the resume's own lines always go."""
+        the resume's own lines always go. `rows`, the members' live sessions, gives the call roster its sessions."""
         try:
             found = (proxy_monitor.mismatches(github, self.proxies[0], now,
-                                              unlogged=proxy_monitor.unlogged_speakers(self.roster))
+                                              unlogged=proxy_monitor.unlogged_speakers(self.roster),
+                                              sessions=proxy_monitor.call_sessions(self.roster, rows)
+                                              if rows is not None else None,
+                                              lead=(self.lead or '')[:1].upper() or None)
                      if self.proxies else [])
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             return [*self._failing(error, now), *self._resume_proxy(github, now)]
@@ -531,7 +534,7 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
             state['leadWake'] = {'at': now.isoformat(), 'text': text}
             return True
 
-        calls = [] if dry else self.calls(github, now)
+        calls = [] if dry else self.calls(github, now, rows)
         if on:
             held = self._recheck(state['held'], found, now) if state.get('held') else []
             shown = '\n'.join(f'- {line}' for line in _shown(held))
