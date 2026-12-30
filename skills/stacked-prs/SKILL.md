@@ -73,9 +73,11 @@ Updating a stack does not authorize merge, auto-complete, policy changes or depl
 and target already match. Otherwise the command fails without changing it.
 Do not assume that PATCHing a base ID or changing only the target creates a native link.
 
-If replacement drafts are necessary, obtain explicit approval before abandoning
-anything. Preserve source commits, descriptions, reviewers, tags and native
-work-item links. Keep historical replacement links and verify the new native stack.
+If replacement PRs are necessary, abandon a superseded draft only as your
+workflow allows, and obtain explicit approval before abandoning a published PR.
+Preserve source commits, descriptions, reviewers, tags and native work-item
+links: move the links to the replacement and comment on the abandoned PR naming
+it. Keep historical replacement links and verify the new native stack.
 Never silently replace an active review or discard old discussion.
 
 If creation succeeds but verification fails, the CLI reports the created PR URL
