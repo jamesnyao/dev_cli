@@ -6,7 +6,9 @@ cloud-relay-guard) appends a fingerprint of each headed send to calls.jsonl: whe
 header names, the target session, and a sha256 of the text and of the text after its header, never the text.
 `mismatches` reads proxy's chat and reports, without text, each logged message she never posted or posted altered, each
 group message she posted that no teammate logged, and each header whose speaker isn't the sending session's member.
-Entries younger than two minutes wait for the next run; checked ones are pruned.
+Entries younger than two minutes wait for the next run; checked ones are pruned. Each run also keeps the fingerprints of
+the posts it read for an hour (calls.shown.json), since the app keeps only proxy's last few minutes of chat when she's
+busy, and a post can leave it before its send is old enough to check.
 """
 
 import argparse
@@ -131,14 +133,35 @@ def _key(post):
     return f"{post['speaker']}|{post['at']:%H:%M}|{post['sha256']}"
 
 
+def _known(file, shown, now):
+    """The posts this run read, with those earlier runs read within HORIZON of first reading them. The app keeps only
+    proxy's last few minutes of chat when it's busy, so a post can leave the transcript before its send is old enough
+    to check."""
+    try:
+        kept = json.loads(file.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        kept = []
+    known = {}
+    for post in kept if isinstance(kept, list) else []:
+        try:
+            post = {**post, 'at': datetime.fromisoformat(post['at']), 'read': datetime.fromisoformat(post['read'])}
+        except (KeyError, TypeError, ValueError):
+            continue
+        if now - post['read'] <= HORIZON:
+            known[_key(post)] = post
+    for post in shown:
+        known.setdefault(_key(post), {**post, 'read': now})
+    return sorted(known.values(), key=lambda post: post['at'])
+
+
 def mismatches(github, proxy_session, now, log=None, settings=app.settings, unlogged=frozenset()):  # pylint: disable=too-many-arguments
     """One line per mismatch between the call log and proxy's chat, with no message text; prunes what it checked.
     A group post from an `unlogged` speaker (an occasional member, whose sends log on her own machine) can't be
     checked here, so it is never flagged."""
     log = Path(log or log_path())
     checking, pending = log.with_name(log.name + '.checking'), log.with_name(log.name + '.pending')
-    seen_file = log.with_name('calls.posts.json')
-    shown = posts(github, proxy_session, now)
+    seen_file, shown_file = log.with_name('calls.posts.json'), log.with_name('calls.shown.json')
+    shown = _known(shown_file, posts(github, proxy_session, now), now)
     _take(log, checking)
     entries = _entries(pending, checking)
     due = [entry for entry in entries if now - entry['at'] >= SETTLE]
@@ -153,11 +176,14 @@ def mismatches(github, proxy_session, now, log=None, settings=app.settings, unlo
 
     # Entries match any post, even one already counted, so a run that stopped early can check them again. Proxy posts
     # a group message without its header, which the guard fingerprints apart as `bodySha256`, and may lay it out with
-    # other blank lines, which its words hashes (`wordsSha256`, `bodyWordsSha256`) leave aside.
+    # other blank lines, which its words hashes (`wordsSha256`, `bodyWordsSha256`) leave aside. A post can't precede
+    # its send, so a short body sent again ("Done.") never matches a post kept from earlier in the hour; NEAR allows
+    # for proxy writing her reply time by hand, a few minutes early at times.
     unmatched = list(shown)
     missing = []
     for entry in (entry for entry in due if entry.get('to') == [proxy_session]):
-        match = next((post for post in unmatched if _post_hashes(post) & _hashes(entry)), None)
+        match = next((post for post in unmatched
+                      if _post_hashes(post) & _hashes(entry) and post['at'] >= entry['at'] - NEAR), None)
         if match:
             unmatched.remove(match)
             seen.add(_key(match))
@@ -195,6 +221,8 @@ def mismatches(github, proxy_session, now, log=None, settings=app.settings, unlo
     waiting = [entry['line'] for entry in entries if entry not in due and entry not in stale]
     _write(pending, ''.join(line + '\n' for line in waiting))
     _write(seen_file, json.dumps(sorted(seen & {_key(post) for post in shown})))
+    _write(shown_file, json.dumps([{**post, 'at': post['at'].isoformat(), 'read': post['read'].isoformat()}
+                                   for post in shown]))
     checking.unlink(missing_ok=True)
     return lines
 

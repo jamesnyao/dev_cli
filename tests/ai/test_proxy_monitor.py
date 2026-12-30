@@ -113,6 +113,7 @@ class TestTeamCalls(unittest.TestCase):
             with self.subTest(dash=dash):
                 self.log.unlink(missing_ok=True)
                 (self.folder / 'calls.posts.json').unlink(missing_ok=True)
+                (self.folder / 'calls.shown.json').unlink(missing_ok=True)
                 self.posts = []
                 self.check()
                 self.entry(5, text='🟦 A to User and 🟥 L, 21:40: ' + body, speaker='A', body=body)
@@ -142,6 +143,33 @@ class TestTeamCalls(unittest.TestCase):
                                      'bodyWordsSha256': proxy_monitor.words(body)}) + '\n')
         self.posts = [(f'*reply* 🟧 P — *{clock(4)} — cc* 🟨 C', body.replace('\n', '\n\n'))]
         self.assertEqual(self.check(), [])
+
+    def test_a_post_read_by_an_earlier_run_matches_after_it_leaves_the_transcript(self):
+        # L's 18:18 send on 12-29: proxy's post was in the transcript at the 18:20 run, when the send was too young to
+        # check, and had left the few minutes of chat the app kept by the 18:26 run, which said it never reached.
+        self.check()
+        self.entry(1)
+        self.posts = [('🟧 P', clock(1), TEXT)]
+        self.assertEqual(self.check(), [])
+        self.posts = []
+        for later, kept in ((6, 1), (125, 0)):
+            self.assertEqual(proxy_monitor.mismatches('github', PROXY, NOW + timedelta(minutes=later), log=self.log,
+                                                      settings=lambda sessions: {s: {'agent': 'pat'} for s in sessions}),
+                             [])
+            self.assertEqual(len(json.loads((self.folder / 'calls.shown.json').read_text(encoding='utf-8'))), kept)
+
+    def test_a_kept_post_never_stands_in_for_a_later_send_of_the_same_body(self):
+        self.check()
+        self.entry(35, text='🟧 P to 🟨 C, 18:55: Done.', body='Done.')
+        self.posts = [('🟧 P', clock(35), 'Done.')]
+        settings = lambda sessions: {s: {'agent': 'pat'} for s in sessions}  # pylint: disable=unnecessary-lambda-assignment
+        self.assertEqual(proxy_monitor.mismatches('github', PROXY, NOW - timedelta(minutes=30), log=self.log,
+                                                  settings=settings), [])
+        self.entry(5, text='🟧 P to 🟨 C, 19:25: Done.', body='Done.')
+        self.posts = []
+        self.assertEqual(proxy_monitor.mismatches('github', PROXY, NOW, log=self.log, settings=settings),
+                         [f"call: P's {(NOW - timedelta(minutes=5)).astimezone():%H:%M} message never reached the "
+                          "user's chat"])
 
     def test_a_header_naming_someone_else_is_flagged(self):
         self.check()
