@@ -1537,7 +1537,7 @@ def cmd_pr_desc(args):
         _roll_warned(target, description)
     current = description or (fetch_pr(org, project, repo, pr_id) or {}).get('description') or ''
     _remember_pending(org, pr_id, current, title)
-    az_cmd = shutil.which('az') or 'az'
+    az_cmd = ado_client.az_command()
     with _description_as_file_arg(description) as desc_arg:
         result = subprocess.run([
             az_cmd, 'repos', 'pr', 'update',
@@ -2331,7 +2331,7 @@ def resolve_pr_context(args):
     Returns (org, project, repo, branch, pr_id, az_cmd, git) or prints error and
     returns None.
     """
-    az_cmd = shutil.which('az') or 'az'
+    az_cmd = ado_client.az_command()
 
     if getattr(args, 'id', None):
         pr_id = args.id
@@ -2384,7 +2384,7 @@ def resolve_pr_context(args):
         return None
     org, project, repo = parsed
 
-    az_cmd = shutil.which('az') or 'az'
+    az_cmd = ado_client.az_command()
 
     # az writes the console's code page, not always UTF-8, and only the PR's ID is read from its JSON.
     list_result = subprocess.run(

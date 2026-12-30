@@ -4,7 +4,6 @@ from datetime import date
 import json
 import os
 import re
-import shutil
 import subprocess
 import urllib.parse
 
@@ -23,7 +22,7 @@ _TERMINAL_STATES = {'closed', 'completed', 'done', 'removed', 'resolved'}
 
 
 def _az(*args, output='json'):
-    command = [shutil.which('az') or 'az', *args, '--output', output, '--only-show-errors']
+    command = [ado_client.az_command(), *args, '--output', output, '--only-show-errors']
     try:
         result = subprocess.run(command, capture_output=True, encoding='utf-8', timeout=60, check=False)
     except subprocess.TimeoutExpired as error:

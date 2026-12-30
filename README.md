@@ -49,7 +49,9 @@ Commands that use Azure DevOps (`dev pr`, `dev ado`, `dev build`, and
 `dev pipeline`) need the Azure CLI signed in: run `az login` first. They share
 one Azure DevOps token per signed-in account, cached under `~/.dev_temp` until five
 minutes before it expires, so `az` starts about once an hour rather than on
-every command. The commands above need no credentials.
+every command. They run the `az` on PATH, or `~/.local/bin/az` when PATH lacks
+it, as it can for a git credential helper or an app's tool shell. The commands
+above need no credentials.
 
 `dev repo sync` changes things: it clones and updates tracked repositories, and
 can commit and push the bootstrap repository ([Sync](#sync)).

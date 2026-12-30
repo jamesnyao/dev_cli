@@ -116,6 +116,12 @@ def _cache_ado_token(account, token, resource=ADO_RESOURCE):
         spare.unlink(missing_ok=True)
 
 
+def az_command():
+    """The Azure CLI to run: `az` on PATH, else the user's ~/.local/bin/az, since a git credential helper or an app's
+    tool shell can run without that folder on PATH; plain 'az' when neither exists, so starting it fails as before."""
+    return shutil.which('az') or shutil.which('az', path=str(Path.home() / '.local' / 'bin')) or 'az'
+
+
 def get_ado_token(timeout=None):
     """An ADO access token: the one cached for the Azure CLI's current account, or a new one from az, run with no
     console window. None when az fails, can't start, or runs past `timeout` seconds."""
@@ -124,7 +130,7 @@ def get_ado_token(timeout=None):
         return cached
     try:
         result = subprocess.run(
-            [shutil.which('az') or 'az', 'account', 'get-access-token', '--resource', ADO_RESOURCE,
+            [az_command(), 'account', 'get-access-token', '--resource', ADO_RESOURCE,
              '--query', 'accessToken', '-o', 'tsv'],
             capture_output=True, text=True, timeout=timeout, check=False,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)

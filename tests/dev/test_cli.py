@@ -1004,6 +1004,21 @@ class TestAdoTokenCache(unittest.TestCase):
         self.assertEqual(ado_client.get_ado_token(), fresh)
         self.assertEqual(self.cache.read_bytes(), before)
 
+    @unittest.skipIf(os.name == 'nt', 'POSIX executables')
+    def test_az_off_path_is_found_in_the_users_local_bin_and_one_on_path_still_wins(self):
+        # A Mac app's tool shell runs git's credential helper without ~/.local/bin on PATH, where az is installed.
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for folder in ('.local/bin', 'on-path'):
+            (home / folder).mkdir(parents=True)
+            (home / folder / 'az').write_text('#!/bin/sh\n', encoding='utf-8')
+            (home / folder / 'az').chmod(0o755)
+        self.account.return_value = None
+        self.minted(self._make_jwt(self.now + 3600))
+        for path, expected in (('empty', '.local/bin/az'), ('on-path', 'on-path/az')):
+            with self.subTest(path), patch.dict(os.environ, {'HOME': str(home), 'PATH': str(home / path)}):
+                ado_client.get_ado_token()
+                self.assertEqual(self.run.call_args.args[0][0], str(home / expected))
+
     def test_az_runs_windowless_within_the_timeout_and_a_failure_or_timeout_is_no_token(self):
         self.run.side_effect = subprocess.TimeoutExpired('az', 60)
         self.assertIsNone(ado_client.get_ado_token(timeout=60))
