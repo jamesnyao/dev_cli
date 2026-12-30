@@ -1705,7 +1705,10 @@ reviewer vote included). Required checks are its blocking policies, judged as
 `dev pr policy` judges them; its latest status for each context on the newest
 iteration, such as an external policy service's summary, except that a status
 an optional (non-blocking) build policy's own run posted on an older iteration
-is listed but not required, since that run reruns only when queued by hand;
+is listed but not required, since that run reruns only when queued by hand,
+and a succeeded or not-applicable status from an older iteration passes when
+the Status policy that names it doesn't reset on a push (ADO keeps accepting
+it);
 and each check such a
 service runs as builds on `refs/pull/<id>/merge`, by its newest run, which
 counts when it succeeded on the PR's current merge commit, or on an older one

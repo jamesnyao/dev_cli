@@ -3,7 +3,8 @@ current merge, its owning WIP's Review coverage rows (`work.pr_coverage`), and e
 user, or the first thing that isn't, by name: its merge, then a blocking policy that stops completion, first.
 
 Required checks are the PR's blocking policies of any type, a reviewer vote included, judged as `dev pr policy` judges
-them; its latest status per context on the newest iteration, such as an external policy service's summary; and, for
+them; its latest status per context on the newest iteration, such as an external policy service's summary, or on an
+older one that a Status policy keeps accepting after a push; and, for
 checks such a service runs as builds on `refs/pull/<id>/merge`, each check's newest run, which counts when it
 succeeded on the PR's current merge commit, or on an older one while every status passes on the newest iteration.
 A path-filtered build policy that ADO no longer evaluates for the PR's diff requires neither its run on an older merge
@@ -58,12 +59,15 @@ def latest_statuses(statuses, iterations):
     return latest, max((iteration.get('id') or 0 for iteration in iterations), default=0)
 
 
-def _statuses(statuses, iterations, optional=frozenset(), filtered=frozenset()):
+def _statuses(statuses, iterations, optional=frozenset(), filtered=frozenset(), lasting=frozenset()):  # pylint: disable=too-many-locals
     """([(name, passed, state, 'status')], the ones that count) for the PR's latest status per context, such as an
-    external policy service's summary: it passes when succeeded or not applicable on the newest iteration. A status
-    whose genre names an `optional` pipeline (casefolded), a non-blocking build policy's own run, or a `filtered` one,
-    a path-filtered policy's pipeline ADO no longer evaluates for this PR, posted on an older iteration, is listed but
-    doesn't count: no policy requires it now, and that run only refreshes when queued by hand."""
+    external policy service's summary: it passes when succeeded or not applicable on the newest iteration, or on an
+    older one when its (genre, name), casefolded, is `lasting`: a Status policy that ADO keeps satisfied by a status
+    from an older iteration. Such a status vouches only for itself, so it doesn't count toward accepting another
+    service's run on an older merge. A status whose genre names an `optional` pipeline (casefolded), a non-blocking
+    build policy's own run, or a `filtered` one, a path-filtered policy's pipeline ADO no longer evaluates for this
+    PR, posted on an older iteration, is listed but doesn't count: no policy requires it now, and that run only
+    refreshes when queued by hand."""
     latest, newest = latest_statuses(statuses, iterations)
     found, counted = [], []
     for (genre, name), status in latest.items():
@@ -72,13 +76,15 @@ def _statuses(statuses, iterations, optional=frozenset(), filtered=frozenset()):
         text = f"{state}: {status.get('description') or ''}".rstrip(': ')
         pipeline = str(genre or '').casefold()
         aside = stale and (pipeline in optional or pipeline in filtered)
-        passed = aside or (state in ('succeeded', 'notApplicable') and not stale)
-        note = ('' if not aside else "; an optional policy's run, not required" if pipeline in optional
-                else "; its policy's path filter leaves out this diff, not required")
+        lasts = stale and (pipeline, str(name or '').casefold()) in lasting
+        passed = aside or (state in ('succeeded', 'notApplicable') and (not stale or lasts))
+        note = ("; an optional policy's run, not required" if aside and pipeline in optional
+                else "; its policy's path filter leaves out this diff, not required" if aside
+                else '; its policy accepts a status from an older iteration' if lasts else '')
         entry = ('/'.join(filter(None, (genre, name))), passed,
                  f'{text} (iteration {iteration}, not {newest}{note})' if stale else text, 'status')
         found.append(entry)
-        if not aside:
+        if not aside and not (lasts and passed):
             counted.append(entry)
     return found, counted
 
@@ -106,6 +112,33 @@ def optional_pipelines(org, project, evaluations):
 
 
 BUILD_POLICY = '0609b952-1397-4640-95ec-e00a01b2c241'
+STATUS_POLICY = 'cbdc66da-9728-4af8-aada-9a5a32e4a226'
+
+
+def _target_policies(org, project, pr, policy_type):
+    """The `policy_type` policy configurations on the PR's repository and target branch; raises when unreadable."""
+    query = urllib.parse.urlencode({'repositoryId': pr['repository']['id'], 'refName': pr['targetRefName'],
+                                    'policyType': policy_type})
+    return _values(ado_client.ado_request(
+        'GET', f'{ado_client.project_url(org, project)}/_apis/git/policy/configurations?{query}'
+               f'&api-version={ado_client.ADO_API_VERSION}'), 'policy configurations')
+
+
+def lasting_statuses(org, project, pr):
+    """{(genre, name)}, casefolded, of the enabled Status policies on the PR's repository and target branch that don't
+    invalidate on a source update: ADO keeps accepting the status each names from an older iteration. A failed read
+    gives none, so every status keeps needing the newest iteration."""
+    try:
+        configurations = _target_policies(org, project, pr, STATUS_POLICY)
+    except (KeyError, TypeError, AttributeError, ValueError, OSError):
+        return frozenset()
+    found = set()
+    for config in configurations:
+        settings = (config.get('settings') or {}) if isinstance(config, dict) else {}
+        if settings.get('statusName') and config.get('isEnabled') and not config.get('isDeleted') \
+                and settings.get('invalidateOnSourceUpdate') is False:
+            found.add((str(settings.get('statusGenre') or '').casefold(), str(settings['statusName']).casefold()))
+    return frozenset(found)
 
 
 def path_filtered(org, project, pr, evaluations):
@@ -116,10 +149,7 @@ def path_filtered(org, project, pr, evaluations):
                  for record in evaluations}
     base, version = ado_client.project_url(org, project), f'api-version={ado_client.ADO_API_VERSION}'
     try:
-        query = urllib.parse.urlencode({'repositoryId': pr['repository']['id'], 'refName': pr['targetRefName'],
-                                        'policyType': BUILD_POLICY})
-        configurations = _values(ado_client.ado_request(
-            'GET', f'{base}/_apis/git/policy/configurations?{query}&{version}'), 'policy configurations')
+        configurations = _target_policies(org, project, pr, BUILD_POLICY)
         ids = set()
         for config in configurations:
             settings = config.get('settings') or {}
@@ -140,9 +170,10 @@ def path_filtered(org, project, pr, evaluations):
 
 
 def checks(pr, evaluations, builds, statuses, iterations, exclude=(), optional=frozenset(),  # pylint: disable=too-many-arguments,too-many-locals
-           filtered=(frozenset(), frozenset())):
+           filtered=(frozenset(), frozenset()), lasting=frozenset()):
     """[(name, passed, state, kind)] for each required check, as the module describes; `exclude` is
-    `pr.policyExclude`, and `filtered` is `path_filtered`'s (definition IDs, pipeline names). Kind is `policy` for a
+    `pr.policyExclude`, `filtered` is `path_filtered`'s (definition IDs, pipeline names), and `lasting` is
+    `lasting_statuses`'. Kind is `policy` for a
     blocking ADO policy of any type, a reviewer vote included; `run` for a check an external service runs; `status` for
     a status. A service's run that succeeded on an older merge counts when every status passes on the newest
     iteration, since the service reports its own verdict there. A path-filtered policy's run on an older merge, which
@@ -162,7 +193,7 @@ def checks(pr, evaluations, builds, statuses, iterations, exclude=(), optional=f
         run = f", run {context['buildId']}" if context.get('buildId') else ''
         found.append((next((name for name in pr_policies.pr_policy_names(record) if name), kind), passed, state + run,
                       'policy'))
-    reported, counted = _statuses(statuses, iterations, optional, filtered[1])
+    reported, counted = _statuses(statuses, iterations, optional, filtered[1], lasting)
     accepted = bool(counted) and all(passed for _, passed, _, _ in counted)
     owned = {((record.get('configuration') or {}).get('settings') or {}).get('buildDefinitionId')
              for record in evaluations}

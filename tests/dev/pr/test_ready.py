@@ -162,6 +162,47 @@ class TestReady(unittest.TestCase):
         self.assertIn(('sync-checks', False, 'failed, run 169700000', 'run'),
                       found(current, filtered=filtered))
 
+    def test_a_status_whose_policy_keeps_older_iterations_passes_when_stale(self):
+        # 18039668: the cg statuses from iteration 2 read as not ready on iteration 5, though their Status policies
+        # don't invalidate on a source update, so ADO still accepts them.
+        configurations = [
+            {'isEnabled': True, 'settings': {'statusGenre': 'cg', 'statusName': 'ComponentGovernance',
+                                             'invalidateOnSourceUpdate': False}},
+            {'isEnabled': True, 'settings': {'statusName': 'Policy Service', 'invalidateOnSourceUpdate': True}},
+            {'isEnabled': False, 'settings': {'statusGenre': 'cg', 'statusName': 'LicenseCheck',
+                                              'invalidateOnSourceUpdate': False}},
+        ]
+        pr = _pr(repository={'id': 'repo-id'}, targetRefName='refs/heads/master')
+
+        def request(method, url):
+            self.assertIn(f'policyType={ready.STATUS_POLICY}', url)
+            return {'value': configurations}
+        with patch.object(ready.ado_client, 'ado_request', side_effect=request):
+            lasting = ready.lasting_statuses('o', 'p', pr)
+        self.assertEqual(lasting, {('cg', 'componentgovernance')})
+        with patch.object(ready.ado_client, 'ado_request', side_effect=OSError('timed out')):
+            self.assertEqual(ready.lasting_statuses('o', 'p', pr), frozenset())
+
+        governance = {'id': 12, 'state': 'succeeded', 'iterationId': 2, 'description': 'Component Governance check',
+                      'context': {'genre': 'cg', 'name': 'ComponentGovernance'}}
+        license_check = {**governance, 'id': 13, 'context': {'genre': 'cg', 'name': 'LicenseCheck'}}
+
+        def found(*statuses):
+            return ready.checks(pr, [], [], list(statuses), [{'id': 2}, {'id': 5}], lasting=lasting)
+        self.assertEqual(found(governance), [('cg/ComponentGovernance', True, 'succeeded: Component Governance check '
+                                              '(iteration 2, not 5; its policy accepts a status from an older '
+                                              'iteration)', 'status')])
+        # A failed one still fails, and a policy that invalidates, or no lasting policy, still needs the newest.
+        self.assertFalse(found({**governance, 'state': 'failed'})[0][1])
+        self.assertFalse(found({**STATUS, 'iterationId': 2})[0][1])
+        self.assertFalse(found(license_check)[0][1])
+        # S-RLS-1: it vouches only for itself, never for another service's run on an older merge.
+        run = [_build(4, 'prism', source=OLD_MERGE)]
+        self.assertEqual(ready.checks(pr, [], run, [governance], [{'id': 2}, {'id': 5}], lasting=lasting)[0],
+                         ('prism', False, f'succeeded on an older merge {OLD_MERGE[:10]}, not current, run 4', 'run'))
+        self.assertTrue(ready.checks(pr, [], run, [governance, {**STATUS, 'iterationId': 5}], [{'id': 2}, {'id': 5}],
+                                     lasting=lasting)[0][1])
+
     def test_a_blocking_policy_that_stops_completion_is_named_first(self):
         # 17871204: the missing vote, not a Prism run, is what stops it.
         evaluations = [_evaluation('RE Build and Test', definition=8),
