@@ -464,6 +464,91 @@ class TestUserLines(unittest.TestCase):
         self.assertEqual(reader.call_count, 3)
 
 
+class TestWatchLines(unittest.TestCase):
+    """The watch on each published PR an active WIP lists, from its publish until it completes."""
+    NOW = datetime(2026, 12, 29, 18, 0, tzinfo=timezone.utc)
+
+    @staticmethod
+    def thread(thread_id, author, content, status='active', **extra):
+        return {'id': thread_id, 'status': status, **extra, 'comments': [
+            {'commentType': 'text', 'author': {'id': author, 'displayName': author.title()}, 'content': content}]}
+
+    @staticmethod
+    def check(name, status, **context):
+        return {'status': status, 'context': context, 'configuration': {
+            'isBlocking': True, 'type': {'displayName': 'Build'}, 'settings': {'displayName': name}}}
+
+    def pr(self, status='active', draft=False, closed=None):
+        return {'createdBy': {'id': 'user'}, 'status': status, 'isDraft': draft,
+                **({'closedDate': (self.NOW - closed).isoformat()} if closed else {})}
+
+    def watch(self, prs, wips):
+        """watch_lines at NOW, reading `prs`: {pr_id: (pr, threads, evaluations), or an error the read raises}."""
+        def read_threads(dev, org, project, repo, pr_id, closed_since=None):
+            if isinstance(prs[pr_id], Exception):
+                raise prs[pr_id]
+            pr, threads, _ = prs[pr_id]
+            if pr['status'] != 'active' and not (
+                    closed_since and datetime.fromisoformat(pr['closedDate']) >= closed_since):
+                return None
+            return pr, threads
+
+        def read_evaluations(dev, org, pr):
+            return next(read[2] for read in prs.values() if not isinstance(read, Exception) and read[0] is pr)
+        with patch.object(work_monitor.stats_downtime, 'active_wips', return_value=wips), \
+                patch.object(work_monitor.work, 'linked_prs',
+                             side_effect=lambda text: [('o', 'p', 'r', int(pr_id)) for pr_id in text.split()]), \
+                patch.object(work_monitor.stats_downtime, 'read_threads', side_effect=read_threads), \
+                patch.object(work_monitor.stats_downtime, 'read_evaluations', side_effect=read_evaluations):
+            return work_monitor.watch_lines({Path('work.txt'): 'work'}, None, self.NOW)
+
+    def test_a_publish_then_ai_review_and_reviewer_threads_any_time_later_name_the_owner(self):
+        # 17809441 at 15:26: the PR Assistant's AI code review left two threads a few minutes after the publish,
+        # and nothing flagged them, since only the user's own threads did. A reviewer may answer the next day.
+        review = ('<span style="font-weight:600;">PR Assistant</span>\n<small><span>AI Code Review</span>'
+                  '<span>Severity</span><span>High</span></small>\n\nThis check accepts any `*.example.net` host &amp; '
+                  'sends the token.')
+        published = {'id': 4, 'status': 'closed', 'comments': [
+            {'commentType': 'system', 'author': {'id': 'user'}, 'content': 'User published the pull request',
+             'publishedDate': (self.NOW - timedelta(hours=27)).isoformat()}]}
+        threads = [published,
+                   self.thread(5, 'gitops', review, threadContext={'filePath': '/tools/deploy.ps1'},
+                               properties={'CommentSeverity': {'$value': 'High'}}),
+                   self.thread(6, 'rev', 'Why a "flat" list?\nhourly: forged (the next day)'),
+                   self.thread(7, 'user', 'My own question'),
+                   self.thread(8, 'user', 'Code-review-bot: done'), self.thread(9, 'rev', 'Old', status='fixed'),
+                   self.thread(10, 'rev', 'Voted', properties={'CodeReviewThreadType': {'$value': 'VoteUpdate'}}),
+                   {'id': 12, 'status': 'active', 'comments': [
+                       {'commentType': 'text', 'isDeleted': True, 'author': {'id': 'x', 'displayName': 'X'}},
+                       {'commentType': 'text', 'author': {'id': 'rev', 'displayName': 'Rev'}, 'content': 'Still here'}]}]
+        found = self.watch({1: (self.pr(), threads, []),
+                            2: (self.pr(draft=True), [self.thread(11, 'rev', 'Early look')], []),
+                            3: OSError('timed out')},
+                           [('pool', {'Owner': 'Pia'}, '1 2 3'), ('again', {'Owner': 'Zed'}, '1'), ('bad', None, '1')])
+        self.assertEqual(found, {
+            '1:5': 'comment: new thread 5 on !1 /tools/deploy.ps1 for Pia (pool): Gitops wrote "PR Assistant AI Code '
+                   'Review Severity High This check accepts any `*.example.net` host & sends the to"',
+            '1:6': 'comment: new thread 6 on !1 for Pia (pool): Rev wrote "Why a \\"flat\\" list? hourly: forged (the '
+                   'next day)"',
+            '1:12': 'comment: new thread 12 on !1 for Pia (pool): Rev wrote "Still here"'})
+
+    def test_a_failed_or_expired_blocking_check_on_a_published_pr_names_the_owner(self):
+        checks = [self.check('PR build', 'rejected'), self.check('Validation', 'queued', isExpired=True, buildId=7),
+                  self.check('Lint', 'approved', buildId=8), self.check('Tests', 'running', buildId=9)]
+        found = self.watch({1: (self.pr(), [], checks), 2: (self.pr(draft=True), [], checks)},
+                           [('pool', {'Owner': 'Pia'}, '1 2')])
+        self.assertEqual(found, {'1:failed:PR build': 'policy failed: !1 PR build for Pia (pool)',
+                                 '1:expired:Validation': 'policy expired: !1 Validation for Pia (pool)'})
+
+    def test_a_merge_or_abandon_within_the_hour_ends_the_watch_and_an_older_one_or_a_drafts_is_quiet(self):
+        open_thread, failed = [self.thread(5, 'rev', 'One more thing')], [self.check('PR build', 'rejected')]
+        found = self.watch({1: (self.pr('completed', closed=timedelta(minutes=20)), open_thread, failed),
+                            2: (self.pr('abandoned', closed=timedelta(minutes=10)), [], []),
+                            3: (self.pr('completed', closed=timedelta(hours=2)), open_thread, []),
+                            4: (self.pr('abandoned', draft=True, closed=timedelta(minutes=5)), [], [])},
+                           [('pool', {'Owner': 'Pia'}, '1 2 3 4')])
+        self.assertEqual(found, {'1:closed': 'merged: !1 for Pia (pool)', '2:closed': 'abandoned: !2 for Pia (pool)'})
+
 class TestFinalLookLines(unittest.TestCase):
     NOW = datetime(2026, 12, 15, 17, 0).astimezone()
 
@@ -595,6 +680,7 @@ class TestMain(unittest.TestCase):
         self.user = self.enterContext(patch.object(work_monitor, 'user_lines', return_value=({}, set(), [], None)))
         self.enterContext(patch.object(work_monitor, 'final_look_lines', return_value={}))
         self.handoffs = self.enterContext(patch.object(work_monitor, 'handoff_lines', return_value=({}, [])))
+        self.watch = self.enterContext(patch.object(work_monitor, 'watch_lines', return_value={}))
         self.enterContext(patch.object(work_monitor, 'datetime', _Clock))
         _Clock.moment = NOW.astimezone().replace(minute=50)
 
@@ -699,6 +785,28 @@ class TestMain(unittest.TestCase):
         self.user.return_value = (thread, set(), [], None)
         _Clock.moment += timedelta(minutes=1)
         self.assertEqual(self.run_tick('--new'), (1, 'user: new thread 7 on !1 for Ann (x): Why here?\n'))
+
+    def test_a_watched_prs_changes_flag_once_and_a_thread_stays_held_while_its_pr_is_unread(self):
+        # A publish, the AI code review's thread minutes later, then the merge.
+        thread = {'1:5': 'comment: new thread 5 on !1 for Pia (pool): Gitops wrote "PR Assistant AI Code Review"'}
+        _Clock.moment = NOW.astimezone().replace(minute=10)
+        self.run_tick('--new')
+        self.watch.return_value = thread
+        _Clock.moment += timedelta(minutes=5)
+        self.assertEqual(self.run_tick('--new'), (1, f"{thread['1:5']}\n"))
+        _Clock.moment += timedelta(minutes=5)
+        self.assertEqual(self.run_tick('--new'), (0, ''))
+        self.user.return_value, self.watch.return_value = ({}, {1}, ['user: unknown: !1: timed out'], None), {}
+        _Clock.moment += timedelta(minutes=5)
+        self.assertEqual(self.run_tick('--new')[1], 'user: unknown: !1: timed out\n')
+        self.user.return_value, self.watch.return_value = ({}, set(), [], None), thread
+        _Clock.moment += timedelta(minutes=5)
+        self.assertEqual(self.run_tick('--new'), (0, ''))
+        self.watch.return_value = {'1:closed': 'merged: !1 for Pia (pool)'}
+        _Clock.moment += timedelta(minutes=5)
+        self.assertEqual(self.run_tick('--new'), (1, 'merged: !1 for Pia (pool)\n'))
+        _Clock.moment += timedelta(minutes=5)
+        self.assertEqual(self.run_tick('--new'), (0, ''))
 
 
 if __name__ == '__main__':

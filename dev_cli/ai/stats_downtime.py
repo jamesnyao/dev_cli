@@ -88,6 +88,21 @@ def user_threads(pr, threads):
             and not (texts[0].get('content') or '').lstrip().startswith(BOT_PREFIX)]
 
 
+def outside_threads(pr, threads):
+    """The open threads someone outside the team opened: a reviewer, or a bot such as an AI code review. The team
+    writes under the account that created its PRs, so their first comment (`first_text`) is another author's. ADO's
+    own threads (votes, status changes) are left out."""
+    user = (pr.get('createdBy') or {}).get('id')
+    return [thread for thread in threads if thread.get('status') in ('active', 'pending')
+            and not (thread.get('properties') or {}).get('CodeReviewThreadType')
+            and (texts := _texts(thread)) and (texts[0].get('author') or {}).get('id') != user]
+
+
+def first_text(thread):
+    """A thread's first text comment that isn't deleted, which names who opened it."""
+    return _texts(thread)[0]
+
+
 def _user_needed(pr, threads):
     """Why a published PR waits on the user, else None."""
     user = (pr.get('createdBy') or {}).get('id')
@@ -250,15 +265,18 @@ def read_pr(dev, org, project, repo, pr_id):
     iterations = _get(dev, _pr_url(org, project, repo, pr_id, '/iterations'), f'PR {pr_id} iterations')
     if not isinstance(iterations, dict) or not isinstance(iterations.get('value'), list):
         raise ValueError(f'could not read PR {pr_id} iterations')
-    project_id = pr['repository']['project']['id']
-    organization = urllib.parse.unquote(org)
+    return pr, iterations['value'], threads, read_evaluations(dev, org, pr)
+
+
+def read_evaluations(dev, org, pr):
+    """The policy evaluations of PR `pr`, as read, less those the configuration excludes; raises when unreadable."""
+    pr_id, project_id = pr['pullRequestId'], pr['repository']['project']['id']
     try:
-        evaluations = dev.fetch_pr_policy_evaluations(organization, project_id, pr_id)
+        evaluations = dev.fetch_pr_policy_evaluations(urllib.parse.unquote(org), project_id, pr_id)
     except (OSError, ValueError) as error:
         raise ValueError(f'could not read PR {pr_id} policies ({failure(error)})') from error
     exclude = dev.pr_policy_exclusions()
-    included = [item for item in evaluations if dev.pr_policy_included(item, exclude)]
-    return pr, iterations['value'], threads, included
+    return [item for item in evaluations if dev.pr_policy_included(item, exclude)]
 
 
 def read_statuses(dev, org, project, repo, pr_id):

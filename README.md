@@ -761,6 +761,17 @@ when it printed any. Lines are:
 - `<user>:` an open thread the user opened on an open PR that an active WIP
   lists, named with the WIP's owner; `unknown` when a PR can't be read,
   naming the failure: the HTTP status and ADO's TF code, or the network error.
+- From its publish until it completes, each published PR an active WIP lists
+  is watched for changes, each named with the WIP's owner:
+  - `comment:` an open thread someone outside the team opened: a reviewer, or
+    a bot such as an AI code review that comments a few minutes after the
+    publish. The team writes under the user's account, so any other author's
+    thread counts. It names the thread's file, then its author and the start
+    of its text, HTML tags removed, quoted and escaped as the author's words.
+  - `policy failed:` or `policy expired:` a blocking build or status check
+    that failed, or whose pass ADO no longer accepts.
+  - `merged:` or `abandoned:` the PR closed within the last hour, which ends
+    its watch.
 - `final look:` an active WIP whose Review coverage section's last "Handed to
   ... for ... final look" line is over 30 minutes old, or has no readable
   time, with no later `Ready for <user>:` line.
@@ -790,8 +801,9 @@ line names only her workable items.
 within the last hour (minutes in the line don't count as a change), so an
 unchanged item wakes no one again until it is an hour old, and a cleared item
 prints at once if it returns; its hold record, `tick.json`, is the one file it
-writes. Each user thread and each stalled handoff prints once while it stays
-open, and again if it is resolved and reopened or handed off anew. An `idle
+writes. Each user thread, each change on a watched PR and each stalled
+handoff prints once while it stays, and again if it clears and returns or is
+handed off anew. An `idle
 with no job` line stays held for its hour even when the member takes a turn
 in between (a review or a reply) and goes idle again; only gaining a job
 clears it, so a new no-job notice is immediate. Its first run in each clock

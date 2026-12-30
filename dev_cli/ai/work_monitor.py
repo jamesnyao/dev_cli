@@ -1,13 +1,14 @@
 """`ai work-monitor`: the deterministic part of the team's 5-minute check. It reads the team's state and prints one line
 per item that needs action, so nothing is printed when all is well, including a `<user>:` line (`user.key`) for
-each open thread the user opened on an open PR an active WIP lists. `status` prints them for anyone. `run`, the
-scheduled pass, holds back a line it printed within the last hour, so an unchanged item wakes no one again until it is
-an hour old, flags each of the user's threads once (again only if it is resolved and reopened), and always prints one
-`hourly:` line on its first run in each clock hour, so its caller wakes at least hourly; its one write is that hold
-record."""
+each open thread the user opened on an open PR an active WIP lists, and a line for each change on a published one until
+it completes (`watch_lines`). `status` prints them for anyone. `run`, the scheduled pass, holds back a line it printed
+within the last hour, so an unchanged item wakes no one again until it is an hour old, flags each thread and change
+once (again only if it clears and returns), and always prints one `hourly:` line on its first run in each clock hour,
+so its caller wakes at least hourly; its one write is that hold record."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
+import html
 import json
 import os
 from pathlib import Path
@@ -40,6 +41,9 @@ HANDOFF = 'handoff '  # tick.json key prefix for a ready draft already flagged a
 STALL_HANDOFF = timedelta(minutes=30)
 POLICY = 'policy '  # tick.json key prefix for a reviewed draft whose checks passed, already flagged
 DESC = 'desc '  # tick.json key prefix for a description edited outside the tooling, already flagged
+WATCH = 'watch '  # tick.json key prefix for a change on a published PR already flagged (`watch_lines`)
+CLOSED = timedelta(hours=1)  # how long a merge or abandon stays news, so a run sees it across a short outage
+TAG = re.compile(r'<[^>]+>')  # an HTML tag in a comment, as the AI code review wraps its text in styled spans
 HANDOFF_TIME = re.compile(r'(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})')
 DURATION = re.compile(r'\b\d+[mh]\b')
 OPEN_ASK = re.compile(r'- \[open\] (\w+): (.+)')
@@ -243,6 +247,50 @@ def user_lines(lists, dev, since=None):
     return found, failed, unknown, max(actions, default=None)
 
 
+def watch_lines(lists, dev, now):
+    """{key: line} for each change on a published PR an active WIP lists, naming the WIP's owner, from its publish
+    until it completes: an open thread someone outside the team opened (`outside_threads`: a reviewer, or a bot such
+    as the AI code review that comments a few minutes after a publish), as "<pr>:<thread>"; a blocking check that
+    failed, or whose pass ADO no longer accepts, as "<pr>:failed:<check>" or "<pr>:expired:<check>"; and its merge or
+    abandon, which ends the watch, as "<pr>:closed" for CLOSED after it. A PR that can't be read is skipped;
+    `user_lines` reports it."""
+    found, seen = {}, set()
+    for entry, header, text in _work_wips(lists):
+        try:
+            links = work.linked_prs(text) if header else []
+        except ValueError:
+            continue
+        for link in links:
+            if link[3] in seen:
+                continue
+            seen.add(link[3])
+            pr_id, owner = link[3], f"for {header['Owner']} ({entry})"
+            try:
+                read = stats_downtime.read_threads(dev, *link, closed_since=now - CLOSED)
+                if not read or read[0].get('isDraft'):
+                    continue
+                if read[0].get('status') != 'active':
+                    found[f'{pr_id}:closed'] = (f"{'merged' if read[0].get('status') == 'completed' else 'abandoned'}: "
+                                                f'!{pr_id} {owner}')
+                    continue
+                evaluations = stats_downtime.read_evaluations(dev, link[0], read[0])
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            for thread in stats_downtime.outside_threads(*read):
+                first = stats_downtime.first_text(thread)
+                # Quoted as its author's words, escaped, so an outside comment reads as data in the monitor's line.
+                said = json.dumps(' '.join(html.unescape(TAG.sub(' ', first.get('content') or '')).split())[:100],
+                                  ensure_ascii=False)
+                where = (thread.get('threadContext') or {}).get('filePath')
+                found[f"{pr_id}:{thread['id']}"] = (
+                    f"comment: new thread {thread['id']} on !{pr_id}{f' {where}' if where else ''} {owner}: "
+                    f"{(first.get('author') or {}).get('displayName') or 'someone'} wrote {said}")
+            for kind, names in (('failed', stats_downtime.policies(evaluations, stats_downtime.FAILED)),
+                                ('expired', stats_downtime.policies(evaluations, ('approved', 'queued'), stale=True))):
+                found.update({f'{pr_id}:{kind}:{name}': f'policy {kind}: !{pr_id} {name} {owner}' for name in names})
+    return found
+
+
 def policy_lines(lists, dev):
     """(lines, {"<pr>:<head>": line}) that wake an owner once her PR's checks have all passed
     (`stats_downtime.policies_done`): a `policy done:` line for each WIP waiting on `policy` whose open PRs all passed,
@@ -312,6 +360,12 @@ def desc_lines(lists, dev):
                                                           f'once reviewed, run dev pr desc --id {link[3]} --reviewed '
                                                           f'{title[:12]}')
     return found
+
+
+def _unread(saved, prefix, unread):
+    """The "<pr>:<thread>" keys flagged under `prefix` whose PR is in `unread`, this run's PRs it could not read."""
+    return {key[len(prefix):] for key in saved
+            if key.startswith(prefix) and int(key[len(prefix):].split(':')[0]) in unread}
 
 
 def _flag_once(found, saved, now, prefix, held=()):
@@ -564,6 +618,7 @@ def run(roster, options, agents, work_lists, expand, new=False, caller=None, dev
     handoffs, missing = handoff_lines(lists, dev, now)
     policies, passed = policy_lines(lists, dev)
     descs = desc_lines(lists, dev)
+    watched = watch_lines(lists, dev, now)
     lines += unknown + missing + policies
     record, path = None, session_runtime.state_dir() / 'tick.json'
     if new:
@@ -574,12 +629,11 @@ def run(roster, options, agents, work_lists, expand, new=False, caller=None, dev
         jobless = {f'idle with no job: {member}' for member, spec in members.items()
                    if not owners.get(spec['name'].casefold())}
         lines, record = fresh(lines, now, path, jobless)
-        # A user's thread stays flagged while its PR can't be read, so it doesn't flag again when the read recovers.
+        # A thread stays flagged while its PR can't be read, so it doesn't flag again when the read recovers.
         mine = f'{user.key()} '
-        unread_threads = {key[len(mine):] for key in saved
-                          if key.startswith(mine) and int(key[len(mine):].split(':')[0]) in unread}
-        for items, prefix, held in ((threads, mine, unread_threads), (finals, FINAL, ()), (handoffs, HANDOFF, ()),
-                                    (passed, POLICY, ()), (descs, DESC, ())):
+        for items, prefix, held in ((threads, mine, _unread(saved, mine, unread)), (finals, FINAL, ()),
+                                    (handoffs, HANDOFF, ()), (passed, POLICY, ()), (descs, DESC, ()),
+                                    (watched, WATCH, _unread(saved, WATCH, unread))):
             new, flagged = _flag_once(items, saved, now, prefix, held)
             lines += new
             record.update(flagged)
@@ -594,6 +648,7 @@ def run(roster, options, agents, work_lists, expand, new=False, caller=None, dev
         if hourly:
             lines += hourly_lines(hourly, now)
     else:
-        lines += [*threads.values(), *finals.values(), *handoffs.values(), *passed.values(), *descs.values()]
+        lines += [*threads.values(), *watched.values(), *finals.values(), *handoffs.values(), *passed.values(),
+                  *descs.values()]
     failed = record is not None and remember(record, path)
     return lines + ([failed] if failed else []), acted
