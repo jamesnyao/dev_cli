@@ -91,11 +91,12 @@ class TestTeamCalls(unittest.TestCase):
                                         'sending her'])
         self.assertEqual(self.check(), [])
 
-    def test_an_occasional_members_group_post_is_never_flagged_unlogged(self):
+    def test_a_remote_members_group_post_is_never_flagged_unlogged(self):
         self.check()
         self.posts = [('🔶 M', clock(4), '🔶 M to 🟧 P, 19:26: logged on her own machine')]
-        unlogged = proxy_monitor.unlogged_speakers({'mara': {'occasional': True}, 'pat': {}})
-        self.assertEqual(unlogged, {'M'})
+        unlogged = proxy_monitor.unlogged_speakers({'mara': {'location': 'macbook'}, 'nell': {'occasional': True},
+                                                    'pat': {'location': 'local'}, 'cloud': {'location': 'cloud'}})
+        self.assertEqual(unlogged, {'M'})  # away from this computer's location, not merely sometimes off
         self.assertEqual(proxy_monitor.mismatches('github', PROXY, NOW, log=self.log, settings=lambda _: {},
                                                   unlogged=unlogged), [])
 
@@ -233,6 +234,14 @@ class TestCallRoster(TestTeamCalls):
 
     def roster(self):
         return proxy_monitor.read_roster(self.folder / 'calls.roster.json')
+
+    def test_the_minute_fold_takes_a_joined_line_before_the_full_check_runs(self):
+        # 12-30 13:56: proxy's 13:55 joined line reached the roster only at the next 5-minute check.
+        self.posts = [(f'*joined* 🟥 L 🟧 P — *{clock(30)}*', ''), (f'*joined* 🟦 A — *{clock(2)}*', '')]
+        with patch.object(proxy_monitor, 'log_path', return_value=self.log):
+            proxy_monitor.fold_calls('github', PROXY, NOW)
+        self.assertEqual(proxy_monitor.on_call(self.roster(), NOW), {'L', 'P', 'A'})
+        self.assertFalse(self.log.exists())  # the call check's logs are left for the full run
 
     def test_joined_and_left_lines_keep_who_is_on_the_call_and_a_relay_is_a_group_post(self):
         self.posts = [(f'*joined* 🟥 L 🟧 P 🍎 M — *{clock(30)}*', '')]

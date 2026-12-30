@@ -407,10 +407,15 @@ Optional fields:
   match it.
 - `standby`, one line: what she stands by for when no active work list entry
   is hers, as the 45-minute update says it ("the next safety review").
-- `"location": "cloud"` (default `local`): her app chat runs on a cloud host,
-  reachable while this computer is off, so it needs no remote control. A cloud
-  host can't load this computer's agent files, so a cloud member's chat runs
-  no custom agent, and `"session"` names it by ID (see `ai teammate set`).
+- `location`, a plain lowercase name such as `pc` or `laptop` (default: this
+  computer's, `ai.teamLocation`): her workspace location. `"cloud"` means her
+  app chat runs on a cloud host, reachable while this computer is off, so it
+  needs no remote control. A cloud host can't load this computer's agent
+  files, so a cloud member's chat runs no custom agent, and `"session"` names
+  it by ID (see `ai teammate set`). Any other location is remote: her session
+  runs where this computer's send tool can't reach it, so her sends log on her
+  own machine and the relay is her only channel to the team. A remote member's
+  `"session"` may record her chat's ID, though this computer may not list it.
 
 `ai teammate now <id> "<text>"` records one plain line on what she is working
 on right now, stamped, and `--clear` removes it; the 45-minute update uses it
@@ -423,6 +428,9 @@ The other settings under `ai`, and the commands that read them:
 - `teamTables`: team tables to compare with the roster (`teammate check`).
 - `teamHost`: `app` (the default) or `vscode` (`teammate check`, the
   heartbeat, and the work monitor).
+- `teamLocation`: this computer's workspace location, a plain lowercase name
+  other than `cloud` (default `local`); a member whose `location` is neither
+  it nor `cloud` is remote (`proxy-monitor` and the heartbeat's call check).
 - `teamGreeting`: the greeting (`teammate greet` and `teammate presence`).
 - `teamTick`: the state file, the lead, the relay, and the heartbeat's
   switches (the work monitor, the heartbeat, `off-hours`, and `blocked`).
@@ -598,7 +606,8 @@ else attaches nothing.
 
 `ai teammate kickoff <member>` prints a cloud member's agent file body
 followed by her roster kickoff, with each `{session:<member>}` replaced by
-that member's live session ID, for her chat's first message; `ai teammate
+that member's roster `session` when she has one, else her live session ID,
+for her chat's first message; `ai teammate
 check` skips her agent and context tier. `--reload` prints her updated profile
 instead, opening with a line that it's for her and not for the user and
 ending with a note to read it in full and confirm, for a profile changed since
@@ -852,8 +861,8 @@ run`, which the heartbeat runs every 5 minutes, reads the relay's chat (the
 roster's pinned cloud member) and reports, without text, each logged message
 it never posted or posted altered, each group message it posted that no
 teammate logged, and each header whose speaker isn't the sending session's
-member. An `occasional` member's sends log on her own machine, which this one
-can't read, so her group messages go unchecked rather than flagged. Entries
+member. A remote member's sends log on her own machine, which this one can't
+read, so her group messages go unchecked rather than flagged. Entries
 younger than two minutes wait for the next run; checked ones are pruned. Each
 run keeps the fingerprints of the posts it read for an hour, since the app can
 hold only the relay's last few minutes of chat, and a post can leave it before
@@ -864,7 +873,9 @@ sends waiting for a check, recording nothing.
 
 Each `ai proxy-monitor run` also folds the relay's `*joined*` and `*left*`
 lines (`*joined* L P — *9:12 AM*`), which start, change and end a call, into
-`calls.roster.json` beside the call log, with each member's live session from
+`calls.roster.json` beside the call log, and the heartbeat folds them in each
+minute between its runs, so the roster follows a call change within a minute.
+The roster keeps each member's live session from
 the heartbeat's survey and when the call last showed activity: a joined or
 left line, or a group post other than the relay's `*relay* L to P — *9:47 AM*`
 line for what one member on the call says to another, since that's traffic the
@@ -876,8 +887,8 @@ the user's words. `ai call status` prints who's on the call, since when and
 from what; `ai call set L P` replaces the roster, to seed a call that started
 before the relay's lines were read or to correct it, and `ai call clear`
 records that no call is live; a call line stamped before either is skipped. The
-relay guard reads the roster to keep messages between two members on the call
-in the user's chat.
+relay guard reads the roster to decide which messages between members go
+through the relay, so the user sees them, and which go directly.
 
 #### off-hours
 

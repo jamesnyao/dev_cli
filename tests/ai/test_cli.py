@@ -961,6 +961,17 @@ class TestChatCommand(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'teamHost'):
             cli.provider_name({'ai': {'teamHost': 'cloud'}})
 
+    def test_the_team_location_names_this_computer_and_a_member_elsewhere_is_remote(self):
+        self.addCleanup(setattr, cli.teammate, 'HOME', cli.teammate.HOME)
+        member = {'contextTier': 'default', 'kickoff': 'Start.'}
+        cli.provider_name({'ai': {'teamLocation': 'pc', 'team': {'lena': {**member, 'location': 'pc'},
+                                                                  'max': {**member, 'location': 'macbook'}}}})
+        self.assertEqual((cli.teammate.HOME, cli.teammate.remote({'location': 'macbook'}),
+                          cli.teammate.remote({})), ('pc', True, False))
+        for home in ('cloud', 'The PC', 3):
+            with self.subTest(home=home), self.assertRaisesRegex(ValueError, 'teamLocation'):
+                cli.provider_name({'ai': {'teamLocation': home}})
+
     def test_configuration_error_is_reported_without_launching(self):
         with patch('sys.argv', ['dev', 'ai']), \
                 patch.object(dev_config, 'load_config', side_effect=ValueError('invalid configuration')), \

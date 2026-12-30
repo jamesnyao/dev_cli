@@ -30,7 +30,7 @@ PROMPT_FLAGS = {'-p', '--prompt'}
 MODEL_TIERS = {'auto': 'auto'}
 AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles', 'team', 'teamTables',
               'teamGreeting', 'teamTick', 'teamTimers', 'teamLogs', 'teamReport', 'publicNameExempt', 'teamHost',
-              'approvalPage', 'briefLint', 'statusFocus', 'user'}
+              'teamLocation', 'approvalPage', 'briefLint', 'statusFocus', 'user'}
 PROFILE_OPTIONS = {'command', 'addWorkspace', 'defaultModel', 'agent', 'env', 'flags'}
 DEFAULT_PROFILE = 'default'
 PROFILE_NAME = re.compile(r'^[A-Za-z0-9_-]+$')
@@ -461,6 +461,11 @@ def provider_name(config):
     if host not in ('app', 'vscode'):
         raise ValueError('ai.teamHost must be "app" (the GitHub Copilot app) or "vscode" (the VS Code agent host).')
     teammate.HOST = host
+    home = options.get('teamLocation', 'local')
+    if not (isinstance(home, str) and teammate.LOCATION.fullmatch(home)) or home == teammate.CLOUD:
+        raise ValueError('ai.teamLocation must be a plain lowercase name for this computer\'s workspace location, '
+                         'such as "pc", and not "cloud".')
+    teammate.HOME = home
     exempt = options.get('publicNameExempt', [])
     if not isinstance(exempt, list) or not all(isinstance(name, str) and name for name in exempt):
         raise ValueError('ai.publicNameExempt must be a list of roster IDs.')

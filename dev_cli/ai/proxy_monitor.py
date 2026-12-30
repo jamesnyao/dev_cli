@@ -24,6 +24,7 @@ import time
 
 from dev_cli.ai import app
 from dev_cli.ai import _commands as commands
+from dev_cli.ai import teammate
 
 SETTLE = timedelta(minutes=2)
 # Older entries may have left the 100 messages the app prints, so they are dropped unchecked, with a line.
@@ -257,7 +258,7 @@ def _known(file, shown, now):
 def mismatches(github, proxy_session, now, log=None, settings=app.settings, unlogged=frozenset(),  # pylint: disable=too-many-arguments,too-many-locals
                sessions=None, lead=None):
     """One line per mismatch between the call log and proxy's chat, with no message text; prunes what it checked.
-    A group post from an `unlogged` speaker (an occasional member, whose sends log on her own machine) can't be
+    A group post from an `unlogged` speaker (a remote member, whose sends log on her own machine) can't be
     checked here, so it is never flagged. It also folds proxy's joined and left lines into the call roster beside the
     log (`read_roster`), with `sessions` ({session: initial}) and the `lead`'s initial when given, for the relay
     guard."""
@@ -332,6 +333,13 @@ def mismatches(github, proxy_session, now, log=None, settings=app.settings, unlo
     return lines
 
 
+def fold_calls(github, proxy_session, now):
+    """Fold proxy's joined and left lines into the call roster (`read_roster`) without the call check, for the
+    heartbeat's minutes between its full runs."""
+    _, calls = chat(github, proxy_session, now)
+    _fold(roster_path(), calls, [], now)
+
+
 def proxy_chat(roster):
     """The cloud member's pinned chat in the `ai.team` roster, which posts to the user's chat, or None."""
     return next((spec['session'] for spec in (roster or {}).values()
@@ -339,10 +347,10 @@ def proxy_chat(roster):
 
 
 def unlogged_speakers(roster):
-    """The initials of occasional members, as the guard derives them from agent IDs; their sends log on their own
-    machine, which this computer can't read."""
+    """The initials of remote members (`teammate.remote`: a workspace location neither this computer's nor cloud), as
+    the guard derives them from agent IDs; their sends log on their own machine, which this computer can't read."""
     return frozenset(member[:1].upper() for member, spec in (roster or {}).items()
-                     if isinstance(spec, dict) and spec.get('occasional'))
+                     if isinstance(spec, dict) and teammate.remote(spec))
 
 
 def call_sessions(roster, rows):
@@ -360,9 +368,10 @@ def call_lead(config):
 
 
 def call_main(config, arguments, now=None):  # pylint: disable=too-many-locals
-    """`ai call status|set|clear`: who's on the user's call, which `ai proxy-monitor run` folds in from proxy's joined
-    and left lines, and a manual seed or correction; a call line from before the last set or clear is skipped. The
-    relay guard reads it to keep messages between two members on the call in the user's chat."""
+    """`ai call status|set|clear`: who's on the user's call, which the heartbeat folds in each minute from proxy's
+    joined and left lines, and a manual seed or correction; a call line from before the last set or clear is
+    skipped. The relay guard reads it to decide which messages between members go through the relay, so the user sees
+    them, and which go directly."""
     parser = argparse.ArgumentParser(prog='ai call', description="Who's on your call, from proxy's joined and left "
                                                                  'lines; set or clear it to seed or correct it.')
     actions = parser.add_subparsers(dest='action', required=True)

@@ -132,7 +132,9 @@ def main(options, arguments, workspace, agents, work_lists=None, expand=None,  #
         raise ValueError(refused)
     if heartbeat and not heartbeat.full_due():
         retried = heartbeat.guarded(heartbeat.retry_proxy)
-        return 0 if heartbeat.guarded(heartbeat.send_status_update_if_due) and retried else 1
+        sent = heartbeat.guarded(heartbeat.send_status_update_if_due)
+        folded = heartbeat.guarded(heartbeat.fold_calls)
+        return 0 if sent and retried and folded else 1
     state = session_runtime.ledger_state(work_lists, expand)
     repair = state == 'running' or bool(heartbeat) and state == 'EOD'
     if not repair:
@@ -377,6 +379,17 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
             session_runtime.save_state(RETRY_STATE, {'at': (now + RETRY).isoformat()})
             lines.append(f'call check: one retry at {status_update.clock(now + RETRY)}')
         return lines
+
+    def fold_calls(self, now=None):
+        """Every minute between full runs: fold proxy's joined and left lines into the call roster
+        (`proxy_monitor.fold_calls`), so the relay guard follows a call change within a minute, not at the next full
+        run. A chat it can't read is left to the full run's call check, which reports it."""
+        if not self.proxies:
+            return
+        try:
+            proxy_monitor.fold_calls(app.github_command(), self.proxies[0], now or datetime.now(timezone.utc))
+        except (ValueError, OSError, subprocess.SubprocessError):
+            pass
 
     def retry_proxy(self, now=None):
         """Every minute: once a retry `_resume_proxy` set is due, that one retry: `_repair_proxy` with her status read

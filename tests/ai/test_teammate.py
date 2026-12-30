@@ -190,16 +190,25 @@ class TestTeamCheck(unittest.TestCase):
         self.assertEqual(teammate._drift('lambda', {**spec, 'remoteControl': True}, hosted),  # pylint: disable=protected-access
                          ['runs on a cloud host (want local)', 'remote control off (want on)'])
         with self.assertRaisesRegex(ValueError, 'location'):
-            teammate.roster({'alfa': {**ALFA, 'location': 'moon'}})
+            teammate.roster({'alfa': {**ALFA, 'location': 'The Moon'}})
 
     def test_a_cloud_member_is_found_by_her_pinned_chat_not_an_agent(self):
         team_ = {'alfa': {}, 'lambda': {'location': 'cloud', 'session': 'c1'}}
         self.assertEqual(teammate._owner({'id': 'c1', 'agent': None}, team_), 'lambda')  # pylint: disable=protected-access
         self.assertEqual(teammate._owner({'id': 'a1', 'agent': 'alfa'}, team_), 'alfa')  # pylint: disable=protected-access
         for spec in ({**ALFA, 'location': 'cloud'}, {**ALFA, 'session': 'c1'},
-                     {**ALFA, 'location': 'cloud', 'session': ''}):
+                     {**ALFA, 'location': 'cloud', 'session': ''}, {**ALFA, 'location': 'surface', 'session': ''},
+                     {**ALFA, 'location': 'local', 'session': 'c1'}, {**ALFA, 'location': 'The Mac'}):
             with self.subTest(spec=spec), self.assertRaisesRegex(ValueError, 'cloud needs its session ID'):
                 teammate.roster({'alfa': spec})
+        # A remote member's chat runs on a machine this one may not list; the team's own location is named.
+        with patch.object(teammate, 'HOME', 'pc'):
+            team_ = teammate.roster({'alfa': {**ALFA, 'location': 'pc'},
+                                     'beta': {**ALFA, 'location': 'surface', 'session': 's1'}})
+            self.assertEqual([teammate.remote(spec) for spec in team_.values()], [False, True])
+            self.assertFalse(teammate.remote({'location': 'cloud'}) or teammate.remote({}))
+            with self.assertRaisesRegex(ValueError, 'cloud needs its session ID'):
+                teammate.roster({'alfa': {**ALFA, 'location': 'pc', 'session': 's1'}})
         spec = {'model': 'opus', 'reasoningEffort': 'high', 'contextTier': 'default', 'location': 'cloud'}
         chat = {'agent': None, 'model': 'opus', 'reasoning_effort': 'high', 'context_tier': None,
                 'execution_location': '{"kind":"remote","host_id":"h"}', 'remote_control_enabled': 0}
@@ -229,6 +238,14 @@ class TestTeamCheck(unittest.TestCase):
         with patch.object(teammate, 'newest_sessions', return_value={'alfa': None}), \
                 self.assertRaisesRegex(ValueError, 'No app session for alfa'):
             teammate.kickoff('beta', roster, [self.agents], 'github')
+        # A remote member's pinned chat is used as is: this computer's app may not list it.
+        roster['alfa'] = {**roster['alfa'], 'location': 'surface', 'session': 'alfa-surface'}
+        with patch.object(teammate, 'newest_sessions') as newest, \
+                patch.object(teammate.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)), \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(teammate.kickoff('beta', roster, [self.agents], 'github'), 0)
+        newest.assert_not_called()
+        self.assertEqual(out.getvalue(), '\n\nReach Alfa at alfa-surface.\n')
 
     def test_reload_carries_her_updated_profile_to_her_relay_never_her_own_chat(self):
         (self.agents / 'beta.agent.md').write_text('---\nname: Researcher (B)\n---\n\nNew rules.\n', encoding='utf-8')

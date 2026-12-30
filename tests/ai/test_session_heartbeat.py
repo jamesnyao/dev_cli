@@ -142,17 +142,17 @@ class TestScheduledTask(unittest.TestCase):
             session_heartbeat.main({}, ['run'], '/work', [], [], str)
         mark.assert_not_called()
 
-    def test_a_run_between_full_runs_sends_only_the_status_update_and_a_due_proxy_retry(self):
+    def test_a_run_between_full_runs_sends_only_the_status_update_a_due_proxy_retry_and_the_call_fold(self):
         heartbeat = create_autospec(session_heartbeat.Heartbeat, instance=True)
         heartbeat.full_due.return_value, heartbeat.guarded.return_value = False, True
         with patch.dict(session_runtime.os.environ, {commands.SESSION_ENV: ''}):
             self.assertEqual(session_heartbeat.main({}, ['run'], '/work', [], [], str, heartbeat=heartbeat), 0)
         self.assertEqual([call.args for call in heartbeat.guarded.call_args_list],
-                         [(heartbeat.retry_proxy,), (heartbeat.send_status_update_if_due,)])
-        heartbeat.guarded.side_effect = [False, True]  # a failed retry still lets the status update go, and says so
+                         [(heartbeat.retry_proxy,), (heartbeat.send_status_update_if_due,), (heartbeat.fold_calls,)])
+        heartbeat.guarded.side_effect = [False, True, True]  # a failed retry still lets the others run, and says so
         with patch.dict(session_runtime.os.environ, {commands.SESSION_ENV: ''}):
             self.assertEqual(session_heartbeat.main({}, ['run'], '/work', [], [], str, heartbeat=heartbeat), 1)
-        self.assertEqual(heartbeat.guarded.call_count, 4)
+        self.assertEqual(heartbeat.guarded.call_count, 6)
 
     def test_only_windows_has_a_scheduled_task(self):
         with patch.object(session_runtime, 'WINDOWS', False), self.assertRaisesRegex(ValueError, 'cron'):
@@ -512,10 +512,10 @@ class TestHeartbeat(unittest.TestCase):
         # resumed: the lead is woken once.
         self.assertEqual(sessions, [['L1', 'P1'], ['L1'], ['L1'], []])
 
-    def test_the_call_check_leaves_occasional_members_posts_unchecked(self):
+    def test_the_call_check_leaves_remote_members_posts_unchecked(self):
         # 12-29 13:32: the heartbeat's own call check still flagged Max's posts, since only `ai proxy-monitor run`
-        # passed the roster's occasional members.
-        self.heartbeat.roster = {'mara': {'occasional': True}, 'lead': {}}
+        # passed the roster's members whose sends log elsewhere.
+        self.heartbeat.roster = {'mara': {'location': 'macbook'}, 'lead': {}}
         with redirect_stdout(io.StringIO()):
             self.run_at(*MONDAY, 9, 20)
         self.assertEqual(self.calls.call_args.kwargs['unlogged'], {'M'})

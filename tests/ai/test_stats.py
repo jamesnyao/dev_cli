@@ -132,8 +132,8 @@ class TestTeamCost(unittest.TestCase):
     def test_units_and_credits_sum_per_member_inside_the_window_and_an_unpriced_call_is_counted(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
-        def usage(minutes_ago, model, cost=None, nano=0, prompt=100):
-            data = {'model': model, 'inputTokens': prompt, 'copilotUsage': {'totalNanoAiu': nano}}
+        def usage(minutes_ago, model, cost=None, aiu_nanos=0, prompt=100):
+            data = {'model': model, 'inputTokens': prompt, 'copilotUsage': {'totalNanoAiu': aiu_nanos}}
             if cost is not None:
                 data['cost'] = cost
             return {'type': 'session.usage_record', 'data': {'usage': data},

@@ -10,6 +10,14 @@ Release tags identify tested snapshots of dev_cli. The default installer continu
   hour. A live rollout line still opens every update.
 - Optional `ai.statusFocus` focuses the statuses on one command's lines while a roster member is on the user's call,
   or while the lead turns it on with `ai status-update focus on`.
+- A roster member's `location` is now any plain workspace location name, such as `pc` or `laptop`, beside `cloud`.
+  Optional `ai.teamLocation` names this computer's, the default for members who name none. A member elsewhere is
+  remote: `proxy-monitor` leaves her group messages unchecked (before, it skipped `occasional` members), and her
+  `session` may record her chat's ID. Rosters using `local` or `cloud` work unchanged.
+- The heartbeat folds the relay's joined and left lines into the call roster each minute between its full runs, so
+  the roster follows a call change within a minute instead of up to five.
+- `ai teammate kickoff` fills `{session:<member>}` from that member's roster `session` when she has one, so a remote
+  member's chat ID works where this computer's app can't list it.
 
 ## 2.0.0 - 2026-12-21
 

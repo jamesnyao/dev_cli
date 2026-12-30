@@ -19,7 +19,9 @@ MEMBER_FIELDS = ('contextTier', 'kickoff')
 HOST = 'app'  # ai.teamHost: the GitHub Copilot app, or 'vscode', the VS Code agent host
 MEMBER_FLAGS = ('scheduled', 'onCall', 'remoteControl', 'occasional')
 MODES = ('interactive', 'plan', 'autopilot')
-LOCATIONS = ('local', 'cloud')
+CLOUD = 'cloud'
+HOME = 'local'  # ai.teamLocation: this computer's workspace location, where the team's host runs
+LOCATION = re.compile(r'[a-z][a-z0-9-]*')
 IDLE_GAP = timedelta(minutes=10)
 PROBE_WAIT = timedelta(minutes=5)
 PROBE_POLL = 10
@@ -28,12 +30,25 @@ RELOAD = ('That is the full text of your updated profile, which replaces the one
           'it from now on, then reply in one line with what changed for you.')
 
 
+def location(spec):
+    """Her workspace location: the roster's `location`, or this computer's (`HOME`) when it names none."""
+    return (spec.get('location') if isinstance(spec, dict) else None) or HOME
+
+
+def remote(spec):
+    """Whether her session runs where this computer's send tool can't reach it: neither here nor `cloud`."""
+    return location(spec) not in (HOME, CLOUD)
+
+
 def _valid(spec):
     allowed = {*MEMBER_FIELDS, *MEMBER_FLAGS, 'area', 'name', 'mode', 'location', 'session', 'color', 'standby'}
+    pinned = isinstance(spec, dict) and isinstance(spec.get('session'), str) and bool(spec.get('session'))
     return (isinstance(spec, dict) and set(MEMBER_FIELDS) <= set(spec) <= allowed
-            and spec.get('mode', MODES[0]) in MODES and spec.get('location', LOCATIONS[0]) in LOCATIONS
-            and (spec.get('location') == 'cloud') == (isinstance(spec.get('session'), str)
-                                                      and bool(spec.get('session')))
+            and spec.get('mode', MODES[0]) in MODES
+            and ('location' not in spec or (isinstance(spec['location'], str)
+                                            and bool(LOCATION.fullmatch(spec['location']))))
+            and (location(spec) != CLOUD or pinned)
+            and ('session' not in spec or (pinned and location(spec) != HOME))
             and all(isinstance(spec[field], str) and spec[field] for field in MEMBER_FIELDS)
             and all(field not in spec or (isinstance(spec[field], str) and bool(spec[field].strip())
                                           and len(spec[field].splitlines()) == 1)
@@ -51,9 +66,13 @@ def roster(options):
     either kind idle without a job. `occasional: true` marks a member whose session runs on a machine that is only
     sometimes on, such as a laptop: her missing or offline session is normal, so nothing counts it as a problem,
     resumes or wakes it, flags her idle, or waits on her. A local member's app session keeps remote control off
-    unless `remoteControl: true` turns it on. `mode` is the session mode her app session must keep. `location:
-    cloud` means her app chat runs on a cloud host, reachable while this computer is off, so it needs no remote
-    control; a cloud host can't load our agent files, so her chat runs no custom agent and `session` names it by ID.
+    unless `remoteControl: true` turns it on. `mode` is the session mode her app session must keep. `location` is
+    her workspace location, a plain lowercase name such as "pc" or "laptop"; it defaults to this computer's
+    (`ai.teamLocation`, "local" unless set). `cloud` means her app chat runs on a cloud host, reachable while this
+    computer is off, so it needs no remote control; a cloud host can't load our agent files, so her chat runs no
+    custom agent and `session` names it by ID. Any other location is remote: her session runs where this
+    computer's send tool can't reach it, so her sends log on her own machine, the relay is her only channel to the
+    team, and `session` may record her chat's ID, though this computer may not list it.
     `color` is her identity marker, one emoji such as a color square, shown before her ID in terminal output.
     `standby` is what she stands by for when no work list entry is hers, as the hourly update says it ("the next
     safety review").
@@ -61,7 +80,8 @@ def roster(options):
     if not isinstance(options, dict) or not all(_valid(spec) for spec in options.values()):
         raise ValueError(f"ai.team must map agent IDs to objects with the text fields {', '.join(MEMBER_FIELDS)} "
                          f"and optional area, name and standby (text), mode ({', '.join(MODES)}), "
-                         f"location ({', '.join(LOCATIONS)}; cloud needs its session ID), color (one emoji), "
+                         f"location (a plain lowercase name; {CLOUD} needs its session ID, which only a member "
+                         f"away from this computer's location, {HOME}, may record), color (one emoji), "
                          f"and {' and '.join(MEMBER_FLAGS)} "
                          f"(true or false).")
     return options
@@ -148,14 +168,14 @@ def _scheduled(row):
     return any(not item.endswith(' paused') for item in row.get('schedules') or [])
 
 
-def _off_machine(location):
+def _off_machine(stored):
     """Whether the app's stored execution location is a host other than this computer: 'local', or JSON whose kind
     names the host, such as {"kind": "remote", "host_id": ...} for a GitHub sandbox chat."""
     try:
-        location = json.loads(location)
+        stored = json.loads(stored)
     except (TypeError, ValueError):
         pass
-    kind = location.get('kind') if isinstance(location, dict) else location
+    kind = stored.get('kind') if isinstance(stored, dict) else stored
     return kind not in (None, 'local')
 
 
@@ -168,7 +188,7 @@ def _drift(member, spec, row):
     found = [f"{key} {row.get(key) or '-'} (want {value})" for key, value in wanted.items()
              if value and 'agent' in row and row.get(key) != value]
     if 'execution_location' in row and cloud != _off_machine(row['execution_location']):
-        found.append(f"runs {'locally' if cloud else 'on a cloud host'} (want {spec.get('location', 'local')})")
+        found.append(f"runs {'locally' if cloud else 'on a cloud host'} (want {location(spec)})")
     want_remote = bool(spec.get('remoteControl'))
     if row.get('remote_control_enabled') in (0, 1) and bool(row['remote_control_enabled']) != want_remote and not cloud:
         found.append(f"remote control {'off' if want_remote else 'on'} (want {'on' if want_remote else 'off'})")
@@ -348,7 +368,8 @@ def _profile_drift(member, agents):
 
 def kickoff(member, team, agents, github, send=None, reload=False):
     """A cloud member's first message: her agent file's body, which a cloud host can't load itself, then her roster
-    kickoff with each `{session:<member>}` replaced by that member's live session ID. Send it to the `send` chat, or
+    kickoff with each `{session:<member>}` replaced by that member's roster `session` when she has one, else her live
+    session ID. Send it to the `send` chat, or
     print it and, on Windows, copy it to the clipboard when the clipboard is available. With `reload`, the message is
     the body and a note to read it in full and confirm, for a profile changed since her kickoff; send it to whoever
     relays to her, since it never goes to her chat by default."""
@@ -362,7 +383,10 @@ def kickoff(member, team, agents, github, send=None, reload=False):
         message, what = lead + '\n\n' + body + '\n\n' + RELOAD, 'updated profile'
     else:
         names = re.findall(r'\{session:(\w+)\}', team[member]['kickoff'])
-        sessions = newest_sessions(github, names, team) if names else {}
+        # A remote member's chat may run where this computer's app can't list it, so her pinned ID stands in.
+        pinned = {name: {'id': team[name]['session']} for name in names if (team.get(name) or {}).get('session')}
+        live = [name for name in names if name not in pinned]
+        sessions = {**(newest_sessions(github, live, team) if live else {}), **pinned}
         missing = [name for name in names if not sessions.get(name)]
         if missing:
             raise ValueError(f"No app session for {', '.join(missing)}, named in {member}'s kickoff.")
