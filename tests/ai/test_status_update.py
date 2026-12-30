@@ -466,20 +466,24 @@ class FocusTests(unittest.TestCase):
         self.on_call.return_value = {'P'}
         self.assertIsNone(self.hourly.focused(NOW))
 
-    def test_the_lines_are_linked_and_linted_and_a_failed_read_says_why(self):
+    def test_the_lines_are_linked_and_linted_and_a_failed_read_keeps_the_last_good_ones_for_an_hour(self):
         run = Mock(return_value=subprocess.CompletedProcess([], 0, '26-12-29-B landed 1 h 5 min ago.\n\n'
                                                                     'Oldest branch, PR 17809434: not landed.\nFLAG\n', ''))
         with patch.dict(status_update.os.environ, {'DEV': '/work'}):
-            lines, keys = self.hourly.focus_lines(run)
+            lines, keys = self.hourly.focus_lines(NOW, run)
         self.assertEqual(run.call_args.args[0], ['/work/read.ps1', 'branches'])
-        self.assertEqual(lines, ['26-12-29-B landed 1 h 5 min ago.', f'Oldest branch, PR [17809434]({URL}): not landed.',
-                                 '1 more focus lines fail the brief lint; the focus command prints them.'])
+        good = ['26-12-29-B landed 1 h 5 min ago.', f'Oldest branch, PR [17809434]({URL}): not landed.']
+        self.assertEqual(lines, [*good, '1 more focus lines fail the brief lint; the focus command prints them.'])
         self.assertEqual(keys[0], '26-12-29-B landed #.')  # the age counting up is never news
         run.return_value = subprocess.CompletedProcess([], 1, '', "The Pump branches can't be read: 401\n")
-        self.assertEqual(self.hourly.focus_lines(run)[0],
+        self.assertEqual(self.hourly.focus_lines(NOW + timedelta(minutes=5), run)[0][:3], [
+            *good, "The focus read failed just now (The Pump branches can't be read: 401); the lines above are from "
+                   '5 min ago.'])
+        self.assertEqual(self.hourly.focus_lines(NOW + timedelta(minutes=61), run)[0],
                          ["The focus lines can't be read: The Pump branches can't be read: 401"])
         run.side_effect = subprocess.TimeoutExpired('read.ps1', 300)
-        self.assertTrue(self.hourly.focus_lines(run)[0][0].startswith("The focus lines can't be read: Command"))
+        self.assertTrue(self.hourly.focus_lines(NOW + timedelta(hours=2), run)[0][0].startswith(
+            "The focus lines can't be read: Command"))
 
     def test_a_command_past_its_time_is_stopped_with_the_children_holding_its_output(self):
         child = ('import subprocess, sys, time; '
@@ -493,12 +497,12 @@ class FocusTests(unittest.TestCase):
     def test_a_focused_hourly_is_the_rollouts_then_the_focus_lines_and_records_them_as_received(self):
         self.on_call.return_value = {'P'}
         self.hourly.session, self.hourly.rollout_state = 'relay', lambda now: (['R'], {})
-        self.hourly.focus_lines = lambda: (['A', 'B'], ['a', 'b'])
+        self.hourly.focus_lines = lambda now: (['A', 'B'], ['a', 'b'])
         self.assertEqual(self.hourly.draft(NOW), f'{status_update.OPENING} {status_update.clock(NOW)}.\n\nR\n\nA\nB\n')
         with patch.object(status_update.app, 'github_command', return_value='github'):
             self.assertTrue(self.hourly.send(NOW, send=lambda *args: result(0))[0])
         self.assertEqual(status_update.received_todo(), set())  # no to-do went out
-        self.hourly.focus_lines = lambda: (['A', 'B2'], ['a', 'b2'])
+        self.hourly.focus_lines = lambda now: (['A', 'B2'], ['a', 'b2'])
         self.assertEqual(self.hourly.focus_news(NOW), (['B2'], ['a', 'b2']))
         self.on_call.return_value = set()
         self.assertEqual(self.hourly.focus_news(NOW), ([], None))

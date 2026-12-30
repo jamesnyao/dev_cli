@@ -944,6 +944,14 @@ class TestChatCommand(unittest.TestCase):
             with self.subTest(lint=lint), self.assertRaisesRegex(ValueError, 'briefLint'):
                 cli.provider_name({'ai': {'briefLint': lint}})
 
+    def test_the_status_focus_is_a_command_and_a_roster_member(self):
+        for focus in ({'command': ['read.ps1', 'branches'], 'member': 'alfa'}, {'command': ['read']}):
+            self.assertEqual(cli.provider_name({'ai': {'statusFocus': focus}}), 'ghcopilot')
+        for focus in ('read.ps1', {'command': []}, {'command': 'read.ps1'}, {'command': ['', 'x']},
+                      {'command': ['read'], 'member': 3}, {'command': ['read'], 'extra': 1}):
+            with self.subTest(focus=focus), self.assertRaisesRegex(ValueError, 'statusFocus'):
+                cli.provider_name({'ai': {'statusFocus': focus}})
+
     def test_the_team_host_is_the_app_or_vscode(self):
         self.addCleanup(setattr, cli.teammate, 'HOST', cli.teammate.HOST)
         cli.provider_name({'ai': {'teamHost': 'vscode'}})

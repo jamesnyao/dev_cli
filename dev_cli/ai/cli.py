@@ -30,7 +30,7 @@ PROMPT_FLAGS = {'-p', '--prompt'}
 MODEL_TIERS = {'auto': 'auto'}
 AI_OPTIONS = {'provider', 'skills', 'models', 'defaultModel', 'continueModel', 'profiles', 'team', 'teamTables',
               'teamGreeting', 'teamTick', 'teamTimers', 'teamLogs', 'teamReport', 'publicNameExempt', 'teamHost',
-              'approvalPage', 'briefLint', 'user'}
+              'approvalPage', 'briefLint', 'statusFocus', 'user'}
 PROFILE_OPTIONS = {'command', 'addWorkspace', 'defaultModel', 'agent', 'env', 'flags'}
 DEFAULT_PROFILE = 'default'
 PROFILE_NAME = re.compile(r'^[A-Za-z0-9_-]+$')
@@ -467,6 +467,13 @@ def provider_name(config):
     lint = options.get('briefLint')
     if lint is not None and (not isinstance(lint, str) or not lint):
         raise ValueError('ai.briefLint must be the path of the brief lint script.')
+    focus = options.get('statusFocus')
+    if focus is not None and not (
+            isinstance(focus, dict) and set(focus) <= {'command', 'member'}
+            and isinstance(focus.get('command'), list) and focus['command']
+            and all(isinstance(part, str) and part for part in focus['command'])
+            and isinstance(focus.get('member', ''), str)):
+        raise ValueError('ai.statusFocus must be {"command": [<argument>, ...], "member": "<roster ID>"}.')
     _skills_enabled(options)
     _model_tiers(options)
     _profiles(options)

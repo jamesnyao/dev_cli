@@ -50,6 +50,8 @@ RETRY_AFTER = 30
 FOCUS = 'status-focus.json'  # whether the lead turned focus on (`ai status-update focus on|off`)
 FOCUS_SENT = 'focus-sent.json'  # the focus lines' keys as the user last received them in the relay's chat
 FOCUS_TIMEOUT = 120
+FOCUS_LAST = 'focus-last.json'  # the focus command's last good lines, for a read that fails
+FOCUS_KEPT = timedelta(hours=1)  # how long those lines stand in for a failed read
 # The ages in a focus line that move every minute, which never make it new.
 FOCUS_AGES = re.compile(r'\b\d+ h \d+ min ago\b|\b\d+ min ago\b')
 ITEM = re.compile(r'^\(([0-2])\) (.+?) - id: [\w-]+ - owner: (\S+)')
@@ -523,10 +525,11 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
             return f'{initial} is on the call'
         return None
 
-    def focus_lines(self, run=run_bounded):
+    def focus_lines(self, now, run=run_bounded):
         """(lines, keys): `ai.statusFocus.command`'s output lines, PR IDs linked, and each one's key, its text
         without the ages that move every minute. The command gets FOCUS_TIMEOUT seconds, its process tree included.
-        A line the brief lint flags is left out and counted; a command that fails gives one line saying why."""
+        When it fails, its last good lines from within the hour stand in, with one line saying so and how old they
+        are; with none, one line says why. A line the brief lint flags is left out and counted."""
         command = [expand_config_path(str(part)) for part in self.focus.get('command') or []]
         try:
             result = run(command, timeout=FOCUS_TIMEOUT)
@@ -535,8 +538,17 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
             found = [] if why else [line.strip() for line in result.stdout.splitlines() if line.strip()]
         except (OSError, subprocess.TimeoutExpired) as error:
             found, why = [], str(error)
-        if why or not found:
-            found = [f"The focus lines can't be read: {why or 'the command printed nothing'}"]
+        if found:
+            session_runtime.save_state(FOCUS_LAST, {'at': now.isoformat(timespec='seconds'), 'lines': found})
+        else:
+            why = why or 'the command printed nothing'
+            last = session_runtime.load_state(FOCUS_LAST)
+            at, kept = _when(last.get('at')), last.get('lines')
+            if at and at.tzinfo and timedelta(0) <= now - at < FOCUS_KEPT and isinstance(kept, list) and kept:
+                found = [*map(str, kept), f'The focus read failed just now ({why}); the lines above are from '
+                                          f'{rollout.age(now - at)}.']
+            else:
+                found = [f"The focus lines can't be read: {why}"]
         lines = [_link_prs(line, self.dev.pr_link) for line in found]
         kept = [line for line in lines if not self.check(f'- {line}\n', order=False)]
         if len(kept) < len(lines):
@@ -549,7 +561,7 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
         and every line's key; otherwise nothing."""
         if not self.focused(now):
             return [], None
-        lines, keys = self.focus_lines()
+        lines, keys = self.focus_lines(now)
         received = set(session_runtime.load_state(FOCUS_SENT).get('keys') or [])
         return [line for line, key in zip(lines, keys) if key not in received], keys
 
@@ -628,7 +640,7 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
         to-do folds each item the user received unchanged (`fold_todo`), and its rollout lines leave out a verdict
         they received; `self.shown` keeps (to-do keys or None, rollout keys, focus keys or None) for `send`."""
         if self.focused(now):
-            lines, focus_keys = self.focus_lines()
+            lines, focus_keys = self.focus_lines(now)
             live, keys = self.rollout_state(now)
             self.shown = None, keys, focus_keys
             return '\n'.join([f'{OPENING} {clock(now)}.', '', *([*live, ''] if live else []), *lines]) + '\n'
