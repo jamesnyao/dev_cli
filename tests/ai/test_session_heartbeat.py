@@ -515,10 +515,13 @@ class TestHeartbeat(unittest.TestCase):
     def test_the_routing_mirrors_the_conducting_pair_and_the_relay_gets_its_line_once_opted_in(self):
         # 12-30 14:23, rule 1: the conducting pair's messages also show to the user; 14:24: "ideally as much of the
         # chat orchestration is code governed".
+        # 15:27: the first line read "🟥 L with ☁️ P", the cloud member's name, proxy, taking the pair's marker.
         self.heartbeat.roster = {'lead': {'name': 'Lead', 'color': '🟥'}, 'pat': {'color': '🟧'},
-                                 'nell': {'color': '⬛', 'location': 'surface', 'session': 'N1'}}
+                                 'nell': {'color': '⬛', 'location': 'surface', 'session': 'N1'},
+                                 'cloud': {'name': 'proxy', 'color': '☁️', 'location': 'cloud', 'session': 'P1'}}
         self.heartbeat.focus_member, now = 'pat', local(*MONDAY, 9, 0)
         self.enterContext(patch.object(session_heartbeat.proxy_monitor, 'fold_calls'))
+        routing_on = self.enterContext(patch.object(session_heartbeat.proxy_monitor, 'routing_on', return_value=False))
         self.enterContext(patch.object(session_heartbeat.proxy_monitor, 'roster_path',
                                        return_value=self.folder / 'calls.roster.json'))
         self.assertEqual(self.heartbeat.routing(now), {'remote': ['N'], 'mirror': []})
@@ -528,7 +531,7 @@ class TestHeartbeat(unittest.TestCase):
         self.assertEqual(self.heartbeat.routing_line(now), line)
         self.heartbeat.fold_calls(now)
         self.assertEqual(self.sent, [])  # until the relay's profile knows the line
-        self.enterContext(patch.object(session_heartbeat.proxy_monitor, 'routing_on', return_value=True))
+        routing_on.return_value = True
         self.heartbeat.fold_calls(now)
         self.heartbeat.fold_calls(now)
         self.assertEqual(self.sent, [('P1', line)])

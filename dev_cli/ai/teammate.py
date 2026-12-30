@@ -1,6 +1,7 @@
 """The ai.team roster: launch specs for Copilot app sessions, session checks, and busy and idle stats."""
 
 import argparse
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -77,6 +78,11 @@ def roster(options):
     `standby` is what she stands by for when no work list entry is hers, as the hourly update says it ("the next
     safety review").
     """
+    shared = sorted(initial for initial, count in Counter(member[:1].upper() for member, spec in (
+        options.items() if isinstance(options, dict) else ()) if location(spec) != CLOUD).items() if count > 1)
+    if shared:
+        raise ValueError(f"ai.team members other than the cloud one need distinct initials, which the call's routing "
+                         f"keys on; shared: {', '.join(shared)}.")
     if not isinstance(options, dict) or not all(_valid(spec) for spec in options.values()):
         raise ValueError(f"ai.team must map agent IDs to objects with the text fields {', '.join(MEMBER_FIELDS)} "
                          f"and optional area, name and standby (text), mode ({', '.join(MODES)}), "

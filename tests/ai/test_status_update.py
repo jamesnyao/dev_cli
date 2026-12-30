@@ -364,6 +364,10 @@ class HourlyTests(unittest.TestCase):
         self.assertEqual(status_update.last_sent(self.record), NOW)
         self.assertFalse(status_update.due(NOW + timedelta(minutes=44), self.record))
         self.assertTrue(status_update.due(NOW + timedelta(minutes=45), self.record))
+        # The call check's log of sends sits beside the record, never in the real state folder (12-30 15:30: a test's
+        # sends there made a real status read as altered).
+        logged = json.loads(self.record.with_name(status_update.SENT_LOG).read_text(encoding='utf-8'))['sent']
+        self.assertEqual([entry['at'] for entry in logged], [NOW.isoformat(timespec='seconds')])
         self.record.unlink()
         (ok, detail), sent = self.send([1, 0])
         self.assertTrue(ok and 'on the retry' in detail and len(sent) == 2)

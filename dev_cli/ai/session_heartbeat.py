@@ -384,9 +384,10 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
             lines.append(f'call check: one retry at {status_update.clock(now + RETRY)}')
         return lines
 
-    def initial(self, member):
-        """A member's initial as the guard and the call lines write it."""
-        return str((self.roster.get(member) or {}).get('name') or member)[:1].upper()
+    @staticmethod
+    def initial(member):
+        """A member's initial as the guard and the call lines write it, from her roster ID."""
+        return str(member)[:1].upper()
 
     def routing(self, now):
         """The call's routing for the guard and the relay: the remote members' initials, and `mirror`, the lead and
@@ -404,7 +405,9 @@ class Heartbeat:  # pylint: disable=too-many-instance-attributes
         """The relay's routing line: whom the user removed, the remote members' chats she may forward from, and the
         pair that conducts. It changes only with those, never with who joins or leaves."""
         roster = proxy_monitor.read_roster()
-        marks = {self.initial(member): spec.get('color', '') for member, spec in self.roster.items()}
+        # The cloud member relays the call and is never named in it, so her initial can't take a member's marker.
+        marks = {self.initial(member): spec.get('color', '') for member, spec in self.roster.items()
+                 if teammate.location(spec) != teammate.CLOUD}
         named = lambda initial: ' '.join(filter(None, [marks.get(initial), initial]))  # pylint: disable=unnecessary-lambda-assignment
         chats = [f"{named(member[:1].upper())} {spec['session']}" for member, spec in self.roster.items()
                  if teammate.remote(spec) and spec.get('session')]

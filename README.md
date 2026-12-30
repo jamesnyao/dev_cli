@@ -416,6 +416,8 @@ Optional fields:
   runs where this computer's send tool can't reach it, so her sends log on her
   own machine and the relay is her only channel to the team. A remote member's
   `"session"` may record her chat's ID, though this computer may not list it.
+  Members other than the cloud one need distinct initials (the first letter of
+  their IDs), which the call's routing keys on.
 
 `ai teammate now <id> "<text>"` records one plain line on what she is working
 on right now, stamped, and `--clear` removes it; the 45-minute update uses it

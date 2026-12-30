@@ -26,6 +26,8 @@ Release tags identify tested snapshots of dev_cli. The default installer continu
   group, from or to a remote member, or between the conducting pair. It reports, once each, relay text that answers
   no message, and each status update that reached the user over 2 minutes late or whose words match none sent; the
   status sender now logs each send's time and fingerprint for two hours.
+- Roster members other than the cloud one need distinct initials, which the call's routing keys on; the routing line
+  names each member with her own marker, never the cloud member's.
 - `ai call routing on` has the heartbeat send the relay a `routing:` line whenever the removals, remote chats, or
   conducting pair change; `ai call routing off` stops it.
 

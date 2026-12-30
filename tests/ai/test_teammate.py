@@ -191,6 +191,11 @@ class TestTeamCheck(unittest.TestCase):
                          ['runs on a cloud host (want local)', 'remote control off (want on)'])
         with self.assertRaisesRegex(ValueError, 'location'):
             teammate.roster({'alfa': {**ALFA, 'location': 'The Moon'}})
+        # The call's routing keys on initials, so two members can't share one; the cloud member, never named on a
+        # call, may.
+        with self.assertRaisesRegex(ValueError, 'distinct initials.*shared: A'):
+            teammate.roster({'alfa': ALFA, 'abel': ALFA})
+        self.assertIn('cora', teammate.roster({'cora': ALFA, 'cloud': {**ALFA, 'location': 'cloud', 'session': 'c'}}))
 
     def test_a_cloud_member_is_found_by_her_pinned_chat_not_an_agent(self):
         team_ = {'alfa': {}, 'lambda': {'location': 'cloud', 'session': 'c1'}}

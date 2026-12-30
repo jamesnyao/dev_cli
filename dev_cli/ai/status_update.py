@@ -88,17 +88,25 @@ SENT_LOG = 'status-sent.json'  # each status sent in the last two hours: when, a
 SENT_KEPT = timedelta(hours=2)
 
 
-def log_sent(now, text):
-    """Record a status sent to the relay, so the call check can tell a late or altered post of it."""
+def log_sent(now, text, record=None):
+    """Record a status sent to the relay beside its send record (`record`, the hourly's by default), so the call check
+    can tell a late or altered post of it."""
     words = hashlib.sha256(' '.join(text.split()).encode('utf-8')).hexdigest()
+    file = Path(record or record_path()).with_name(SENT_LOG)
+    try:
+        sent = json.loads(file.read_text(encoding='utf-8')).get('sent') or []
+    except (OSError, ValueError, AttributeError):
+        sent = []
     kept = []
-    for entry in session_runtime.load_state(SENT_LOG).get('sent') or []:
+    for entry in sent:
         try:
             if now - datetime.fromisoformat(entry['at']) <= SENT_KEPT:
                 kept.append(entry)
         except (TypeError, KeyError, ValueError):
             continue
-    session_runtime.save_state(SENT_LOG, {'sent': [*kept, {'at': now.isoformat(timespec='seconds'), 'words': words}]})
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(json.dumps({'sent': [*kept, {'at': now.isoformat(timespec='seconds'), 'words': words}]}),
+                    encoding='utf-8')
 
 
 def last_sent(path=None):
@@ -745,7 +753,7 @@ class Hourly:  # pylint: disable=too-many-instance-attributes
                                'by': os.environ.get('COPILOT_AGENT_SESSION_ID'),
                                **({'todo': todo} if todo is not None else {})}, stream)
                 os.replace(stream.name, record)
-                log_sent(now, text)
+                log_sent(now, text, record)
                 if keys:
                     rollout.received(keys)
                 if focus_keys is not None:
