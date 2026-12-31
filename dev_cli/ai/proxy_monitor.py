@@ -443,10 +443,14 @@ def mismatches(github, proxy_session, now, log=None, settings=app.settings, unlo
     waiting = [entry['line'] for entry in entries if entry not in due and entry not in stale]
     _write(pending, ''.join(line + '\n' for line in waiting))
     _write(seen_file, json.dumps(sorted(seen & {_key(post) for post in shown})))
-    _write(shown_file, json.dumps([{**post, 'at': post['at'].isoformat(), 'read': post['read'].isoformat()}
-                                   for post in shown]))
+    _keep(shown_file, shown)
     checking.unlink(missing_ok=True)
     return lines
+
+
+def _keep(file, shown):
+    _write(file, json.dumps([{**post, 'at': post['at'].isoformat(), 'read': post['read'].isoformat()}
+                             for post in shown]))
 
 
 def _sent_log(log):
@@ -481,9 +485,13 @@ def _narrations(file, loose):
 
 def fold_calls(github, proxy_session, now, routing=None):
     """Fold proxy's joined and left lines into the call roster (`read_roster`) without the call check, for the
-    heartbeat's minutes between its full runs, with `routing` ({remote, mirror}) when given."""
-    _, calls, _, _ = chat(github, proxy_session, now)
+    heartbeat's minutes between its full runs, with `routing` ({remote, mirror}) when given. It also keeps the posts it
+    read for the next check, since a long message can push a post out of her chat's window within minutes (12-30
+    15:49: two posts left it before the 5-minute check read them, and read as never reaching the user)."""
+    found, calls, _, _ = chat(github, proxy_session, now)
     _fold(roster_path(), calls, [], now, routing=routing)
+    shown_file = log_path().with_name('calls.shown.json')
+    _keep(shown_file, _known(shown_file, found, now))
 
 
 def proxy_chat(roster):

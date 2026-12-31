@@ -104,9 +104,12 @@ def log_sent(now, text, record=None):
                 kept.append(entry)
         except (TypeError, KeyError, ValueError):
             continue
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(json.dumps({'sent': [*kept, {'at': now.isoformat(timespec='seconds'), 'words': words}]}),
-                    encoding='utf-8')
+    try:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(json.dumps({'sent': [*kept, {'at': now.isoformat(timespec='seconds'), 'words': words}]}),
+                        encoding='utf-8')
+    except OSError:
+        pass  # the status already went out; a log that can't be written only leaves the call check without it
 
 
 def last_sent(path=None):

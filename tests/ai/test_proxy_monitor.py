@@ -242,6 +242,24 @@ class TestCallRoster(TestTeamCalls):
             proxy_monitor.fold_calls('github', PROXY, NOW)
         self.assertEqual(proxy_monitor.on_call(self.roster(), NOW), {'L', 'P', 'A'})
         self.assertFalse(self.log.exists())  # the call check's logs are left for the full run
+        # S-MC-2: the roster folds before the posts are kept, so a failed write never delays a removal.
+        self.posts.append((f'*left* 🟦 A (User: remove A) — *{clock(1)}*', ''))
+        with patch.object(proxy_monitor, 'log_path', return_value=self.log), \
+                patch.object(proxy_monitor, '_keep', side_effect=OSError('disk full')), \
+                patch.object(proxy_monitor.core_user, 'name', return_value='User'), self.assertRaises(OSError):
+            proxy_monitor.fold_calls('github', PROXY, NOW)
+        self.assertEqual((proxy_monitor.on_call(self.roster(), NOW), self.roster()['removed']), ({'L', 'P'}, ['A']))
+
+    def test_a_post_the_minute_fold_read_still_matches_after_it_leaves_her_chat(self):
+        # 12-30 15:49: P's relay to M reached the user at 3:50, but a long message pushed it out of proxy's chat
+        # window before the 5-minute check, which then read P's send as never reaching him.
+        body = 'the string fix is ready for your build.'
+        self.entry(5, text=f'🟧 P to 🍎 M, 19:25: {body}', body=body)
+        self.posts = [(f'*relay* 🟧 P to 🍎 M — *{clock(4)}*', body)]
+        with patch.object(proxy_monitor, 'log_path', return_value=self.log):
+            proxy_monitor.fold_calls('github', PROXY, NOW - timedelta(minutes=3))
+        self.posts = []  # evicted before the check
+        self.assertEqual(self.run_at(), [])
 
     def test_joined_and_left_lines_keep_who_is_on_the_call_and_a_relay_is_a_group_post(self):
         self.posts = [(f'*joined* 🟥 L 🟧 P 🍎 M — *{clock(30)}*', '')]

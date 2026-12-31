@@ -28,6 +28,9 @@ Release tags identify tested snapshots of dev_cli. The default installer continu
   status sender now logs each send's time and fingerprint for two hours.
 - Roster members other than the cloud one need distinct initials, which the call's routing keys on; the routing line
   names each member with her own marker, never the cloud member's.
+- The heartbeat's minute fold keeps the relay's posts it reads for the next call check, so a post that leaves the
+  relay's chat window within minutes isn't read as never reaching the user. A status log that can't be written no
+  longer interrupts the status sender after the status went out.
 - `ai call routing on` has the heartbeat send the relay a `routing:` line whenever the removals, remote chats, or
   conducting pair change; `ai call routing off` stops it.
 
